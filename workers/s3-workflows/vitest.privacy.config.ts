@@ -1,12 +1,12 @@
-import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin'
 
-const root = fileURLToPath(new URL('.', import.meta.url))
+const root = import.meta.dirname
 
 const poolOptions = {
-  wrangler: { configPath: `${root}wrangler.jsonc` },
-  miniflare: { bindings: { TEST_AUTH_MIGRATIONS: await readD1Migrations(`${root}../../migrations/auth`) } },
+  wrangler: { configPath: resolve(root, 'wrangler.jsonc') },
+  miniflare: { bindings: { TEST_AUTH_MIGRATIONS: await readD1Migrations(resolve(root, '../../migrations/auth')) } },
 }
 
 export const PRIVACY_WORKER_TEST_FILES = [
