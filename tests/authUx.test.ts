@@ -25,7 +25,7 @@ test('shows registration and recovery before asking for a passkey', async ({ pag
   await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Get started with a Google account' })).toBeVisible()
   await expect(page.getByText('Having trouble with your passkey?', { exact: true })).toBeVisible()
-  await expect(page.getByRole('checkbox', { name: 'Skip passkey on this browser' })).not.toBeChecked()
+  await expect(page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' })).not.toBeChecked()
   await expect(page.getByRole('radiogroup')).toHaveCount(0)
   await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Choose how to continue' })).toBeFocused()
@@ -60,7 +60,7 @@ test('mobile recovery keeps its title visible and confirms before account recrea
 test('new setup explains each step and defers persistence until after authentication', async ({ page }) => {
   await mockGoogleSetup(page)
   await page.goto(baseUrl)
-  await expect(page.getByRole('checkbox', { name: 'Skip passkey on this browser' })).not.toBeChecked()
+  await expect(page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' })).not.toBeChecked()
   await page.getByRole('button', { name: 'Get started with a Google account' }).click()
   await expect(page.getByRole('list', { name: 'Start using Linger' })).toBeVisible()
   await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()
@@ -85,6 +85,7 @@ test('requires a passkey again after registration and reload', async ({ page }) 
     export async function listPasskeys() { return { credentials: [], currentCredentialId: null }; }
     export async function renamePasskey() {}
     export async function deletePasskey() {}
+    export async function verifyDeviceUnlock() {}
   ` }))
   await mockGoogleSetup(page)
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, userId, email: 'person@example.com', googleSub: 'google-a', googleClientId: 'client' } }))
@@ -96,7 +97,7 @@ test('requires a passkey again after registration and reload', async ({ page }) 
   await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()
   await page.getByRole('button', { name: 'Create my first Linger passkey', exact: true }).click()
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
-  await expect(page.getByRole('complementary', { name: 'Choose how to sign in next time' })).toHaveCount(0)
+  await expect(page.getByRole('complementary', { name: 'Automatic diary unlock' })).toHaveCount(0)
   expect(await page.evaluate(() => localStorage.getItem('linger_device_session_v1'))).toBeNull()
   await page.reload()
   await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toBeVisible()
@@ -110,6 +111,7 @@ test('opts in to skip passkey on this browser and restores after reload', async 
   const secret = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'
   const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
   let sessionChecks = 0
+  let grantId: string | undefined
   await page.setViewportSize({ width: 390, height: 844 })
   await installMockOAuthCredentials(page, { seedOnModuleLoad: 0, seedVaultOnModuleLoad: 0 })
   await page.route('**/src/api/passkeys.ts*', route => route.fulfill({ contentType: 'application/javascript', body: `
@@ -121,11 +123,13 @@ test('opts in to skip passkey on this browser and restores after reload', async 
     export async function listPasskeys() { return { credentials: [], currentCredentialId: null }; }
     export async function renamePasskey() {}
     export async function deletePasskey() {}
+    export async function verifyDeviceUnlock() {}
   ` }))
   await page.route('/auth/passkey/device-unlock', route => {
     const method = route.request().method()
+    if (method === 'POST') grantId = route.request().postDataJSON().id
     if (method === 'POST' || method === 'GET') {
-      return route.fulfill({ json: { userId, expiresAt, secret } })
+      return route.fulfill({ json: { id: grantId, userId, expiresAt, secret } })
     }
     return route.fulfill({ json: { ok: true } })
   })
@@ -139,12 +143,17 @@ test('opts in to skip passkey on this browser and restores after reload', async 
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
 
   await page.goto(baseUrl)
-  await page.getByRole('checkbox', { name: 'Skip passkey on this browser' }).check()
+  await page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }).check()
   await page.getByRole('radio', { name: '7 days' }).check()
   await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click()
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as { __loginCalls?: number }).__loginCalls ?? 0)).toBe(1)
 
+  await expect.poll(() => page.evaluate(async internalId => {
+    const path = '/src/lib/tabSession.ts'
+    const { readDeviceSession } = await import(/* @vite-ignore */ path)
+    return Boolean(await readDeviceSession(internalId))
+  }, userId)).toBe(true)
   await page.reload()
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
   expect(sessionChecks).toBe(1)

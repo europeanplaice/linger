@@ -128,7 +128,7 @@ export function AuthenticatedApp({
     handleExpired,
     retryAfterExpired,
     vaultBusy, vaultError, vaultUserId, addPasskey,
-    vaultPhase, googleConnection, retryGoogleConnection, offerRememberDevice, dismissRememberDevice,
+    vaultPhase, googleConnection, retryGoogleConnection, rememberDeviceRetry, dismissRememberDevice,
   } = auth
   const { mode: themeMode, setMode: setThemeMode, toggleTheme } = theme
   const { accent: accentColor, setAccent } = accent
@@ -929,7 +929,7 @@ export function AuthenticatedApp({
         )}
       </AnimatePresence>
       <main className="main" id="main-content" tabIndex={-1}>
-        {offerRememberDevice && <RememberDevicePrompt onClose={dismissRememberDevice} />}
+        {rememberDeviceRetry && <RememberDevicePrompt retryDays={rememberDeviceRetry} onClose={dismissRememberDevice} />}
         <EntryEditor
           key={`account:${googleSub ?? email ?? 'unknown'}`}
           date={selectedDate}

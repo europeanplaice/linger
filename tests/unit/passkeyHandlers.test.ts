@@ -13,6 +13,7 @@ vi.mock('@simplewebauthn/server', () => webauthn)
 
 import { addOptions, addVerify, deleteCredential, listCredentials, loginOptions, loginVerify, registrationOptions, registrationVerify, renameCredential } from '../../functions/_shared/passkeys'
 import { createPasskeySession, sessionStorageId } from '../../functions/_shared/authStore'
+import { onRequestPost as enableDeviceUnlock } from '../../functions/auth/passkey/device-unlock'
 
 const origin = 'https://example.com'
 async function createPasskeyTestEnv(...args: Parameters<typeof createBasePasskeyTestEnv>) {
@@ -277,6 +278,7 @@ describe('passkey handlers', () => {
     }))
     const verified = await loginVerify(request('/auth/passkey/login/verify', {
       response: { ...assertionResponse, response: { ...assertionResponse.response, userHandle: base64url(userId) } },
+      rememberDays: 7,
     }, { Cookie: challengeCookie(optionsResponse) }), env)
     expect(verified.status).toBe(200)
     expect(await verified.json()).toMatchObject({ userId, credentialId, wrapper: { wrappedMasterKey, prfSalt } })
@@ -287,7 +289,45 @@ describe('passkey handlers', () => {
       requireUserVerification: true,
     }))
     expect(verified.headers.get('set-cookie')).toContain('linger_session=')
+    expect(db.prepare('SELECT device_unlock_confirmed_days FROM auth_sessions WHERE credential_id = ?').get(credentialId))
+      .toEqual({ device_unlock_confirmed_days: 7 })
     db.close()
+  })
+
+  it('confirms an unlock duration only with a credential for the active session and consumes that confirmation on save', async () => {
+    const { env, db, headers, userId, sessionId } = await createPasskeyTestEnv()
+    try {
+      seedCredential(db, userId)
+      db.prepare('UPDATE auth_sessions SET credential_id = ? WHERE id = ?').run(credentialId, await sessionStorageId(sessionId))
+      const otherSession = 'other-session'
+      await createPasskeySession(otherSession, userId, env, credentialId)
+      const options = () => loginOptions(request('/auth/passkey/login/options', { deviceUnlockDays: 1 }, headers), env)
+      const verify = (cookie: string, activeCookie = headers.Cookie) => loginVerify(request('/auth/passkey/login/verify', {
+        deviceUnlock: true,
+        response: { ...assertionResponse, clientExtensionResults: {} },
+      }, { ...headers, Cookie: `${activeCookie}; ${cookie}` }), env)
+      const issue = (days: number) => enableDeviceUnlock({
+        env, request: request('/auth/passkey/device-unlock', { days, id: crypto.randomUUID() }, headers),
+      } as never)
+
+      expect((await issue(1)).status).toBe(401)
+      const mismatched = await options()
+      expect(mismatched.status).toBe(200)
+      expect(webauthn.generateAuthenticationOptions).toHaveBeenLastCalledWith(expect.objectContaining({
+        userVerification: 'required', allowCredentials: [{ id: credentialId }],
+      }))
+      expect((await verify(challengeCookie(mismatched), `linger_session=${otherSession}`)).status).toBe(401)
+      expect(webauthn.verifyAuthenticationResponse).not.toHaveBeenCalled()
+
+      const current = await options()
+      const verified = await verify(challengeCookie(current))
+      expect(verified.status).toBe(200)
+      expect(verified.headers.get('set-cookie')).not.toContain('linger_session=')
+      expect((await verify(challengeCookie(current))).status).toBe(400)
+      expect((await issue(7)).status).toBe(401)
+      expect((await issue(1)).status).toBe(200)
+      expect((await issue(1)).status).toBe(401)
+    } finally { db.close() }
   })
 
   it.each([2, 1, 0])('rejects a non-advancing signature counter of %i without issuing a session', async nextCounter => {

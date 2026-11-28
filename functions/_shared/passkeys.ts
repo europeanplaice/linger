@@ -9,8 +9,9 @@ import {
 } from '@simplewebauthn/server'
 import type { Env } from './session'
 import { makeSessionCookie, parseSessionId, SESSION_TTL, jsonResponse } from './session'
-import { checkAuthRateLimit, createPasskeySession, getPasskeySessionInfo, getPasskeySessionUserId, sessionStorageId } from './authStore'
+import { checkAuthRateLimit, createPasskeySession, DEVICE_UNLOCK_CONFIRMATION_MS, getPasskeySessionInfo, getPasskeySessionUserId, sessionStorageId } from './authStore'
 import { openVaultValue, sealVaultValue, validVaultKey } from './vaultCrypto'
+import { isDeviceUnlockDuration } from './deviceUnlock'
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
 const CHALLENGE_COOKIE = 'linger_passkey_state'
@@ -21,7 +22,15 @@ export const PASSKEY_PRF_INPUT = 'bGluZ2VyLXZhdWx0LWtleS12MQ'
 
 type PasskeyEnv = Env & { AUTH_DB: D1Database }
 type ChallengePurpose = 'register' | 'login' | 'add'
-interface ChallengeRow { challenge: string; wrap_challenge: string; purpose: ChallengePurpose; user_id: string | null; prf_salt: string | null }
+interface ChallengeRow {
+  challenge: string
+  wrap_challenge: string
+  purpose: ChallengePurpose
+  user_id: string | null
+  prf_salt: string | null
+  device_unlock_session_id: string | null
+  device_unlock_days: number | null
+}
 interface CredentialRow {
   credential_id: string
   user_id: string
@@ -188,20 +197,25 @@ async function beginChallenge(
   prfSalt: string | null,
   challenge: string,
   wrapChallenge: string,
+  deviceUnlock?: { sessionId: string; days: 1 | 7 },
 ): Promise<string> {
   await env.AUTH_DB.prepare('DELETE FROM passkey_challenges WHERE id IN (SELECT id FROM passkey_challenges WHERE expires_at <= ? LIMIT 100)')
     .bind(Date.now()).run()
   const cookie = randomToken()
   const id = await digest(cookie)
-  await env.AUTH_DB.prepare('INSERT INTO passkey_challenges (id, challenge, wrap_challenge, purpose, user_id, prf_salt, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, challenge, wrapChallenge, purpose, userId, prfSalt, Date.now() + CHALLENGE_TTL_MS).run()
+  await env.AUTH_DB.prepare(`INSERT INTO passkey_challenges
+    (id, challenge, wrap_challenge, purpose, user_id, prf_salt, expires_at, device_unlock_session_id, device_unlock_days)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(id, challenge, wrapChallenge, purpose, userId, prfSalt, Date.now() + CHALLENGE_TTL_MS,
+      deviceUnlock?.sessionId ?? null, deviceUnlock?.days ?? null).run()
   return cookie
 }
 
 async function consumeChallenge(request: Request, env: PasskeyEnv, purpose: ChallengePurpose): Promise<ChallengeRow | null> {
   const cookie = parseCookie(request)
   if (!cookie || cookie.length > 100) return null
-  const row = await env.AUTH_DB.prepare(`DELETE FROM passkey_challenges WHERE id = ? AND purpose = ? AND expires_at > ? RETURNING challenge, wrap_challenge, purpose, user_id, prf_salt`)
+  const row = await env.AUTH_DB.prepare(`DELETE FROM passkey_challenges WHERE id = ? AND purpose = ? AND expires_at > ?
+    RETURNING challenge, wrap_challenge, purpose, user_id, prf_salt, device_unlock_session_id, device_unlock_days`)
     .bind(await digest(cookie), purpose, Date.now()).first<ChallengeRow>()
   return row ?? null
 }
@@ -329,7 +343,8 @@ export async function registrationVerify(request: Request, env: Env): Promise<Re
         .bind(credentialIdValue, challenge.user_id, credentialPublicKey, count, transports, challenge.prf_salt, body.wrappedMasterKey, now),
     ])
     const sessionId = randomToken(32)
-    await createPasskeySession(sessionId, challenge.user_id, env, credentialIdValue)
+    await createPasskeySession(sessionId, challenge.user_id, env, credentialIdValue,
+      isDeviceUnlockDuration(body.rememberDays) ? body.rememberDays : undefined)
     return withClearedChallengeCookie(jsonResponse({ userId: challenge.user_id, wrappedMasterKey: body.wrappedMasterKey, prfSalt: challenge.prf_salt }), env,
       makeSessionCookie(sessionId, SESSION_TTL, secureCookie(env)))
   } catch {
@@ -341,6 +356,7 @@ export async function loginOptions(request: Request, env: Env): Promise<Response
   const rejected = sameOrigin(request, env)
   if (rejected) return rejected
   if (!hasAuthDb(env)) return jsonResponse({ error: 'Passkeys unavailable' }, 503)
+  const body = await readJson(request)
   const userId = await authenticatedUser(request, env)
   if (!userId) {
     const rate = await checkAuthRateLimit(request, env, 'passkey-login-options', 20, 5 * 60_000)
@@ -348,6 +364,22 @@ export async function loginOptions(request: Request, env: Env): Promise<Response
   }
   try {
     const { rpID } = relyingParty(request, env)
+    if (body?.deviceUnlockDays !== undefined) {
+      const days = body.deviceUnlockDays
+      const sessionId = parseSessionId(request)
+      if (!isDeviceUnlockDuration(days)) return jsonResponse({ error: 'Invalid unlock duration' }, 400)
+      if (!sessionId || !userId || !await validateUnlockedProfile(request, env, userId)) {
+        return jsonResponse({ error: 'Vault unlock required' }, 401)
+      }
+      const { results } = await env.AUTH_DB.prepare('SELECT credential_id FROM passkey_credentials WHERE user_id = ?').bind(userId).all<{ credential_id: string }>()
+      if (!results?.length) return jsonResponse({ error: 'No passkeys registered' }, 401)
+      const options = await generateAuthenticationOptions({
+        rpID, userVerification: 'required', allowCredentials: results.map(row => ({ id: row.credential_id })),
+      })
+      const binding = { sessionId: await sessionStorageId(sessionId), days }
+      const cookie = await beginChallenge(env, 'login', userId, null, options.challenge, options.challenge, binding)
+      return withChallengeCookie(jsonResponse({ options }), cookie, env)
+    }
     const options = await generateAuthenticationOptions({
       rpID, userVerification: 'required', allowCredentials: [],
       extensions: { prf: { eval: { first: fromBase64url(PASSKEY_PRF_INPUT) } } },
@@ -363,17 +395,24 @@ export async function loginVerify(request: Request, env: Env): Promise<Response>
   if (!hasAuthDb(env)) return jsonResponse({ error: 'Passkeys unavailable' }, 503)
   const body = await readJson(request)
   const managementAction = body?.managementAction === 'add' || body?.managementAction === 'delete'
-  if (!body || !validWebAuthnResponse(body.response, !managementAction)) return withClearedChallengeCookie(jsonResponse({ error: 'Invalid passkey response' }, 400), env)
-  if (!managementAction && !await verifyTurnstile(request, env, 'login', body['cf-turnstile-response'])) return withClearedChallengeCookie(jsonResponse({ error: 'Verification failed' }, 403), env)
+  const confirmingDeviceUnlock = body?.deviceUnlock === true
+  if (!body || !validWebAuthnResponse(body.response, !managementAction && !confirmingDeviceUnlock)) return withClearedChallengeCookie(jsonResponse({ error: 'Invalid passkey response' }, 400), env)
+  if (!managementAction && !confirmingDeviceUnlock && !await verifyTurnstile(request, env, 'login', body['cf-turnstile-response'])) return withClearedChallengeCookie(jsonResponse({ error: 'Verification failed' }, 403), env)
   const challenge = await consumeChallenge(request, env, 'login')
   if (!challenge) return withClearedChallengeCookie(jsonResponse({ error: 'Challenge expired' }, 400), env)
   const response = body.response as AuthenticationResponseJSON
   try {
+    const browserSession = confirmingDeviceUnlock ? parseSessionId(request) : null
+    const browserSessionId = browserSession ? await sessionStorageId(browserSession) : null
+    if (confirmingDeviceUnlock !== Boolean(challenge.device_unlock_session_id) ||
+        (confirmingDeviceUnlock && (managementAction || browserSessionId !== challenge.device_unlock_session_id ||
+          !challenge.user_id || !await validateUnlockedProfile(request, env, challenge.user_id)))) throw new Error('Account mismatch')
     const row = await env.AUTH_DB.prepare('SELECT credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key FROM passkey_credentials WHERE credential_id = ?')
       .bind(credentialId(response)).first<CredentialRow>()
-    if (!row) throw new Error('Unknown credential')
+    if (!row || (confirmingDeviceUnlock && row.user_id !== challenge.user_id)) throw new Error('Unknown credential')
     const expectedUserHandle = base64url(new TextEncoder().encode(row.user_id))
-    if (!response.response.userHandle || response.response.userHandle !== expectedUserHandle) throw new Error('Credential user handle mismatch')
+    const userHandle = response.response.userHandle
+    if (userHandle !== expectedUserHandle && !(confirmingDeviceUnlock && userHandle == null)) throw new Error('Credential user handle mismatch')
     const { origin, rpID } = relyingParty(request, env)
     const result = await verifyAuthenticationResponse({
       response, expectedChallenge: challenge.challenge, expectedOrigin: origin, expectedRPID: rpID,
@@ -387,6 +426,17 @@ export async function loginVerify(request: Request, env: Env): Promise<Response>
     const update = await env.AUTH_DB.prepare('UPDATE passkey_credentials SET counter = ?, last_used_at = ? WHERE credential_id = ? AND counter = ?')
       .bind(nextCounter, Date.now(), row.credential_id, row.counter).run()
     if (!update.success || update.meta.changes !== 1) throw new Error('Credential changed concurrently')
+    if (confirmingDeviceUnlock) {
+      const now = Date.now()
+      const confirmation = await env.AUTH_DB.prepare(`UPDATE auth_sessions
+        SET device_unlock_confirmed_days = ?, device_unlock_confirmed_until = ?
+        WHERE id = ? AND user_id = ? AND revoked = 0 AND expires_at > ?
+          AND EXISTS (SELECT 1 FROM passkey_credentials c WHERE c.credential_id = auth_sessions.credential_id AND c.user_id = auth_sessions.user_id)
+          AND EXISTS (SELECT 1 FROM passkey_credentials c WHERE c.credential_id = ? AND c.user_id = auth_sessions.user_id)`)
+        .bind(challenge.device_unlock_days, now + DEVICE_UNLOCK_CONFIRMATION_MS, browserSessionId, row.user_id, now, row.credential_id).run()
+      if (!confirmation.success || confirmation.meta.changes !== 1) throw new Error('Session changed')
+      return withClearedChallengeCookie(jsonResponse({ ok: true }), env)
+    }
     if (body.managementAction === 'add' || body.managementAction === 'delete') {
       const currentId = parseSessionId(request)
       const current = currentId ? await getPasskeySessionInfo(currentId, env) : null
@@ -398,7 +448,8 @@ export async function loginVerify(request: Request, env: Env): Promise<Response>
       return withClearedChallengeCookie(jsonResponse({ ok: true }), env)
     }
     const sessionId = randomToken(32)
-    await createPasskeySession(sessionId, row.user_id, env, row.credential_id)
+    await createPasskeySession(sessionId, row.user_id, env, row.credential_id,
+      isDeviceUnlockDuration(body.rememberDays) ? body.rememberDays : undefined)
     return withClearedChallengeCookie(jsonResponse({
       userId: row.user_id,
       credentialId: row.credential_id,

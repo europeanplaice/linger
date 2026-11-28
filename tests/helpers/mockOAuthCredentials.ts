@@ -51,15 +51,17 @@ export async function installMockOAuthCredentials(
       export const getVaultInternalUserId = getVaultUserId;
       export function getVaultRevision() { return revision; }
       export function clearVaultKey() { revision++; current?.rawKey.fill(0); current = null; }
+      export function disableVaultHandoff(id) { if (current?.internalUserId === id) current.allowHandoff = false; }
+      export function getVaultHandoffKey(id) { return current?.allowHandoff ? getVaultKey(id) : null; }
       export function vaultKeyHeader(id) { const key = getVaultKey(id); if (!key) return null; try { return b64(key); } finally { key.fill(0); } }
       export function setVaultKeyHeader(headers, id) { headers.delete('X-Linger-Vault-Key'); headers.delete('X-Linger-Vault-User'); const value = vaultKeyHeader(id); const user = id ?? current?.internalUserId; if (value && user) { headers.set('X-Linger-Vault-Key', value); headers.set('X-Linger-Vault-User', user); } }
       export function setVaultHeadersForKey(headers, id, key) { headers.set('X-Linger-Vault-Key', b64(key)); headers.set('X-Linger-Vault-User', id); }
-      export function unlockVaultWithKey(id, key) {
+      export function unlockVaultWithKey(id, key, allowHandoff = true) {
         clearVaultKey();
         const rawKey = new Uint8Array(key);
         const localDerivationKey = crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
         void localDerivationKey.catch(() => {});
-        current = { internalUserId: id, rawKey, localDerivationKey };
+        current = { internalUserId: id, rawKey, localDerivationKey, allowHandoff };
       }
       ${seedVault ? `unlockVaultWithKey('${userId}', new Uint8Array(32).fill(43));` : ''}
       export async function unlockWrappedMasterKey(_prf, id) { unlockVaultWithKey(id, new Uint8Array(32).fill(43)); }

@@ -18,11 +18,12 @@ export function RememberDeviceChoice({ value, onChange, disabled = false }: { va
           type="checkbox"
           checked={enabled}
           disabled={disabled}
-          aria-describedby={enabled ? helpId : undefined}
+          aria-describedby={helpId}
           onChange={event => onChange(event.target.checked ? 1 : 0)}
         />
         <span>{t.login.passkeyRememberChoice}</span>
       </label>
+      <p className="passkey-remember-note" id={helpId}>{t.login.passkeyRememberShortNote}</p>
       {enabled && (
         <div className="passkey-remember-details">
           <div className="passkey-duration-row">
@@ -46,7 +47,6 @@ export function RememberDeviceChoice({ value, onChange, disabled = false }: { va
               })}
             </div>
           </div>
-          <p className="passkey-remember-note" id={helpId}>{t.login.passkeyRememberShortNote}</p>
         </div>
       )}
     </div>

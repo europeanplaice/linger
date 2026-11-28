@@ -12,6 +12,7 @@ vi.mock('../../src/api/passkeys', () => ({
   deletePasskey: vi.fn(),
   listPasskeys: vi.fn(),
   renamePasskey: vi.fn(),
+  verifyDeviceUnlock: vi.fn(),
 }))
 vi.mock('../../src/api/auth', () => ({ retirePreviousAccounts: vi.fn() }))
 
@@ -28,6 +29,7 @@ beforeEach(() => {
   vi.mocked(passkeys.listPasskeys).mockResolvedValue({ credentials: records, currentCredentialId: 'current-id' })
   vi.mocked(passkeys.deletePasskey).mockResolvedValue()
   vi.mocked(passkeys.renamePasskey).mockResolvedValue()
+  vi.mocked(passkeys.verifyDeviceUnlock).mockResolvedValue()
 })
 
 afterEach(async () => { await clearTabSession(); clearVaultKey(); vi.unstubAllGlobals() })
@@ -40,12 +42,13 @@ describe('PasskeySettings', () => {
   it('lets the user enable and forget skipping passkey on this device', async () => {
     const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
     const secret = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    let deleteStatus = 503
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/auth/passkey/device-unlock' && init?.method === 'POST') {
-        return new Response(JSON.stringify({ userId: 'user-id', expiresAt, secret }), { status: 200 })
+        return new Response(JSON.stringify({ id: JSON.parse(String(init.body)).id, userId: 'user-id', expiresAt, secret }), { status: 200 })
       }
       if (url === '/auth/passkey/device-unlock' && init?.method === 'DELETE') {
-        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+        return new Response(JSON.stringify({ ok: deleteStatus === 200 }), { status: deleteStatus })
       }
       throw new Error(`Unexpected URL: ${url}`)
     }))
@@ -53,15 +56,20 @@ describe('PasskeySettings', () => {
 
     renderSettings()
     await screen.findByText('Current sign-in passkey')
-    fireEvent.click(screen.getByRole('button', { name: 'Choose how to sign in next time' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Skip passkey on this browser' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Automatic diary unlock' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }))
     fireEvent.click(screen.getByRole('radio', { name: '7 days' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Verify with a passkey and save' }))
 
-    expect(await screen.findByText(/Passkey skipped until:/)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Stop skipping passkey on this device' }))
-    expect(await screen.findByText('Saved unlock key removed. Your passkey will be required next time.')).toBeTruthy()
-    expect(screen.queryByText(/Passkey skipped until:/)).toBeNull()
+    expect(await screen.findByText(/Automatic unlock until:/)).toBeTruthy()
+    expect(passkeys.verifyDeviceUnlock).toHaveBeenCalledWith('user-id', 7)
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off automatic unlock on this browser' }))
+    expect(await screen.findByText('Automatic unlock is off in this browser. Retry to revoke it on the server.')).toBeTruthy()
+    expect(screen.queryByText('Automatic unlock is off for this browser.')).toBeNull()
+    deleteStatus = 200
+    fireEvent.click(screen.getByRole('button', { name: 'Retry turning off automatic unlock' }))
+    expect(await screen.findByText('Automatic unlock is off for this browser.')).toBeTruthy()
+    expect(screen.queryByText(/Automatic unlock until:/)).toBeNull()
   })
 
   it('shows custom names and usage dates and submits a trimmed new name', async () => {

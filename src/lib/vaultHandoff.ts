@@ -1,4 +1,4 @@
-import { getVaultKey, getVaultUserId } from './passkeyVault'
+import { disableVaultHandoff, getVaultHandoffKey, getVaultUserId } from './passkeyVault'
 
 const CHANNEL_NAME = 'linger_vault_handoff'
 
@@ -6,7 +6,7 @@ type VaultHandoffMessage =
   | { type: 'VAULT_KEY_REQUEST'; requestId: string }
   | { type: 'VAULT_KEY_RESPONSE'; requestId: string; userId: string; key: Uint8Array }
   | { type: 'VAULT_LOCKED' }
-  | { type: 'DEVICE_SESSION_CHANGED' }
+  | { type: 'DEVICE_SESSION_CHANGED'; userId: string }
 
 export interface VaultHandoffHandlers {
   onLocked?: () => void
@@ -32,11 +32,11 @@ export function broadcastVaultLock(): void {
   }
 }
 
-export function broadcastDeviceSessionChanged(): void {
+export function broadcastDeviceSessionChanged(userId: string): void {
   const channel = openChannel()
   if (!channel) return
   try {
-    channel.postMessage({ type: 'DEVICE_SESSION_CHANGED' } satisfies VaultHandoffMessage)
+    channel.postMessage({ type: 'DEVICE_SESSION_CHANGED', userId } satisfies VaultHandoffMessage)
   } catch { /* Ignore closed or unavailable channel. */ } finally {
     channel.close()
   }
@@ -52,7 +52,7 @@ export function subscribeVaultHandoff(handlers: VaultHandoffHandlers): () => voi
 
     if (data.type === 'VAULT_KEY_REQUEST' && typeof data.requestId === 'string' && data.requestId) {
       const userId = getVaultUserId()
-      const key = userId ? getVaultKey(userId) : null
+      const key = userId ? getVaultHandoffKey(userId) : null
       if (!userId || !key) return
       try {
         channel.postMessage({
@@ -73,6 +73,7 @@ export function subscribeVaultHandoff(handlers: VaultHandoffHandlers): () => voi
     }
 
     if (data.type === 'DEVICE_SESSION_CHANGED') {
+      if (typeof data.userId === 'string') disableVaultHandoff(data.userId)
       handlers.onDeviceSessionChanged?.()
     }
   }

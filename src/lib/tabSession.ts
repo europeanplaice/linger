@@ -1,4 +1,4 @@
-import { getVaultKey, getVaultUserId, setVaultHeadersForKey, unlockVaultWithKey } from './passkeyVault'
+import { disableVaultHandoff, getVaultKey, getVaultRevision, getVaultUserId, setVaultHeadersForKey, unlockVaultWithKey } from './passkeyVault'
 import { broadcastDeviceSessionChanged, requestVaultKeyFromSiblingTab } from './vaultHandoff'
 
 export type RememberDays = 0 | 1 | 7
@@ -12,30 +12,40 @@ const DB_VERSION = 1
 const STORE_NAME = 'sessions'
 const RECORD_KEY = 'current'
 const DEVICE_UNLOCK_ENDPOINT = '/auth/passkey/device-unlock'
+const DEVICE_UNLOCK_HEADER = 'X-Linger-Device-Unlock'
 const PASSKEY_SESSION_ENDPOINT = '/auth/passkey/session'
 const MAX_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
 const CLOCK_SKEW_MS = 60_000
+const REQUEST_TIMEOUT_MS = 10_000
 
 const HKDF_SALT = new TextEncoder().encode('linger/device-unlock/hkdf-salt/v1')
 const HKDF_INFO = new TextEncoder().encode('linger/device-unlock/aes-gcm/v1')
 
 interface StoredDeviceUnlock {
-  version: 1
+  version: 2
+  id: string
   userId: string
   expiresAt: number
-  iv: string
-  ciphertext: string
+  encrypted: { iv: string; ciphertext: string } | null
 }
 
 interface DeviceUnlockServerPayload {
+  id?: unknown
   userId?: unknown
   expiresAt?: unknown
   secret?: unknown
 }
 
 let sessionGeneration = 0
-let cachedDeviceSession: { userId: string; expiresAt: number } | null = null
-let expirationTimer: ReturnType<typeof setTimeout> | undefined
+let deviceOperations: Promise<unknown> = Promise.resolve()
+
+function withDeviceSessionLock<T>(operation: () => Promise<T>): Promise<T> {
+  const result = deviceOperations.then(() => globalThis.navigator?.locks
+    ? navigator.locks.request(DB_NAME, operation)
+    : operation())
+  deviceOperations = result.catch(() => {})
+  return result
+}
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
@@ -61,8 +71,8 @@ function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
   return fromBase64(padded)
 }
 
-function deviceAad(userId: string, expiresAt: number): Uint8Array<ArrayBuffer> {
-  return new TextEncoder().encode(`linger:v1:device-unlock:${userId}:${expiresAt}`)
+function deviceAad(id: string, userId: string, expiresAt: number): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`linger:v2:device-unlock:${id}:${userId}:${expiresAt}`)
 }
 
 async function deriveDeviceWrappingKey(secretBytes: Uint8Array): Promise<CryptoKey> {
@@ -79,13 +89,14 @@ async function deriveDeviceWrappingKey(secretBytes: Uint8Array): Promise<CryptoK
 async function encryptVaultKeyForDevice(
   rawKey: Uint8Array,
   secretBytes: Uint8Array,
+  id: string,
   userId: string,
   expiresAt: number,
 ): Promise<{ iv: string; ciphertext: string }> {
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const wrappingKey = await deriveDeviceWrappingKey(secretBytes)
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(deviceAad(userId, expiresAt)), tagLength: 128 },
+    { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(deviceAad(id, userId, expiresAt)), tagLength: 128 },
     wrappingKey,
     toArrayBuffer(rawKey),
   ))
@@ -93,15 +104,15 @@ async function encryptVaultKeyForDevice(
 }
 
 async function decryptVaultKeyFromDevice(
-  record: StoredDeviceUnlock,
+  record: StoredDeviceUnlock & { encrypted: NonNullable<StoredDeviceUnlock['encrypted']> },
   secretBytes: Uint8Array,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const iv = fromBase64(record.iv)
-  const ciphertext = fromBase64(record.ciphertext)
+  const iv = fromBase64(record.encrypted.iv)
+  const ciphertext = fromBase64(record.encrypted.ciphertext)
   if (iv.length !== 12 || ciphertext.length < 16) throw new Error('Invalid stored device unlock record')
   const wrappingKey = await deriveDeviceWrappingKey(secretBytes)
   const plaintext = new Uint8Array(await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(deviceAad(record.userId, record.expiresAt)), tagLength: 128 },
+    { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(deviceAad(record.id, record.userId, record.expiresAt)), tagLength: 128 },
     wrappingKey,
     toArrayBuffer(ciphertext),
   ))
@@ -139,21 +150,23 @@ function openDeviceDatabase(): Promise<IDBDatabase | null> {
   })
 }
 
-async function readStoredRecord(): Promise<StoredDeviceUnlock | null> {
+async function readStoredRecord(strict = false): Promise<StoredDeviceUnlock | null> {
   const db = await openDeviceDatabase()
-  if (!db) return null
+  if (!db) {
+    if (strict) throw new Error('IndexedDB is unavailable in this browser')
+    return null
+  }
   try {
-    return await new Promise<StoredDeviceUnlock | null>(resolve => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readonly')
-        const req = tx.objectStore(STORE_NAME).get(RECORD_KEY)
-        req.onsuccess = () => resolve((req.result as StoredDeviceUnlock | undefined) ?? null)
-        req.onerror = () => resolve(null)
-        tx.onabort = () => resolve(null)
-      } catch {
-        resolve(null)
-      }
+    return await new Promise<StoredDeviceUnlock | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly')
+      const req = tx.objectStore(STORE_NAME).get(RECORD_KEY)
+      req.onsuccess = () => resolve((req.result as StoredDeviceUnlock | undefined) ?? null)
+      req.onerror = () => reject(req.error)
+      tx.onabort = () => reject(tx.error)
     })
+  } catch (error) {
+    if (strict) throw error
+    return null
   } finally {
     db.close()
   }
@@ -175,56 +188,46 @@ async function writeStoredRecord(record: StoredDeviceUnlock): Promise<void> {
   }
 }
 
-async function deleteStoredRecord(): Promise<boolean> {
+async function updateStoredRecord(expected: StoredDeviceUnlock, replacement?: StoredDeviceUnlock): Promise<boolean> {
   const db = await openDeviceDatabase()
-  if (!db) return false
+  if (!db) throw new Error('IndexedDB is unavailable in this browser')
   try {
-    return await new Promise<boolean>(resolve => {
-      try {
-        const tx = db.transaction(STORE_NAME, 'readwrite')
-        const store = tx.objectStore(STORE_NAME)
-        let existed = false
-        const getReq = store.get(RECORD_KEY)
-        getReq.onsuccess = () => {
-          existed = getReq.result !== undefined
-          if (existed) store.delete(RECORD_KEY)
-        }
-        tx.oncomplete = () => resolve(existed)
-        tx.onerror = () => resolve(existed)
-        tx.onabort = () => resolve(existed)
-      } catch {
-        resolve(false)
+    return await new Promise<boolean>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      const store = tx.objectStore(STORE_NAME)
+      let updated = false
+      const getReq = store.get(RECORD_KEY)
+      getReq.onsuccess = () => {
+        const current = getReq.result as StoredDeviceUnlock | undefined
+        if (!current || current.id !== expected.id || current.version !== expected.version ||
+            !Object.is(current.expiresAt, expected.expiresAt) || current.userId !== expected.userId ||
+            Boolean(current.encrypted) !== Boolean(expected.encrypted)) return
+        if (replacement) store.put(replacement, RECORD_KEY)
+        else store.delete(RECORD_KEY)
+        updated = true
       }
+      tx.oncomplete = () => resolve(updated)
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
     })
   } finally {
     db.close()
   }
 }
 
-function isValidStoredRecord(record: StoredDeviceUnlock | null, now = Date.now()): record is StoredDeviceUnlock {
-  if (!record || typeof record !== 'object') return false
-  if (record.version !== 1) return false
-  if (typeof record.userId !== 'string' || !record.userId) return false
-  if (typeof record.expiresAt !== 'number' || !Number.isFinite(record.expiresAt)) return false
-  if (typeof record.iv !== 'string' || typeof record.ciphertext !== 'string') return false
-  return record.expiresAt > now && record.expiresAt <= now + MAX_LIFETIME_MS + CLOCK_SKEW_MS
+function validId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id)
 }
 
-function scheduleExpiry(userId: string, expiresAt: number): void {
-  clearTimeout(expirationTimer)
-  cachedDeviceSession = { userId, expiresAt }
-  const delay = Math.max(0, expiresAt - Date.now())
-  expirationTimer = setTimeout(() => {
-    if (cachedDeviceSession?.userId === userId && cachedDeviceSession?.expiresAt === expiresAt) {
-      void clearTabSession({ clearRemote: true })
-    }
-  }, delay)
+function validExpiry(expiresAt: unknown, now = Date.now()): expiresAt is number {
+  return typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) &&
+    expiresAt > now && expiresAt <= now + MAX_LIFETIME_MS + CLOCK_SKEW_MS
 }
 
-function clearMemoryCache(): void {
-  clearTimeout(expirationTimer)
-  expirationTimer = undefined
-  cachedDeviceSession = null
+function isCurrentRecord(record: StoredDeviceUnlock): boolean {
+  return record.version === 2 && validId(record.id) && typeof record.userId === 'string' &&
+    validExpiry(record.expiresAt) && (record.encrypted === null ||
+      (typeof record.encrypted?.iv === 'string' && typeof record.encrypted.ciphertext === 'string'))
 }
 
 async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promise<'ok' | 'rejected' | 'unavailable'> {
@@ -236,6 +239,7 @@ async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promis
       credentials: 'include',
       cache: 'no-store',
       redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     if (response.ok) return 'ok'
     if (response.status === 408 || response.status === 429 || response.status >= 500) return 'unavailable'
@@ -245,11 +249,12 @@ async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promis
   }
 }
 
-function parseServerPayload(data: unknown): { userId: string; expiresAt: number; secretBytes: Uint8Array<ArrayBuffer> } | null {
+function parseServerPayload(data: unknown): { id: string; userId: string; expiresAt: number; secretBytes: Uint8Array<ArrayBuffer> } | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null
-  const { userId, expiresAt, secret } = data as DeviceUnlockServerPayload
+  const { id, userId, expiresAt, secret } = data as DeviceUnlockServerPayload
+  if (!validId(id)) return null
   if (typeof userId !== 'string' || !userId) return null
-  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null
+  if (!validExpiry(expiresAt)) return null
   if (typeof secret !== 'string' || !secret) return null
   try {
     const secretBytes = decodeBase64Url(secret)
@@ -257,192 +262,218 @@ function parseServerPayload(data: unknown): { userId: string; expiresAt: number;
       secretBytes.fill(0)
       return null
     }
-    return { userId, expiresAt, secretBytes }
+    return { id, userId, expiresAt, secretBytes }
   } catch {
     return null
   }
 }
 
-export async function clearTabSession(options?: {
-  clearRemote?: boolean
-  keepCookie?: boolean
-  broadcast?: boolean
-}): Promise<void> {
-  sessionGeneration++
-  const hadCached = cachedDeviceSession !== null
-  clearMemoryCache()
-  removeLegacyStorage()
-  const hadIdbRecord = await deleteStoredRecord()
-  const hadSession = hadCached || hadIdbRecord
-  if (!options?.keepCookie && (options?.clearRemote || hadSession)) {
-    await fetch(DEVICE_UNLOCK_ENDPOINT, {
-      method: 'DELETE',
-      credentials: 'include',
-      cache: 'no-store',
-      redirect: 'error',
-    }).catch(() => {})
-  }
-  if (options?.broadcast !== false && (options?.clearRemote || hadSession)) {
-    broadcastDeviceSessionChanged()
-  }
-}
-
-export function getDeviceSessionExpiry(expectedUserId?: string): number | null {
-  if (!cachedDeviceSession) return null
-  if (expectedUserId !== undefined && cachedDeviceSession.userId !== expectedUserId) return null
-  if (cachedDeviceSession.expiresAt <= Date.now()) return null
-  return cachedDeviceSession.expiresAt
-}
-
-export async function readDeviceSessionExpiry(expectedUserId?: string): Promise<number | null> {
-  const record = await readStoredRecord()
-  if (!record) {
-    if (cachedDeviceSession) clearMemoryCache()
-    return null
-  }
-  if (!isValidStoredRecord(record)) {
-    await clearTabSession({ clearRemote: true })
-    return null
-  }
-  scheduleExpiry(record.userId, record.expiresAt)
-  if (expectedUserId !== undefined && record.userId !== expectedUserId) return null
-  return record.expiresAt
-}
-
-export async function enableTabSession(days: 1 | 7 = 7): Promise<number> {
-  const userId = getVaultUserId()
-  const rawKey = userId ? getVaultKey(userId) : null
-  if (!userId || !rawKey) throw new Error('Unlock the passkey vault first')
-
-  const gen = ++sessionGeneration
-  let secretBytes: Uint8Array<ArrayBuffer> | null = null
+async function revokeDeviceGrant(id: string): Promise<boolean> {
   try {
-    const headers = new Headers({ 'Content-Type': 'application/json' })
-    setVaultHeadersForKey(headers, userId, rawKey)
     const response = await fetch(DEVICE_UNLOCK_ENDPOINT, {
-      method: 'POST',
+      method: 'DELETE',
+      headers: { [DEVICE_UNLOCK_HEADER]: id },
       credentials: 'include',
       cache: 'no-store',
       redirect: 'error',
-      headers,
-      body: JSON.stringify({ days }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
-    if (!response.ok) throw new Error(`Failed to enable device unlock (${response.status})`)
-
-    const payload = parseServerPayload(await response.json())
-    if (!payload || payload.userId !== userId) {
-      payload?.secretBytes.fill(0)
-      throw new Error('Invalid device unlock response')
-    }
-    secretBytes = payload.secretBytes
-
-    const { iv, ciphertext } = await encryptVaultKeyForDevice(rawKey, secretBytes, userId, payload.expiresAt)
-    if (gen !== sessionGeneration || getVaultUserId() !== userId) {
-      await fetch(DEVICE_UNLOCK_ENDPOINT, { method: 'DELETE', credentials: 'include', cache: 'no-store', redirect: 'error' }).catch(() => {})
-      throw new DOMException('Device session cancelled', 'AbortError')
-    }
-
-    await writeStoredRecord({
-      version: 1,
-      userId,
-      expiresAt: payload.expiresAt,
-      iv,
-      ciphertext,
-    })
-
-    if (gen !== sessionGeneration || getVaultUserId() !== userId) {
-      await deleteStoredRecord()
-      await fetch(DEVICE_UNLOCK_ENDPOINT, { method: 'DELETE', credentials: 'include', cache: 'no-store', redirect: 'error' }).catch(() => {})
-      throw new DOMException('Device session cancelled', 'AbortError')
-    }
-
-    scheduleExpiry(userId, payload.expiresAt)
-    broadcastDeviceSessionChanged()
-    return payload.expiresAt
-  } finally {
-    rawKey.fill(0)
-    secretBytes?.fill(0)
+    return response.ok
+  } catch {
+    return false
   }
 }
 
-export function saveTabSession(): void {
-  // No-op: Split-Key persistence writes explicitly on enableTabSession().
+export interface DeviceSessionStatus {
+  id: string
+  expiresAt: number
+  revocationPending: boolean
 }
 
-export async function restoreTabSession(isCurrent: () => boolean = () => true): Promise<TabSessionRestore> {
-  removeLegacyStorage()
-  if (getVaultUserId()) return 'missing'
-  const gen = sessionGeneration
-
-  // 1. Try Split-Key device unlock (IndexedDB encrypted blob + HttpOnly cookie secret).
+export async function readDeviceSession(userId: string): Promise<DeviceSessionStatus | null> {
   const record = await readStoredRecord()
-  if (record) {
-    if (!isValidStoredRecord(record)) {
-      await clearTabSession({ clearRemote: true })
-    } else {
-      let response: Response
-      try {
-        response = await fetch(DEVICE_UNLOCK_ENDPOINT, {
-          credentials: 'include',
-          cache: 'no-store',
-          redirect: 'error',
-        })
-      } catch {
-        return 'unavailable'
-      }
+  if (!record || record.userId !== userId || !isCurrentRecord(record)) return null
+  return { id: record.id, expiresAt: record.expiresAt, revocationPending: record.encrypted === null }
+}
 
-      if (!isCurrent() || gen !== sessionGeneration) return 'missing'
-      if (response.status === 408 || response.status === 429 || response.status >= 500) return 'unavailable'
-
-      if (!response.ok) {
-        await clearTabSession({ keepCookie: true })
-      } else {
-        let payload: { userId: string; expiresAt: number; secretBytes: Uint8Array<ArrayBuffer> } | null = null
-        let rawKey: Uint8Array<ArrayBuffer> | null = null
-        try {
-          payload = parseServerPayload(await response.json().catch(() => null))
-          if (!payload || payload.userId !== record.userId || payload.expiresAt !== record.expiresAt) {
-            await clearTabSession({ clearRemote: true })
-          } else {
-            rawKey = await decryptVaultKeyFromDevice(record, payload.secretBytes)
-            const check = await verifyVaultWithServer(record.userId, rawKey)
-            if (check === 'unavailable') return 'unavailable'
-            if (check === 'rejected') {
-              await clearTabSession({ clearRemote: true })
-            } else {
-              if (!isCurrent() || gen !== sessionGeneration) return 'missing'
-              unlockVaultWithKey(record.userId, rawKey)
-              scheduleExpiry(record.userId, record.expiresAt)
-              return 'restored'
-            }
-          }
-        } catch {
-          await clearTabSession({ clearRemote: true })
-        } finally {
-          payload?.secretBytes.fill(0)
-          rawKey?.fill(0)
-        }
-      }
+export function forgetDeviceSession(userId?: string, expectedId?: string): Promise<'revoked' | 'pending' | 'changed'> {
+  sessionGeneration++
+  return withDeviceSessionLock(async () => {
+    const record = await readStoredRecord(true)
+    if (!record || (userId && record.userId !== userId)) return 'revoked'
+    if (expectedId && record.id !== expectedId) return 'changed'
+    disableVaultHandoff(record.userId)
+    if (!isCurrentRecord(record)) {
+      await updateStoredRecord(record)
+      return 'revoked'
     }
+    // Commit a local disable first so a reload while offline cannot restore the vault.
+    const pending = { ...record, encrypted: null }
+    if (record.encrypted && !await updateStoredRecord(record, pending)) return 'changed'
+    broadcastDeviceSessionChanged(record.userId)
+    if (!await revokeDeviceGrant(record.id)) return 'pending'
+    return await updateStoredRecord(pending) ? 'revoked' : 'changed'
+  })
+}
+
+export function clearTabSession(options?: { keepCookie?: boolean; userId?: string }): Promise<void> {
+  removeLegacyStorage()
+  if (options?.keepCookie) {
+    // Only cancel in-flight work in this tab. Another tab may already have a
+    // new session, and server-issued grants are bound to their original session.
+    sessionGeneration++
+    return Promise.resolve()
+  }
+  return forgetDeviceSession(options?.userId).then(() => {}, () => {})
+}
+
+export function enableTabSession(
+  days: 1 | 7,
+  confirm?: (userId: string, days: 1 | 7) => Promise<void>,
+): Promise<number> {
+  const userId = getVaultUserId()
+  const revision = getVaultRevision()
+  const generation = sessionGeneration
+  const isCurrent = () => generation === sessionGeneration && revision === getVaultRevision()
+  const requireCurrent = () => {
+    if (!isCurrent()) throw new DOMException('Device unlock cancelled', 'AbortError')
+  }
+  return withDeviceSessionLock(async () => {
+    requireCurrent()
+    if (!userId) throw new Error('Unlock the passkey vault first')
+    // Check storage before prompting or replacing an existing server grant.
+    await readStoredRecord(true)
+    requireCurrent()
+    await confirm?.(userId, days)
+    requireCurrent()
+    const rawKey = getVaultKey(userId)
+    if (!rawKey) throw new Error('Unlock the passkey vault first')
+
+    const id = crypto.randomUUID()
+    let secretBytes: Uint8Array<ArrayBuffer> | undefined
+    let record: StoredDeviceUnlock | undefined
+    try {
+      const headers = new Headers({ 'Content-Type': 'application/json' })
+      setVaultHeadersForKey(headers, userId, rawKey)
+      const response = await fetch(DEVICE_UNLOCK_ENDPOINT, {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers,
+        body: JSON.stringify({ days, id }),
+      })
+      if (!response.ok) throw new Error(`Failed to enable device unlock (${response.status})`)
+
+      const payload = parseServerPayload(await response.json())
+      secretBytes = payload?.secretBytes
+      if (!payload || payload.id !== id || payload.userId !== userId) throw new Error('Invalid device unlock response')
+
+      const encrypted = await encryptVaultKeyForDevice(rawKey, payload.secretBytes, id, userId, payload.expiresAt)
+      requireCurrent()
+      record = { version: 2, id, userId, expiresAt: payload.expiresAt, encrypted }
+      await writeStoredRecord(record)
+      requireCurrent()
+      disableVaultHandoff(userId)
+      broadcastDeviceSessionChanged(userId)
+      return payload.expiresAt
+    } catch (error) {
+      // A failed response can arrive after the server has committed the grant.
+      // Revoke only this attempt and leave newer browser settings alone.
+      if (record) await updateStoredRecord(record).catch(() => {})
+      await revokeDeviceGrant(id)
+      throw error
+    } finally {
+      rawKey.fill(0)
+      secretBytes?.fill(0)
+    }
+  })
+}
+
+async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => boolean): Promise<TabSessionRestore> {
+  if (!isCurrentRecord(record)) {
+    // v1 records lack a server-bound grant. Discard them without restoring.
+    await updateStoredRecord(record)
+    return 'missing'
+  }
+  if (!record.encrypted) return 'missing'
+
+  let response: Response
+  try {
+    response = await fetch(DEVICE_UNLOCK_ENDPOINT, {
+      headers: { [DEVICE_UNLOCK_HEADER]: record.id },
+      credentials: 'include',
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+  } catch {
+    return 'unavailable'
   }
 
-  // 2. Fall back to in-memory handoff from an already-unlocked sibling tab.
-  if (!isCurrent() || gen !== sessionGeneration) return 'missing'
-  const handoff = await requestVaultKeyFromSiblingTab()
-  if (handoff) {
+  if (!isCurrent()) return 'missing'
+  if (response.status === 408 || response.status === 429 || response.status >= 500) return 'unavailable'
+  if (!response.ok) {
+    await updateStoredRecord(record)
+    return 'missing'
+  }
+
+  const payload = parseServerPayload(await response.json().catch(() => null))
+  let rawKey: Uint8Array<ArrayBuffer> | undefined
+  try {
+    if (!payload || payload.id !== record.id || payload.userId !== record.userId || payload.expiresAt !== record.expiresAt) {
+      await updateStoredRecord(record)
+      return 'missing'
+    }
     try {
-      if (!isCurrent() || gen !== sessionGeneration) return 'missing'
+      rawKey = await decryptVaultKeyFromDevice({ ...record, encrypted: record.encrypted }, payload.secretBytes)
+    } catch {
+      await updateStoredRecord(record)
+      return 'missing'
+    }
+    const check = await verifyVaultWithServer(record.userId, rawKey)
+    if (check === 'unavailable') return 'unavailable'
+    if (check === 'rejected') {
+      await updateStoredRecord(record)
+      return 'missing'
+    }
+    if (!isCurrent() || !validExpiry(record.expiresAt)) return 'missing'
+    const latest = await readStoredRecord()
+    if (!isCurrent() || latest?.id !== record.id || !latest.encrypted || !validExpiry(record.expiresAt)) return 'missing'
+
+    // A new tab must use the saved grant independently. Sharing this key in
+    // memory would bypass the grant check once the deadline passes.
+    unlockVaultWithKey(record.userId, rawKey, false)
+    return 'restored'
+  } finally {
+    payload?.secretBytes.fill(0)
+    rawKey?.fill(0)
+  }
+}
+
+export function restoreTabSession(stillCurrent: () => boolean = () => true): Promise<TabSessionRestore> {
+  removeLegacyStorage()
+  const generation = sessionGeneration
+  const revision = getVaultRevision()
+  const isCurrent = () => stillCurrent() && generation === sessionGeneration && revision === getVaultRevision()
+  return withDeviceSessionLock(async (): Promise<TabSessionRestore> => {
+    if (!isCurrent() || getVaultUserId()) return 'missing'
+    const record = await readStoredRecord()
+    if (!isCurrent()) return 'missing'
+    if (record) return restoreDeviceRecord(record, isCurrent)
+
+    const handoff = await requestVaultKeyFromSiblingTab()
+    if (!handoff) return 'missing'
+    try {
+      if (!isCurrent()) return 'missing'
       const check = await verifyVaultWithServer(handoff.userId, handoff.key)
       if (check === 'unavailable') return 'unavailable'
-      if (check === 'ok') {
-        if (!isCurrent() || gen !== sessionGeneration) return 'missing'
-        unlockVaultWithKey(handoff.userId, handoff.key)
-        return 'restored'
-      }
+      if (check !== 'ok' || !isCurrent() || await readStoredRecord() || !isCurrent()) return 'missing'
+      unlockVaultWithKey(handoff.userId, handoff.key)
+      return 'restored'
     } finally {
       handoff.key.fill(0)
     }
-  }
-
-  return 'missing'
+  }).catch(() => 'unavailable')
 }

@@ -1,11 +1,10 @@
-import { getPasskeySessionUserId } from '../../_shared/authStore'
+import { sessionStorageId } from '../../_shared/authStore'
 import {
-  ALLOWED_DEVICE_UNLOCK_DAYS,
-  DEVICE_UNLOCK_CLOCK_SKEW_MS,
-  MAX_DEVICE_UNLOCK_MS,
   clearDeviceUnlockCookie,
+  isDeviceUnlockDuration,
   makeDeviceUnlockCookie,
   parseDeviceUnlockCookie,
+  validDeviceUnlockId,
 } from '../../_shared/deviceUnlock'
 import {
   type Env,
@@ -18,6 +17,14 @@ import { encodeVaultBytes } from '../../_shared/vaultCrypto'
 
 const DAY_SECONDS = 24 * 60 * 60
 const DAY_MS = DAY_SECONDS * 1000
+const DEVICE_UNLOCK_HEADER = 'X-Linger-Device-Unlock'
+const ACTIVE_PASSKEY_SESSION = `revoked = 0 AND expires_at > ? AND EXISTS (
+  SELECT 1 FROM passkey_credentials c WHERE c.credential_id = auth_sessions.credential_id AND c.user_id = auth_sessions.user_id
+)`
+
+function grantDigest(id: string, secret: string): Promise<string> {
+  return sessionStorageId(`device-unlock/v2/${id}/${secret}`)
+}
 
 function isSecureCookie(env: Env): boolean {
   return !env.SESSION_DOMAIN.startsWith('http://')
@@ -40,29 +47,24 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     return jsonResponse({ error: 'Forbidden' }, 403)
   }
 
-  const secure = isSecureCookie(env)
-  const unauthorized = () => jsonResponse(
-    { error: 'Unauthorized' },
-    401,
-    { 'Set-Cookie': clearDeviceUnlockCookie(secure) },
-  )
-
+  const unauthorized = () => jsonResponse({ error: 'Unauthorized' }, 401)
   const sessionId = parseSessionId(request)
   const cookie = parseDeviceUnlockCookie(request)
-  if (!sessionId || !cookie) return unauthorized()
-
-  const now = Date.now()
-  if (cookie.expiresAt <= now || cookie.expiresAt > now + MAX_DEVICE_UNLOCK_MS + DEVICE_UNLOCK_CLOCK_SKEW_MS) {
-    return unauthorized()
-  }
+  if (!sessionId || !cookie || cookie.id !== request.headers.get(DEVICE_UNLOCK_HEADER)) return unauthorized()
 
   try {
     if (!env.AUTH_DB) return jsonResponse({ error: 'Temporarily unavailable' }, 503)
-    const sessionUserId = await getPasskeySessionUserId(sessionId, env)
-    if (!sessionUserId || sessionUserId !== cookie.userId) return unauthorized()
+    const now = Date.now()
+    const grant = await env.AUTH_DB.prepare(`SELECT user_id, device_unlock_expires_at FROM auth_sessions
+      WHERE id = ? AND device_unlock_id = ? AND device_unlock_digest = ?
+      AND device_unlock_expires_at > ? AND ${ACTIVE_PASSKEY_SESSION}`)
+      .bind(await sessionStorageId(sessionId), cookie.id, await grantDigest(cookie.id, cookie.secret), now, now)
+      .first<{ user_id: string; device_unlock_expires_at: number }>()
+    if (!grant) return unauthorized()
     return jsonResponse({
-      userId: sessionUserId,
-      expiresAt: cookie.expiresAt,
+      id: cookie.id,
+      userId: grant.user_id,
+      expiresAt: grant.device_unlock_expires_at,
       secret: cookie.secret,
     }, 200)
   } catch {
@@ -78,49 +80,58 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const headerUserId = request.headers.get('X-Linger-Vault-User')
   const key = request.headers.get('X-Linger-Vault-Key') ?? undefined
 
-  let session
+  const body = await request.json().catch(() => null) as { days?: unknown; id?: unknown } | null
+  if (!isDeviceUnlockDuration(body?.days) || !validDeviceUnlockId(body.id)) return jsonResponse({ error: 'Invalid unlock request' }, 400)
+  if (!sessionId || !headerUserId) return jsonResponse({ error: 'Unauthorized' }, 401)
+  if (!env.AUTH_DB) return jsonResponse({ error: 'Temporarily unavailable' }, 503)
+
+  const { days, id } = body
   try {
-    session = sessionId ? await getSession(sessionId, env, key) : null
+    const session = await getSession(sessionId, env, key)
+    if (session?.user_id !== headerUserId) return jsonResponse({ error: 'Unauthorized' }, 401)
+    const now = Date.now()
+    const secret = encodeVaultBytes(crypto.getRandomValues(new Uint8Array(32)))
+    const grant = await env.AUTH_DB.prepare(`UPDATE auth_sessions
+      SET device_unlock_id = ?, device_unlock_digest = ?, device_unlock_expires_at = MIN(?, expires_at),
+        device_unlock_confirmed_days = NULL, device_unlock_confirmed_until = NULL
+      WHERE id = ? AND user_id = ? AND device_unlock_confirmed_days = ? AND device_unlock_confirmed_until > ?
+        AND ${ACTIVE_PASSKEY_SESSION}
+      RETURNING device_unlock_expires_at`)
+      .bind(id, await grantDigest(id, secret), now + days * DAY_MS,
+        await sessionStorageId(sessionId), headerUserId, days, now, now)
+      .first<{ device_unlock_expires_at: number }>()
+    if (!grant) return jsonResponse({ error: 'Fresh passkey verification required' }, 401)
+    const expiresAt = grant.device_unlock_expires_at
+    const maxAge = Math.ceil((expiresAt - now) / 1000)
+    return jsonResponse({ id, userId: headerUserId, expiresAt, secret }, 200,
+      { 'Set-Cookie': makeDeviceUnlockCookie(id, secret, maxAge, isSecureCookie(env)) })
   } catch {
     return jsonResponse({ error: 'Temporarily unavailable' }, 503)
   }
-
-  if (!headerUserId || !session?.user_id || session.user_id !== headerUserId) {
-    return jsonResponse({ error: 'Unauthorized' }, 401)
-  }
-
-  let body: unknown
-  try {
-    body = await request.json()
-  } catch {
-    return jsonResponse({ error: 'Invalid request body' }, 400)
-  }
-  const days = body && typeof body === 'object' && !Array.isArray(body)
-    ? (body as { days?: unknown }).days
-    : undefined
-  if (days !== 1 && days !== 7) {
-    return jsonResponse({ error: `Duration must be ${ALLOWED_DEVICE_UNLOCK_DAYS.join(' or ')} days` }, 400)
-  }
-
-  const secret = encodeVaultBytes(crypto.getRandomValues(new Uint8Array(32)))
-  const expiresAt = Date.now() + days * DAY_MS
-  const maxAge = days * DAY_SECONDS
-  const secure = isSecureCookie(env)
-
-  return jsonResponse(
-    { userId: session.user_id, expiresAt, secret },
-    200,
-    { 'Set-Cookie': makeDeviceUnlockCookie(session.user_id, expiresAt, secret, maxAge, secure) },
-  )
 }
 
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   const originError = validateMutationOrigin(request, env)
   if (originError) return originError
 
-  return jsonResponse(
-    { ok: true },
-    200,
-    { 'Set-Cookie': clearDeviceUnlockCookie(isSecureCookie(env)) },
-  )
+  const sessionId = parseSessionId(request)
+  const id = request.headers.get(DEVICE_UNLOCK_HEADER)
+  if (!validDeviceUnlockId(id)) return jsonResponse({ error: 'Invalid unlock request' }, 400)
+  const cookie = parseDeviceUnlockCookie(request)
+  const hasMatchingCookie = cookie?.id === id
+  if (sessionId || hasMatchingCookie) {
+    try {
+      if (!env.AUTH_DB) return jsonResponse({ error: 'Temporarily unavailable' }, 503)
+      await env.AUTH_DB.prepare(`UPDATE auth_sessions
+        SET device_unlock_id = NULL, device_unlock_digest = NULL, device_unlock_expires_at = NULL
+        WHERE device_unlock_id = ? AND (id = ? OR device_unlock_digest = ?)`)
+        .bind(id, sessionId ? await sessionStorageId(sessionId) : null,
+          hasMatchingCookie ? await grantDigest(id, cookie.secret) : null).run()
+    } catch {
+      return jsonResponse({ error: 'Temporarily unavailable' }, 503)
+    }
+  }
+  return jsonResponse({ ok: true }, 200, hasMatchingCookie
+    ? { 'Set-Cookie': clearDeviceUnlockCookie(isSecureCookie(env)) }
+    : undefined)
 }

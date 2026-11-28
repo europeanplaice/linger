@@ -26,7 +26,7 @@ export interface EncryptedVaultValue {
   ciphertext: string
 }
 
-let current: { internalUserId: string; rawKey: Bytes; localDerivationKey: Promise<CryptoKey> } | null = null
+let current: { internalUserId: string; rawKey: Bytes; localDerivationKey: Promise<CryptoKey>; allowHandoff: boolean } | null = null
 let vaultRevision = 0
 
 function toBase64(bytes: Uint8Array): string {
@@ -138,13 +138,13 @@ export async function unlockWrappedMasterKey(prfOutput: Uint8Array, internalUser
   }
 }
 
-function unlockVault(internalUserId: string, rawKey: Uint8Array): void {
+function unlockVault(internalUserId: string, rawKey: Uint8Array, allowHandoff = true): void {
   clearVaultKey()
   const masterKey = new Uint8Array(rawKey)
   const localDerivationKey = crypto.subtle.importKey('raw', masterKey, 'HKDF', false, ['deriveKey'])
   // Local operations await the original promise, which may settle before the first use.
   void localDerivationKey.catch(() => {})
-  current = { internalUserId, rawKey: masterKey, localDerivationKey }
+  current = { internalUserId, rawKey: masterKey, localDerivationKey, allowHandoff }
 }
 
 /** Returns a temporary copy of the in-memory key. Callers must clear it after use. */
@@ -164,6 +164,14 @@ export function getVaultInternalUserId(): string | null {
 export function getVaultRevision(): number { return vaultRevision }
 
 export const getVaultUserId = getVaultInternalUserId
+
+export function disableVaultHandoff(userId: string): void {
+  if (current?.internalUserId === userId) current.allowHandoff = false
+}
+
+export function getVaultHandoffKey(userId: string): Bytes | null {
+  return current?.allowHandoff ? getVaultKey(userId) : null
+}
 
 export function clearVaultKey(): void {
   vaultRevision++
@@ -197,9 +205,9 @@ export function setVaultHeadersForKey(headers: Headers, internalUserId: string, 
   headers.set('X-Linger-Vault-User', internalUserId)
 }
 
-export function unlockVaultWithKey(internalUserId: string, rawKey: Uint8Array): void {
+export function unlockVaultWithKey(internalUserId: string, rawKey: Uint8Array, allowHandoff = true): void {
   if (!internalUserId || rawKey.length !== 32) throw new Error('Invalid recovery key')
-  unlockVault(internalUserId, rawKey)
+  unlockVault(internalUserId, rawKey, allowHandoff)
 }
 
 export async function encryptVaultValue<T>(internalUserId: string, recordType: string, value: T): Promise<EncryptedVaultValue> {

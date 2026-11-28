@@ -2,29 +2,30 @@ import { decodeVaultBytes } from './vaultCrypto'
 
 export const DEVICE_UNLOCK_COOKIE = 'linger_device_unlock'
 export const DEVICE_UNLOCK_PATH = '/auth/passkey/device-unlock'
-export const ALLOWED_DEVICE_UNLOCK_DAYS = [1, 7] as const
-export const MAX_DEVICE_UNLOCK_MS = 7 * 24 * 60 * 60 * 1000
-export const DEVICE_UNLOCK_CLOCK_SKEW_MS = 60_000
-
-const USER_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
-const EXPIRES_AT_PATTERN = /^\d{1,16}$/
+const ID_PATTERN = /^[a-f0-9-]{36}$/
 const SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/
 
+export function validDeviceUnlockId(value: unknown): value is string {
+  return typeof value === 'string' && ID_PATTERN.test(value)
+}
+
+export function isDeviceUnlockDuration(value: unknown): value is 1 | 7 {
+  return value === 1 || value === 7
+}
+
 export interface ParsedDeviceUnlockCookie {
-  userId: string
-  expiresAt: number
+  id: string
   secret: string
 }
 
 export function makeDeviceUnlockCookie(
-  userId: string,
-  expiresAt: number,
+  id: string,
   secret: string,
   maxAgeSeconds: number,
   secure = true,
 ): string {
   const secureFlag = secure ? '; Secure' : ''
-  const value = `v1.${userId}.${expiresAt}.${secret}`
+  const value = `v2.${id}.${secret}`
   return `${DEVICE_UNLOCK_COOKIE}=${encodeURIComponent(value)}; HttpOnly${secureFlag}; SameSite=Strict; Path=${DEVICE_UNLOCK_PATH}; Max-Age=${maxAgeSeconds}`
 }
 
@@ -48,17 +49,13 @@ export function parseDeviceUnlockCookie(request: Request): ParsedDeviceUnlockCoo
   }
   if (!raw) return null
   const parts = raw.split('.')
-  if (parts.length !== 4 || parts[0] !== 'v1') return null
-  const [, userId, expiresRaw, secret] = parts
-  if (!USER_ID_PATTERN.test(userId) || !EXPIRES_AT_PATTERN.test(expiresRaw) || !SECRET_PATTERN.test(secret)) {
-    return null
-  }
-  const expiresAt = Number(expiresRaw)
-  if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0) return null
+  if (parts.length !== 3 || parts[0] !== 'v2') return null
+  const [, id, secret] = parts
+  if (!validDeviceUnlockId(id) || !SECRET_PATTERN.test(secret)) return null
   try {
     if (decodeVaultBytes(secret).length !== 32) return null
   } catch {
     return null
   }
-  return { userId, expiresAt, secret }
+  return { id, secret }
 }

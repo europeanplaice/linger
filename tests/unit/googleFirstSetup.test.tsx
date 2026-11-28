@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuth } from '../../src/hooks/useAuth'
+import { enableTabSession } from '../../src/lib/tabSession'
 
 const mocks = vi.hoisted(() => ({
   start: vi.fn(), session: vi.fn(), refresh: vi.fn(), register: vi.fn(), login: vi.fn(), vaultId: vi.fn(),
@@ -38,7 +39,7 @@ describe('Google-first registration', () => {
     await waitFor(() => expect(result.current.setupEmail).toBe('person@example.com'))
     await act(async () => result.current.setupPasskey())
     expect(mocks.start).toHaveBeenCalledWith({ setup: true, selectAccount: true })
-    expect(mocks.register).toHaveBeenCalledWith(expect.any(AbortSignal), 'person@example.com', expect.any(Function), false, undefined)
+    expect(mocks.register).toHaveBeenCalledWith(expect.any(AbortSignal), 'person@example.com', expect.any(Function), false, undefined, undefined)
     expect(mocks.refresh).toHaveBeenCalledWith(true)
     expect(result.current.status).toBe('signedIn')
   })
@@ -55,11 +56,11 @@ describe('Google-first registration', () => {
     const { result } = renderHook(() => useAuth())
     await waitFor(() => expect(result.current.status).toBe('signedOut'))
     await act(async () => result.current.unlockPasskey(0, true))
-    expect(mocks.login).toHaveBeenCalledWith(expect.any(AbortSignal), true, undefined)
+    expect(mocks.login).toHaveBeenCalledWith(expect.any(AbortSignal), true, undefined, undefined)
     expect(mocks.refresh).toHaveBeenCalledWith()
     expect(mocks.start).not.toHaveBeenCalled()
     expect(result.current.status).toBe('signedIn')
-    expect(result.current.offerRememberDevice).toBe(false)
+    expect(result.current.rememberDeviceRetry).toBeNull()
     mocks.start.mockResolvedValue({ signedIn: true, userId: 'existing-vault', email: 'person@example.com', googleSub: 'sub' })
     await act(async () => { result.current.signIn(); await Promise.resolve() })
     expect(mocks.start).toHaveBeenCalledWith({ selectAccount: false, renew: false })
@@ -77,5 +78,24 @@ describe('Google-first registration', () => {
     await act(async () => result.current.unlockPasskey())
     await act(async () => { result.current.signIn(); await Promise.resolve() })
     expect(mocks.start).toHaveBeenCalledWith({ selectAccount: false, renew: true })
+  })
+
+  it('finishes signing in and keeps the selected duration available for retry when saving fails', async () => {
+    mocks.login.mockImplementation(async () => {
+      mocks.vaultId.mockReturnValue('existing-vault')
+      return { userId: 'existing-vault' }
+    })
+    mocks.refresh.mockImplementation(async () => {
+      mocks.session.mockResolvedValue({ signedIn: true, userId: 'existing-vault', email: 'person@example.com' })
+      return true
+    })
+    vi.mocked(enableTabSession).mockRejectedValueOnce(new Error('Storage unavailable'))
+    const { result } = renderHook(() => useAuth())
+    await waitFor(() => expect(result.current.status).toBe('signedOut'))
+    await act(async () => result.current.unlockPasskey(7))
+    expect(mocks.login).toHaveBeenCalledWith(expect.any(AbortSignal), false, undefined, 7)
+    expect(result.current.status).toBe('signedIn')
+    expect(result.current.vaultStatus).toBe('unlocked')
+    expect(result.current.rememberDeviceRetry).toBe(7)
   })
 })

@@ -113,7 +113,7 @@ test('registers, unlocks, adds, and revokes PRF passkeys with real WebAuthn sign
     await page.getByRole('button', { name: 'Create my first Linger passkey', exact: true }).click()
     await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible({ timeout: 20_000 })
     expect(await page.evaluate(() => (window as unknown as { passkeyName?: string }).passkeyName)).toBe('person@example.com')
-    await expect(page.getByRole('complementary', { name: 'Choose how to sign in next time' })).toHaveCount(0)
+    await expect(page.getByRole('complementary', { name: 'Automatic diary unlock' })).toHaveCount(0)
 
     const userId = (db.prepare('SELECT user_id AS id FROM passkey_credentials ORDER BY created_at DESC LIMIT 1').get() as { id: string }).id
     expect(userId).toMatch(/^[0-9a-f-]{36}$/)
@@ -188,7 +188,7 @@ test('registers, unlocks, adds, and revokes PRF passkeys with real WebAuthn sign
       const apiPath = '/src/api/passkeys.ts'
       const vault = await import(/* @vite-ignore */ vaultPath)
       vault.clearVaultKey()
-      await (await import(/* @vite-ignore */ apiPath)).loginWithPasskey(undefined, false, 'test-login-token')
+      await (await import(/* @vite-ignore */ apiPath)).loginWithPasskey(undefined, false, 'test-login-token', 1)
       const key = vault.getVaultKey(internalId) as Uint8Array
       try { return Array.from(key) } finally { key.fill(0) }
     }, userId)
@@ -220,6 +220,23 @@ test('registers, unlocks, adds, and revokes PRF passkeys with real WebAuthn sign
       return store.readEncryptedLocal(internalId, 'draft', '2026-01-02')
     }, userId)
     expect(restoredDraft).toMatchObject({ value: { content: 'passkey protected draft' } })
+    const deviceUnlock = await page.evaluate(async internalId => {
+      const vaultPath = '/src/lib/passkeyVault.ts'
+      const apiPath = '/src/api/passkeys.ts'
+      const sessionPath = '/src/lib/tabSession.ts'
+      const vault = await import(/* @vite-ignore */ vaultPath)
+      const api = await import(/* @vite-ignore */ apiPath)
+      const device = await import(/* @vite-ignore */ sessionPath)
+      const initialExpiry = await device.enableTabSession(1)
+      const renewedExpiry = await device.enableTabSession(7, api.verifyDeviceUnlock)
+      const record = await device.readDeviceSession(internalId)
+      vault.clearVaultKey()
+      const restored = await device.restoreTabSession()
+      const canShare = Boolean(vault.getVaultHandoffKey(internalId))
+      const revoked = await device.forgetDeviceSession(internalId, record.id)
+      return { restored, canShare, revoked, extended: renewedExpiry > initialExpiry, editorKeyAvailable: vault.getVaultUserId() === internalId }
+    }, userId)
+    expect(deviceUnlock).toEqual({ restored: 'restored', canShare: false, revoked: 'revoked', extended: true, editorKeyAvailable: true })
     const listed = await page.evaluate(async internalId => {
       const path = '/src/api/passkeys.ts'
       return (await import(/* @vite-ignore */ path)).listPasskeys(internalId)

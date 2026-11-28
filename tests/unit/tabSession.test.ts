@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { clearTabSession, enableTabSession, getDeviceSessionExpiry, readDeviceSessionExpiry, restoreTabSession } from '../../src/lib/tabSession'
-import { clearVaultKey, getVaultKey, getVaultUserId, unlockVaultWithKey } from '../../src/lib/passkeyVault'
+import { clearTabSession, enableTabSession, forgetDeviceSession, readDeviceSession, restoreTabSession } from '../../src/lib/tabSession'
+import { clearVaultKey, getVaultHandoffKey, getVaultKey, getVaultUserId, unlockVaultWithKey } from '../../src/lib/passkeyVault'
 import { broadcastVaultLock, subscribeVaultHandoff } from '../../src/lib/vaultHandoff'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -120,14 +120,16 @@ describe('split-key device unlock and cross-tab handoff', () => {
     const rawKey = new Uint8Array(32).map((_, i) => i + 1)
     const secret = encodeBase64Url(new Uint8Array(32).fill(9))
     const expiresAt = Date.now() + 7 * DAY_MS
+    let id: string
 
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/auth/passkey/device-unlock' && init?.method === 'POST') {
-        expect(JSON.parse(String(init.body))).toEqual({ days: 7 })
-        return new Response(JSON.stringify({ userId, expiresAt, secret }), { status: 200 })
+        id = JSON.parse(String(init.body)).id
+        expect(JSON.parse(String(init.body))).toMatchObject({ days: 7 })
+        return new Response(JSON.stringify({ id, userId, expiresAt, secret }), { status: 200 })
       }
       if (url === '/auth/passkey/device-unlock' && (!init?.method || init.method === 'GET')) {
-        return new Response(JSON.stringify({ userId, expiresAt, secret }), { status: 200 })
+        return new Response(JSON.stringify({ id, userId, expiresAt, secret }), { status: 200 })
       }
       if (url === '/auth/passkey/session') {
         const headers = init?.headers as Headers
@@ -145,10 +147,10 @@ describe('split-key device unlock and cross-tab handoff', () => {
     unlockVaultWithKey(userId, rawKey)
     const savedExpiry = await enableTabSession(7)
     expect(savedExpiry).toBe(expiresAt)
-    expect(getDeviceSessionExpiry(userId)).toBe(expiresAt)
+    expect(await readDeviceSession(userId)).toMatchObject({ expiresAt, revocationPending: false })
 
     const idbRecord = await readIdbRecord()
-    expect(idbRecord).toMatchObject({ version: 1, userId, expiresAt })
+    expect(idbRecord).toMatchObject({ version: 2, userId, expiresAt })
     expect(JSON.stringify(idbRecord)).not.toContain(encodeBase64Url(rawKey))
     expect(JSON.stringify(idbRecord)).not.toContain(secret)
     expect(localStorage.getItem('linger_device_session_v1')).toBeNull()
@@ -160,9 +162,18 @@ describe('split-key device unlock and cross-tab handoff', () => {
 
     expect(await restoreTabSession()).toBe('restored')
     expect(getVaultUserId()).toBe(userId)
+    expect(getVaultHandoffKey(userId)).toBeNull()
     const restoredKey = getVaultKey(userId)
     expect(restoredKey).toEqual(rawKey)
     restoredKey?.fill(0)
+
+    vi.setSystemTime(expiresAt + 1)
+    expect(getVaultKey(userId)).toEqual(rawKey)
+    expect(getVaultHandoffKey(userId)).toBeNull()
+    clearVaultKey()
+    fetchMock.mockClear()
+    expect(await restoreTabSession()).toBe('missing')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('rejects a tampered IndexedDB record whose expiresAt or userId fails AAD verification', async () => {
@@ -170,13 +181,15 @@ describe('split-key device unlock and cross-tab handoff', () => {
     const rawKey = new Uint8Array(32).fill(5)
     const secret = encodeBase64Url(new Uint8Array(32).fill(11))
     const expiresAt = Date.now() + DAY_MS
+    let id: string
 
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/auth/passkey/device-unlock' && init?.method === 'POST') {
-        return new Response(JSON.stringify({ userId, expiresAt, secret }), { status: 200 })
+        id = JSON.parse(String(init.body)).id
+        return new Response(JSON.stringify({ id, userId, expiresAt, secret }), { status: 200 })
       }
       if (url === '/auth/passkey/device-unlock' && (!init?.method || init.method === 'GET')) {
-        return new Response(JSON.stringify({ userId, expiresAt: expiresAt + 5000, secret }), { status: 200 })
+        return new Response(JSON.stringify({ id, userId, expiresAt: expiresAt + 5000, secret }), { status: 200 })
       }
       if (url === '/auth/passkey/device-unlock' && init?.method === 'DELETE') {
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
@@ -195,7 +208,7 @@ describe('split-key device unlock and cross-tab handoff', () => {
     expect(await readIdbRecord()).toBeUndefined()
   })
 
-  it('cleans up an expired local record without calling GET device-unlock', async () => {
+  it('discards a legacy v1 grant without using the device endpoint', async () => {
     const expiresAt = Date.now() - 1000
     await writeIdbRecord({
       version: 1,
@@ -209,8 +222,8 @@ describe('split-key device unlock and cross-tab handoff', () => {
 
     expect(await restoreTabSession()).toBe('missing')
     expect(await readIdbRecord()).toBeUndefined()
-    expect(await readDeviceSessionExpiry('expired-user')).toBeNull()
-    expect(fetchSpy).toHaveBeenCalledWith('/auth/passkey/device-unlock', expect.objectContaining({ method: 'DELETE' }))
+    expect(await readDeviceSession('expired-user')).toBeNull()
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it('clears the local record on 401 and preserves it on 503/network outage', async () => {
@@ -218,11 +231,13 @@ describe('split-key device unlock and cross-tab handoff', () => {
     const rawKey = new Uint8Array(32).fill(8)
     const secret = encodeBase64Url(new Uint8Array(32).fill(14))
     const expiresAt = Date.now() + DAY_MS
+    let id: string
 
     let mode: '503' | '401' = '503'
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/auth/passkey/device-unlock' && init?.method === 'POST') {
-        return new Response(JSON.stringify({ userId, expiresAt, secret }), { status: 200 })
+        id = JSON.parse(String(init.body)).id
+        return new Response(JSON.stringify({ id, userId, expiresAt, secret }), { status: 200 })
       }
       if (url === '/auth/passkey/device-unlock' && (!init?.method || init.method === 'GET')) {
         return new Response('{}', { status: mode === '503' ? 503 : 401 })
@@ -243,6 +258,38 @@ describe('split-key device unlock and cross-tab handoff', () => {
     mode = '401'
     expect(await restoreTabSession()).toBe('missing')
     expect(await readIdbRecord()).toBeUndefined()
+  })
+
+  it('disables automatic restore locally before retrying server revocation for the same grant', async () => {
+    const userId = 'vault-user-1'
+    const expiresAt = Date.now() + DAY_MS
+    let offline = true
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(url).toBe('/auth/passkey/device-unlock')
+      if (init?.method === 'POST') {
+        const { id } = JSON.parse(String(init.body))
+        return Response.json({ id, userId, expiresAt, secret: encodeBase64Url(new Uint8Array(32).fill(9)) })
+      }
+      if (init?.method === 'DELETE') return Response.json({}, { status: offline ? 503 : 200 })
+      throw new Error('Restore must stop at the local revocation record')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    unlockVaultWithKey(userId, new Uint8Array(32).fill(7))
+    await enableTabSession(1)
+    const current = (await readDeviceSession(userId))!
+    expect(await forgetDeviceSession(userId, crypto.randomUUID())).toBe('changed')
+    expect(await readDeviceSession(userId)).toEqual(current)
+    expect(await forgetDeviceSession(userId, current.id)).toBe('pending')
+    expect(await readDeviceSession(userId)).toEqual({ ...current, revocationPending: true })
+    expect(await readIdbRecord()).toMatchObject({ encrypted: null })
+    expect(getVaultHandoffKey(userId)).toBeNull()
+    clearVaultKey()
+
+    expect(await restoreTabSession()).toBe('missing')
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'DELETE'])
+    offline = false
+    expect(await forgetDeviceSession(userId, current.id)).toBe('revoked')
+    expect(await readDeviceSession(userId)).toBeNull()
   })
 
   it('shares the in-memory vault key across open tabs via BroadcastChannel after server verification', async () => {

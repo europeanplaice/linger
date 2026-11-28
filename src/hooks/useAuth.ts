@@ -6,7 +6,6 @@ import { clearVaultKey, getVaultUserId } from '../lib/passkeyVault'
 import { addPasskey as addPasskeyCredential, loginWithPasskey, registerPasskey } from '../api/passkeys'
 import { clearTabSession, enableTabSession, restoreTabSession } from '../lib/tabSession'
 import type { RememberDays } from '../lib/tabSession'
-import { rememberDevicePromptDismissal } from '../lib/rememberDevicePrompt'
 import { broadcastVaultLock, subscribeVaultHandoff } from '../lib/vaultHandoff'
 import { authFeedbackCode } from '../lib/authFeedback'
 import type { PasskeyPhase } from '../lib/authFeedback'
@@ -49,7 +48,7 @@ export interface AuthState {
   retryGoogleConnection: () => Promise<void>
   savedSessionConnection: SavedSessionConnection
   retrySavedSession: () => void
-  offerRememberDevice: boolean
+  rememberDeviceRetry: 1 | 7 | null
   dismissRememberDevice: () => void
   setupPasskey: (remember?: RememberDays, recovery?: boolean, token?: string) => Promise<void>
   setupEmail: string | null
@@ -97,16 +96,9 @@ export function useAuth(): AuthState {
     setSavedSessionConnection('restoring')
     setRestoreAttempt(attempt => attempt + 1)
   }, [])
-  const [offerRememberDevice, setOfferRememberDevice] = useState(false)
-  const rememberDevicePromptDismissed = useRef(false)
+  const [rememberDeviceRetry, setRememberDeviceRetry] = useState<1 | 7 | null>(null)
   const dismissRememberDevice = useCallback(() => {
-    rememberDevicePromptDismissed.current = true
-    rememberDevicePromptDismissal()
-    setOfferRememberDevice(false)
-  }, [])
-  const offerRememberDeviceChoice = useCallback((remember: RememberDays) => {
-    void remember
-    setOfferRememberDevice(false)
+    setRememberDeviceRetry(null)
   }, [])
   const googleRetryInFlight = useRef(false)
   const vaultRevision = useRef(0)
@@ -117,7 +109,7 @@ export function useAuth(): AuthState {
   const needsGoogleCredential = useRef(true)
 
   const lockVaultLocal = useCallback(() => {
-    setOfferRememberDevice(false)
+    setRememberDeviceRetry(null)
     setGoogleConnection('idle')
     setSavedSessionConnection('idle')
     setVaultPhase(null)
@@ -206,7 +198,7 @@ export function useAuth(): AuthState {
       setGoogleConnection('idle')
       setSavedSessionConnection('idle')
       setVaultPhase(null)
-      setOfferRememberDevice(false)
+      setRememberDeviceRetry(null)
     })
     return unsubscribe
   }, [])
@@ -214,7 +206,7 @@ export function useAuth(): AuthState {
   useEffect(() => subscribeVaultHandoff({
     onLocked: () => {
       lockVaultLocal()
-      void clearTabSession({ keepCookie: true, broadcast: false })
+      void clearTabSession({ keepCookie: true })
     },
   }), [lockVaultLocal])
 
@@ -434,6 +426,7 @@ export function useAuth(): AuthState {
       authRevision.current++
       restoring.current = false
       setSavedSessionConnection('idle')
+      setRememberDeviceRetry(null)
       setStatus(current => current === 'initializing' ? 'signedOut' : current)
     }
     const revision = ++vaultRevision.current
@@ -446,11 +439,11 @@ export function useAuth(): AuthState {
     try {
       if (action === 'setup') {
         if (!setupEmail) throw new Error('Connect Google before creating a passkey')
-        const result = await registerPasskey(controller.signal, setupEmail, onPhase, recovery, typeof token === 'string' ? token : undefined)
+        const result = await registerPasskey(controller.signal, setupEmail, onPhase, recovery, typeof token === 'string' ? token : undefined, remember || undefined)
         if (revision !== vaultRevision.current) { if (getVaultUserId() === result.userId) clearVaultKey(); return }
         setVaultUserId(result.userId)
       } else if (action === 'unlock') {
-        const result = await loginWithPasskey(controller.signal, preferImmediate, token)
+        const result = await loginWithPasskey(controller.signal, preferImmediate, token, remember || undefined)
         if (revision !== vaultRevision.current) { if (getVaultUserId() === result.userId) clearVaultKey(); return }
         setVaultUserId(result.userId)
       } else if (action === 'add') {
@@ -460,17 +453,20 @@ export function useAuth(): AuthState {
         if (revision !== vaultRevision.current) return
       }
       if (action !== 'add') {
-        if (remember) await enableTabSession(remember).catch(() => {})
-        else void clearTabSession()
-      }
-      if (action !== 'add') {
+        if (remember) {
+          void enableTabSession(remember).catch(() => {
+            if (revision === vaultRevision.current && getVaultUserId()) setRememberDeviceRetry(remember)
+          })
+        } else {
+          const userId = getVaultUserId()
+          if (userId) void clearTabSession({ userId })
+        }
         if (action === 'unlock') {
           onPhase('restore')
           await retryGoogleConnection()
           if (revision !== vaultRevision.current) return
           if (!getVaultUserId()) return
           setVaultStatus('unlocked')
-          offerRememberDeviceChoice(remember)
           return
         }
         let info
@@ -487,7 +483,6 @@ export function useAuth(): AuthState {
           if (revision === vaultRevision.current) {
             setGoogleConnection('unavailable')
             setVaultStatus('unlocked')
-            offerRememberDeviceChoice(remember)
             setSetupEmail(null)
           }
           return
@@ -495,7 +490,6 @@ export function useAuth(): AuthState {
         if (revision !== vaultRevision.current) return
         setSetupEmail(null)
         setVaultStatus('unlocked')
-        offerRememberDeviceChoice(remember)
         if (info.signedIn) {
           const account = accountIdentity(info)
           if (account) { setActiveAccount(account, false, info.email); announceAccount(account) }
@@ -522,25 +516,28 @@ export function useAuth(): AuthState {
       if (vaultOperation.current === controller) vaultOperation.current = null
       if (revision === vaultRevision.current) { setVaultBusy(false); setVaultPhase(null) }
     }
-  }, [email, setupEmail, retryGoogleConnection, offerRememberDeviceChoice])
+  }, [email, setupEmail, retryGoogleConnection])
 
   const setupPasskey = useCallback((remember: RememberDays = 0, recovery = false, token?: string) => runVaultAction('setup', remember, false, recovery, token), [runVaultAction])
   const unlockPasskey = useCallback((remember: RememberDays = 0, preferImmediate = false, token?: string | Promise<string>) => runVaultAction('unlock', remember, preferImmediate, false, token), [runVaultAction])
   const addPasskey = useCallback(() => runVaultAction('add'), [runVaultAction])
   const lockVault = useCallback(() => {
+    const userId = getVaultUserId()
     lockVaultLocal()
+    if (userId) void clearTabSession({ userId })
     broadcastVaultLock()
-    void clearTabSession({ clearRemote: true })
   }, [lockVaultLocal])
   const clearVaultError = useCallback(() => setVaultError(null), [])
 
   const signOut = useCallback(() => {
-    setOfferRememberDevice(false)
+    setRememberDeviceRetry(null)
     setGoogleConnection('idle')
     setSavedSessionConnection('idle')
     setVaultPhase(null)
     needsGoogleCredential.current = true
     const account = getAccountSnapshot().account
+    const userId = getVaultUserId()
+    if (userId) void clearTabSession({ userId })
     revokeSession().then(() => {
       // A delayed logout completion must not clear a newly signed-in account.
       const latest = readAuthEvent()
@@ -550,7 +547,6 @@ export function useAuth(): AuthState {
     vaultOperation.current?.abort()
     vaultOperation.current = null
     clearVaultKey()
-    void clearTabSession({ keepCookie: true })
     setVaultUserId(null)
     setVaultStatus('locked')
     setVaultBusy(false)
@@ -666,5 +662,5 @@ export function useAuth(): AuthState {
     signIn({ selectAccount, expectedGoogleSub: googleSub })
   }, [googleSub, signIn])
 
-  return { status, tokenExpired, expiryRecovering, hadSession, email, googleSub, googleClientId, authError, signingIn, clearAuthError, signIn, signOut, handleExpired, retryAfterExpired, vaultStatus, vaultBusy, vaultError, vaultUserId, vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, offerRememberDevice, dismissRememberDevice, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, addPasskey, lockVault, clearVaultError }
+  return { status, tokenExpired, expiryRecovering, hadSession, email, googleSub, googleClientId, authError, signingIn, clearAuthError, signIn, signOut, handleExpired, retryAfterExpired, vaultStatus, vaultBusy, vaultError, vaultUserId, vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, addPasskey, lockVault, clearVaultError }
 }

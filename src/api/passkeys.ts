@@ -17,7 +17,7 @@ export interface PasskeyCredentialList {
 }
 
 type JsonObject = Record<string, unknown>
-interface OptionsEnvelope { options: JsonObject; wrapOptions?: JsonObject; prfInput: string; prfSalt?: string; userId?: string }
+interface OptionsEnvelope { options: JsonObject; wrapOptions?: JsonObject; prfInput?: string; prfSalt?: string; userId?: string }
 interface VerifyEnvelope { userId: string; credentialId?: string; wrapper?: WrappedMasterKeyPayload }
 
 function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
@@ -33,7 +33,7 @@ function encodeBase64Url(value: ArrayBuffer | ArrayBufferView): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
 }
 
-function decodeOptions(input: JsonObject, prfInput: string): Record<string, unknown> {
+function decodeOptions(input: JsonObject, prfInput?: string): Record<string, unknown> {
   const result: Record<string, unknown> = { ...input }
   if (typeof input.challenge === 'string') result.challenge = decodeBase64Url(input.challenge)
   const user = input.user as JsonObject | undefined
@@ -46,11 +46,12 @@ function decodeOptions(input: JsonObject, prfInput: string): Record<string, unkn
     })
   }
   const extensions = input.extensions as JsonObject | undefined
-  result.extensions = { ...extensions, prf: { ...((extensions?.prf as JsonObject | undefined) ?? {}), eval: { first: decodeBase64Url(prfInput) } } }
+  if (prfInput) result.extensions = { ...extensions, prf: { ...((extensions?.prf as JsonObject | undefined) ?? {}), eval: { first: decodeBase64Url(prfInput) } } }
   return result
 }
 
-function prepareJsonOptions(input: JsonObject, prfInput: string): JsonObject {
+function prepareJsonOptions(input: JsonObject, prfInput?: string): JsonObject {
+  if (!prfInput) return input
   const extensions = input.extensions as JsonObject | undefined
   return { ...input, extensions: { ...extensions, prf: { ...((extensions?.prf as JsonObject | undefined) ?? {}), eval: { first: prfInput } } } }
 }
@@ -191,7 +192,7 @@ async function getCredential(envelope: OptionsEnvelope, signal?: AbortSignal, im
   catch (error) { prf.prfOutput?.fill(0); throw error }
 }
 
-export async function registerPasskey(signal?: AbortSignal, email?: string, onPhase?: (phase: PasskeyPhase) => void, recovery = false, turnstileToken?: string): Promise<{ userId: string }> {
+export async function registerPasskey(signal?: AbortSignal, email?: string, onPhase?: (phase: PasskeyPhase) => void, recovery = false, turnstileToken?: string, rememberDays?: 1 | 7): Promise<{ userId: string }> {
   requireWebAuthn()
   if (!recovery && email && await hasRegisteredPasskey(email)) {
     throw new AuthFlowError('already_registered', 'A Linger passkey was already registered in this browser for this email')
@@ -209,6 +210,7 @@ export async function registerPasskey(signal?: AbortSignal, email?: string, onPh
     const verified = await post<VerifyEnvelope>('register/verify', {
       response: serialized,
       assertion,
+      rememberDays,
       ...wrappedMasterKey,
     }, envelope.userId, signal)
     if (verified.userId !== envelope.userId) throw new Error('Passkey registration returned a mismatched account')
@@ -220,7 +222,7 @@ export async function registerPasskey(signal?: AbortSignal, email?: string, onPh
   } finally { prfOutput.fill(0) }
 }
 
-export async function loginWithPasskey(signal?: AbortSignal, preferImmediate = false, turnstileToken?: string | Promise<string>): Promise<{ userId: string }> {
+export async function loginWithPasskey(signal?: AbortSignal, preferImmediate = false, turnstileToken?: string | Promise<string>, rememberDays?: 1 | 7): Promise<{ userId: string }> {
   requireWebAuthn()
   const immediate = preferImmediate && await supportsImmediateSignIn()
   throwIfAborted(signal)
@@ -230,7 +232,7 @@ export async function loginWithPasskey(signal?: AbortSignal, preferImmediate = f
   try {
     const token = await turnstileToken
     throwIfAborted(signal)
-    const verified = await post<VerifyEnvelope & { credentialId?: string; wrapper?: WrappedMasterKeyPayload }>('login/verify', { response: serialized, 'cf-turnstile-response': token }, undefined, signal)
+    const verified = await post<VerifyEnvelope & { credentialId?: string; wrapper?: WrappedMasterKeyPayload }>('login/verify', { response: serialized, 'cf-turnstile-response': token, rememberDays }, undefined, signal)
     throwIfAborted(signal)
     if (!verified.userId || !verified.credentialId || !verified.wrapper) throw new Error('Passkey sign-in returned an incomplete vault record')
     await unlockWrappedMasterKey(prfOutput, verified.userId, parseWrappedMasterKey(verified.wrapper, verified.credentialId), () => !signal?.aborted)
@@ -238,9 +240,10 @@ export async function loginWithPasskey(signal?: AbortSignal, preferImmediate = f
   } finally { prfOutput.fill(0) }
 }
 
-async function verifyManagementAction(userId: string, action: 'add' | 'delete', signal?: AbortSignal): Promise<void> {
+async function verifyExistingPasskey(userId: string, verification: { managementAction: 'add' | 'delete' } | { deviceUnlockDays: 1 | 7 }, signal?: AbortSignal): Promise<void> {
   requireWebAuthn()
-  const envelope = await post<OptionsEnvelope>('login/options', undefined, userId, signal)
+  const forDeviceUnlock = 'deviceUnlockDays' in verification
+  const envelope = await post<OptionsEnvelope>('login/options', forDeviceUnlock ? verification : undefined, userId, signal)
   const options = requestOptions(envelope)
   // This assertion proves presence only; no PRF output is needed for the key.
   delete options.extensions
@@ -249,12 +252,17 @@ async function verifyManagementAction(userId: string, action: 'add' | 'delete', 
   if (!(credential instanceof PublicKeyCredential)) throw new Error('Passkey verification was cancelled')
   const results = credential.getClientExtensionResults() as JsonObject
   const { prf: _prf, ...safeResults } = results
-  await post('login/verify', { response: serializeCredential(credential, safeResults), managementAction: action }, userId, signal)
+  await post('login/verify', { response: serializeCredential(credential, safeResults), ...(forDeviceUnlock ? { deviceUnlock: true } : verification) }, userId, signal)
+}
+
+export async function verifyDeviceUnlock(userId: string, days: 1 | 7, signal?: AbortSignal): Promise<void> {
+  const timeout = AbortSignal.timeout(90_000)
+  await verifyExistingPasskey(userId, { deviceUnlockDays: days }, signal ? AbortSignal.any([signal, timeout]) : timeout)
 }
 
 export async function addPasskey(userId: string, signal?: AbortSignal, email?: string | null, onPhase?: (phase: PasskeyPhase) => void): Promise<void> {
   requireWebAuthn()
-  await verifyManagementAction(userId, 'add', signal)
+  await verifyExistingPasskey(userId, { managementAction: 'add' }, signal)
   const existingKey = getVaultKey(userId)
   if (!existingKey) throw new Error('Unlock the passkey vault before adding another passkey')
   let prfOutput: Uint8Array | null = null
@@ -283,6 +291,6 @@ export async function renamePasskey(userId: string, credentialId: string, name: 
 }
 
 export async function deletePasskey(userId: string, credentialId: string, signal?: AbortSignal): Promise<void> {
-  await verifyManagementAction(userId, 'delete', signal)
+  await verifyExistingPasskey(userId, { managementAction: 'delete' }, signal)
   await post<{ ok: true }>('credentials/delete', { credentialId }, userId, signal)
 }

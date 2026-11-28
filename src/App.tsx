@@ -98,7 +98,7 @@ export default function App() {
     signIn,
     retryAfterExpired,
     vaultStatus, vaultBusy, vaultError, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, lockVault, clearVaultError,
-    vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, offerRememberDevice, dismissRememberDevice,
+    vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice,
   } = auth
   const theme = useTheme()
   const accent = useAccentColor()
@@ -139,13 +139,13 @@ export default function App() {
     // build-time prerendered HTML so there is no flash before React mounts.
     return hadSession
       ? <RestoringScreen selectedDate={initialDate} />
-      : <Landing rememberDevicePrompt={offerRememberDevice && <RememberDevicePrompt onClose={dismissRememberDevice} />} googleConnection={googleConnection} onRetryConnection={() => { void retryGoogleConnection() }} signingIn={signingIn} email={email} passkeyGate={passkeyGate} onLockVault={vaultStatus === 'unlocked' ? lockVault : undefined} onSignIn={() => signIn()} onUseAnotherAccount={() => signIn({ selectAccount: true })} onRetry={() => retryAfterExpired()} authError={authError} onDismissAuthError={clearAuthError} />
+      : <Landing googleConnection={googleConnection} onRetryConnection={() => { void retryGoogleConnection() }} signingIn={signingIn} email={email} passkeyGate={passkeyGate} onLockVault={vaultStatus === 'unlocked' ? lockVault : undefined} onSignIn={() => signIn()} onUseAnotherAccount={() => signIn({ selectAccount: true })} onRetry={() => retryAfterExpired()} authError={authError} onDismissAuthError={clearAuthError} />
   }
 
   if (status === 'signedOut' && !tokenExpired) {
     return (
       <Landing
-        rememberDevicePrompt={offerRememberDevice && <RememberDevicePrompt onClose={dismissRememberDevice} />}
+        rememberDevicePrompt={rememberDeviceRetry && vaultStatus === 'unlocked' && <RememberDevicePrompt retryDays={rememberDeviceRetry} onClose={dismissRememberDevice} />}
         googleConnection={googleConnection}
         onRetryConnection={() => { void retryGoogleConnection() }}
         signingIn={signingIn}

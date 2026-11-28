@@ -36,19 +36,21 @@ with the expected internal account ID. These values must never be logged,
 persisted on the server, placed in workflow input/output, or retained in server global state.
 Browser keys and plaintext OAuth credentials are memory-only by default. A
 passkey-protected refresh token in D1 can restore Google access after unlock.
-While another same-origin Linger tab is already unlocked, a newly opened tab
-can request the in-memory vault key over `BroadcastChannel` and must verify it
-against the active D1 session before unlocking; nothing is written to storage for
-tab handoff. If the user explicitly opts in to "Skip passkey on this browser"
-(1 or 7 days, fixed expiration, disabled by default), the vault key is encrypted
-with AES-256-GCM in a dedicated `linger-device-unlock` IndexedDB database while
-the 256-bit wrapping secret is stored only in an `HttpOnly`, `Secure`,
-`SameSite=Strict` cookie scoped to `/auth/passkey/device-unlock` and never
-stored in D1, KV, Durable Objects, or logs. Signing out, locking the vault,
-removing the passkey, or a RISC revocation invalidates the session and blocks
-further automatic unlock. Scripts running on the origin can access keys while
+Manually unlocked tabs can share the in-memory vault key over `BroadcastChannel`
+with new same-origin tabs after verification against the active D1 session.
+The optional "Open my diary automatically next time on this browser" setting
+encrypts the vault key with AES-256-GCM in a dedicated IndexedDB database for
+1 or 7 days. The 256-bit wrapping secret is stored only in an `HttpOnly`,
+`Secure`, `SameSite=Strict` cookie scoped to `/auth/passkey/device-unlock`.
+D1 keeps the grant ID, a digest of the secret, and a fixed expiration on the
+session that issued it. Enabling or renewing the grant requires a fresh passkey
+assertion. Tabs restored by the grant check it independently and keep their
+current editor open when the grant expires or is turned off. Signing out,
+locking the vault, removing the authenticating passkey, or a RISC revocation
+blocks further automatic unlock. Scripts running on the origin can access keys while
 unlocked (or request automatic unlock while opted in); users of shared devices
-should leave this disabled and explicitly sign out. Legacy key records from
+should leave this disabled and explicitly sign out. Older browser unlock grants
+require a new opt-in with a passkey. Legacy key records from
 earlier releases in `localStorage`/`sessionStorage` are removed on launch and
 never restored. Copies outside live browser storage are not erased by this
 cleanup.

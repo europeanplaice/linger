@@ -42,8 +42,10 @@ describe('authentication guidance', () => {
   })
   it('offers registration and passkey help without asking for a passkey first', () => {
     const actions = gate()
-    const remember = screen.getByRole('checkbox', { name: 'Skip passkey on this browser' }) as HTMLInputElement
+    const remember = screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }) as HTMLInputElement
     expect(remember.checked).toBe(false)
+    expect(remember.getAttribute('aria-describedby')).toBeTruthy()
+    expect(screen.getByText(/Do not use on a shared device/)).toBeTruthy()
     expect(screen.queryByRole('radiogroup')).toBeNull()
     expect(screen.getByText('Already have a passkey?')).toBeTruthy()
     expect(screen.getByText('New to Linger? Connect Google & create a passkey')).toBeTruthy()
@@ -60,15 +62,15 @@ describe('authentication guidance', () => {
 
   it('lets returning users opt in to skip passkey for 1 or 7 days from the sign-in screen', () => {
     const oneDay = gate()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Skip passkey on this browser' }))
-    expect(screen.getByRole('radiogroup', { name: 'How long to skip passkey' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }))
+    expect(screen.getByRole('radiogroup', { name: 'How long to open automatically' })).toBeTruthy()
     expect((screen.getByRole('radio', { name: '1 day' }) as HTMLInputElement).checked).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
     expect(oneDay.onUnlock).toHaveBeenCalledWith(1, true, 'test-token')
     oneDay.unmount()
 
     const sevenDays = gate()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Skip passkey on this browser' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }))
     fireEvent.click(screen.getByRole('radio', { name: '7 days' }))
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
     expect(sevenDays.onUnlock).toHaveBeenCalledWith(7, true, 'test-token')

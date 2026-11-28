@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { legacyAuthEnabled, sanitizeSession } from '../../functions/_shared/authStore'
+import { legacyAuthEnabled, sanitizeSession, sessionStorageId } from '../../functions/_shared/authStore'
 import { createSession, getSession } from '../../functions/_shared/session'
 import { clearOAuthCredentials, getAccessToken, getIdToken, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { apiFetch, searchEntries } from '../../src/api/driveEntries'
@@ -132,15 +132,19 @@ describe('OAuth persistence boundary', () => {
   })
 
   it('issues split-key device-unlock secrets in an HttpOnly scoped cookie without storing them in D1', async () => {
-    const { env, db, headers, key } = await createPasskeyTestEnv({ google_sub: 'sentinel-sub' })
+    const { env, db, headers, key, userId, sessionId } = await createPasskeyTestEnv({ google_sub: 'sentinel-sub' })
     try {
-      const beforeSessions = db.prepare('SELECT * FROM auth_sessions').all()
+      db.prepare(`INSERT INTO passkey_credentials
+        (credential_id, user_id, public_key, prf_salt, wrapped_master_key, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)`).run('device-passkey', userId, new Uint8Array([1]), 'salt', 'wrapped', Date.now())
+      db.prepare(`UPDATE auth_sessions SET credential_id = ?, device_unlock_confirmed_days = 7,
+        device_unlock_confirmed_until = ? WHERE id = ?`).run('device-passkey', Date.now() + 60_000, await sessionStorageId(sessionId))
       const beforeUsers = db.prepare('SELECT * FROM passkey_users').all()
       const response = await issueDeviceUnlock({
         request: new Request(`https://example.com${DEVICE_UNLOCK_PATH}`, {
           method: 'POST',
           headers: { ...headers, Origin: 'https://example.com', 'Content-Type': 'application/json' },
-          body: JSON.stringify({ days: 7 }),
+          body: JSON.stringify({ days: 7, id: crypto.randomUUID() }),
         }),
         env,
       } as never)
@@ -154,7 +158,8 @@ describe('OAuth persistence boundary', () => {
       expect(cookie).toContain(`Path=${DEVICE_UNLOCK_PATH}`)
       const payload = await response.json() as { secret: string }
       const dump = JSON.stringify({ sessions: db.prepare('SELECT * FROM auth_sessions').all(), users: db.prepare('SELECT * FROM passkey_users').all() })
-      expect(db.prepare('SELECT * FROM auth_sessions').all()).toEqual(beforeSessions)
+      expect(db.prepare('SELECT data, device_unlock_digest FROM auth_sessions').get())
+        .toEqual({ data: null, device_unlock_digest: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) })
       expect(db.prepare('SELECT * FROM passkey_users').all()).toEqual(beforeUsers)
       expect(dump).not.toContain(payload.secret)
       expect(dump).not.toContain(key)

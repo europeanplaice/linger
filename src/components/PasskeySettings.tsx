@@ -6,8 +6,8 @@ import type { PasskeyCredentialSummary } from '../api/passkeys'
 import { useI18n } from '../i18n'
 import { authFeedback } from '../lib/authFeedback'
 import type { PasskeyPhase } from '../lib/authFeedback'
-import { rememberDevicePromptDismissal } from '../lib/rememberDevicePrompt'
-import { clearTabSession, getDeviceSessionExpiry, readDeviceSessionExpiry } from '../lib/tabSession'
+import { forgetDeviceSession, readDeviceSession } from '../lib/tabSession'
+import type { DeviceSessionStatus } from '../lib/tabSession'
 import { subscribeVaultHandoff } from '../lib/vaultHandoff'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
 
@@ -21,7 +21,8 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId:
   const [status, setStatus] = useState<string | null>(null)
   const [listError, setListError] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
-  const [deviceExpiry, setDeviceExpiry] = useState<number | null>(() => getDeviceSessionExpiry(userId ?? undefined))
+  const [deviceSession, setDeviceSession] = useState<DeviceSessionStatus | null>(null)
+  const [forgetError, setForgetError] = useState(false)
   const [choosingSignIn, setChoosingSignIn] = useState(false)
   const [forgetting, setForgetting] = useState(false)
   const [renaming, setRenaming] = useState<PasskeyCredentialSummary | null>(null)
@@ -37,14 +38,17 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId:
   const signInChoiceButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
+    if (!userId) return
     let cancelled = false
+    let request = 0
     const sync = () => {
-      void readDeviceSessionExpiry(userId ?? undefined).then(expiry => {
-        if (!cancelled) setDeviceExpiry(expiry)
+      const latest = ++request
+      void readDeviceSession(userId).then(session => {
+        if (!cancelled && request === latest) setDeviceSession(session)
       })
     }
     sync()
-    const timer = deviceExpiry ? setTimeout(sync, Math.max(0, deviceExpiry - Date.now())) : undefined
+    const timer = deviceSession ? setTimeout(sync, Math.max(0, deviceSession.expiresAt - Date.now())) : undefined
     window.addEventListener('focus', sync)
     const unsubscribe = subscribeVaultHandoff({ onDeviceSessionChanged: sync })
     return () => {
@@ -53,7 +57,23 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId:
       window.removeEventListener('focus', sync)
       unsubscribe()
     }
-  }, [userId, deviceExpiry])
+  }, [userId, deviceSession?.expiresAt])
+
+  const forget = async () => {
+    if (!userId || !deviceSession || forgetting) return
+    setForgetting(true)
+    setStatus(null)
+    setForgetError(false)
+    try {
+      const result = await forgetDeviceSession(userId, deviceSession.id)
+      setDeviceSession(await readDeviceSession(userId))
+      if (result === 'revoked') setStatus(t.login.passkeyForgotDevice)
+    } catch {
+      setForgetError(true)
+    } finally {
+      setForgetting(false)
+    }
+  }
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     if (!userId) {
@@ -180,20 +200,20 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId:
         </li>
       })}
     </ul>}
-    {deviceExpiry && <>
-      <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(language === 'ja' ? 'ja-JP' : 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(deviceExpiry)}</p>
-      <button className="passkey-device-btn" type="button" disabled={busy || forgetting} onClick={() => {
-        setForgetting(true)
-        void clearTabSession({ clearRemote: true })
-          .then(() => { setDeviceExpiry(null); setStatus(t.login.passkeyForgotDevice) })
-          .finally(() => setForgetting(false))
-      }}>{t.login.passkeyForgetDevice}</button>
+    {deviceSession && <>
+      {!deviceSession.revocationPending && <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(language === 'ja' ? 'ja-JP' : 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(deviceSession.expiresAt)}</p>}
+      <button className="passkey-device-btn" type="button" disabled={busy || forgetting || choosingSignIn} onClick={() => { void forget() }}>
+        {deviceSession.revocationPending ? t.login.passkeyForgetRetry : t.login.passkeyForgetDevice}
+      </button>
     </>}
+    {(forgetError || deviceSession?.revocationPending) && <p role="alert">{forgetError ? t.login.passkeyForgetError : t.login.passkeyForgetPending}</p>}
     <button ref={signInChoiceButton} className="passkey-device-btn" type="button" disabled={busy || !userId || forgetting} aria-expanded={choosingSignIn} onClick={() => setChoosingSignIn(value => !value)}>{t.login.passkeyRememberPrompt}</button>
-    {choosingSignIn && <RememberDevicePrompt onClose={() => {
-      rememberDevicePromptDismissal()
+    {choosingSignIn && <RememberDevicePrompt onSaved={() => {
+      setForgetError(false)
+      setStatus(t.login.passkeyRememberSaved)
+    }} onClose={() => {
       setChoosingSignIn(false)
-      void readDeviceSessionExpiry(userId ?? undefined).then(setDeviceExpiry)
+      if (userId) void readDeviceSession(userId).then(setDeviceSession)
       signInChoiceButton.current?.focus()
     }} />}
     {error && <p role={error === 'cancelled' ? 'status' : 'alert'}>{authFeedback(error, t.login)}</p>}

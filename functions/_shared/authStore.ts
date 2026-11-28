@@ -14,6 +14,7 @@ interface SessionRow {
 const SESSION_ID_HASH_PREFIX = 'sha256:'
 const PROFILE_PURPOSE = 'account-metadata'
 const MIN_RISC_PEPPER_LENGTH = 32
+export const DEVICE_UNLOCK_CONFIRMATION_MS = 60_000
 const encoder = new TextEncoder()
 const SESSION_SELECT = `SELECT s.user_id, s.revoked, s.expires_at, u.account_envelope, u.revision,
     CASE WHEN s.credential_id IS NULL OR EXISTS (
@@ -83,12 +84,16 @@ export async function getPasskeySessionInfo(id: string, env: Env): Promise<{ use
   return row?.user_id ? { userId: row.user_id, credentialId: row.credential_id } : null
 }
 
-export async function createPasskeySession(id: string, userId: string, env: Env, credentialId: string | null = null): Promise<void> {
+export async function createPasskeySession(id: string, userId: string, env: Env, credentialId: string | null = null, rememberDays?: 1 | 7): Promise<void> {
   if (!env.AUTH_DB || !userId || id.startsWith(SESSION_ID_HASH_PREFIX)) throw new SessionRevokedError('Passkey authentication required')
-  const inserted = await env.AUTH_DB.prepare(`INSERT INTO auth_sessions (id, user_id, credential_id, data, expires_at)
-    SELECT ?, ?, ?, NULL, ? WHERE ? IS NULL OR EXISTS (
+  const now = Date.now()
+  const confirmedDays = credentialId ? rememberDays ?? null : null
+  const inserted = await env.AUTH_DB.prepare(`INSERT INTO auth_sessions
+    (id, user_id, credential_id, data, expires_at, device_unlock_confirmed_days, device_unlock_confirmed_until)
+    SELECT ?, ?, ?, NULL, ?, ?, ? WHERE ? IS NULL OR EXISTS (
       SELECT 1 FROM passkey_credentials WHERE credential_id = ? AND user_id = ?
-    )`).bind(await sessionStorageId(id), userId, credentialId, Date.now() + SESSION_TTL * 1000, credentialId, credentialId, userId).run()
+    )`).bind(await sessionStorageId(id), userId, credentialId, now + SESSION_TTL * 1000,
+      confirmedDays, confirmedDays ? now + DEVICE_UNLOCK_CONFIRMATION_MS : null, credentialId, credentialId, userId).run()
   if (inserted.meta.changes !== 1) throw new SessionRevokedError('Passkey was revoked')
 }
 
