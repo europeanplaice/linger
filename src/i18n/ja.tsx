@@ -488,7 +488,7 @@ export const ja: Dictionary = {
     deploymentPending: '最新のGitHub監査を実行中です。',
     deploymentNotVerified: 'このビルドと一致する成功済み監査がありません。',
     deploymentMismatch: (sha: string) => `GitHubが確認した ${sha} は、このビルドと一致しません。`,
-    deploymentStale: '一致する監査結果は90分以上前のものです。',
+    deploymentStale: '一致する監査結果は12時間以上前のものです。',
     deploymentDevBuild: 'このローカルビルドには本番コミットSHAがありません。',
     deploymentNonProduction: 'このビルドは本番ブランチからデプロイされていません。',
     deploymentUnavailable: 'GitHub監査結果を取得できませんでした。もう一度お試しください。',

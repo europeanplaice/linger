@@ -2,11 +2,12 @@ import { useState } from 'react'
 import { ExternalLink, LoaderCircle, Shield, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { useI18n } from '../i18n'
 
-const AUDIT_WORKFLOW_URL = 'https://api.github.com/repos/europeanplaice/linger/actions/workflows/deployment-integrity.yml/runs?branch=main&event=schedule&per_page=1'
+const AUDIT_WORKFLOW_URL = 'https://api.github.com/repos/europeanplaice/linger/actions/workflows/deployment-integrity.yml/runs?branch=main&per_page=10'
+const ALLOWED_AUDIT_EVENTS = new Set(['schedule', 'workflow_dispatch', 'workflow_run'])
 const GITHUB_REPO_URL = 'https://github.com/europeanplaice/linger'
 const GITHUB_API_REPO_URL = 'https://api.github.com/repos/europeanplaice/linger'
 const AUDIT_HISTORY_PAGE_URL = `${GITHUB_REPO_URL}/actions/workflows/deployment-integrity.yml?query=branch%3Amain`
-const MAX_AUDIT_AGE_MS = 90 * 60 * 1000
+const MAX_AUDIT_AGE_MS = 12 * 60 * 60 * 1000
 const FULL_SHA_PATTERN = /^[\da-f]{40}$/i
 const BUILD_SHA = __DEPLOY_VERSION__
 const BUILD_BRANCH = __DEPLOY_BRANCH__
@@ -100,7 +101,10 @@ export function DeploymentVerification() {
         ? runPayload.workflow_runs
         : []
       const runValue = workflowRuns.find((value): value is Record<string, unknown> =>
-        isRecord(value) && value.event === 'schedule' && value.head_branch === 'main',
+        isRecord(value)
+        && typeof value.event === 'string'
+        && ALLOWED_AUDIT_EVENTS.has(value.event)
+        && value.head_branch === 'main',
       )
       if (!runValue || !Number.isSafeInteger(runValue.id) || typeof runValue.status !== 'string') {
         setState({ kind: 'not-verified' })

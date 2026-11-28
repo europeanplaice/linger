@@ -500,7 +500,7 @@ export const en = {
     deploymentPending: 'The latest GitHub audit is still running.',
     deploymentNotVerified: 'No successful audit matches this build.',
     deploymentMismatch: (sha: string) => `GitHub checked ${sha}, which does not match this build.`,
-    deploymentStale: 'The last matching audit is more than 90 minutes old.',
+    deploymentStale: 'The last matching audit is more than 12 hours old.',
     deploymentDevBuild: 'This local build does not have a production commit SHA.',
     deploymentNonProduction: 'This build is not deployed from the production branch.',
     deploymentUnavailable: 'Could not load the GitHub audit. Try again.',
