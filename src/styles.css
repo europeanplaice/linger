@@ -1795,7 +1795,7 @@ dialog.settings-dialog::backdrop {
   gap: 0.25rem;
   padding: 1rem 0.65rem;
   overflow-y: auto;
-  background: var(--bg);
+  background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
   scrollbar-width: thin;
 }
@@ -1813,19 +1813,19 @@ dialog.settings-dialog::backdrop {
   font-size: 0.82rem;
   font-weight: 500;
   font-family: inherit;
-  min-height: 2.75rem;
-  padding: 0.6rem 0.75rem;
+  min-height: 2.65rem;
+  padding: 0.55rem 0.75rem;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .settings-nav-item:hover {
   color: var(--text);
-  background: var(--selected-bg);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
 }
 .settings-nav-item.active {
   color: var(--accent);
-  background: var(--selected-bg);
+  background: var(--card-bg);
   font-weight: 600;
-  border-color: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: var(--border);
 }
 .settings-instant-note {
   display: flex;
@@ -1911,7 +1911,7 @@ dialog.settings-dialog::backdrop {
   font-size: 0.82rem;
   font-family: inherit;
 }
-.settings-text-input:focus {
+.settings-text-input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -2011,11 +2011,47 @@ dialog.settings-dialog::backdrop {
 .settings-s3-manual-ids .settings-item-copy {
   padding-inline: 0;
 }
+.settings-s3-actions-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.4rem 1.35rem 0.75rem;
+}
+.settings-s3-actions-help {
+  font-size: 0.78rem;
+  padding-inline: 0;
+  margin: 0;
+}
 .settings-s3-actions {
   display: flex;
   gap: 0.5rem;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
+}
+.settings-s3-setup-box {
+  margin: 0.5rem 1.35rem 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+  overflow: hidden;
+}
+.settings-s3-setup-box .settings-s3-group-title {
+  border-top: none;
+  margin-top: 0;
+  padding: 0.65rem 0.9rem;
+}
+.settings-s3-setup-box .settings-s3-help,
+.settings-s3-setup-box .settings-s3-field-help,
+.settings-s3-setup-box .settings-s3-manual-ids {
+  padding-inline: 0.9rem;
+}
+.settings-s3-setup-box .settings-about-list.settings-s3-help {
+  padding-left: 2rem;
+  padding-right: 0.9rem;
+}
+.settings-s3-setup-box .settings-s3-field-help {
+  margin-top: 0.25rem;
+  margin-bottom: 0.65rem;
 }
 .settings-s3-feedback {
   padding: 0.15rem 1.35rem 0.35rem;
@@ -2730,19 +2766,23 @@ dialog.settings-dialog::backdrop {
 .settings-milestone-list {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
   min-width: 0;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.settings-milestone-list > div + div .settings-milestone-row {
+  border-top: 1px solid var(--border);
 }
 .settings-milestone-row {
   align-items: center;
-  background: var(--input-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  background: transparent;
   display: grid;
   grid-template-columns: minmax(0, 1fr) max-content;
   column-gap: 0.75rem;
   min-width: 0;
-  padding: 0.55rem 0.65rem;
+  padding: 0.6rem 0.8rem;
 }
 .settings-milestone-details {
   display: flex;
@@ -3325,8 +3365,12 @@ dialog.settings-dialog::backdrop {
 
 @media (max-width: 480px) {
   .settings-item,
-  .settings-account-row {
+  .settings-account-row,
+  .settings-s3-actions-block {
     padding-inline: 1rem;
+  }
+  .settings-s3-setup-box {
+    margin-inline: 1rem;
   }
 
   .settings-account-email {
@@ -3414,7 +3458,7 @@ dialog.settings-dialog::backdrop {
 
 /* Settings sections — group related rows with a shared top border */
 .settings-section {
-  padding-block: 1.25rem;
+  padding-block: 1.4rem;
   flex-shrink: 0;
 }
 .settings-section + .settings-section {
@@ -3508,7 +3552,8 @@ dialog.settings-dialog::backdrop {
 
 .settings-footer {
   border-top: 1px solid var(--border);
-  padding-top: 0.5rem;
+  padding-top: 0.65rem;
+  padding-bottom: 1.15rem;
   flex-shrink: 0;
 }
 .settings-legal {

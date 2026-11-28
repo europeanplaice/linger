@@ -170,6 +170,9 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   const [listExpanded, setListExpanded] = useState(true)
   const milestoneLimitId = useId()
   const badgeLimitId = useId()
+  const s3BucketId = useId()
+  const s3RegionId = useId()
+  const s3RoleArnId = useId()
   const enabledBadgeCount = milestones.filter(a => a.showBadge !== false).length
   const milestoneLimitReached = milestones.length >= MAX_MILESTONES
 
@@ -940,7 +943,6 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                                   </button>
                                   <span className="settings-milestone-badge-label">
                                     {t.settings.milestoneBadgeLabel}
-                                    <InfoTip text={t.settings.milestoneBadgeHelp} />
                                   </span>
                                 </span>
                               )}
@@ -1062,15 +1064,27 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
 
         {/* S3 backup */}
         <div className="settings-section" id="settings-backup">
-          <h4 className="settings-section-title">{t.settings.sectionS3}</h4>
-          <p className="settings-about-text settings-s3-help">
+          <div className="settings-section-title-row">
+            <h4 className="settings-section-title">{t.settings.sectionS3}</h4>
+            <span className={`settings-s3-status-badge${s3InitiallyEnabled ? ' active' : ''}`}>
+              <span className="settings-s3-status-dot" aria-hidden="true" />
+              {s3InitiallyEnabled ? t.settings.s3StatusActive : t.settings.s3StatusInactive}
+            </span>
+          </div>
+          <p className="settings-section-description">
             {t.settings.s3Help}
           </p>
 
           <div className="settings-item">
-            <span className="settings-item-label">{t.settings.s3Bucket}</span>
+            <div className="settings-item-copytext">
+              <label className="settings-item-label" htmlFor={s3BucketId}>{t.settings.s3Bucket}</label>
+              <span className="settings-item-description">{t.settings.s3BucketHelp}</span>
+            </div>
             <input
+              id={s3BucketId}
+              name="s3-bucket"
               type="text"
+              autoComplete="off"
               className="settings-text-input"
               value={s3Bucket}
               onChange={handleS3FieldChange(setS3Bucket)}
@@ -1078,12 +1092,17 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               spellCheck={false}
             />
           </div>
-          <p className="settings-s3-field-help">{t.settings.s3BucketHelp}</p>
 
           <div className="settings-item">
-            <span className="settings-item-label">{t.settings.s3Region}</span>
+            <div className="settings-item-copytext">
+              <label className="settings-item-label" htmlFor={s3RegionId}>{t.settings.s3Region}</label>
+              <span className="settings-item-description">{t.settings.s3RegionHelp}</span>
+            </div>
             <input
+              id={s3RegionId}
+              name="s3-region"
               type="text"
+              autoComplete="off"
               className="settings-text-input"
               value={s3Region}
               onChange={handleS3FieldChange(setS3Region)}
@@ -1091,117 +1110,17 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               spellCheck={false}
             />
           </div>
-          <p className="settings-s3-field-help">{t.settings.s3RegionHelp}</p>
-
-          <div className="settings-s3-group-title">
-            <span className="settings-s3-group-title-label">{t.settings.s3GroupSetup}</span>
-            <button
-              type="button"
-              className="settings-s3-toggle"
-              onClick={() => { s3SetupTouched.current = true; setS3SetupOpen(v => !v) }}
-              aria-expanded={s3SetupOpen}
-            >
-              <ChevronRight size={14} strokeWidth={2} className={`settings-milestone-toggle-chevron${s3SetupOpen ? ' open' : ''}`} aria-hidden="true" />
-              {s3SetupOpen ? t.settings.s3Collapse : t.settings.s3Expand}
-            </button>
-          </div>
-          <motion.div
-            className="settings-s3-setup"
-            initial={false}
-            animate={{ opacity: s3SetupOpen ? 1 : 0, height: s3SetupOpen ? 'auto' : 0 }}
-            transition={{ duration: 0.18 }}
-            style={{ overflowY: 'clip', overflowX: 'visible' }}
-          >
-            <ol className="settings-about-list settings-s3-help">
-              {t.settings.s3Steps.map((step, i) => <li key={i}>{step}</li>)}
-            </ol>
-            <p className="settings-about-text settings-s3-help">
-              {t.settings.s3FederationHelp}
-            </p>
-            <p className="settings-about-text settings-s3-help settings-s3-help-links">
-              <button
-                type="button"
-                className="settings-action-btn settings-action-btn--secondary"
-                onClick={handleDownloadTfvars}
-              >
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                {t.settings.s3DownloadTfvars}
-              </button>
-              <a
-                href={`/self-hosted-s3${language === 'ja' ? '?lang=ja' : ''}`}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {t.settings.s3SetupGuide} ↗
-              </a>
-            </p>
-            <p className="settings-s3-field-help">{t.settings.s3DownloadTfvarsHint}</p>
-
-            {(googleClientId || googleSub) && (
-              <details className="settings-s3-manual-ids">
-                <summary>{t.settings.s3ManualIdsToggle}</summary>
-                {googleClientId && (
-                  <div className="settings-item settings-item-copy">
-                    <span className="settings-item-label-group">
-                      <span className="settings-item-label">{t.settings.s3LingerClientId}</span>
-                      <InfoTip text={t.settings.s3LingerClientIdHelp} />
-                    </span>
-                    <div className="settings-copy-row">
-                      <code className="settings-copy-value" title={googleClientId}>{googleClientId}</code>
-                      <button
-                        type="button"
-                        className="settings-copy-btn"
-                        onClick={() => handleCopy('clientId', googleClientId)}
-                      >
-                        {copiedField === 'clientId' ? (
-                          <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                        ) : (
-                          <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                        )}
-                        {copiedField === 'clientId' ? t.settings.s3Copied : t.settings.s3Copy}
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {googleSub && (
-                  <div className="settings-item settings-item-copy">
-                    <span className="settings-item-label-group">
-                      <span className="settings-item-label">{t.settings.s3GoogleAccountId}</span>
-                      <InfoTip text={t.settings.s3GoogleAccountIdHelp} />
-                    </span>
-                    <div className="settings-copy-row">
-                      <code className="settings-copy-value" title={googleSub}>{googleSub}</code>
-                      <button
-                        type="button"
-                        className="settings-copy-btn"
-                        onClick={() => handleCopy('sub', googleSub)}
-                      >
-                        {copiedField === 'sub' ? (
-                          <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                        ) : (
-                          <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                        )}
-                        {copiedField === 'sub' ? t.settings.s3Copied : t.settings.s3Copy}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </details>
-            )}
-          </motion.div>
-
-          <div className="settings-s3-group-title">
-            <span className="settings-s3-group-title-label">{t.settings.s3GroupConnection}</span>
-            <span className={`settings-s3-status-badge${s3InitiallyEnabled ? ' active' : ''}`}>
-              <span className="settings-s3-status-dot" aria-hidden="true" />
-              {s3InitiallyEnabled ? t.settings.s3StatusActive : t.settings.s3StatusInactive}
-            </span>
-          </div>
 
           <div className="settings-item">
-            <span className="settings-item-label">{t.settings.s3RoleArn}</span>
+            <div className="settings-item-copytext">
+              <label className="settings-item-label" htmlFor={s3RoleArnId}>{t.settings.s3RoleArn}</label>
+              <span className="settings-item-description">{t.settings.s3RoleArnHelp}</span>
+            </div>
             <input
+              id={s3RoleArnId}
+              name="s3-role-arn"
               type="text"
+              autoComplete="off"
               className="settings-text-input"
               value={s3RoleArn}
               onChange={handleS3FieldChange(setS3RoleArn)}
@@ -1209,13 +1128,11 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               spellCheck={false}
             />
           </div>
-          <p className="settings-s3-field-help">{t.settings.s3RoleArnHelp}</p>
 
-          <p className="settings-about-text settings-s3-help settings-s3-actions-help">
-            {t.settings.s3ActionsHelp}
-          </p>
-          <div className="settings-item">
-            <span className="settings-item-label" />
+          <div className="settings-s3-actions-block">
+            <p className="settings-item-description settings-s3-actions-help">
+              {t.settings.s3ActionsHelp}
+            </p>
             <div className="settings-s3-actions">
               <button
                 type="button"
@@ -1264,6 +1181,105 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                 </>
               )}
             </div>
+          </div>
+
+          <div className="settings-s3-setup-box">
+            <div className="settings-s3-group-title">
+              <span className="settings-s3-group-title-label">{t.settings.s3GroupSetup}</span>
+              <button
+                type="button"
+                className="settings-s3-toggle"
+                onClick={() => { s3SetupTouched.current = true; setS3SetupOpen(v => !v) }}
+                aria-expanded={s3SetupOpen}
+              >
+                <ChevronRight size={14} strokeWidth={2} className={`settings-milestone-toggle-chevron${s3SetupOpen ? ' open' : ''}`} aria-hidden="true" />
+                {s3SetupOpen ? t.settings.s3Collapse : t.settings.s3Expand}
+              </button>
+            </div>
+            <motion.div
+              className="settings-s3-setup"
+              initial={false}
+              animate={{ opacity: s3SetupOpen ? 1 : 0, height: s3SetupOpen ? 'auto' : 0 }}
+              transition={{ duration: 0.18 }}
+              style={{ overflowY: 'clip', overflowX: 'visible' }}
+            >
+              <ol className="settings-about-list settings-s3-help">
+                {t.settings.s3Steps.map((step, i) => <li key={i}>{step}</li>)}
+              </ol>
+              <p className="settings-about-text settings-s3-help">
+                {t.settings.s3FederationHelp}
+              </p>
+              <p className="settings-about-text settings-s3-help settings-s3-help-links">
+                <button
+                  type="button"
+                  className="settings-action-btn settings-action-btn--secondary"
+                  onClick={handleDownloadTfvars}
+                >
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  {t.settings.s3DownloadTfvars}
+                </button>
+                <a
+                  href={`/self-hosted-s3${language === 'ja' ? '?lang=ja' : ''}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {t.settings.s3SetupGuide} ↗
+                </a>
+              </p>
+              <p className="settings-s3-field-help">{t.settings.s3DownloadTfvarsHint}</p>
+
+              {(googleClientId || googleSub) && (
+                <details className="settings-s3-manual-ids">
+                  <summary>{t.settings.s3ManualIdsToggle}</summary>
+                  {googleClientId && (
+                    <div className="settings-item settings-item-copy">
+                      <span className="settings-item-label-group">
+                        <span className="settings-item-label">{t.settings.s3LingerClientId}</span>
+                        <InfoTip text={t.settings.s3LingerClientIdHelp} />
+                      </span>
+                      <div className="settings-copy-row">
+                        <code className="settings-copy-value" title={googleClientId}>{googleClientId}</code>
+                        <button
+                          type="button"
+                          className="settings-copy-btn"
+                          onClick={() => handleCopy('clientId', googleClientId)}
+                        >
+                          {copiedField === 'clientId' ? (
+                            <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                          ) : (
+                            <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                          )}
+                          {copiedField === 'clientId' ? t.settings.s3Copied : t.settings.s3Copy}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {googleSub && (
+                    <div className="settings-item settings-item-copy">
+                      <span className="settings-item-label-group">
+                        <span className="settings-item-label">{t.settings.s3GoogleAccountId}</span>
+                        <InfoTip text={t.settings.s3GoogleAccountIdHelp} />
+                      </span>
+                      <div className="settings-copy-row">
+                        <code className="settings-copy-value" title={googleSub}>{googleSub}</code>
+                        <button
+                          type="button"
+                          className="settings-copy-btn"
+                          onClick={() => handleCopy('sub', googleSub)}
+                        >
+                          {copiedField === 'sub' ? (
+                            <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                          ) : (
+                            <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                          )}
+                          {copiedField === 'sub' ? t.settings.s3Copied : t.settings.s3Copy}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </details>
+              )}
+            </motion.div>
           </div>
 
           <div className="settings-s3-feedback" aria-live="polite">
