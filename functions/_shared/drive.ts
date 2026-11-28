@@ -365,10 +365,19 @@ export async function listEntryPage(
   }, folderOptions)
 }
 
+const MAX_DRIVE_SEARCH_TERMS = 10
+
 export async function searchEntries(token: string, sessionId: string, session: SessionData, env: Env, query: string, folderOptions?: EnsureFolderOptions): Promise<DriveFileMeta[]> {
-  const escapedQuery = query.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+  const terms = Array.from(new Set(query.trim().split(/\s+/).filter(Boolean))).slice(0, MAX_DRIVE_SEARCH_TERMS)
+  if (terms.length === 0) return []
+  const fullTextClauses = terms
+    .map(term => {
+      const escaped = term.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+      return `fullText contains '${escaped}'`
+    })
+    .join(' and ')
   return withFolderFallback(token, sessionId, session, env, async folderId => {
-    const q = encodeURIComponent(`'${folderId}' in parents and trashed=false and mimeType='text/plain' and fullText contains '${escapedQuery}'`)
+    const q = encodeURIComponent(`'${folderId}' in parents and trashed=false and mimeType='text/plain' and ${fullTextClauses}`)
     const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version)')
     return listAllFiles(token, `${BASE}/files?q=${q}&fields=${fields}&pageSize=${FILES_PAGE_SIZE}`)
   }, folderOptions)

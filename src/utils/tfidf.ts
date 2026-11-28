@@ -2,6 +2,19 @@
 // Hoisted to module level so it's compiled once, not per-character.
 const PUNCT = /[.,!?;:"'()[\]{}\-_/\\|@#$%^&*+=~`<>。、！？；：「」『』【】（）]/
 
+const jaSegmenter = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter('ja', { granularity: 'word' })
+  : null
+
+// Pure-hiragana grammatical words/particles that add noise when emitted as whole words.
+const HIRAGANA_ONLY = /^[\u3041-\u3096ー]+$/
+const JA_STOPWORDS = new Set([
+  'です', 'ます', 'した', 'して', 'いる', 'ある', 'なる', 'する', 'れる', 'られ',
+  'ない', 'たい', 'から', 'まで', 'ので', 'のに', 'けど', 'けれど', 'ながら',
+  'こと', 'もの', 'これ', 'それ', 'あれ', 'この', 'その', 'あの', 'ここ', 'そこ',
+  'そして', 'しかし', 'でも', 'また', 'ただ', 'とても', 'かなり', 'ちょっと',
+])
+
 export function tokenize(text: string): string[] {
   const normalized = text.normalize('NFKC').toLowerCase()
   const tokens: string[] = []
@@ -11,7 +24,22 @@ export function tokenize(text: string): string[] {
     tokens.push(word)
   }
 
-  // Character bigrams for all text — handles CJK/Japanese natively without a tokenizer.
+  // Word-level Japanese tokens via Intl.Segmenter (captures multi-char nouns/katakana
+  // like 図書館 or コーヒー cleanly alongside bigrams below).
+  if (jaSegmenter) {
+    for (const seg of jaSegmenter.segment(normalized)) {
+      if (!seg.isWordLike) continue
+      const w = seg.segment
+      if (w.length < 2) continue
+      // Skip ASCII words already added above
+      if (/^[a-zÀ-ɏ0-9]+$/.test(w)) continue
+      if (HIRAGANA_ONLY.test(w) && (w.length <= 2 || JA_STOPWORDS.has(w))) continue
+      tokens.push(w)
+    }
+  }
+
+  // Character bigrams for all text — handles CJK/Japanese inflection and partial
+  // compound matching without requiring an external dictionary.
   // Iterate by Unicode code point (not UTF-16 code unit) to handle emoji/astral chars.
   const chars = [...normalized]
   for (let i = 0; i < chars.length - 1; i++) {
@@ -49,6 +77,7 @@ export interface TfIdfIndex {
   contents: Map<string, string>              // date → raw content for snippet extraction
   termCounts?: Map<string, DocTermCounts>    // date → cached token counts for incremental updates
   df?: Map<string, number>                   // token → document frequency
+  avgDocLength?: number                      // average token count across indexed docs for BM25
 }
 
 function countDocTerms(content: string): DocTermCounts {
@@ -56,6 +85,13 @@ function countDocTerms(content: string): DocTermCounts {
   const counts = new Map<string, number>()
   for (const t of tokens) counts.set(t, (counts.get(t) ?? 0) + 1)
   return { counts, totalTokens: tokens.length || 1 }
+}
+
+function computeAvgDocLength(termCounts: Map<string, DocTermCounts>): number {
+  if (termCounts.size === 0) return 1
+  let total = 0
+  termCounts.forEach(({ totalTokens }) => { total += totalTokens })
+  return total / termCounts.size || 1
 }
 
 function computeVectors(termCounts: Map<string, DocTermCounts>, df: Map<string, number>): Map<string, Map<string, number>> {
@@ -81,7 +117,7 @@ function computeVectors(termCounts: Map<string, DocTermCounts>, df: Map<string, 
 
 export function buildIndex(docs: TfIdfDoc[]): TfIdfIndex {
   const N = docs.length
-  if (N === 0) return { vectors: new Map(), contents: new Map(), termCounts: new Map(), df: new Map() }
+  if (N === 0) return { vectors: new Map(), contents: new Map(), termCounts: new Map(), df: new Map(), avgDocLength: 1 }
 
   const termCounts = new Map<string, DocTermCounts>()
   const contents = new Map<string, string>()
@@ -96,7 +132,13 @@ export function buildIndex(docs: TfIdfDoc[]): TfIdfIndex {
     }
   }
 
-  return { vectors: computeVectors(termCounts, df), contents, termCounts, df }
+  return {
+    vectors: computeVectors(termCounts, df),
+    contents,
+    termCounts,
+    df,
+    avgDocLength: computeAvgDocLength(termCounts),
+  }
 }
 
 /** Incrementally update a single document without re-tokenizing other entries. */
@@ -126,7 +168,13 @@ export function updateIndex(index: TfIdfIndex, date: string, content: string): T
     df.set(token, (df.get(token) ?? 0) + 1)
   }
 
-  return { vectors: computeVectors(termCounts, df), contents, termCounts, df }
+  return {
+    vectors: computeVectors(termCounts, df),
+    contents,
+    termCounts,
+    df,
+    avgDocLength: computeAvgDocLength(termCounts),
+  }
 }
 
 export interface SearchHit {
@@ -135,27 +183,97 @@ export interface SearchHit {
   snippet: string
 }
 
-export function search(index: TfIdfIndex, query: string, limit = 20): SearchHit[] {
-  const queryTokens = tokenize(query)
-  if (queryTokens.length === 0 || index.vectors.size === 0) return []
+const BM25_K1 = 1.2
+const BM25_B = 0.75
 
+function countOccurrences(haystack: string, needle: string): number {
+  let count = 0
+  let pos = 0
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count++
+    pos += needle.length
+  }
+  return count
+}
+
+export function search(index: TfIdfIndex, query: string, limit = 20): SearchHit[] {
+  const normalizedQuery = query.normalize('NFKC').toLowerCase().trim()
+  if (!normalizedQuery || index.vectors.size === 0) return []
+
+  const rawTerms = normalizedQuery.split(/\s+/).filter(Boolean)
+  const uniqueQueryTokens = Array.from(new Set(tokenize(query).filter(t => !NOISE_BIGRAMS.has(t))))
+  const hasShortTerm = rawTerms.some(t => [...t].length === 1)
+
+  if (uniqueQueryTokens.length === 0 && !hasShortTerm) return []
+
+  const N = index.vectors.size
+  const avgDl = index.avgDocLength ?? (index.termCounts ? computeAvgDocLength(index.termCounts) : 1)
   const scores: { date: string; score: number }[] = []
 
   index.vectors.forEach((vec, date) => {
+    const rawContent = index.contents.get(date) ?? ''
+    const normContent = rawContent.normalize('NFKC').toLowerCase()
+    const docTerms = index.termCounts?.get(date)
     let score = 0
-    for (const token of queryTokens) {
-      const s = vec.get(token)
-      if (s) score += s
+
+    if (docTerms && index.df) {
+      const dl = docTerms.totalTokens
+      for (const token of uniqueQueryTokens) {
+        const tf = docTerms.counts.get(token) ?? 0
+        if (tf === 0) continue
+        const df = index.df.get(token) ?? 0
+        const idf = Math.log((N - df + 0.5) / (df + 0.5) + 1)
+        const bm25 = idf * ((tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * (dl / avgDl))))
+        score += bm25
+      }
+    } else {
+      for (const token of uniqueQueryTokens) {
+        const s = vec.get(token)
+        if (s) score += s
+      }
     }
-    if (score > 0) scores.push({ date, score })
+
+    // Fallback for single-character queries/terms (e.g. "猫", "C") that produce no bigrams
+    if (hasShortTerm) {
+      for (const term of rawTerms) {
+        if ([...term].length === 1) {
+          const occ = countOccurrences(normContent, term)
+          if (occ > 0) {
+            score += (occ * (BM25_K1 + 1)) / (occ + BM25_K1)
+          }
+        }
+      }
+    }
+
+    if (score <= 0) return
+
+    // Coverage boost: reward documents containing a higher fraction of the query terms
+    if (rawTerms.length > 1) {
+      let matchedTerms = 0
+      for (const term of rawTerms) {
+        if (normContent.includes(term)) matchedTerms++
+      }
+      if (matchedTerms > 0) {
+        score *= 0.5 + 0.5 * (matchedTerms / rawTerms.length)
+      } else {
+        score *= 0.4
+      }
+      // Phrase boost when the full multi-term query appears verbatim
+      if (normContent.includes(normalizedQuery)) {
+        score *= 1.3
+      }
+    }
+
+    scores.push({ date, score })
   })
 
   scores.sort((a, b) => b.score - a.score)
 
+  const snippetNeedles = rawTerms.length > 0 ? rawTerms : uniqueQueryTokens
   return scores.slice(0, limit).map(({ date, score }) => ({
     date,
     score,
-    snippet: extractSnippet(index.contents.get(date) ?? '', queryTokens),
+    snippet: extractBestSnippet(index.contents.get(date) ?? '', snippetNeedles),
   }))
 }
 
@@ -206,15 +324,121 @@ export function findSimilar(index: TfIdfIndex, date: string, limit = 5): string[
   return scores.slice(0, limit).map(s => s.date)
 }
 
-function extractSnippet(content: string, queryTokens: string[], maxLen = 120): string {
-  const normalized = content.normalize('NFKC').toLowerCase()
-  let bestIdx = -1
+export interface MatchRange {
+  start: number
+  end: number
+  termIdx: number
+}
 
-  for (const token of queryTokens) {
-    const idx = normalized.indexOf(token)
-    if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) bestIdx = idx
+/**
+ * Finds all NFKC-normalized, case-insensitive occurrences of `terms` in `text`,
+ * returning non-overlapping ranges mapped back to `text`'s original UTF-16 indices.
+ */
+export function findNormalizedMatchRanges(text: string, terms: string[]): MatchRange[] {
+  const normTerms = terms
+    .map((t, termIdx) => ({ norm: t.normalize('NFKC').toLowerCase(), termIdx }))
+    .filter(t => t.norm.length > 0)
+  if (normTerms.length === 0 || !text) return []
+
+  const normText = text.normalize('NFKC').toLowerCase()
+  const sameLength = normText.length === text.length
+
+  let origStartMap: number[] | null = null
+  let origEndMap: number[] | null = null
+  if (!sameLength) {
+    origStartMap = []
+    origEndMap = []
+    for (let i = 0; i < text.length; ) {
+      const cp = text.codePointAt(i)!
+      const chLen = cp > 0xffff ? 2 : 1
+      const piece = text.slice(i, i + chLen).normalize('NFKC').toLowerCase()
+      for (let j = 0; j < piece.length; j++) {
+        origStartMap.push(i)
+        origEndMap.push(i + chLen)
+      }
+      i += chLen
+    }
   }
 
-  const start = bestIdx === -1 ? 0 : Math.max(0, bestIdx - 40)
-  return content.slice(start, start + maxLen).replace(/\n/g, ' ')
+  const rawRanges: MatchRange[] = []
+  for (const { norm, termIdx } of normTerms) {
+    let pos = 0
+    while ((pos = normText.indexOf(norm, pos)) !== -1) {
+      const endPos = pos + norm.length
+      const start = sameLength ? pos : (origStartMap![pos] ?? 0)
+      const end = sameLength ? endPos : (origEndMap![endPos - 1] ?? text.length)
+      rawRanges.push({ start, end, termIdx })
+      pos = endPos
+    }
+  }
+
+  if (rawRanges.length === 0) return []
+  rawRanges.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start))
+
+  // Merge/drop overlapping ranges so highlighters can slice cleanly
+  const merged: MatchRange[] = [rawRanges[0]]
+  for (let i = 1; i < rawRanges.length; i++) {
+    const prev = merged[merged.length - 1]
+    const curr = rawRanges[i]
+    if (curr.start < prev.end) {
+      if (curr.end > prev.end) {
+        prev.end = curr.end
+      }
+    } else {
+      merged.push(curr)
+    }
+  }
+  return merged
+}
+
+/**
+ * Extracts a snippet of up to `maxLen` characters centered on the window
+ * containing the highest density of distinct matched query terms.
+ */
+export function extractBestSnippet(content: string, queryTerms: string[], maxLen = 120): string {
+  const ranges = findNormalizedMatchRanges(content, queryTerms)
+  if (ranges.length === 0) {
+    return content.slice(0, maxLen).replace(/\n/g, ' ')
+  }
+
+  let bestStart = Math.max(0, ranges[0].start - 35)
+  let bestDistinct = 0
+  let bestTotal = 0
+
+  for (let i = 0; i < ranges.length; i++) {
+    const candidateStart = Math.max(0, ranges[i].start - 35)
+    const candidateEnd = candidateStart + maxLen
+    const seen = new Set<number>()
+    let total = 0
+    for (let j = i; j < ranges.length && ranges[j].start < candidateEnd; j++) {
+      seen.add(ranges[j].termIdx)
+      total++
+    }
+    if (seen.size > bestDistinct || (seen.size === bestDistinct && total > bestTotal)) {
+      bestDistinct = seen.size
+      bestTotal = total
+      bestStart = candidateStart
+    }
+  }
+
+  // Snap start to a nearby sentence/line boundary if it keeps the first match visible
+  if (bestStart > 0) {
+    const firstInWindow = ranges.find(r => r.start >= bestStart)
+    if (firstInWindow) {
+      const searchFrom = Math.max(0, bestStart - 15)
+      const searchTo = Math.min(firstInWindow.start, bestStart + 15)
+      for (let i = searchTo; i >= searchFrom; i--) {
+        const ch = content[i]
+        if (ch === '\n' || ch === '。') {
+          const snapped = i + 1
+          if (firstInWindow.end - snapped <= maxLen - 10) {
+            bestStart = snapped
+          }
+          break
+        }
+      }
+    }
+  }
+
+  return content.slice(bestStart, bestStart + maxLen).replace(/\n/g, ' ')
 }

@@ -141,4 +141,17 @@ describe('SearchBar', () => {
     expect(screen.getByRole('button').textContent).toContain('alpha match')
     expect(screen.queryByText('No results')).toBeNull()
   })
+
+  it('highlights NFKC-equivalent text while preserving original characters', async () => {
+    const nfkcMatch: SearchResult = {
+      results: [{ date: '2026-04-01', snippet: 'Ａｌｐｈａ and ｶﾌｪ' }],
+      unindexedCount: 0,
+      totalCount: 1,
+    }
+    const { input } = setup(nfkcMatch)
+    fireEvent.change(input, { target: { value: 'alpha カフェ' } })
+    await advance()
+    const marks = Array.from(document.querySelectorAll('mark')).map(m => m.textContent)
+    expect(marks).toEqual(['Ａｌｐｈａ', 'ｶﾌｪ'])
+  })
 })

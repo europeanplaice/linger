@@ -2,6 +2,7 @@ import { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState, typ
 import { AnimatePresence, motion } from 'motion/react'
 import type { SearchResult } from '../hooks/useDiary'
 import { diaryDateLabel } from '../utils/date'
+import { findNormalizedMatchRanges } from '../utils/tfidf'
 import { useI18n } from '../i18n'
 
 interface Result {
@@ -16,12 +17,21 @@ interface Props {
 }
 
 function highlightSnippet(snippet: string, query: string): ReactNode {
-  const trimmed = query.trim()
-  if (!trimmed) return snippet
-  const escaped = trimmed.split(/\s+/).filter(Boolean)
-    .map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-  const parts = snippet.split(new RegExp(`(${escaped})`, 'gi'))
-  return parts.map((part, i) => i % 2 === 1 ? <mark key={i}>{part}</mark> : part)
+  const terms = query.trim().split(/\s+/).filter(Boolean)
+  if (terms.length === 0) return snippet
+  const ranges = findNormalizedMatchRanges(snippet, terms)
+  if (ranges.length === 0) return snippet
+
+  const parts: ReactNode[] = []
+  let cursor = 0
+  for (let i = 0; i < ranges.length; i++) {
+    const { start, end } = ranges[i]
+    if (start > cursor) parts.push(snippet.slice(cursor, start))
+    parts.push(<mark key={i}>{snippet.slice(start, end)}</mark>)
+    cursor = end
+  }
+  if (cursor < snippet.length) parts.push(snippet.slice(cursor))
+  return parts
 }
 
 const SEARCH_DEBOUNCE_MS = 250

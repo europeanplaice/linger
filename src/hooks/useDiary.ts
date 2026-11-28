@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError, DriveHttpError } from '../api/driveEntries'
+import { extractBestSnippet } from '../utils/tfidf'
 import { getAllCached, putCached, deleteCached, clearCache, syncCachedBatch } from '../lib/secureCache'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
@@ -95,29 +96,48 @@ function headSnippet(text: string): string {
   return text.slice(0, 120).replace(/\n/g, ' ')
 }
 
-// Substring-match every term (case-insensitive, falling back to NFKC
-// normalization so half/full-width forms match); the snippet centres on the
-// first term's match. Returns null when any term is missing.
+// Substring-match every term (NFKC-normalized and case-insensitive); the
+// snippet centres on the densest cluster of matched terms in the original text.
+// Returns null when any term is missing.
 function localMatchSnippet(text: string, terms: string[]): string | null {
-  const plain = text.toLowerCase()
-  let normalized: string | null = null
-  let snippetSource = text
-  let snippetIdx = -1
+  const normalized = normalizeForSearch(text)
   for (const term of terms) {
-    let idx = plain.indexOf(term.toLowerCase())
-    let source = text
-    if (idx === -1) {
-      normalized ??= normalizeForSearch(text)
-      idx = normalized.indexOf(normalizeForSearch(term))
-      source = normalized
-    }
-    if (idx === -1) return null
-    if (snippetIdx === -1) {
-      snippetIdx = idx
-      snippetSource = source
+    if (!normalized.includes(normalizeForSearch(term))) return null
+  }
+  return extractBestSnippet(text, terms, 120)
+}
+
+function countTermOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0
+  let count = 0
+  let pos = 0
+  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
+    count++
+    pos += needle.length
+  }
+  return count
+}
+
+function scoreSearchHit(text: string | undefined, terms: string[], fullQuery: string, date: string, referenceMs: number): number {
+  const entryMs = Date.parse(date)
+  const ageDays = Number.isFinite(entryMs) ? Math.max(0, (referenceMs - entryMs) / 86_400_000) : 3650
+  const recencyBoost = 0.25 / (1 + ageDays / 365)
+  if (!text) return 0.5 + recencyBoost
+
+  const normText = normalizeForSearch(text)
+  let tfScore = 0
+  for (const term of terms) {
+    const normTerm = normalizeForSearch(term)
+    const occ = countTermOccurrences(normText, normTerm)
+    if (occ > 0) {
+      tfScore += (occ * 2.2) / (occ + 1.2)
     }
   }
-  return snippetSource.slice(Math.max(0, snippetIdx - 40), snippetIdx + 80).replace(/\n/g, ' ')
+  if (tfScore === 0) return 0.5 + recencyBoost
+
+  const normQuery = normalizeForSearch(fullQuery.trim())
+  const phraseBonus = terms.length > 1 && normText.includes(normQuery) ? 1.5 : 0
+  return tfScore + phraseBonus + recencyBoost
 }
 
 // A failure worth keeping the edit as a durable local draft: the device is offline
@@ -831,7 +851,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     // Local pass: substring-match entries whose content is already cached.
     // This works offline and catches CJK text that Drive's fullText tokenizer
     // misses.
-    const found = new Map<string, string>()
+    const found = new Map<string, { snippet: string; text?: string }>()
     let uncachedCount = 0
     for (const [date, entry] of cached) {
       if (!entry.content) {
@@ -839,7 +859,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         continue
       }
       const snippet = localMatchSnippet(entry.content.content, terms)
-      if (snippet !== null) found.set(date, snippet)
+      if (snippet !== null) found.set(date, { snippet, text: entry.content.content })
     }
 
     // Remote pass: Drive fullText search covers entries without local content,
@@ -859,7 +879,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         if (text !== undefined) {
           // Content is cached but the substring pass missed it — Drive matched
           // via tokenization, so include it with a leading snippet.
-          found.set(c.date, headSnippet(text))
+          found.set(c.date, { snippet: headSnippet(text), text })
         } else {
           toFetch.push(c)
         }
@@ -883,7 +903,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
             if (ex) next.set(date, { ...ex, content: loaded.entry, snippet })
             return next
           })
-          found.set(date, snippet)
+          found.set(date, { snippet, text })
         } catch {
           failedCount++
         }
@@ -895,8 +915,14 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
 
     if (!scope.active) return { results: [], unindexedCount: 0, totalCount: 0 }
-    const results = Array.from(found, ([date, snippet]) => ({ date, snippet }))
-    results.sort((a, b) => b.date.localeCompare(a.date))
+    const referenceMs = Date.now()
+    const scored = Array.from(found, ([date, { snippet, text }]) => ({
+      date,
+      snippet,
+      score: scoreSearchHit(text, terms, query, date, referenceMs),
+    }))
+    scored.sort((a, b) => b.score - a.score || b.date.localeCompare(a.date))
+    const results = scored.map(({ date, snippet }) => ({ date, snippet }))
     const totalCount = results.length + unfetchedMatches
     return { results: results.slice(0, SEARCH_RESULT_LIMIT), unindexedCount: failedCount, totalCount }
   }, [isSignedIn, updateCache, getScope])

@@ -3,7 +3,7 @@ import { encodeVaultBytes } from '../../functions/_shared/vaultCrypto'
 import {
   inspectDriveFolder, ensureFolder, getEntryContent, saveEntry, trashEntry, generateFileId,
   listRevisions, getRevisionContent, getDiaryFileMeta, describeDriveError, DriveError, DriveConflictError,
-  listEntries, getStartPageToken, getChanges, migrateMdToTxt, findJsonFile,
+  listEntries, searchEntries, getStartPageToken, getChanges, migrateMdToTxt, findJsonFile,
   beginEntryUpload, entryUploadStatus,
 } from '../../functions/_shared/drive'
 
@@ -842,5 +842,19 @@ describe('diary folder inspection', () => {
     mockFetch(driveJsonResponse(meta))
     await expect(inspectDriveFolder('token', 'folder')).rejects.toThrow('FOLDER_UNAVAILABLE')
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('searchEntries', () => {
+  it('splits multi-word queries into separate fullText contains clauses', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(driveJsonResponse({ files: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await searchEntries('token', testUserId, { refresh_token: 'rt', access_token: 'at', expires_at: 1000, folder_id: 'folder-1' } as any, { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() } } as any, 'coffee  morning coffee')
+
+    const searchUrl = new URL(fetchMock.mock.calls[0][0])
+    const q = searchUrl.searchParams.get('q') ?? ''
+    expect(q).toContain("fullText contains 'coffee' and fullText contains 'morning'")
   })
 })

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tokenize, buildIndex, search, findSimilar, sharedTokens } from '../../src/utils/tfidf'
+import { tokenize, buildIndex, search, findSimilar, sharedTokens, extractBestSnippet } from '../../src/utils/tfidf'
 
 describe('tokenize', () => {
   it('extracts word tokens from English text', () => {
@@ -299,5 +299,49 @@ describe('sharedTokens', () => {
     expect(tokens).not.toContain('です')
     expect(tokens).not.toContain('ます')
     expect(tokens).not.toContain('した')
+  })
+})
+
+describe('search quality improvements', () => {
+  it('supports single-character queries (e.g. 猫)', () => {
+    const idx = buildIndex([
+      { date: '2024-01-01', content: '公園で猫を見かけた。' },
+      { date: '2024-01-02', content: '犬と散歩した。' },
+    ])
+    const results = search(idx, '猫')
+    expect(results.map(r => r.date)).toEqual(['2024-01-01'])
+  })
+
+  it('ranks documents matching all query terms above documents repeating only one term', () => {
+    const idx = buildIndex([
+      { date: '2024-01-01', content: 'コーヒー コーヒー コーヒー コーヒー 美味しい' },
+      { date: '2024-01-02', content: '朝にコーヒーを飲みながら読書をした。' },
+    ])
+    const results = search(idx, 'コーヒー 読書')
+    expect(results[0].date).toBe('2024-01-02')
+  })
+
+  it('gives phrase boost when multi-word query appears verbatim', () => {
+    const idx = buildIndex([
+      { date: '2024-01-01', content: 'morning walk in the park and then coffee at home' },
+      { date: '2024-01-02', content: 'had morning coffee before starting work today' },
+    ])
+    const results = search(idx, 'morning coffee')
+    expect(results[0].date).toBe('2024-01-02')
+  })
+
+  it('extracts word-level Japanese tokens with Intl.Segmenter when available', () => {
+    const tokens = tokenize('図書館でプログラミングの本を読んだ')
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+      expect(tokens).toContain('図書館')
+      expect(tokens).toContain('プログラミング')
+    }
+  })
+
+  it('extractBestSnippet picks the window with the highest density of distinct query terms', () => {
+    const text = '朝はコーヒーを飲んだ。' + 'あ'.repeat(160) + '午後は静かなカフェでコーヒーを飲みながら読書に集中した。'
+    const snippet = extractBestSnippet(text, ['コーヒー', '読書'], 80)
+    expect(snippet).toContain('コーヒー')
+    expect(snippet).toContain('読書')
   })
 })

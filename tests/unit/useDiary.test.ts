@@ -268,3 +268,28 @@ describe('useDiary pending save after session expiry', () => {
     expect(driveEntries.saveEntry).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('useDiary search ranking', () => {
+  it('ranks an older high-relevance entry above a newer single-mention entry', async () => {
+    const cachedEntries = [
+      {
+        date: '2026-08-19',
+        meta: meta('2026-08-19'),
+        content: entryObj('2026-08-19', '今日は少しコーヒーを飲んだ。'),
+      },
+      {
+        date: '2024-01-10',
+        meta: meta('2024-01-10'),
+        content: entryObj('2024-01-10', 'コーヒーの豆を買った。コーヒーを淹れるのが楽しい。美味しいコーヒーだった。'),
+      },
+    ]
+    vi.mocked(diaryCache.getAllCached).mockResolvedValueOnce(cachedEntries)
+    vi.mocked(driveEntries.listEntries).mockResolvedValueOnce([meta('2026-08-19'), meta('2024-01-10')])
+
+    const { result } = renderUseDiary()
+    await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+
+    const res = await result.current.search('コーヒー')
+    expect(res.results.map(r => r.date)).toEqual(['2024-01-10', '2026-08-19'])
+  })
+})
