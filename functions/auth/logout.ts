@@ -3,7 +3,7 @@ import type { Env } from '../_shared/session'
 import { getPasskeySessionUserId } from '../_shared/authStore'
 import { parseSessionId, getSession, validateRequestAccount, invalidateSession, clearSessionCookie, validateMutationOrigin, jsonResponse } from '../_shared/session'
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUntil }) => {
   const originError = validateMutationOrigin(request, env)
   if (originError) return originError
 
@@ -19,6 +19,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       if (accountError) return accountError
     }
     await invalidateSession(sessionId, undefined, env)
+    if (env.DIARY_WRITER) {
+      const notify = env.DIARY_WRITER.getByName(userId)
+        .notifySyncEvent({ type: 'SESSION_REVOKED', sessionId })
+        .catch(() => {})
+      if (typeof waitUntil === 'function') waitUntil(notify)
+    }
   }
   const secure = !env.SESSION_DOMAIN.startsWith('http://')
   const headers = new Headers({

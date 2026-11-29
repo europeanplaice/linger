@@ -197,6 +197,20 @@ export const onRequestPut: PagesFunction<Env, string, Data> = async (context) =>
       persistSession()
     }
 
+    if (session.user_id && context.env.S3_WORKFLOW_SERVICE) {
+      const notify = context.env.S3_WORKFLOW_SERVICE.notifySyncEvent({
+        sessionId,
+        accountKey: session.user_id,
+        vaultKey: session.vault_key,
+        accessToken,
+        expiresAt: session.expires_at ?? 0,
+        idToken: context.data.idToken,
+        event: { type: 'MILESTONES_UPDATED', sourceSessionId: sessionId },
+      }).catch(() => {})
+      if (typeof context.waitUntil === 'function') context.waitUntil(notify)
+      else await notify
+    }
+
     return jsonResponse(meta)
   } catch (e) {
     console.error('milestones.ts: PUT failed')

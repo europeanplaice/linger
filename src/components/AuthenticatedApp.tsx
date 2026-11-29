@@ -15,6 +15,7 @@ import type { useFontSize } from '../hooks/useFontSize'
 import { useHolidayCountry } from '../hooks/useHolidayCountry'
 import { useOnline } from '../hooks/useOnline'
 import { useTabSync } from '../hooks/useTabSync'
+import { useDiarySocket } from '../hooks/useDiarySocket'
 import { useS3Backfill } from '../hooks/useS3Backfill'
 import { useS3StaleEntryAutoResync } from '../hooks/useS3StaleEntryAutoResync'
 import { Keyboard } from 'lucide-react'
@@ -287,6 +288,20 @@ export function AuthenticatedApp({
         .catch(() => {})
     }
   }, [diary.refreshEntries]))
+
+  useDiarySocket(isSignedIn && !tokenExpired && initialLoadComplete, useCallback((event) => {
+    if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
+      diary.refreshEntries()
+        .then(() => setEntryRefreshSignal(v => v + 1))
+        .catch(() => {})
+    } else if (event.type === 'S3_STATUS_UPDATED') {
+      if (selectedDateRef.current === event.date) {
+        setEntryRefreshSignal(v => v + 1)
+      }
+    } else if (event.type === 'SESSION_REVOKED') {
+      handleExpired()
+    }
+  }, [diary.refreshEntries, handleExpired]))
 
   useEffect(() => {
     if (!isSignedIn) {

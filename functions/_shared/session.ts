@@ -1,5 +1,5 @@
 import type { S3BackupRequest, S3WorkflowService } from './s3Workflow'
-import type { DiaryFolderSelection, DiaryWriterAuth } from './diaryWriter'
+import type { DiaryFolderSelection, DiarySyncSocketEvent, DiaryWriterAuth } from './diaryWriter'
 import type { DriveFileMeta } from './drive'
 import { createD1Session, isD1SessionRevoked, legacyAuthEnabled, readD1Session, readD1SessionByStorageId, revokeD1Session, saveD1Session } from './authStore'
 
@@ -31,6 +31,7 @@ export interface Env {
       fetch(request: Request): Promise<Response>
       ensureFolder(input: { sessionId: string; accountKey: string; accessToken: string; expiresAt: number; idToken?: string; vaultKey?: string }): Promise<string>
       selectFolder(input: DiaryFolderSelection): Promise<string>
+      notifySyncEvent(event: DiarySyncSocketEvent): Promise<void>
     }
   }
 }
@@ -300,7 +301,14 @@ function allowedOrigins(env: Env): { origins: Set<string>; isLocalDev: boolean }
 
 export function validateMutationOrigin(request: Request, env: Env): Response | null {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method.toUpperCase())) return null
+  return validateSameOrigin(request, env)
+}
 
+export function validateWebSocketOrigin(request: Request, env: Env): Response | null {
+  return validateSameOrigin(request, env)
+}
+
+function validateSameOrigin(request: Request, env: Env): Response | null {
   const { origins, isLocalDev } = allowedOrigins(env)
   const origin = request.headers.get('Origin')
   if (!origin || !origins.has(origin)) {

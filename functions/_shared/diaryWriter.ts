@@ -37,6 +37,15 @@ export type DiaryUploadResult =
   | { status: number; body: { error: string }; retryAfter?: string }
 
 export const DIARY_UPLOAD_URL = 'https://diary-writer.internal/upload'
+export const DIARY_WS_URL = 'https://diary-writer.internal/ws'
+export const DIARY_WS_SESSION_HEADER = 'X-Linger-Session-Id'
+
+export type DiarySyncSocketEvent =
+  | { type: 'DIARY_UPDATED'; date: string; version?: string; sourceSessionId?: string }
+  | { type: 'DIARY_REMOVED'; date: string; sourceSessionId?: string }
+  | { type: 'MILESTONES_UPDATED'; sourceSessionId?: string }
+  | { type: 'S3_STATUS_UPDATED'; date: string; sourceSessionId?: string }
+  | { type: 'SESSION_REVOKED'; sessionId: string }
 
 export function diaryUploadResponse(result: DiaryUploadResult): Response {
   const retryAfter = 'retryAfter' in result ? result.retryAfter : undefined
@@ -49,6 +58,8 @@ export interface DiaryWriterService {
   selectDiaryFolder(input: DiaryFolderSelection): Promise<string>
   mutateDiaryEntry(input: DiaryMutationInput): Promise<Response>
   uploadDiaryEntry(input: DiaryUploadInput): Promise<DiaryUploadResult>
+  issueWsTicket(input: DiaryWriterAuth): Promise<string>
+  notifySyncEvent(input: DiaryWriterAuth & { event: DiarySyncSocketEvent }): Promise<void>
 }
 
 // Never fall back to an uncoordinated write when the service is unavailable.

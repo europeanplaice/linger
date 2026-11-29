@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
-import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
-import { DIARY_UPLOAD_URL, diaryUploadResponse } from '../../../functions/_shared/diaryWriter'
+import type { DiaryFolderSelection, DiaryMutationInput, DiarySyncSocketEvent, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
+import { DIARY_UPLOAD_URL, DIARY_WS_SESSION_HEADER, DIARY_WS_URL, diaryUploadResponse } from '../../../functions/_shared/diaryWriter'
 import { removeDiaryEntry, saveDiaryEntry } from '../../../functions/_shared/entryMutation'
 import { mirrorCurrentEntry, mirrorEntryDelete, mirrorEntrySave } from '../../../functions/_shared/s3Settings'
 import { beginEntryUpload, cancelEntryUpload, DriveConflictError, DriveError, ensureFolder, entryUploadStatus, findEntryMeta, generateFileIds, getDiaryFileMeta, getEntryContent, getEntryMeta, inspectDriveFolder, listDriveFolders, saveEntry } from '../../../functions/_shared/drive'
@@ -17,6 +17,13 @@ const FILE_ID_POOL_KEY = 'file-id-pool:v1'
 const FILE_ID_POOL_BATCH = 20
 const UPLOAD_IDLE_MS = 60_000
 const MAX_PENDING_UPLOADS = 32
+const WS_TICKET_PREFIX = 'ws-ticket:'
+const WS_TICKET_TTL_MS = 30_000
+
+interface WsTicketRecord {
+  sessionId: string
+  expiresAt: number
+}
 interface PendingUpload {
   operationId: string
   date: string
@@ -41,6 +48,69 @@ const uploadBusy = {
 export class DiaryWriter extends DurableObject<WorkflowEnv> {
   private tail: Promise<unknown> = Promise.resolve()
   private queued = 0
+
+  constructor(ctx: DurableObjectState, env: WorkflowEnv) {
+    super(ctx, env)
+    if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
+      this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'))
+    }
+  }
+
+  async issueWsTicket(sessionId: string): Promise<string> {
+    const bytes = new Uint8Array(24)
+    crypto.getRandomValues(bytes)
+    const ticket = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const now = Date.now()
+    const existing = await this.ctx.storage.list<WsTicketRecord>({ prefix: WS_TICKET_PREFIX, limit: 16 })
+    const expiredKeys: string[] = []
+    for (const [key, value] of existing.entries()) {
+      if (!value || value.expiresAt < now) expiredKeys.push(key)
+    }
+    if (expiredKeys.length > 0) await this.ctx.storage.delete(expiredKeys)
+    await this.ctx.storage.put(`${WS_TICKET_PREFIX}${ticket}`, { sessionId, expiresAt: now + WS_TICKET_TTL_MS } satisfies WsTicketRecord)
+    return ticket
+  }
+
+  notifySyncEvent(event: DiarySyncSocketEvent): void {
+    this.broadcastSyncEvent(event)
+  }
+
+  private broadcastSyncEvent(event: DiarySyncSocketEvent): void {
+    if (typeof this.ctx.getWebSockets !== 'function') return
+    const payload = JSON.stringify(event)
+    for (const ws of this.ctx.getWebSockets()) {
+      const tags = this.ctx.getTags(ws)
+      if (event.type === 'SESSION_REVOKED') {
+        if (tags.includes(event.sessionId)) {
+          try {
+            ws.send(payload)
+            ws.close(4401, 'Session revoked')
+          } catch {
+            // Ignore closed or broken sockets.
+          }
+        }
+        continue
+      }
+      if (event.sourceSessionId && tags.includes(event.sourceSessionId)) continue
+      try {
+        ws.send(payload)
+      } catch {
+        // Ignore closed or broken sockets.
+      }
+    }
+  }
+
+  async webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): Promise<void> {
+    // Heartbeat 'ping' is handled without waking the DO via setWebSocketAutoResponse.
+  }
+
+  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    try { ws.close(code, reason) } catch { /* already closed */ }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    try { ws.close(1011, 'WebSocket error') } catch { /* already closed */ }
+  }
 
   private async serialize<T>(operation: () => Promise<T>): Promise<T> {
     if (this.queued >= 32) throw new Error('Diary writer is busy')
@@ -252,9 +322,11 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       if (session.folder_id) await this.writeMetadata('folder', input, session.folder_id)
       if (response.ok && input.method === 'DELETE') {
         await this.ctx.storage.delete([key, reservationKey])
+        this.broadcastSyncEvent({ type: 'DIARY_REMOVED', date: input.date, sourceSessionId: input.sessionId })
       } else if (response.ok) {
         const meta = await response.clone().json() as DriveFileMeta
         await this.writeMetadata(key, input, meta.id)
+        this.broadcastSyncEvent({ type: 'DIARY_UPDATED', date: input.date, version: meta.version, sourceSessionId: input.sessionId })
       }
       return response
     })
@@ -296,6 +368,22 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   }
 
   async fetch(request: Request): Promise<Response> {
+    if (request.url.startsWith(DIARY_WS_URL) && request.method === 'GET' && request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+      const ticket = new URL(request.url).searchParams.get('ticket')
+      const sessionId = request.headers.get(DIARY_WS_SESSION_HEADER)
+      if (!ticket || !sessionId) return new Response('Unauthorized', { status: 401 })
+      const ticketKey = `${WS_TICKET_PREFIX}${ticket}`
+      const record = await this.ctx.storage.get<WsTicketRecord>(ticketKey)
+      await this.ctx.storage.delete(ticketKey)
+      if (!record || record.sessionId !== sessionId || record.expiresAt < Date.now()) {
+        return new Response('Unauthorized', { status: 401 })
+      }
+      const pair = new WebSocketPair()
+      const client = pair[0]
+      const server = pair[1]
+      this.ctx.acceptWebSocket(server, [sessionId])
+      return new Response(null, { status: 101, webSocket: client })
+    }
     if (request.url !== DIARY_UPLOAD_URL || request.method !== 'POST') return new Response(null, { status: 404 })
     const input = await request.json<DiaryUploadInput>()
     try {
@@ -402,7 +490,12 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       await txn.put({ [fileKey]: fileEnvelope, [receiptKey]: receiptEnvelope })
       await txn.delete([pendingKey, `create:v2:${dateKey}`])
     })
-    this.ctx.waitUntil(mirrorCurrentEntry(auth.accessToken, auth.sessionId, session, this.env, upload.date))
+    this.ctx.waitUntil(
+      mirrorCurrentEntry(auth.accessToken, auth.sessionId, session, this.env, upload.date)
+        .then(() => { this.broadcastSyncEvent({ type: 'S3_STATUS_UPDATED', date: upload.date }) })
+        .catch(() => {})
+    )
+    this.broadcastSyncEvent({ type: 'DIARY_UPDATED', date: upload.date, version: result.version, sourceSessionId: auth.sessionId })
     return result
   }
 
