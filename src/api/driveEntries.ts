@@ -192,8 +192,9 @@ async function apiFetchNoContent(url: string, init?: RequestInit): Promise<void>
   }
 }
 
-export async function listEntries(signal?: AbortSignal): Promise<DriveFileMeta[]> {
-  const { data } = await apiFetch<{ files: DriveFileMeta[] }>(`${BASE}/entries`, { signal })
+export async function listEntries(signal?: AbortSignal, trackChanges = true): Promise<DriveFileMeta[]> {
+  const headers = trackChanges ? undefined : { 'X-Linger-Changes-Baseline': 'skip' }
+  const { data } = await apiFetch<{ files: DriveFileMeta[] }>(`${BASE}/entries`, { signal, headers })
   return data?.files ?? []
 }
 
@@ -260,9 +261,9 @@ export async function readDriveEntry(fileId: string, date: string, auth: DriveRe
   }
 }
 
-export async function checkEntryMetadata(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal): Promise<DriveFileMeta | null | 'not-modified'> {
+export async function checkEntryMetadata(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal, current = false): Promise<DriveFileMeta | null | 'not-modified'> {
   const headers: Record<string, string> = cachedVersion ? { 'If-None-Match': cachedVersion } : {}
-  const params = `?metadata=1${fileId ? `&fileId=${encodeURIComponent(fileId)}` : ''}`
+  const params = `?metadata=1${current ? '&current=1' : ''}${fileId ? `&fileId=${encodeURIComponent(fileId)}` : ''}`
   const { data, status } = await apiFetch<{ meta: DriveFileMeta }>(
     `${BASE}/entry/${encodeURIComponent(date)}${params}`,
     { headers, signal },

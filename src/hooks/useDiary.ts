@@ -27,6 +27,8 @@ interface DiaryScope {
   cacheReady: Promise<void>
   releaseCache: () => void
   controller: AbortController
+  initialLoad?: Promise<void>
+  socketRefresh: Promise<void>
   authStatus: AuthStatus
   email: string | null
   googleSub: string | null
@@ -57,6 +59,7 @@ export interface DiaryState {
   remove: (date: string, target?: { fileId: string; baseVersion: string }) => Promise<void>
   search: (query: string) => Promise<SearchResult>
   refreshEntries: () => Promise<void>
+  refreshSocketEntries: (date?: string) => Promise<void>
   prefetch: (dates: string[], concurrency?: number) => Promise<void>
   pendingSaveDate: string | null
   retryPendingSave: () => Promise<LoadedDiaryEntry | null>
@@ -215,7 +218,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   useEffect(() => {
     let releaseCache!: () => void
     const cacheReady = new Promise<void>(resolve => { releaseCache = resolve })
-    const scope: DiaryScope = { active: true, ready: false, cacheReady, releaseCache, controller: new AbortController(), authStatus, email, googleSub }
+    const scope: DiaryScope = { active: true, ready: false, cacheReady, releaseCache, controller: new AbortController(), socketRefresh: Promise.resolve(), authStatus, email, googleSub }
     scopeRef.current = scope
     cacheRef.current = new Map()
     setCache(new Map())
@@ -257,10 +260,11 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     setCache(next)
   }, [getScope])
 
-  const loadEntryList = useCallback(async (preserveExistingContent: boolean, syncPersistentCache: boolean): Promise<Map<string, EntryCache>> => {
+  const loadEntryList = useCallback(async (syncPersistentCache: boolean, trackChanges = true): Promise<Map<string, EntryCache>> => {
     const scope = getScope()
     if (!scope) return new Map()
-    const files = await listEntries(scope.controller.signal)
+    const before = cacheRef.current
+    const files = await listEntries(scope.controller.signal, trackChanges)
     if (!scope.active) return new Map()
 
     // Compute new state and IDB diff using the current cache snapshot
@@ -277,8 +281,11 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       prevDates.delete(date)
 
       const existing = prev.get(date)
+      if (!trackChanges && before.get(date) !== existing) {
+        if (existing) next.set(date, existing)
+        continue
+      }
       const canReuseContent = Boolean(
-        preserveExistingContent &&
         existing?.content &&
         existing.meta.id === f.id &&
         existing.meta.version === f.version,
@@ -299,8 +306,13 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       }
     }
 
-    for (const date of prevDates) {
-      if (prev.get(date)?.content) evicted.push(date)
+    for (const [date, existing] of prev) {
+      if (!prevDates.has(date)) continue
+      if (!trackChanges && before.get(date) !== existing) {
+        next.set(date, existing)
+        continue
+      }
+      if (existing.content) evicted.push(date)
       if (syncPersistentCache) toDelete.push(date)
     }
 
@@ -475,7 +487,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     setFreshListLoaded(false)
     setLoading(true)
     setError(null)
-    ;(async () => {
+    scope.initialLoad = (async () => {
       try {
         const canUsePersistentCache = email !== null
 
@@ -496,7 +508,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         // result as soon as it arrives rather than waiting for the full list.
         const today = todayYmd()
         void getContent(today).catch(() => {})
-        const freshCache = await loadEntryList(true, canUsePersistentCache)
+        const freshCache = await loadEntryList(canUsePersistentCache)
         if (!scope.active) return
         scope.ready = true
         setFreshListLoaded(true)
@@ -597,6 +609,50 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       throw e
     }
   }, [isSignedIn, email, updateCache, getScope])
+
+  const refreshSocketEntries = useCallback((date?: string): Promise<void> => {
+    const scope = getScope()
+    if (!isSignedIn || !scope) return Promise.resolve()
+    const refresh = scope.socketRefresh.then(async () => {
+      await scope.initialLoad
+      if (!scope.active) return
+      if (!date) {
+        await loadEntryList(scope.email !== null, false)
+        if (scope.active) {
+          scope.ready = true
+          setFreshListLoaded(true)
+          setError(null)
+        }
+        return
+      }
+
+      const before = cacheRef.current.get(date)
+      const meta = await checkEntryMetadata(date, undefined, undefined, scope.controller.signal, true)
+      if (!scope.active || meta === 'not-modified') return
+      const latest = cacheRef.current.get(date)
+      // Preserve a save or deletion that completed while this read was pending.
+      if (latest !== before && (!latest || !meta || latest.meta.id !== meta.id
+        || Number(latest.meta.version ?? 0) > Number(meta.version ?? 0))) return
+      if (meta && latest?.meta.id === meta.id && latest.meta.version === meta.version) return
+      if (!meta && !latest) return
+
+      updateCache(previous => {
+        const next = new Map(previous)
+        if (meta) next.set(date, { meta })
+        else next.delete(date)
+        return next
+      })
+      if (scope.email !== null) {
+        if (meta) void putCached({ owner: scope.email, date, meta }).catch(() => {})
+        else void deleteCached(date, scope.email).catch(() => {})
+      }
+    }).catch(error => {
+      if (scope.active && error instanceof TokenExpiredError) onExpiredRef.current()
+      throw error
+    })
+    scope.socketRefresh = refresh.catch(() => {})
+    return refresh
+  }, [getScope, isSignedIn, loadEntryList, updateCache, onExpiredRef])
 
   const save = useCallback(async (date: string, content: string, baseVersion: string | null, force = false, baseContent?: string | null, options?: SaveOptions): Promise<LoadedDiaryEntry> => {
     const scope = getScope()
@@ -1137,5 +1193,5 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const dates = useMemo(() => getScope() ? Array.from(cache.keys()).sort((a, b) => b.localeCompare(a)) : [], [cache, getScope])
   const hasLegacyMdFiles = useMemo(() => Boolean(getScope()) && Array.from(cache.values()).some(e => /\.md$/.test(e.meta.name)), [cache, getScope])
 
-  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, prefetch, pendingSaveDate, retryPendingSave, exportAll, importAll }
+  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, pendingSaveDate, retryPendingSave, exportAll, importAll }
 }

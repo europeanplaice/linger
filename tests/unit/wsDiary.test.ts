@@ -1,15 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import { onRequestPost as issueTicket } from '../../functions/api/drive/ws-ticket'
 import { onRequestGet as connectWs } from '../../functions/ws/diary'
-import { DIARY_WS_SESSION_HEADER } from '../../functions/_shared/diaryWriter'
-import * as sessionModule from '../../functions/_shared/session'
+import type { Env } from '../../functions/_shared/session'
 
 describe('WebSocket ticket and upgrade endpoints', () => {
   it('issues a ticket via S3_WORKFLOW_SERVICE', async () => {
-    const issueWsTicket = vi.fn().mockResolvedValue('ticket-123')
+    const ticket = 'x'.repeat(32)
+    const issueWsTicket = vi.fn().mockResolvedValue(ticket)
     const res = await issueTicket({
       request: new Request('https://linger.example.com/api/drive/ws-ticket', { method: 'POST' }),
       env: {
+        SESSION_DOMAIN: 'https://linger.example.com',
         S3_WORKFLOW_SERVICE: { issueWsTicket },
       },
       data: {
@@ -21,7 +22,9 @@ describe('WebSocket ticket and upgrade endpoints', () => {
     } as never)
 
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ ticket: 'ticket-123' })
+    const { connectionId } = await res.json() as { connectionId: string }
+    expect(connectionId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(res.headers.get('Set-Cookie')).toBe(`linger_diary_ws_${connectionId}=${ticket}; HttpOnly; Secure; SameSite=Strict; Path=/ws/diary; Max-Age=30`)
     expect(issueWsTicket).toHaveBeenCalledWith({
       sessionId: 'sess-1',
       accountKey: 'user-1',
@@ -38,7 +41,7 @@ describe('WebSocket ticket and upgrade endpoints', () => {
       SESSIONS: {} as KVNamespace,
       GOOGLE_CLIENT_ID: 'cid',
       GOOGLE_CLIENT_SECRET: 'csec',
-    } as unknown as sessionModule.Env
+    } as unknown as Env
 
     const nonWs = await connectWs({
       request: new Request('https://linger.example.com/ws/diary?ticket=abc'),
@@ -58,15 +61,10 @@ describe('WebSocket ticket and upgrade endpoints', () => {
     expect(crossOrigin.status).toBe(403)
   })
 
-  it('forwards valid WebSocket upgrade to DIARY_WRITER', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }))
-    const getByName = vi.fn().mockReturnValue({ fetch: fetchMock })
-    vi.spyOn(sessionModule, 'parseSessionId').mockReturnValue('sess-1')
-    vi.spyOn(sessionModule, 'isSessionRevoked').mockResolvedValue(false)
-    vi.spyOn(sessionModule, 'getSession').mockResolvedValue({ user_id: 'user-1' })
-
+  it('rejects an upgrade without its HttpOnly ticket cookie', async () => {
+    const getByName = vi.fn()
     const res = await connectWs({
-      request: new Request('https://linger.example.com/ws/diary?ticket=t1', {
+      request: new Request(`https://linger.example.com/ws/diary?connection=${crypto.randomUUID()}`, {
         headers: {
           Upgrade: 'websocket',
           Origin: 'https://linger.example.com',
@@ -79,11 +77,7 @@ describe('WebSocket ticket and upgrade endpoints', () => {
       },
     } as never)
 
-    expect(res.status).toBe(200)
-    expect(getByName).toHaveBeenCalledWith('user-1')
-    const forwardedReq = fetchMock.mock.calls[0][0] as Request
-    expect(forwardedReq.url).toContain('ticket=t1')
-    expect(forwardedReq.headers.get(DIARY_WS_SESSION_HEADER)).toBe('sess-1')
-    vi.restoreAllMocks()
+    expect(res.status).toBe(401)
+    expect(getByName).not.toHaveBeenCalled()
   })
 })

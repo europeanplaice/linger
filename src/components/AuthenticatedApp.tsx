@@ -136,7 +136,7 @@ export function AuthenticatedApp({
   const { mode: fontMode, toggleFont } = font
   const { fontSize, setFontSize } = fontSizeControl
   const { country: holidayCountry, setCountry: setHolidayCountry } = useHolidayCountry(language)
-  const { milestones, recoveryReady: milestonesRecoveryReady, storageError: milestonesError, syncError: milestonesSyncError, legacyAvailable: legacyMilestones, recoverLegacy: recoverLegacyMilestones, waitForLocalChanges: waitForMilestoneChanges, add: addMilestone, update: updateMilestone, remove: removeMilestone, toggleBadge: toggleMilestoneBadge } = useMilestones(status, handleExpired, email)
+  const { milestones, recoveryReady: milestonesRecoveryReady, storageError: milestonesError, syncError: milestonesSyncError, legacyAvailable: legacyMilestones, recoverLegacy: recoverLegacyMilestones, waitForLocalChanges: waitForMilestoneChanges, refresh: refreshMilestones, add: addMilestone, update: updateMilestone, remove: removeMilestone, toggleBadge: toggleMilestoneBadge } = useMilestones(status, handleExpired, email)
   const [legacyMirror, setLegacyMirror] = useState(false)
   const [legacyCache, setLegacyCache] = useState(false)
   const [legacyQueue, setLegacyQueue] = useState(false)
@@ -289,11 +289,15 @@ export function AuthenticatedApp({
     }
   }, [diary.refreshEntries]))
 
-  useDiarySocket(isSignedIn && !tokenExpired && initialLoadComplete, useCallback((event) => {
+  useDiarySocket(isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null, useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
-      diary.refreshEntries()
-        .then(() => setEntryRefreshSignal(v => v + 1))
+      diary.refreshSocketEntries(event.date)
+        .then(() => {
+          if (selectedDateRef.current === event.date) setEntryRefreshSignal(v => v + 1)
+        })
         .catch(() => {})
+    } else if (event.type === 'MILESTONES_UPDATED') {
+      void refreshMilestones()
     } else if (event.type === 'S3_STATUS_UPDATED') {
       if (selectedDateRef.current === event.date) {
         setEntryRefreshSignal(v => v + 1)
@@ -301,7 +305,12 @@ export function AuthenticatedApp({
     } else if (event.type === 'SESSION_REVOKED') {
       handleExpired()
     }
-  }, [diary.refreshEntries, handleExpired]))
+  }, [diary.refreshSocketEntries, refreshMilestones, handleExpired]), useCallback(() => {
+    diary.refreshSocketEntries()
+      .then(() => setEntryRefreshSignal(v => v + 1))
+      .catch(() => {})
+    void refreshMilestones()
+  }, [diary.refreshSocketEntries, refreshMilestones]))
 
   useEffect(() => {
     if (!isSignedIn) {

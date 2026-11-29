@@ -55,6 +55,7 @@ export default defineConfig({
     proxy: {
       '/api': 'http://localhost:8788',
       '/auth': 'http://localhost:8788',
+      '/ws/diary': { target: 'ws://localhost:8788', ws: true },
     },
   },
   plugins: [

@@ -1,5 +1,5 @@
 import type { S3BackupRequest, S3WorkflowService } from './s3Workflow'
-import type { DiaryFolderSelection, DiarySyncSocketEvent, DiaryWriterAuth } from './diaryWriter'
+import type { DiaryFolderSelection, DiaryWriterAuth } from './diaryWriter'
 import type { DriveFileMeta } from './drive'
 import { createD1Session, isD1SessionRevoked, legacyAuthEnabled, readD1Session, readD1SessionByStorageId, revokeD1Session, saveD1Session } from './authStore'
 
@@ -31,7 +31,7 @@ export interface Env {
       fetch(request: Request): Promise<Response>
       ensureFolder(input: { sessionId: string; accountKey: string; accessToken: string; expiresAt: number; idToken?: string; vaultKey?: string }): Promise<string>
       selectFolder(input: DiaryFolderSelection): Promise<string>
-      notifySyncEvent(event: DiarySyncSocketEvent): Promise<void>
+      revokeSocketSession(sessionHandle: string): Promise<void>
     }
   }
 }

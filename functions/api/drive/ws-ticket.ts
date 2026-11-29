@@ -1,3 +1,4 @@
+import { makeWsTicketCookie } from '../../_shared/diaryWriter'
 import type { Data, Env } from '../../_shared/session'
 import { jsonResponse } from '../../_shared/session'
 
@@ -17,7 +18,9 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
       expiresAt: session.expires_at ?? 0,
       idToken,
     })
-    return jsonResponse({ ticket })
+    const connectionId = crypto.randomUUID()
+    const secure = !context.env.SESSION_DOMAIN.startsWith('http://')
+    return jsonResponse({ connectionId }, 200, { 'Set-Cookie': makeWsTicketCookie(connectionId, ticket, secure) })
   } catch {
     console.error('ws-ticket.ts: Failed to issue WebSocket ticket')
     return jsonResponse({ error: 'Failed to issue WebSocket ticket' }, 503)

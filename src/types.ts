@@ -27,6 +27,14 @@ export interface LoadedDiaryEntry {
   meta: DriveFileMeta
 }
 
+export type DiarySyncChange =
+  | { type: 'DIARY_UPDATED'; date: string; version?: string }
+  | { type: 'DIARY_REMOVED'; date: string }
+  | { type: 'MILESTONES_UPDATED' }
+  | { type: 'S3_STATUS_UPDATED'; date: string }
+
+export type DiarySocketEvent = DiarySyncChange | { type: 'SESSION_REVOKED' }
+
 export type StorageMode = 'drive' | 'local' | 'fs'
 
 // Self-hosted S3 mirror connection (see self-hosted/aws-s3/). Stored per-user in

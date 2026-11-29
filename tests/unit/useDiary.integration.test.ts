@@ -456,6 +456,29 @@ describe('useDiary HTTP and storage integration', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/changes')
   })
 
+  it('applies socket updates and deletions without consuming the shared cursor', async () => {
+    const { result } = await start()
+    read.mockResolvedValueOnce(json(entry(date, '2')))
+    await act(async () => { await result.current.refreshSocketEntries(date) })
+    expect(result.current.dates).toEqual([date])
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`/api/drive/entry/${date}?metadata=1&current=1`])
+    expect((await getAllCached())[0]?.meta.version).toBe('2')
+
+    await act(async () => { await result.current.refreshSocketEntries(date) })
+    expect(result.current.dates).toEqual([])
+    expect(await getAllCached()).toEqual([])
+  })
+
+  it('reconciles missed notifications with a snapshot that leaves the shared cursor alone', async () => {
+    const { result } = await start([meta()])
+    files = [meta('2026-05-02')]
+    await act(async () => { await result.current.refreshSocketEntries() })
+    expect(result.current.dates).toEqual(['2026-05-02'])
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/entries')
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Linger-Changes-Baseline')).toBe('skip')
+  })
+
   it.each(['same', 'updated', 'removed'] as const)('reconciles %s cached content and reports evictions', async kind => {
     const { result, onEvicted } = await start([meta(), meta('2026-05-02')])
     read.mockResolvedValueOnce(json(entry()))

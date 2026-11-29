@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { MAX_MILESTONES, MAX_MILESTONE_BADGES, normalizeMilestones, type Milestone } from '../types'
 import { loadMilestones, saveMilestones, TokenExpiredError } from '../api/driveMilestones'
 import { SecureLocalData } from '../lib/secureLocalData'
+import { LocalWriteConflictError } from '../lib/encryptedLocalStore'
 import { captureLocalContext } from '../lib/secureLocalContext'
 import { useLatestRef } from './useEvent'
 
@@ -39,6 +40,8 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
   const mutationVersionRef = useRef(0)
   const queueRef = useRef<Promise<void>>(Promise.resolve())
   const driveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const refreshQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const initializedRef = useRef(false)
   const failedRef = useRef(false)
   const onTokenExpiredRef = useLatestRef(onTokenExpired)
 
@@ -88,6 +91,60 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
     })
   }, [owner, onTokenExpiredRef])
 
+  const refresh = useCallback((): Promise<void> => {
+    if (authStatus !== 'signedIn' || !owner || !initializedRef.current) return Promise.resolve()
+    const generation = generationRef.current
+    const task = refreshQueueRef.current.then(async () => {
+      if (generation !== generationRef.current || failedRef.current) return
+      const state = captureLocalContext(owner)
+      const version = mutationVersionRef.current
+      const expectedChangeId = changeIdRef.current
+      const local = await records.get('list')
+      if (local?.pending) return
+
+      let remote: Milestone[]
+      try {
+        remote = await loadMilestones()
+      } catch (error) {
+        if (generation !== generationRef.current) return
+        if (error instanceof TokenExpiredError) onTokenExpiredRef.current()
+        setSyncError(true)
+        return
+      }
+
+      const apply = queueRef.current.then(async () => {
+        if (generation !== generationRef.current || mutationVersionRef.current !== version || failedRef.current) return
+        state.assertCurrent()
+        const changeId = generateId()
+        await records.update('list', current => {
+          if (current?.pending || current?.changeId !== local?.changeId || changeIdRef.current !== expectedChangeId) {
+            throw new LocalWriteConflictError()
+          }
+          return { list: remote, pending: false, changeId }
+        })
+        state.assertCurrent()
+        if (generation !== generationRef.current) return
+        changeIdRef.current = changeId
+        if (mutationVersionRef.current !== version) return
+        milestonesRef.current = remote
+        setMilestones(remote)
+        readyRef.current = true
+        setReady(true)
+        setRecoveryReady(true)
+        setSyncError(false)
+      })
+      queueRef.current = apply.catch(() => {})
+      await apply
+    }).catch(error => {
+      if (generation === generationRef.current && !(error instanceof LocalWriteConflictError)) {
+        setStorageError(true)
+        console.error('Unable to refresh encrypted milestones:', error)
+      }
+    })
+    refreshQueueRef.current = task
+    return task
+  }, [authStatus, owner, onTokenExpiredRef])
+
   useEffect(() => {
     const generation = ++generationRef.current
     readyRef.current = false
@@ -95,6 +152,8 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
     changeIdRef.current = null
     queueRef.current = Promise.resolve()
     driveQueueRef.current = Promise.resolve()
+    refreshQueueRef.current = Promise.resolve()
+    initializedRef.current = false
     milestonesRef.current = []
     setMilestones([])
     setReady(false)
@@ -117,35 +176,15 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
           changeIdRef.current = local.changeId
         }
         setLegacyAvailable(hasLegacy())
+        initializedRef.current = true
         if (local?.pending) {
           readyRef.current = true
           setReady(true)
           persist(normalizeMilestones(local.list))
           return
         }
-        const loadVersion = mutationVersionRef.current
-        const remote = await loadMilestones().catch(error => {
-          if (error instanceof TokenExpiredError) onTokenExpiredRef.current()
-          if (generation === generationRef.current) setSyncError(true)
-          return null
-        })
-        if (remote !== null) {
-          state.assertCurrent()
-          if (generation !== generationRef.current || mutationVersionRef.current !== loadVersion) return
-          // Cache a remote snapshot only if no other tab changed the local state.
-          const changeId = generateId()
-          await records.update('list', current => {
-            if ((current?.changeId ?? null) !== changeIdRef.current) throw new Error('Milestones changed in another tab')
-            return { list: remote, pending: false, changeId }
-          })
-          state.assertCurrent()
-          if (generation !== generationRef.current || mutationVersionRef.current !== loadVersion) return
-          changeIdRef.current = changeId
-          milestonesRef.current = remote
-          setMilestones(remote)
-          setRecoveryReady(true)
-        }
-        if (generation === generationRef.current && (local || changeIdRef.current)) {
+        await refresh()
+        if (generation === generationRef.current && local) {
           readyRef.current = true
           setReady(true)
         }
@@ -157,7 +196,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
       }
     })()
     return () => { if (generationRef.current === generation) generationRef.current++ }
-  }, [authStatus, owner, onTokenExpiredRef, persist])
+  }, [authStatus, owner, persist, refresh])
 
   const mutate = useCallback((makeNext: (current: Milestone[]) => Milestone[]) => {
     if (!readyRef.current || failedRef.current) { setStorageError(true); return }
@@ -229,5 +268,5 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
     if (failedRef.current) throw new Error('Milestone changes were not saved locally')
   }, [])
 
-  return { milestones, ready, storageError, syncError, legacyAvailable, recoveryReady, recoverLegacy, waitForLocalChanges, add, update, remove, toggleBadge }
+  return { milestones, ready, storageError, syncError, legacyAvailable, recoveryReady, recoverLegacy, waitForLocalChanges, refresh, add, update, remove, toggleBadge }
 }

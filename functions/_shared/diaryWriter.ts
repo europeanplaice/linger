@@ -1,7 +1,7 @@
 import type { Data, Env } from './session'
 import { jsonResponse } from './session'
 import type { DriveFileMeta } from './drive'
-import type { DiaryFolderSharing } from '../../src/types'
+import type { DiaryFolderSharing, DiarySyncChange } from '../../src/types'
 
 export interface DiaryWriterAuth {
   vaultKey?: string // request-scoped; never persisted
@@ -38,14 +38,25 @@ export type DiaryUploadResult =
 
 export const DIARY_UPLOAD_URL = 'https://diary-writer.internal/upload'
 export const DIARY_WS_URL = 'https://diary-writer.internal/ws'
-export const DIARY_WS_SESSION_HEADER = 'X-Linger-Session-Id'
+export const DIARY_WS_SESSION_HEADER = 'X-Linger-Session-Handle'
+export const DIARY_WS_TICKET_HEADER = 'X-Linger-WebSocket-Ticket'
+export const DIARY_WS_TICKET_TTL_SECONDS = 30
 
-export type DiarySyncSocketEvent =
-  | { type: 'DIARY_UPDATED'; date: string; version?: string; sourceSessionId?: string }
-  | { type: 'DIARY_REMOVED'; date: string; sourceSessionId?: string }
-  | { type: 'MILESTONES_UPDATED'; sourceSessionId?: string }
-  | { type: 'S3_STATUS_UPDATED'; date: string; sourceSessionId?: string }
-  | { type: 'SESSION_REVOKED'; sessionId: string }
+function wsTicketCookieName(connectionId: string): string {
+  return `linger_diary_ws_${connectionId}`
+}
+
+export function makeWsTicketCookie(connectionId: string, ticket: string, secure: boolean): string {
+  return `${wsTicketCookieName(connectionId)}=${ticket}; HttpOnly${secure ? '; Secure' : ''}; SameSite=Strict; Path=/ws/diary; Max-Age=${DIARY_WS_TICKET_TTL_SECONDS}`
+}
+
+export function readWsTicketCookie(request: Request, connectionId: string): string | null {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(connectionId)) return null
+  const prefix = `${wsTicketCookieName(connectionId)}=`
+  const cookie = request.headers.get('Cookie')?.split(';').map(part => part.trim()).find(part => part.startsWith(prefix))
+  const ticket = cookie?.slice(prefix.length)
+  return ticket && /^[A-Za-z0-9_-]{32}$/.test(ticket) ? ticket : null
+}
 
 export function diaryUploadResponse(result: DiaryUploadResult): Response {
   const retryAfter = 'retryAfter' in result ? result.retryAfter : undefined
@@ -59,7 +70,7 @@ export interface DiaryWriterService {
   mutateDiaryEntry(input: DiaryMutationInput): Promise<Response>
   uploadDiaryEntry(input: DiaryUploadInput): Promise<DiaryUploadResult>
   issueWsTicket(input: DiaryWriterAuth): Promise<string>
-  notifySyncEvent(input: DiaryWriterAuth & { event: DiarySyncSocketEvent }): Promise<void>
+  notifySyncEvent(input: DiaryWriterAuth & { event: DiarySyncChange }): Promise<void>
 }
 
 // Never fall back to an uncoordinated write when the service is unavailable.

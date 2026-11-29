@@ -140,6 +140,22 @@ test('keeps encrypted pending changes when remote saving fails', async () => {
   expect(JSON.stringify(localStorage)).not.toContain('Private offline event')
 })
 
+test('refreshes confirmed milestones and preserves an unsynced edit on a later refresh', async () => {
+  const hook = await open()
+  const remote = [{ id: 'remote', label: 'From another device', date: '2020-05-10' }]
+  vi.mocked(loadMilestones).mockResolvedValueOnce(remote)
+  await act(async () => { await hook.result.current.refresh() })
+  expect(hook.result.current.milestones).toEqual(remote)
+
+  vi.mocked(saveMilestones).mockRejectedValueOnce(new Error('offline'))
+  act(() => hook.result.current.add('Pending local edit', '2021-06-11'))
+  await waitFor(() => expect(hook.result.current.syncError).toBe(true))
+  vi.mocked(loadMilestones).mockClear()
+  await act(async () => { await hook.result.current.refresh() })
+  expect(loadMilestones).not.toHaveBeenCalled()
+  expect(hook.result.current.milestones.map(item => item.label)).toEqual(['From another device', 'Pending local edit'])
+})
+
 test('does not sync without a cross-tab lock and preserves the encrypted change', async () => {
   Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
   const hook = await open()

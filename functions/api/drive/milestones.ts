@@ -205,8 +205,8 @@ export const onRequestPut: PagesFunction<Env, string, Data> = async (context) =>
         accessToken,
         expiresAt: session.expires_at ?? 0,
         idToken: context.data.idToken,
-        event: { type: 'MILESTONES_UPDATED', sourceSessionId: sessionId },
-      }).catch(() => {})
+        event: { type: 'MILESTONES_UPDATED' },
+      }).catch(() => { console.warn('Milestone socket notification failed') })
       if (typeof context.waitUntil === 'function') context.waitUntil(notify)
       else await notify
     }

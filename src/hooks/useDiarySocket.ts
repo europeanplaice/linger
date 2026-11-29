@@ -1,12 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { apiFetch, TokenExpiredError } from '../api/driveEntries'
-
-export type DiarySocketEvent =
-  | { type: 'DIARY_UPDATED'; date: string; version?: string; sourceSessionId?: string }
-  | { type: 'DIARY_REMOVED'; date: string; sourceSessionId?: string }
-  | { type: 'MILESTONES_UPDATED'; sourceSessionId?: string }
-  | { type: 'S3_STATUS_UPDATED'; date: string; sourceSessionId?: string }
-  | { type: 'SESSION_REVOKED'; sessionId: string }
+import type { DiarySocketEvent } from '../types'
+import { useLatestRef } from './useEvent'
 
 const HEARTBEAT_INTERVAL_MS = 45_000
 const BASE_RECONNECT_MS = 1_000
@@ -14,24 +9,19 @@ const MAX_RECONNECT_MS = 30_000
 
 function isDiarySocketEvent(value: unknown): value is DiarySocketEvent {
   if (!value || typeof value !== 'object' || !('type' in value)) return false
-  const type = (value as { type?: unknown }).type
-  return type === 'DIARY_UPDATED'
-    || type === 'DIARY_REMOVED'
-    || type === 'MILESTONES_UPDATED'
-    || type === 'S3_STATUS_UPDATED'
-    || type === 'SESSION_REVOKED'
+  if (value.type === 'MILESTONES_UPDATED' || value.type === 'SESSION_REVOKED') return true
+  return (value.type === 'DIARY_UPDATED' || value.type === 'DIARY_REMOVED' || value.type === 'S3_STATUS_UPDATED')
+    && 'date' in value && typeof value.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.date)
 }
 
-export function useDiarySocket(enabled: boolean, onEvent: (event: DiarySocketEvent) => void): void {
-  const onEventRef = useRef(onEvent)
-  useEffect(() => {
-    onEventRef.current = onEvent
-  }, [onEvent])
+export function useDiarySocket(account: string | null, onEvent: (event: DiarySocketEvent) => void, onOpen: () => void): void {
+  const callbacks = useLatestRef({ onEvent, onOpen })
 
   useEffect(() => {
-    if (!enabled || typeof window === 'undefined' || typeof WebSocket === 'undefined') return
+    if (!account || typeof WebSocket === 'undefined') return
 
     let disposed = false
+    let revoked = false
     let ws: WebSocket | null = null
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -50,7 +40,7 @@ export function useDiarySocket(enabled: boolean, onEvent: (event: DiarySocketEve
     }
 
     const scheduleReconnect = () => {
-      if (disposed || reconnectTimer !== null) return
+      if (disposed || revoked || reconnectTimer !== null) return
       const delay = Math.min(MAX_RECONNECT_MS, BASE_RECONNECT_MS * 2 ** Math.min(attempt, 5))
       attempt += 1
       reconnectTimer = setTimeout(() => {
@@ -59,29 +49,41 @@ export function useDiarySocket(enabled: boolean, onEvent: (event: DiarySocketEve
       }, delay)
     }
 
+    const revoke = () => {
+      if (disposed || revoked) return
+      revoked = true
+      clearTimers()
+      callbacks.current.onEvent({ type: 'SESSION_REVOKED' })
+    }
+
     const connect = async () => {
-      if (disposed) return
+      if (disposed || revoked || ws || ticketController) return
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         scheduleReconnect()
         return
       }
 
-      ticketController?.abort()
-      ticketController = new AbortController()
+      const controller = new AbortController()
+      ticketController = controller
       try {
-        const { data } = await apiFetch<{ ticket: string }>('/api/drive/ws-ticket', {
+        const { data } = await apiFetch<{ connectionId: string }>('/api/drive/ws-ticket', {
           method: 'POST',
-          signal: ticketController.signal,
+          signal: controller.signal,
         })
-        if (disposed || !data?.ticket) return
+        if (disposed || revoked) return
+        if (!data?.connectionId) {
+          scheduleReconnect()
+          return
+        }
 
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-        const socketUrl = `${protocol}//${window.location.host}/ws/diary?ticket=${encodeURIComponent(data.ticket)}`
+        const socketUrl = new URL('/ws/diary', window.location.href)
+        socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+        socketUrl.searchParams.set('connection', data.connectionId)
         const socket = new WebSocket(socketUrl)
         ws = socket
 
         socket.addEventListener('open', () => {
-          if (disposed) {
+          if (disposed || revoked || ws !== socket) {
             socket.close(1000)
             return
           }
@@ -92,41 +94,41 @@ export function useDiarySocket(enabled: boolean, onEvent: (event: DiarySocketEve
               socket.send('ping')
             }
           }, HEARTBEAT_INTERVAL_MS)
+          callbacks.current.onOpen()
         })
 
         socket.addEventListener('message', (message) => {
-          if (disposed || typeof message.data !== 'string' || message.data === 'pong') return
+          if (disposed || revoked || ws !== socket || typeof message.data !== 'string' || message.data === 'pong') return
+          let parsed: unknown
           try {
-            const parsed: unknown = JSON.parse(message.data)
-            if (isDiarySocketEvent(parsed)) {
-              onEventRef.current(parsed)
-            }
+            parsed = JSON.parse(message.data)
           } catch {
-            // Ignore malformed socket payloads.
+            return
           }
+          if (!isDiarySocketEvent(parsed)) return
+          if (parsed.type === 'SESSION_REVOKED') revoke()
+          else callbacks.current.onEvent(parsed)
         })
 
         socket.addEventListener('close', (closeEvent) => {
-          if (ws === socket) ws = null
+          if (ws !== socket) return
+          ws = null
           clearTimers()
-          if (!disposed && closeEvent.code !== 1000 && closeEvent.code !== 4401) {
-            scheduleReconnect()
-          }
-        })
-
-        socket.addEventListener('error', () => {
-          // Close event follows and handles backoff reconnection.
+          if (closeEvent.code === 4401) revoke()
+          else scheduleReconnect()
         })
       } catch (error) {
         if (disposed) return
         if (error instanceof DOMException && error.name === 'AbortError') return
         if (error instanceof TokenExpiredError) return
         scheduleReconnect()
+      } finally {
+        ticketController = null
       }
     }
 
     const handleOnline = () => {
-      if (!disposed && !ws && reconnectTimer === null) {
+      if (!disposed && !revoked && !ws && reconnectTimer === null) {
         attempt = 0
         void connect()
       }
@@ -145,5 +147,5 @@ export function useDiarySocket(enabled: boolean, onEvent: (event: DiarySocketEve
         ws = null
       }
     }
-  }, [enabled])
+  }, [account, callbacks])
 }

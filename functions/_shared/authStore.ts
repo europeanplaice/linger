@@ -21,6 +21,9 @@ const SESSION_SELECT = `SELECT s.user_id, s.revoked, s.expires_at, u.account_env
       SELECT 1 FROM passkey_credentials c WHERE c.credential_id = s.credential_id AND c.user_id = s.user_id
     ) THEN 1 ELSE 0 END AS credential_exists
   FROM auth_sessions s LEFT JOIN passkey_users u ON u.id = s.user_id WHERE s.id = ?`
+const ACTIVE_SESSION = `s.revoked = 0 AND s.expires_at > ? AND (
+  s.credential_id IS NULL OR EXISTS (SELECT 1 FROM passkey_credentials c WHERE c.credential_id = s.credential_id AND c.user_id = s.user_id)
+)`
 
 function toHex(bytes: ArrayBuffer | Uint8Array): string {
   return Array.from(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -67,9 +70,7 @@ export function legacyAuthEnabled(env: Env): boolean {
 export async function getPasskeySessionUserId(id: string, env: Env): Promise<string | null> {
   if (!env.AUTH_DB || id.startsWith(SESSION_ID_HASH_PREFIX)) return null
   const row = await env.AUTH_DB.prepare(`SELECT s.user_id FROM auth_sessions s
-    WHERE s.id = ? AND s.revoked = 0 AND s.expires_at > ? AND (
-      s.credential_id IS NULL OR EXISTS (SELECT 1 FROM passkey_credentials c WHERE c.credential_id = s.credential_id AND c.user_id = s.user_id)
-    )`)
+    WHERE s.id = ? AND ${ACTIVE_SESSION}`)
     .bind(await sessionStorageId(id), Date.now()).first<{ user_id: string | null }>()
   return row?.user_id ?? null
 }
@@ -77,11 +78,18 @@ export async function getPasskeySessionUserId(id: string, env: Env): Promise<str
 export async function getPasskeySessionInfo(id: string, env: Env): Promise<{ userId: string; credentialId: string | null } | null> {
   if (!env.AUTH_DB || id.startsWith(SESSION_ID_HASH_PREFIX)) return null
   const row = await env.AUTH_DB.prepare(`SELECT s.user_id, s.credential_id FROM auth_sessions s
-    WHERE s.id = ? AND s.revoked = 0 AND s.expires_at > ? AND (
-      s.credential_id IS NULL OR EXISTS (SELECT 1 FROM passkey_credentials c WHERE c.credential_id = s.credential_id AND c.user_id = s.user_id)
-    )`)
+    WHERE s.id = ? AND ${ACTIVE_SESSION}`)
     .bind(await sessionStorageId(id), Date.now()).first<{ user_id: string | null; credential_id: string | null }>()
   return row?.user_id ? { userId: row.user_id, credentialId: row.credential_id } : null
+}
+
+// Only trusted Workers may use storage handles to check an existing socket.
+export async function activePasskeySessionHandles(handles: string[], env: Env): Promise<Set<string>> {
+  if (!env.AUTH_DB || handles.length === 0) return new Set()
+  const { results } = await env.AUTH_DB.prepare(`SELECT s.id FROM auth_sessions s
+    WHERE s.id IN (SELECT value FROM json_each(?)) AND s.user_id IS NOT NULL AND ${ACTIVE_SESSION}`)
+    .bind(JSON.stringify(handles), Date.now()).all<{ id: string }>()
+  return new Set(results.map(row => row.id))
 }
 
 export async function createPasskeySession(id: string, userId: string, env: Env, credentialId: string | null = null, rememberDays?: 1 | 7): Promise<void> {

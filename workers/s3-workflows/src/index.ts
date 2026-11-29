@@ -14,7 +14,9 @@ import { S3BackfillWorkflow } from './workflow'
 import { S3MirrorWorkflow } from './mirrorWorkflow'
 import { S3SyncIndex } from './syncIndex'
 import type { WorkflowEnv } from './types'
-import type { DiaryFolderSelection, DiaryMutationInput, DiarySyncSocketEvent, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
+import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
+import { durableSessionHandle } from '../../../functions/_shared/authStore'
+import type { DiarySyncChange } from '../../../src/types'
 import { DiaryWriter } from './diaryWriter'
 import type { S3Config } from './runtime'
 import type { S3WorkflowAuth } from '../../../functions/_shared/s3Workflow'
@@ -77,12 +79,12 @@ export default class S3WorkflowsService extends WorkerEntrypoint<WorkflowEnv> {
 
   async issueWsTicket(input: DiaryWriterAuth): Promise<string> {
     await authorizedSession(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).issueWsTicket(input.sessionId)
+    return this.env.DIARY_WRITER.getByName(input.accountKey).issueWsTicket(await durableSessionHandle(input.sessionId, this.env))
   }
 
-  async notifySyncEvent(input: DiaryWriterAuth & { event: DiarySyncSocketEvent }): Promise<void> {
+  async notifySyncEvent(input: DiaryWriterAuth & { event: DiarySyncChange }): Promise<void> {
     await authorizedSession(this.env, input)
-    this.env.DIARY_WRITER.getByName(input.accountKey).notifySyncEvent(input.event)
+    await this.env.DIARY_WRITER.getByName(input.accountKey).notifySyncEvent(input.event, await durableSessionHandle(input.sessionId, this.env))
   }
 
   async fetch(): Promise<Response> {

@@ -89,9 +89,11 @@ export async function syncCachedBatch(upserts: CachedEntry[], deletes: string[])
   )
 }
 
-export async function deleteCached(date: string): Promise<void> {
+export async function deleteCached(date: string, owner?: string): Promise<void> {
   return ordered(date, async () => {
-    await migrate()
+    const state = await prepareLocalContext(owner)
+    await migrate(state)
+    state.assertCurrent()
     await records.remove(date)
   })
 }

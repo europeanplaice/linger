@@ -1,6 +1,6 @@
 import type { Env, Data } from '../../../_shared/session'
 import { jsonResponse } from '../../../_shared/session'
-import { findEntryMeta, getEntryContent, getDiaryFileMeta, describeDriveError, DriveError } from '../../../_shared/drive'
+import { findCurrentEntryMeta, findEntryMeta, getEntryContent, getDiaryFileMeta, describeDriveError, DriveError } from '../../../_shared/drive'
 import { forwardDiaryMutation } from '../../../_shared/diaryWriter'
 
 export const onRequestGet: PagesFunction<Env, 'date', Data> = async (context) => {
@@ -12,11 +12,14 @@ export const onRequestGet: PagesFunction<Env, 'date', Data> = async (context) =>
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
   try {
-    const fileIdParam = new URL(context.request.url).searchParams.get('fileId')
+    const params = new URL(context.request.url).searchParams
+    const fileIdParam = params.get('fileId')
     const trustedFileId = fileIdParam && /^[a-zA-Z0-9_-]{10,60}$/.test(fileIdParam) ? fileIdParam : null
 
     let meta = null
-    if (trustedFileId) {
+    if (params.get('current') === '1') {
+      meta = await findCurrentEntryMeta(accessToken, sessionId, session, context.env, date)
+    } else if (trustedFileId) {
       try { meta = await getDiaryFileMeta(accessToken, sessionId, session, context.env, trustedFileId, date) } catch (e) {
         if (e instanceof DriveError && e.status === 404) return jsonResponse({ error: 'not_found' }, 404)
         throw e
@@ -31,7 +34,7 @@ export const onRequestGet: PagesFunction<Env, 'date', Data> = async (context) =>
       return new Response(null, { status: 304 })
     }
 
-    if (new URL(context.request.url).searchParams.get('metadata') === '1') {
+    if (params.get('metadata') === '1') {
       return jsonResponse({ meta })
     }
     const entry = await getEntryContent(accessToken, meta.id, date)

@@ -1,7 +1,9 @@
-import { env, createExecutionContext, runInDurableObject } from 'cloudflare:test'
+import { env, createExecutionContext } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
-import { DIARY_WS_SESSION_HEADER, DIARY_WS_URL } from '../../../functions/_shared/diaryWriter'
-import type { DiaryWriter } from '../src/diaryWriter'
+import { revokeD1Session, sessionStorageId } from '../../../functions/_shared/authStore'
+import { DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_URL } from '../../../functions/_shared/diaryWriter'
+import { onRequestPost as issueTicket } from '../../../functions/api/drive/ws-ticket'
+import { onRequestGet as connectDiary } from '../../../functions/ws/diary'
 import type { WorkflowEnv } from '../src/types'
 import { createTestSession, testSession, vaultKey } from './auth'
 
@@ -9,6 +11,16 @@ const { default: Service } = await import('../src/index')
 
 function makeService(testEnv: WorkflowEnv = env as unknown as WorkflowEnv) {
   return new Service(createExecutionContext(), testEnv)
+}
+
+async function internalUpgrade(ticket: string, sessionId: string): Promise<Request> {
+  return new Request(DIARY_WS_URL, {
+    headers: {
+      Upgrade: 'websocket',
+      [DIARY_WS_SESSION_HEADER]: await sessionStorageId(sessionId),
+      [DIARY_WS_TICKET_HEADER]: ticket,
+    },
+  })
 }
 
 describe('DiaryWriter Hibernatable WebSockets', () => {
@@ -30,32 +42,39 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     const stub = workflowEnv.DIARY_WRITER.getByName('account-ws-1')
 
     // Wrong sessionId cannot use the ticket
-    const wrongSessionRes = await stub.fetch(new Request(`${DIARY_WS_URL}?ticket=${ticket}`, {
-      headers: { Upgrade: 'websocket', [DIARY_WS_SESSION_HEADER]: 'session-other' },
-    }))
+    const wrongSessionRes = await stub.fetch(await internalUpgrade(ticket, 'session-other'))
     expect(wrongSessionRes.status).toBe(401)
 
     // Ticket was consumed on the failed attempt too (single-use)
-    const reusedRes = await stub.fetch(new Request(`${DIARY_WS_URL}?ticket=${ticket}`, {
-      headers: { Upgrade: 'websocket', [DIARY_WS_SESSION_HEADER]: 'session-ws-1' },
-    }))
+    const reusedRes = await stub.fetch(await internalUpgrade(ticket, 'session-ws-1'))
     expect(reusedRes.status).toBe(401)
 
-    // Valid ticket upgrades to 101 WebSocket
-    const validTicket = await service.issueWsTicket({
-      sessionId: 'session-ws-1',
-      accountKey: 'account-ws-1',
-      vaultKey: key,
-      accessToken: 'token-1',
-      expiresAt: Date.now() + 60_000,
-    })
-    const okRes = await stub.fetch(new Request(`${DIARY_WS_URL}?ticket=${validTicket}`, {
-      headers: { Upgrade: 'websocket', [DIARY_WS_SESSION_HEADER]: 'session-ws-1' },
-    }))
+    // Exercise both Pages endpoints and the real D1 session without a Vault key on the upgrade.
+    const origin = 'https://linger.example.com'
+    const pagesEnv = { ...workflowEnv, SESSION_DOMAIN: origin, S3_WORKFLOW_SERVICE: service }
+    const issued = await issueTicket({
+      env: pagesEnv,
+      data: {
+        sessionId: 'session-ws-1',
+        accessToken: 'token-1',
+        session: { user_id: 'account-ws-1', vault_key: key, expires_at: Date.now() + 60_000 },
+      },
+    } as never)
+    expect(issued.status).toBe(200)
+    const { connectionId } = await issued.json<{ connectionId: string }>()
+    const ticketCookie = issued.headers.get('Set-Cookie')!.split(';')[0]
+    const upgrade = () => connectDiary({
+      env: pagesEnv,
+      request: new Request(`${origin}/ws/diary?connection=${connectionId}`, {
+        headers: { Upgrade: 'websocket', Origin: origin, Cookie: `linger_session=session-ws-1; ${ticketCookie}` },
+      }),
+    } as never)
+    const okRes = await upgrade()
     expect(okRes.status).toBe(101)
     expect(okRes.webSocket).toBeTruthy()
     okRes.webSocket!.accept()
     okRes.webSocket!.close(1000)
+    expect((await upgrade()).status).toBe(401)
   })
 
   it('broadcasts sync events to other sessions and closes revoked sessions', async () => {
@@ -81,12 +100,8 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       expiresAt: Date.now() + 60_000,
     })
 
-    const resA = await stub.fetch(new Request(`${DIARY_WS_URL}?ticket=${ticketA}`, {
-      headers: { Upgrade: 'websocket', [DIARY_WS_SESSION_HEADER]: 'session-a' },
-    }))
-    const resB = await stub.fetch(new Request(`${DIARY_WS_URL}?ticket=${ticketB}`, {
-      headers: { Upgrade: 'websocket', [DIARY_WS_SESSION_HEADER]: 'session-b' },
-    }))
+    const resA = await stub.fetch(await internalUpgrade(ticketA, 'session-a'))
+    const resB = await stub.fetch(await internalUpgrade(ticketB, 'session-b'))
     const wsA = resA.webSocket!
     const wsB = resB.webSocket!
     wsA.accept()
@@ -104,7 +119,7 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       vaultKey: key,
       accessToken: 'token-a',
       expiresAt: Date.now() + 60_000,
-      event: { type: 'DIARY_UPDATED', date: '2026-11-29', version: 'v2', sourceSessionId: 'session-a' },
+      event: { type: 'DIARY_UPDATED', date: '2026-11-29', version: 'v2' },
     })
 
     await vi.waitFor(() => {
@@ -115,17 +130,17 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       type: 'DIARY_UPDATED',
       date: '2026-11-29',
       version: 'v2',
-      sourceSessionId: 'session-a',
     })
 
-    // Revoking session-b sends SESSION_REVOKED and closes wsB
+    // Revocation without a logout RPC still blocks the next account broadcast.
     const closedB = new Promise<number>(resolve => {
       wsB.addEventListener('close', e => resolve(e.code))
     })
-    await runInDurableObject(stub as DurableObjectStub<DiaryWriter>, instance => {
-      instance.notifySyncEvent({ type: 'SESSION_REVOKED', sessionId: 'session-b' })
-    })
+    await revokeD1Session('session-b', workflowEnv)
+    await stub.notifySyncEvent({ type: 'MILESTONES_UPDATED' })
     expect(await closedB).toBe(4401)
+    expect(receivedB.slice(1).map(message => JSON.parse(message))).toEqual([{ type: 'SESSION_REVOKED' }])
+    await vi.waitFor(() => expect(receivedA.map(message => JSON.parse(message))).toEqual([{ type: 'MILESTONES_UPDATED' }]))
     wsA.close(1000)
   })
 })

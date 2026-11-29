@@ -1,9 +1,10 @@
 import { clearDeviceUnlockCookie } from '../_shared/deviceUnlock'
 import type { Env } from '../_shared/session'
-import { getPasskeySessionUserId } from '../_shared/authStore'
+import { getPasskeySessionUserId, sessionStorageId } from '../_shared/authStore'
 import { parseSessionId, getSession, validateRequestAccount, invalidateSession, clearSessionCookie, validateMutationOrigin, jsonResponse } from '../_shared/session'
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUntil }) => {
+export const onRequestPost: PagesFunction<Env> = async (context) => {
+  const { request, env } = context
   const originError = validateMutationOrigin(request, env)
   if (originError) return originError
 
@@ -20,10 +21,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUnti
     }
     await invalidateSession(sessionId, undefined, env)
     if (env.DIARY_WRITER) {
+      const sessionHandle = await sessionStorageId(sessionId)
       const notify = env.DIARY_WRITER.getByName(userId)
-        .notifySyncEvent({ type: 'SESSION_REVOKED', sessionId })
-        .catch(() => {})
-      if (typeof waitUntil === 'function') waitUntil(notify)
+        .revokeSocketSession(sessionHandle)
+        .catch(() => { console.warn('Diary socket logout notification failed') })
+      if (typeof context.waitUntil === 'function') context.waitUntil(notify)
+      else await notify
     }
   }
   const secure = !env.SESSION_DOMAIN.startsWith('http://')
