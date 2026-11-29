@@ -181,6 +181,61 @@ function applyEdits(base: string[], start: number, end: number, edits: LineEdit[
   return out
 }
 
+function indexLines(lines: string[]) {
+  const index = new Map<string, { position: number; count: number }>()
+  for (const [position, line] of lines.entries()) {
+    // Moving a CRLF line to the end can remove its trailing carriage return.
+    const text = line.endsWith('\r') ? line.slice(0, -1) : line
+    const existing = index.get(text)
+    if (existing) existing.count++
+    else index.set(text, { position, count: 1 })
+  }
+  return index
+}
+
+function preservesLineMoves(base: string[], local: string[], remote: string[], merged: string[]): boolean {
+  const localIndex = indexLines(local)
+  const remoteIndex = indexLines(remote)
+  const mergedIndex = indexLines(merged)
+  const retained: { local: number; remote: number; merged: number }[] = []
+  for (const [line, { count }] of indexLines(base)) {
+    const left = localIndex.get(line)
+    const right = remoteIndex.get(line)
+    if (left?.count !== count || right?.count !== count) continue
+    const result = mergedIndex.get(line)
+    // LCS describes moves as separate deletes and inserts. Both versions can
+    // keep the same number of copies while the merged edits duplicate a line.
+    if (result?.count !== count) return false
+    if (count === 1) retained.push({ local: left.position, remote: right.position, merged: result.position })
+  }
+
+  // For lines that can be matched unambiguously, honor every change in
+  // relative order. An adjacent swap can otherwise hide a competing move.
+  let hasLocalReorder = false
+  let hasRemoteReorder = false
+  let ordersDiffer = false
+  let moveCandidates: number[] | undefined
+  for (const [j, second] of retained.entries()) {
+    for (const [i, first] of retained.entries()) {
+      if (i === j) break
+      const localReordered = first.local > second.local
+      const remoteReordered = first.remote > second.remote
+      const reordered = localReordered || remoteReordered
+      if ((first.merged > second.merged) !== reordered) return false
+      if (!reordered) continue
+      hasLocalReorder ||= localReordered
+      hasRemoteReorder ||= remoteReordered
+      ordersDiffer ||= localReordered !== remoteReordered
+      if (moveCandidates?.length !== 0) {
+        moveCandidates = moveCandidates?.filter(line => line === i || line === j) ?? [i, j]
+      }
+    }
+  }
+  // If one line accounts for both reorders, the versions can disagree on its
+  // destination even when the longer move crosses every line the shorter one did.
+  return !(hasLocalReorder && hasRemoteReorder && ordersDiffer && moveCandidates?.length)
+}
+
 // Preserve the journal's ordering for concurrent additions on new lines at EOF.
 function mergeAppends(local: string, remote: string, base: string): string | null {
   if (!base) return null
@@ -274,5 +329,6 @@ export function mergeConflictTexts(
   }
 
   appendLines(out, baseLines.slice(start))
+  if (kind === 'three-way' && !preservesLineMoves(baseLines, localLines, remoteLines, out)) return wholeTextReview
   return { text: out.join('\n'), kind }
 }

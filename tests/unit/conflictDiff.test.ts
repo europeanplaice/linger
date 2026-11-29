@@ -104,6 +104,40 @@ describe('mergeConflictTexts', () => {
     expect(res.text).toBe('Line 1 edited\nLine 2\nLine 4\nLine 5')
   })
 
+  it.each(['\n', '\r\n'])('keeps both versions for review when concurrent moves would duplicate a line (%j)', newline => {
+    const base = ['朝食', '散歩', '買い物', '夕食'].join(newline)
+    const local = ['散歩', '朝食', '買い物', '夕食'].join(newline)
+    const remote = ['散歩', '買い物', '夕食', '朝食'].join(newline)
+    expect(mergeConflictTexts(local, remote, base)).toEqual({
+      text: `${remote}\n\n---\n\n${local}`, kind: 'combined',
+    })
+  })
+
+  it.each([
+    ['Walk\nBreakfast\nShopping\nDinner', 'Breakfast\nShopping\nDinner\nWalk'],
+    ['Shopping\nBreakfast\nWalk\nDinner', 'Breakfast\nShopping\nWalk\nDinner'],
+  ])('keeps both versions for review when a merge would silently discard a move (%j, %j)', (local, remote) => {
+    const base = 'Breakfast\nWalk\nShopping\nDinner'
+    expect(mergeConflictTexts(local, remote, base)).toEqual({
+      text: `${remote}\n\n---\n\n${local}`, kind: 'combined',
+    })
+  })
+
+  it('merges a line move with an unrelated edit', () => {
+    const base = 'Breakfast\nWalk\nShopping\nDinner'
+    const local = 'Walk\nShopping\nDinner\nBreakfast'
+    const remote = 'Breakfast\nWalk\nShopping for dinner\nDinner'
+    expect(mergeConflictTexts(local, remote, base)).toEqual({
+      text: 'Walk\nShopping for dinner\nDinner\nBreakfast', kind: 'three-way',
+    })
+  })
+
+  it('merges two independent line moves', () => {
+    expect(mergeConflictTexts('B\nA\nC\nD\nE', 'A\nB\nC\nE\nD', 'A\nB\nC\nD\nE')).toEqual({
+      text: 'B\nA\nC\nE\nD', kind: 'three-way',
+    })
+  })
+
   it('combines only the conflicting hunk while preserving clean 3-way edits', () => {
     const base = 'Header\nShared line\nMiddle\nFooter'
     const local = 'Header\nLocal edit\nMiddle\nFooter local'
