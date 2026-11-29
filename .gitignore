@@ -21,6 +21,8 @@ test-results/
 
 # Terraform
 infra/.terraform/
+infra/backend.s3.tfbackend
+*.tfplan
 infra/.terraform.lock.hcl
 infra/terraform.tfstate
 infra/terraform.tfstate.backup

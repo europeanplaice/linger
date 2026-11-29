@@ -1,0 +1,2 @@
+bucket              = "YOUR_TERRAFORM_STATE_BUCKET"
+allowed_account_ids = ["YOUR_AWS_ACCOUNT_ID"]
