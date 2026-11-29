@@ -60,18 +60,9 @@ resource "cloudflare_pages_project" "linger" {
   }
 
   lifecycle {
-    ignore_changes = [
-      # Preserve Analytics settings managed in the Pages dashboard.
-      build_config.web_analytics_tag,
-      build_config.web_analytics_token,
-      deployment_configs.preview.env_vars,
-      deployment_configs.production.env_vars,
-      # Wrangler deploys service bindings; provider 5.22 cannot round-trip their
-      # omitted environment reliably when patching unrelated Pages settings.
-      deployment_configs.preview.services,
-      deployment_configs.production.services,
-      deployment_configs.production.wrangler_config_hash,
-    ]
+    # Terraform seeds these settings at creation. Wrangler manages deployment
+    # settings after creation, and the Pages dashboard manages Web Analytics.
+    ignore_changes = [build_config, deployment_configs]
   }
 }
 
@@ -140,15 +131,9 @@ resource "cloudflare_pages_project" "linger_staging" {
   }
 
   lifecycle {
-    ignore_changes = [
-      deployment_configs.preview.env_vars,
-      deployment_configs.production.env_vars,
-      # Wrangler deploys service bindings; provider 5.22 cannot round-trip their
-      # omitted environment reliably when patching unrelated Pages settings.
-      deployment_configs.preview.services,
-      deployment_configs.production.services,
-      deployment_configs.production.wrangler_config_hash,
-    ]
+    # Terraform seeds these settings at creation. Use wrangler.staging.toml
+    # for deployment changes and the Pages dashboard for Web Analytics.
+    ignore_changes = [build_config, deployment_configs]
   }
 }
 
