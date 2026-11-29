@@ -316,6 +316,7 @@ export const en = {
     newPlaceholder: 'What would you like to remember about this day?',
     charCount: (n: number) => `${n} ${n === 1 ? 'char' : 'chars'}`,
     discardedUndo: 'Changes discarded.',
+    loadedLatestUndo: 'Loaded latest version — local edits discarded.',
     milestoneOn: (label: string, nthYear?: number) => nthYear ? `${label} (Year ${nthYear})` : label,
     milestoneBefore: (label: string, n: number, nthYear?: number) => nthYear ? `${label} (Year ${nthYear}) in ${n}d` : `${label} in ${n}d`,
     milestoneAfter: (label: string, n: number, nthYear?: number) => nthYear ? `${label} (Year ${nthYear}) ${n}d ago` : `${label} ${n}d ago`,

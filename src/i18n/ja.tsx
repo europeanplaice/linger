@@ -312,6 +312,7 @@ export const ja: Dictionary = {
     ideaUsePromptAppend: 'この質問で書き足す',
     ideaAnother: '別の質問',
     discardedUndo: '変更を破棄しました。',
+    loadedLatestUndo: 'ローカルの変更を破棄して最新を読み込みました。',
     milestoneOn: (label: string, nthYear?: number) => nthYear ? `${label}（${nthYear}年目）` : label,
     milestoneBefore: (label: string, n: number, nthYear?: number) => nthYear ? `${label}（${nthYear}年目）まで${n}日` : `${label}まで${n}日`,
     milestoneAfter: (label: string, n: number, nthYear?: number) => nthYear ? `${label}（${nthYear}年目）から${n}日` : `${label}から${n}日`,

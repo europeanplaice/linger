@@ -281,6 +281,17 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const [deleting, setDeleting] = useState(false)
   const [discardedText, setDiscardedText] = useState<string | null>(null)
   const discardToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [discardedConflict, setDiscardedConflict] = useState<{
+    text: string
+    savedBaseContent: string | null
+    baseVersion: string | null
+    fileId: string | null
+    conflictRemote: LoadedDiaryEntry | null
+    followupMergeBase: string | null
+    autoSavePaused: boolean
+    pendingOfflineSave: boolean
+  } | null>(null)
+  const conflictUndoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Briefly true right after a save completes so the Drive badge plays a single
   // confirmation pulse rather than popping in flatly (off on plain entry loads).
   const [justSaved, setJustSaved] = useState(false)
@@ -666,10 +677,12 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     s3PollTokenRef.current += 1 // invalidate any in-flight poll for the entry we're leaving
     s3AutoRetryKeyRef.current = null
     setDiscardedText(null)
+    setDiscardedConflict(null)
     setIdeaOpen(false)
     setIdeaIndex(0)
     insertedIdeaTextsRef.current = []
     if (discardToastTimerRef.current) { clearTimeout(discardToastTimerRef.current); discardToastTimerRef.current = null }
+    if (conflictUndoTimerRef.current) { clearTimeout(conflictUndoTimerRef.current); conflictUndoTimerRef.current = null }
     if (justSavedTimerRef.current) { clearTimeout(justSavedTimerRef.current); justSavedTimerRef.current = null }
     setJustSaved(false)
     fileIdRef.current = null
@@ -1068,6 +1081,16 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
 
   const loadRemote = () => {
     const discardedDraft = textRef.current
+    const snapshot = {
+      text: discardedDraft,
+      savedBaseContent: baseContentRef.current,
+      baseVersion: baseVersionRef.current,
+      fileId: fileIdRef.current,
+      conflictRemote,
+      followupMergeBase,
+      autoSavePaused: autoSavePausedRef.current,
+      pendingOfflineSave: pendingOfflineSaveRef.current,
+    }
     const remoteText = conflictRemote?.entry.content ?? ''
     textRef.current = remoteText
     setText(remoteText)
@@ -1082,6 +1105,34 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     setPendingOfflineSave(false)
     if (draftOwner) deleteDraft(date, draftOwner, discardedDraft).catch(() => setDraftWriteFailed(true))
     setStatus(conflictRemote ? t.entry.loadedLatest : t.entry.remoteDeleted)
+    setDiscardedText(null)
+    if (discardToastTimerRef.current) { clearTimeout(discardToastTimerRef.current); discardToastTimerRef.current = null }
+    setDiscardedConflict(snapshot)
+    if (conflictUndoTimerRef.current) clearTimeout(conflictUndoTimerRef.current)
+    conflictUndoTimerRef.current = setTimeout(() => {
+      conflictUndoTimerRef.current = null
+      setDiscardedConflict(null)
+    }, 8000)
+  }
+
+  const handleUndoLoadRemote = () => {
+    if (!discardedConflict) return
+    const snapshot = discardedConflict
+    textRef.current = snapshot.text
+    setText(snapshot.text)
+    setSavedTextValue(snapshot.savedBaseContent)
+    setBaseVersionValue(snapshot.baseVersion)
+    fileIdRef.current = snapshot.fileId
+    setConflictRemote(snapshot.conflictRemote)
+    setFollowupMergeBase(snapshot.followupMergeBase)
+    setHasConflict(true)
+    setRemoteUpdateAvailable(false)
+    setAutoSavePausedValue(snapshot.autoSavePaused)
+    setPendingOfflineSave(snapshot.pendingOfflineSave)
+    setStatus(t.entry.changedElsewhere)
+    if (draftOwner) void persistLocalDraft(snapshot.text, date, true)
+    setDiscardedConflict(null)
+    if (conflictUndoTimerRef.current) { clearTimeout(conflictUndoTimerRef.current); conflictUndoTimerRef.current = null }
   }
 
   const keepLocal = () => {
@@ -1330,6 +1381,8 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
         .then(entry => { if (currentDateRef.current === capturedDate) applyLoadedEntry(entry) })
         .catch(() => {})
     }
+    setDiscardedConflict(null)
+    if (conflictUndoTimerRef.current) { clearTimeout(conflictUndoTimerRef.current); conflictUndoTimerRef.current = null }
     setDiscardedText(previous)
     if (discardToastTimerRef.current) clearTimeout(discardToastTimerRef.current)
     discardToastTimerRef.current = setTimeout(() => setDiscardedText(null), 5000)
@@ -1459,6 +1512,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
 
   useEffect(() => () => {
     if (discardToastTimerRef.current) clearTimeout(discardToastTimerRef.current)
+    if (conflictUndoTimerRef.current) clearTimeout(conflictUndoTimerRef.current)
     if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current)
     if (remoteCopiedTimerRef.current) clearTimeout(remoteCopiedTimerRef.current)
   }, [])
@@ -2114,7 +2168,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
         )}
       </AnimatePresence>
       <AnimatePresence>
-        {discardedText !== null && (
+        {(discardedText !== null || discardedConflict !== null) && (
           <motion.div
             className="discard-undo-toast"
             role="status"
@@ -2123,8 +2177,12 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.18, ease: 'easeOut' }}
           >
-            <span>{t.entry.discardedUndo}</span>
-            <button onClick={handleUndoDiscard}>{t.common.undo}</button>
+            <span>
+              {discardedConflict !== null
+                ? (discardedConflict.conflictRemote ? t.entry.loadedLatestUndo : t.entry.discardedUndo)
+                : t.entry.discardedUndo}
+            </span>
+            <button onClick={discardedConflict !== null ? handleUndoLoadRemote : handleUndoDiscard}>{t.common.undo}</button>
           </motion.div>
         )}
       </AnimatePresence>
@@ -2197,7 +2255,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
             <button type="button" className="btn-delete" onClick={overwriteRemote} disabled={saving}>{t.entry.overwrite}</button>
           </div>
         </div>
-        <details className="conflict-comparison">
+        <details className="conflict-comparison" open>
           <summary>{t.entry.compareVersions}</summary>
           <div className="conflict-comparison-grid">
             <div>

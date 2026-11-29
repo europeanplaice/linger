@@ -817,7 +817,6 @@ test.describe('EntryEditor — conflict resolution', () => {
     await page.fill('textarea.editor-textarea', 'local edits')
     await page.locator('button.btn-save').click()
 
-    await page.locator('.conflict-comparison summary').click()
     await expect(page.getByText('Proposed merge')).toBeVisible()
     await expect(page.locator('.conflict-comparison pre').last()).toHaveText('remote content\n\n---\n\nlocal edits')
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('local edits')
@@ -865,7 +864,6 @@ test.describe('EntryEditor — conflict resolution', () => {
     await textarea.fill('A!\nB?\nC')
     await page.evaluate(() => window.editorHarness.unblockSave())
 
-    await page.locator('.conflict-comparison summary').click()
     await expect(page.locator('.conflict-comparison pre').last()).toHaveText('A!\nB!\n\n---\n\nB?\nC')
     await expect(textarea).toHaveValue('A!\nB?\nC')
     await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'A!\nB?\nC', conflicted: true }])
@@ -876,7 +874,6 @@ test.describe('EntryEditor — conflict resolution', () => {
     await renderEditor(page, { date: '2026-05-01', initialContent: 'Original', version: '1', saveReject: 'conflict', autoSave: false })
     await page.locator('textarea.editor-textarea').fill('')
     await page.locator('button.btn-save').click()
-    await page.locator('.conflict-comparison summary').click()
     await expect(page.locator('.conflict-comparison')).toContainText('(Empty)')
     await expect(page.locator('.conflict-comparison')).toContainText('remote content')
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('')
@@ -929,9 +926,28 @@ test.describe('EntryEditor — conflict resolution', () => {
     await compareBtn.click()
 
     await expect(page.getByText('This entry was updated on another device.')).toBeVisible()
-    await page.locator('.conflict-comparison summary').click()
     await expect(page.locator('.conflict-comparison')).toContainText('remote updated text')
     await expect(page.locator('.conflict-comparison')).toContainText('unsaved local edit')
+  })
+
+  test('allows undoing Load latest on a conflict to restore local edits and conflict state', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
+
+    await page.fill('textarea.editor-textarea', 'local edits')
+    await page.locator('button.btn-save').click()
+    await page.waitForSelector('.conflict-panel')
+
+    await page.getByRole('button', { name: 'Load latest' }).click()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote content')
+    await expect(page.locator('.conflict-panel')).toHaveCount(0)
+    await expect(page.locator('.discard-undo-toast')).toContainText('Loaded latest version — local edits discarded.')
+
+    await page.locator('.discard-undo-toast').getByRole('button', { name: 'Undo' }).click()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('local edits')
+    await expect(page.locator('.conflict-panel')).toBeVisible()
+    await expect(page.locator('.conflict-comparison')).toContainText('remote content')
+    await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'local edits', conflicted: true }])
   })
 
   test('runs a lightweight freshness check on the first edit and surfaces remote update banner', async ({ page }) => {
@@ -966,7 +982,6 @@ test.describe('EntryEditor — delete confirmation', () => {
     ])
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('original')
     await expect(page.locator('.conflict-panel')).toBeVisible()
-    await page.getByText('Compare versions').click()
     await expect(page.locator('.conflict-comparison')).toContainText('updated on another device')
   })
 
