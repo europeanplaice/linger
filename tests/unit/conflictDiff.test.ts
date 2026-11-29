@@ -61,14 +61,28 @@ describe('mergeConflictTexts', () => {
     expect(res.text).toBe('Edited remote paragraph\n\n---\n\nEdited local paragraph')
   })
 
-  it('returns the non-empty version when one side is blank', () => {
-    expect(mergeConflictTexts('   ', 'remote text', '')).toEqual({
-      text: 'remote text',
-      kind: 'auto-append',
+  it('preserves an intentional clear when the other side is unchanged', () => {
+    expect(mergeConflictTexts('', 'Original', 'Original')).toEqual({ text: '', kind: 'three-way' })
+    expect(mergeConflictTexts('Original', '', 'Original')).toEqual({ text: '', kind: 'three-way' })
+  })
+
+  it('leaves whole-entry clear versus edit and unknown ancestry for review', () => {
+    expect(mergeConflictTexts('', 'Changed', 'Original').kind).toBe('combined')
+    expect(mergeConflictTexts('Original\nAppended', '', 'Original').kind).toBe('combined')
+    expect(mergeConflictTexts('Recovered edit', '', null).kind).toBe('combined')
+    expect(mergeConflictTexts('   ', 'New text', '').kind).toBe('combined')
+  })
+
+  it('recognizes only whole-line appends and keeps a common new line once', () => {
+    expect(mergeConflictTexts('A left', 'A right', 'A').kind).toBe('combined')
+    expect(mergeConflictTexts('A\nShared\nLocal', 'A\nShared\nRemote', 'A\n')).toEqual({
+      text: 'A\nShared\nRemote\nLocal', kind: 'auto-append',
     })
-    expect(mergeConflictTexts('local text', '', '')).toEqual({
-      text: 'local text',
-      kind: 'auto-append',
+  })
+
+  it('merges replacements on adjacent lines without changing line endings', () => {
+    expect(mergeConflictTexts('A!\r\nB\r\n', 'A\r\nB!\r\n', 'A\r\nB\r\n')).toEqual({
+      text: 'A!\r\nB!\r\n', kind: 'three-way',
     })
   })
 

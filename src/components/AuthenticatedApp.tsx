@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, Suspense } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import type { useAuth } from '../hooks/useAuth'
-import { useDiary } from '../hooks/useDiary'
+import { useDiary, type DiarySaveOptions } from '../hooks/useDiary'
 import { useDiaryFolderSharing } from '../hooks/useDiaryFolderSharing'
 import { clearCache, hasLegacyCache, recoverLegacyCache } from '../lib/secureCache'
 import { getAllDrafts, getDraft } from '../lib/draftStorage'
@@ -640,10 +640,10 @@ export function AuthenticatedApp({
     baseVersion: string | null,
     force?: boolean,
     baseContent?: string | null,
-    options?: { keepalive?: boolean },
+    options?: DiarySaveOptions,
   ) => {
     const result = await diary.save(date, content, baseVersion, force, baseContent, options)
-    tfIdf.updateEntry(date, content)
+    tfIdf.updateEntry(date, result.entry.content)
     return result
   }, [diary.save, tfIdf.updateEntry])
 

@@ -695,6 +695,31 @@ test.describe('useDiary offline drafts', () => {
     expect(await page.evaluate(() => window.diaryHarness.calls())).toHaveLength(0)
   })
 
+  test('consumes the original offline checkpoint after saving a clean merge', async ({ page, context }) => {
+    await loadHarness(page)
+    await startHarness(page, { files: [fileMeta('1')] })
+    await context.setOffline(true)
+    await page.evaluate(() => window.diaryHarness.save('2026-05-01', 'A\nlocal', '1', false, 'A'))
+    await expect.poll(() => page.evaluate(() => window.diaryHarness.getDrafts())).toMatchObject([
+      { content: 'A\nlocal', baseVersion: '1' },
+    ])
+
+    await page.evaluate(({ remote, saved }) => {
+      window.diaryHarness.clearCalls()
+      window.diaryHarness.q({ status: 409, body: { conflict: remote } }, { status: 200, body: saved })
+    }, { remote: entryResponse('2', 'A\nremote'), saved: fileMeta('3') })
+    await context.setOffline(false)
+    await expect.poll(() => page.evaluate(() => window.diaryHarness.getDrafts())).toEqual([])
+    expect(await page.evaluate(() => window.diaryHarness.triggerGetContent('2026-05-01'))).toMatchObject({
+      entry: { content: 'A\nremote\nlocal' }, meta: { version: '3' },
+    })
+    const calls = await page.evaluate(() => window.diaryHarness.calls())
+    expect(calls.map(call => JSON.parse(call.body ?? '{}'))).toMatchObject([
+      { action: 'prepare', baseVersion: '1' },
+      { action: 'prepare', baseVersion: '2', fileId: 'file-1' },
+    ])
+  })
+
   test('replay skips the date currently open in the editor', async ({ page, context }) => {
     await loadHarness(page)
     await startHarness(page)

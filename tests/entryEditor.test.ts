@@ -510,7 +510,7 @@ test.describe('EntryEditor — auto-save', () => {
     expect(saveCalls).toHaveLength(0)
   })
 
-  test('auto-combines overlapping edits Keep-style without pausing auto-save', async ({ page }) => {
+  test('waits for explicit confirmation after preparing an overlapping merge', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', saveReject: 'conflict', autoSave: true })
@@ -519,19 +519,18 @@ test.describe('EntryEditor — auto-save', () => {
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
     await page.clock.fastForward(2501)
 
-    await expect(page.getByText('Edits overlapped with another device, so both versions were combined and saved. Please review.')).toBeVisible()
+    await expect(page.getByText('This entry was updated on another device.')).toBeVisible()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('local edits')
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
+
+    await page.getByRole('button', { name: 'Combine both' }).click()
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote content\n\n---\n\nlocal edits')
+    await expect(page.locator('.editor-save-status')).toHaveText('Auto-save paused')
+    await page.clock.fastForward(3500)
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
 
-    // Auto-save remains active (not paused) for subsequent edits.
-    await page.evaluate(() => {
-      window.editorHarness.setSaveReject(null)
-      window.editorHarness.clearCalls()
-    })
-    await page.fill('textarea.editor-textarea', 'remote content\n\n---\n\nlocal edits\nfollow-up')
-    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
-    await page.clock.fastForward(2501)
-
-    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
+    await page.getByRole('button', { name: 'Save now' }).click()
+    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(2)
     await expect(page.locator('.editor-save-status')).toHaveText('Saved')
   })
 
@@ -811,20 +810,77 @@ test.describe('EntryEditor — conflict resolution', () => {
     ])
   })
 
-  test('combines overlapping edits Keep-style, saves immediately, and shows a dismissible notice', async ({ page }) => {
+  test('shows an overlapping merge proposal and preserves both inputs until resolution', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
 
     await page.fill('textarea.editor-textarea', 'local edits')
     await page.locator('button.btn-save').click()
 
-    const notice = page.getByText('Edits overlapped with another device, so both versions were combined and saved. Please review.')
-    await expect(notice).toBeVisible()
-    await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote content\n\n---\n\nlocal edits')
+    await page.locator('.conflict-comparison summary').click()
+    await expect(page.getByText('Proposed merge')).toBeVisible()
+    await expect(page.locator('.conflict-comparison pre').last()).toHaveText('remote content\n\n---\n\nlocal edits')
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('local edits')
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
 
-    await page.getByRole('button', { name: 'Dismiss' }).click()
-    await expect(notice).toHaveCount(0)
+    await page.getByRole('button', { name: 'Combine both' }).click()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote content\n\n---\n\nlocal edits')
+    await page.locator('button.btn-save').click()
     await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
+  })
+
+  test('rebases typing during an in-flight merge before the next save', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'A', version: '1', saveReject: 'conflict', autoSave: false })
+    await page.evaluate(() => {
+      window.editorHarness.setConflictRemote('A\nremote', '99')
+      window.editorHarness.blockSave()
+    })
+    const textarea = page.locator('textarea.editor-textarea')
+    await textarea.fill('A\nlocal')
+    await page.locator('button.btn-save').click()
+    await textarea.fill('A\nlocal\nnew keystrokes')
+    await page.evaluate(() => window.editorHarness.unblockSave())
+
+    await expect(textarea).toHaveValue('A\nremote\nlocal\nnew keystrokes')
+    await page.evaluate(() => window.editorHarness.setSaveReject(null))
+    await page.locator('button.btn-save').click()
+    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCallsWithBaseContent())).toMatchObject([
+      { content: 'A\nlocal', baseVersion: '1' },
+      { content: 'A\nremote\nlocal', baseVersion: '99' },
+      { content: 'A\nremote\nlocal\nnew keystrokes', baseContent: 'A\nremote\nlocal', baseVersion: '2' },
+    ])
+  })
+
+  test('retains typing as a conflicted draft when it overlaps the in-flight merge', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'A\nB\nC', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
+    await page.evaluate(() => {
+      window.editorHarness.setConflictRemote('A\nB!\nC', '99')
+      window.editorHarness.blockSave()
+    })
+    const textarea = page.locator('textarea.editor-textarea')
+    await textarea.fill('A!\nB\nC')
+    await page.locator('button.btn-save').click()
+    await textarea.fill('A!\nB?\nC')
+    await page.evaluate(() => window.editorHarness.unblockSave())
+
+    await page.locator('.conflict-comparison summary').click()
+    await expect(page.locator('.conflict-comparison pre').last()).toHaveText('A!\nB!\n\n---\n\nB?\nC')
+    await expect(textarea).toHaveValue('A!\nB?\nC')
+    await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'A!\nB?\nC', conflicted: true }])
+  })
+
+  test('asks for review when clearing the body conflicts with a remote edit', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'Original', version: '1', saveReject: 'conflict', autoSave: false })
+    await page.locator('textarea.editor-textarea').fill('')
+    await page.locator('button.btn-save').click()
+    await page.locator('.conflict-comparison summary').click()
+    await expect(page.locator('.conflict-comparison')).toContainText('(Empty)')
+    await expect(page.locator('.conflict-comparison')).toContainText('remote content')
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('')
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
   })
 
   test('surfaces conflict panel when the remote entry was deleted', async ({ page }) => {
@@ -1994,12 +2050,13 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
       const version = new URL(route.request().url()).searchParams.get('version')
       await route.fulfill({ json: { status: version === '1' ? 'synced' : 'pending' } })
     })
-    await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'base', version: '1', saveReject: 'conflict', autoSave: false })
+    await page.evaluate(() => window.editorHarness.setConflictRemote('base\nremote edit', '99'))
     await expect(page.getByTitle('Backed up to AWS')).toBeVisible()
 
-    await page.fill('textarea.editor-textarea', 'local edits')
+    await page.fill('textarea.editor-textarea', 'base\nlocal edit')
     await page.locator('button.btn-save').click()
-    await expect(page.getByText('Edits overlapped with another device, so both versions were combined and saved. Please review.')).toBeVisible()
+    await expect(page.getByText('Merged changes from another device')).toBeVisible()
 
     // The harness's onSave mock always returns version '2' regardless of input.
     await expect(page.getByTitle('Syncing to AWS…')).toBeVisible()

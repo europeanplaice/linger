@@ -94,14 +94,6 @@ export interface MergeConflictResult {
   kind: 'auto-append' | 'three-way' | 'combined'
 }
 
-function arraysEqual(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
-
 /**
  * Computes matched line indices from `base` to `target` using LCS.
  * Returns an array of length `base.length` where `matches[i]` is the
@@ -145,118 +137,142 @@ function matchBaseLines(base: string[], target: string[]): number[] {
   return matches
 }
 
-function joinSegments(first: string, second: string): string {
-  if (!first) return second
-  if (!second) return first
-  if (first.endsWith('\n') || second.startsWith('\n')) return first + second
-  return `${first}\n${second}`
+interface LineEdit {
+  start: number
+  end: number
+  lines: string[]
 }
 
-/**
- * Combines `local` and `remote` texts without losing content.
- *
- * - When both devices only appended text after the same non-empty `base`,
- *   merges cleanly (`kind: 'auto-append'`).
- * - When `base` is available and edits touch non-overlapping lines, performs a
- *   line-level 3-way merge (`kind: 'three-way'`).
- * - When the same lines conflict, merges non-conflicting regions cleanly and
- *   keeps both conflicting versions separated (`kind: 'combined'`).
- */
+function lineEdits(base: string[], target: string[]): LineEdit[] {
+  const matches = matchBaseLines(base, target)
+  const edits: LineEdit[] = []
+  let start = 0
+  let targetStart = 0
+  for (let end = 0; end <= base.length; end++) {
+    const targetEnd = end === base.length ? target.length : matches[end]
+    if (targetEnd === -1) continue
+    if (start !== end || targetStart !== targetEnd) {
+      edits.push({ start, end, lines: target.slice(targetStart, targetEnd) })
+    }
+    start = end + 1
+    targetStart = targetEnd + 1
+  }
+  return edits
+}
+
+// An insertion at either boundary of a replacement is independent. Two
+// insertions at the same boundary need a common ordering or a review.
+function comesBefore(a: LineEdit, b: LineEdit): boolean {
+  return a.end <= b.start && !(a.start === b.start && b.start === b.end)
+}
+
+function appendLines(out: string[], lines: string[]) {
+  for (const line of lines) out.push(line)
+}
+
+function applyEdits(base: string[], start: number, end: number, edits: LineEdit[]): string[] {
+  const out: string[] = []
+  for (const edit of edits) {
+    appendLines(out, base.slice(start, edit.start))
+    appendLines(out, edit.lines)
+    start = edit.end
+  }
+  appendLines(out, base.slice(start, end))
+  return out
+}
+
+// Preserve the journal's ordering for concurrent additions on new lines at EOF.
+function mergeAppends(local: string, remote: string, base: string): string | null {
+  if (!base) return null
+  const prefix = base.endsWith('\n') ? base : `${base}\n`
+  if (!local.startsWith(prefix) || !remote.startsWith(prefix)) return null
+  const localAdded = local.slice(prefix.length)
+  const remoteAdded = remote.slice(prefix.length)
+  if (!localAdded) return remote
+  if (!remoteAdded) return local
+  const localLines = localAdded.split('\n')
+  const remoteLines = remoteAdded.split('\n')
+  let shared = 0
+  while (shared < localLines.length && localLines[shared] === remoteLines[shared]) shared++
+  if (shared === localLines.length) return remote
+  if (shared === remoteLines.length) return local
+  const join = remote.endsWith('\n') ? '' : '\n'
+  return remote + join + localLines.slice(shared).join('\n')
+}
+
+/** A combined result is a preview for review. Only clean results can be saved automatically. */
 export function mergeConflictTexts(
   local: string,
   remote: string,
   base: string | null | undefined,
   separator = '\n\n---\n\n',
 ): MergeConflictResult {
-  if (local === remote) return { text: local, kind: 'auto-append' }
-  if (!local.trim()) return { text: remote, kind: 'auto-append' }
-  if (!remote.trim()) return { text: local, kind: 'auto-append' }
-
-  if (base && local.startsWith(base) && remote.startsWith(base)) {
-    const localAdded = local.slice(base.length)
-    const remoteAdded = remote.slice(base.length)
-    if (!localAdded) return { text: remote, kind: 'auto-append' }
-    if (!remoteAdded) return { text: local, kind: 'auto-append' }
-    if (localAdded === remoteAdded) return { text: local, kind: 'auto-append' }
-    return {
-      text: joinSegments(remote, localAdded.replace(/^\n+/, '')),
-      kind: 'auto-append',
-    }
-  }
-
-  if (base) {
-    const b = splitLines(base)
-    const l = splitLines(local)
-    const r = splitLines(remote)
-    if (b.length * l.length <= MAX_LCS_CELLS && b.length * r.length <= MAX_LCS_CELLS) {
-      const lMatches = matchBaseLines(b, l)
-      const rMatches = matchBaseLines(b, r)
-
-      // Collect anchor indices where a base line survived in both local and remote.
-      const anchors: Array<{ bi: number; li: number; ri: number }> = []
-      for (let bi = 0; bi < b.length; bi++) {
-        if (lMatches[bi] !== -1 && rMatches[bi] !== -1) {
-          anchors.push({ bi, li: lMatches[bi], ri: rMatches[bi] })
-        }
-      }
-      anchors.push({ bi: b.length, li: l.length, ri: r.length })
-
-      const out: string[] = []
-      let prevB = -1
-      let prevL = -1
-      let prevR = -1
-      let hasConflict = false
-
-      for (const anchor of anchors) {
-        const bSeg = b.slice(prevB + 1, anchor.bi)
-        const lSeg = l.slice(prevL + 1, anchor.li)
-        const rSeg = r.slice(prevR + 1, anchor.ri)
-
-        const lSame = arraysEqual(lSeg, bSeg)
-        const rSame = arraysEqual(rSeg, bSeg)
-        const lrSame = arraysEqual(lSeg, rSeg)
-
-        if (lSame && rSame) {
-          out.push(...bSeg)
-        } else if (lSame) {
-          out.push(...rSeg)
-        } else if (rSame) {
-          out.push(...lSeg)
-        } else if (lrSame) {
-          out.push(...lSeg)
-        } else if (bSeg.length === 0 && anchor.bi === b.length) {
-          // Both devices appended different lines at the end.
-          out.push(...rSeg, ...lSeg)
-        } else {
-          hasConflict = true
-          const rText = rSeg.join('\n').trimEnd()
-          const lText = lSeg.join('\n').trimStart()
-          if (rText && lText) {
-            out.push(`${rText}${separator}${lText}`)
-          } else if (rText) {
-            out.push(rText)
-          } else if (lText) {
-            out.push(lText)
-          }
-        }
-
-        if (anchor.bi < b.length) {
-          out.push(b[anchor.bi])
-        }
-        prevB = anchor.bi
-        prevL = anchor.li
-        prevR = anchor.ri
-      }
-
-      return {
-        text: out.join('\n'),
-        kind: hasConflict ? 'combined' : 'three-way',
-      }
-    }
-  }
-
-  return {
-    text: `${remote.trimEnd()}${separator}${local.trimStart()}`,
+  if (local === remote || remote === base) return { text: local, kind: 'three-way' }
+  if (local === base) return { text: remote, kind: 'three-way' }
+  const wholeTextReview: MergeConflictResult = {
+    text: local && remote ? `${remote}${separator}${local}` : remote || local,
     kind: 'combined',
   }
+  if (base == null || !local || !remote) return wholeTextReview
+
+  const appends = mergeAppends(local, remote, base)
+  if (appends !== null) return { text: appends, kind: 'auto-append' }
+
+  // Unlike the visual diff, the merge must preserve whitespace and line endings.
+  const baseLines = base === '' ? [] : base.split('\n')
+  const localLines = local.split('\n')
+  const remoteLines = remote.split('\n')
+  if (baseLines.length * Math.max(localLines.length, remoteLines.length) > MAX_LCS_CELLS) return wholeTextReview
+  const localEdits = lineEdits(baseLines, localLines)
+  const remoteEdits = lineEdits(baseLines, remoteLines)
+  const out: string[] = []
+  let start = 0
+  let li = 0
+  let ri = 0
+  let kind: MergeConflictResult['kind'] = 'three-way'
+
+  while (li < localEdits.length || ri < remoteEdits.length) {
+    const left = localEdits[li]
+    const right = remoteEdits[ri]
+    if (!right || (left && comesBefore(left, right))) {
+      appendLines(out, baseLines.slice(start, left.start))
+      appendLines(out, left.lines)
+      start = left.end
+      li++
+      continue
+    }
+    if (!left || comesBefore(right, left)) {
+      appendLines(out, baseLines.slice(start, right.start))
+      appendLines(out, right.lines)
+      start = right.end
+      ri++
+      continue
+    }
+
+    const groupStart = Math.min(left.start, right.start)
+    let groupEnd = Math.max(left.end, right.end)
+    const localStart = li++
+    const remoteStart = ri++
+    // Extend across any replacement transitively overlapped by the other side.
+    while (localEdits[li]?.start < groupEnd || remoteEdits[ri]?.start < groupEnd) {
+      if (localEdits[li]?.start < groupEnd) groupEnd = Math.max(groupEnd, localEdits[li++].end)
+      if (remoteEdits[ri]?.start < groupEnd) groupEnd = Math.max(groupEnd, remoteEdits[ri++].end)
+    }
+    const leftLines = applyEdits(baseLines, groupStart, groupEnd, localEdits.slice(localStart, li))
+    const rightLines = applyEdits(baseLines, groupStart, groupEnd, remoteEdits.slice(remoteStart, ri))
+    const leftText = leftLines.join('\n')
+    const rightText = rightLines.join('\n')
+    appendLines(out, baseLines.slice(start, groupStart))
+    if (leftLines.length === rightLines.length && leftText === rightText) {
+      appendLines(out, leftLines)
+    } else {
+      kind = 'combined'
+      if (leftLines.length && rightLines.length) out.push(`${rightText}${separator}${leftText}`)
+      else appendLines(out, rightLines.length ? rightLines : leftLines)
+    }
+    start = groupEnd
+  }
+
+  appendLines(out, baseLines.slice(start))
+  return { text: out.join('\n'), kind }
 }

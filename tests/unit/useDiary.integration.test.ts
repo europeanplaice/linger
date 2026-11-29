@@ -173,6 +173,35 @@ describe('useDiary HTTP and storage integration', () => {
     expect(await getAllDrafts(email)).toMatchObject([{ content: 'same text', baseVersion: 'newer-base' }])
   })
 
+  it('keeps a newer checkpoint while a clean merge saves against the reviewed version', async () => {
+    const { result } = await start([meta()])
+    const response = deferred<Response>()
+    write.mockResolvedValueOnce(json({ conflict: entry(date, '2', 'A\nremote') }, 409)).mockReturnValueOnce(response.promise)
+    let pending!: Promise<LoadedDiaryEntry>
+    act(() => { pending = result.current.save(date, 'A\nlocal', '1', false, 'A', { mergeOnConflict: true }) })
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2))
+    expect(write).toHaveBeenLastCalledWith(date, expect.objectContaining({ fileId: meta().id, baseVersion: '2', force: false }))
+    const previous = (await getAllDrafts(email))[0]
+    await putDraft({ ...previous, savedAt: previous.savedAt + 1, content: 'A\nlocal\nlater' })
+    await act(async () => {
+      response.resolve(json(meta(date, '3')))
+      expect(await pending).toEqual(entry(date, '3', 'A\nremote\nlocal'))
+    })
+    expect(await getAllDrafts(email)).toMatchObject([{ content: 'A\nlocal\nlater' }])
+  })
+
+  it('keeps the original draft for review if the remote changes again during a merge', async () => {
+    const { result } = await start([meta()])
+    const latest = entry(date, '3', 'A\nremote\nnew remote edit')
+    write.mockResolvedValueOnce(json({ conflict: entry(date, '2', 'A\nremote') }, 409))
+    write.mockResolvedValueOnce(json({ conflict: latest }, 409))
+    await act(async () => {
+      await expect(result.current.save(date, 'A\nlocal', '1', false, 'A', { mergeOnConflict: true })).rejects.toMatchObject({ remote: latest })
+    })
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(await getAllDrafts(email)).toMatchObject([{ content: 'A\nlocal', baseVersion: '1', conflicted: true }])
+  })
+
   it('first save prepares without a fileId and persists the returned entry', async () => {
     const { result } = await start()
     write.mockResolvedValue(json(meta()))

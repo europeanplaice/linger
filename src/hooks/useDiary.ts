@@ -32,6 +32,16 @@ interface DiaryScope {
   googleSub: string | null
 }
 
+export interface DiarySaveOptions {
+  keepalive?: boolean
+  mergeOnConflict?: boolean
+}
+
+interface SaveOptions extends DiarySaveOptions {
+  skipDraftCheckpoint?: boolean
+  draftSavedAt?: number
+}
+
 export interface DiaryState {
   loading: boolean
   freshListLoaded: boolean
@@ -43,7 +53,7 @@ export interface DiaryState {
   hasLegacyMdFiles: boolean                            // any entry still stored as .md (pre-.txt migration)
   getContent: (date: string, options?: { forceNetwork?: boolean; background?: boolean }) => Promise<LoadedDiaryEntry | null>
   checkEntryFreshness: (date: string, knownVersion: string | null) => Promise<boolean>
-  save: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: { skipDraftCheckpoint?: boolean; draftSavedAt?: number; keepalive?: boolean }) => Promise<LoadedDiaryEntry>
+  save: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: SaveOptions) => Promise<LoadedDiaryEntry>
   remove: (date: string, target?: { fileId: string; baseVersion: string }) => Promise<void>
   search: (query: string) => Promise<SearchResult>
   refreshEntries: () => Promise<void>
@@ -69,14 +79,14 @@ export interface SearchResult {
 export class EntryConflictError extends Error {
   remote: LoadedDiaryEntry | null
 
-  constructor(remote: LoadedDiaryEntry | null) {
-    super('Entry was changed on another device')
+  constructor(remote: LoadedDiaryEntry | null, options?: ErrorOptions) {
+    super('Entry was changed on another device', options)
     this.name = 'EntryConflictError'
     this.remote = remote
   }
 }
 
-type PendingSave = { date: string; content: string; baseVersion: string | null; baseContent?: string | null }
+type PendingSave = { date: string; content: string; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number }
 
 const SEARCH_RESULT_LIMIT = 30
 
@@ -588,7 +598,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
   }, [isSignedIn, email, updateCache, getScope])
 
-  const save = useCallback(async (date: string, content: string, baseVersion: string | null, force = false, baseContent?: string | null, options?: { skipDraftCheckpoint?: boolean; draftSavedAt?: number; keepalive?: boolean }): Promise<LoadedDiaryEntry> => {
+  const save = useCallback(async (date: string, content: string, baseVersion: string | null, force = false, baseContent?: string | null, options?: SaveOptions): Promise<LoadedDiaryEntry> => {
     const scope = getScope()
     if (!isSignedIn || !scope) throw new Error('Not signed in')
 
@@ -596,8 +606,11 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     // another save for the same date. Later typing checkpoints are therefore
     // ordered after this captured snapshot.
     const checkpointTime = email !== null && !options?.skipDraftCheckpoint ? nextDraftCheckpointTime() : options?.draftSavedAt
-    const checkpoint = email !== null && !options?.skipDraftCheckpoint && checkpointTime !== undefined
-      ? putDraft({ owner: email, date, content, baseVersion, baseContent: baseContent ?? null, savedAt: checkpointTime }).then(
+    const checkpointDraft = email !== null && !options?.skipDraftCheckpoint && checkpointTime !== undefined
+      ? { owner: email, date, content, baseVersion, baseContent: baseContent ?? null, savedAt: checkpointTime }
+      : null
+    const checkpoint = checkpointDraft
+      ? putDraft(checkpointDraft).then(
         () => ({ ok: true as const }),
         (error: unknown) => ({ ok: false as const, error }),
       )
@@ -605,7 +618,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     const prev = saveQueueRef.current.get(date) ?? Promise.resolve()
     const run = prev.catch(() => {}).then(async (): Promise<LoadedDiaryEntry> => {
       if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
-      const entry: DiaryEntry = { date, content }
+      let entry: DiaryEntry = { date, content }
       try {
         // On pagehide/tab-hide keepalive flushes, don't block the fetch behind
         // async IndexedDB/WebCrypto I/O or the browser may unload before the
@@ -615,8 +628,23 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           const checkpointResult = await checkpoint
           if (!checkpointResult.ok) throw checkpointResult.error ?? new Error('Could not save recovery draft')
         }
-        const cachedMeta = cacheRef.current.get(date)?.meta ?? null
-        const meta = await saveEntry(date, entry, { fileId: cachedMeta?.id, baseVersion, baseContent, force, signal: scope.controller.signal, keepalive: options?.keepalive })
+        const fileId = cacheRef.current.get(date)?.meta.id
+        const requestOptions = { signal: scope.controller.signal, keepalive: options?.keepalive }
+        let meta: DriveFileMeta
+        try {
+          meta = await saveEntry(date, entry, { ...requestOptions, fileId, baseVersion, baseContent, force })
+        } catch (error) {
+          if (!scope.active || !options?.mergeOnConflict || force || !(error instanceof SaveConflictError)) throw error
+          const remote = error.remote
+          if (!remote?.meta.version || (fileId && fileId !== remote.meta.id)) throw error
+          const merged = mergeConflictTexts(content, remote.entry.content, baseContent)
+          if (merged.kind === 'combined') throw error
+
+          entry = { date, content: merged.text }
+          meta = await saveEntry(date, entry, {
+            ...requestOptions, fileId: remote.meta.id, baseVersion: remote.meta.version, baseContent: remote.entry.content, force: false,
+          })
+        }
         if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
         updateCache(p => {
           const next = new Map(p)
@@ -624,18 +652,20 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           return next
         })
         if (email !== null) putCached({ owner: email, date, meta, content: entry, snippet: entry.content.slice(0, 500) }).catch(() => {})
-        storageAdapter.saveEntry(date, content).catch(() => {})
+        storageAdapter.saveEntry(date, entry.content).catch(() => {})
         broadcastMessage({ type: 'DIARY_UPDATED', date })
         if (options?.keepalive) {
           const checkpointResult = await checkpoint
           if (!checkpointResult.ok) reportDraftStorageError()
         }
+        // A successful merge consumes the original checkpoint. Keep a newer
+        // draft if the user typed during either request.
         await deleteDraft(date, email ?? undefined, content, checkpointTime).catch(reportDraftStorageError)
         return { entry, meta }
       } catch (e) {
         if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
         if (e instanceof TokenExpiredError) {
-          pendingSaveRef.current = { date, content, baseVersion, baseContent }
+          pendingSaveRef.current = { date, content, baseVersion, baseContent, draftSavedAt: checkpointTime }
           setPendingSaveDate(date)
           onExpiredRef.current()
           throw e
@@ -662,7 +692,11 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
               return next
             })
           }
-          throw new EntryConflictError(e.remote)
+          if (options?.mergeOnConflict && checkpointDraft) {
+            await checkpoint
+            await markDraftConflicted(checkpointDraft).catch(reportDraftStorageError)
+          }
+          throw new EntryConflictError(e.remote, { cause: e })
         }
         throw e
       } finally {
@@ -744,24 +778,13 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           continue
         }
         try {
-          await save(draft.date, draft.content, draft.baseVersion, false, draft.baseContent, { skipDraftCheckpoint: true, draftSavedAt: draft.savedAt })
+          await save(draft.date, draft.content, draft.baseVersion, false, draft.baseContent, {
+            skipDraftCheckpoint: true, draftSavedAt: draft.savedAt, mergeOnConflict: true,
+          })
         } catch (e) {
           if (!scope.active) return
           if (e instanceof TokenExpiredError) return
           if (e instanceof EntryConflictError) {
-            if (e.remote) {
-              const merged = mergeConflictTexts(draft.content, e.remote.entry.content, draft.baseContent)
-              if (merged.kind !== 'combined') {
-                try {
-                  await save(draft.date, merged.text, e.remote.meta.version ?? null, false, e.remote.entry.content, { skipDraftCheckpoint: true, draftSavedAt: draft.savedAt })
-                  continue
-                } catch (retryErr) {
-                  if (!scope.active) return
-                  if (retryErr instanceof TokenExpiredError) return
-                  if (!(retryErr instanceof EntryConflictError)) continue
-                }
-              }
-            }
             // Leave overlapping/deletion conflicts for review in the editor; stop auto-retrying.
             await markDraftConflicted(draft).catch(() => false)
           }
@@ -946,7 +969,9 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!pending) return null
     pendingSaveRef.current = null
     setPendingSaveDate(null)
-    return save(pending.date, pending.content, pending.baseVersion, false, pending.baseContent, { skipDraftCheckpoint: true })
+    return save(pending.date, pending.content, pending.baseVersion, false, pending.baseContent, {
+      skipDraftCheckpoint: true, draftSavedAt: pending.draftSavedAt,
+    })
   }, [save])
 
   const exportAll = useCallback(async (onProgress?: (done: number, total: number) => void): Promise<{ date: string; content: string }[]> => {

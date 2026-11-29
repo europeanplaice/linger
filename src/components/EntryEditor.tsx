@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { EntryConflictError } from '../hooks/useDiary'
+import { EntryConflictError, type DiarySaveOptions } from '../hooks/useDiary'
 import { TokenExpiredError } from '../api/driveEntries'
 import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, nextDraftCheckpointTime } from '../lib/draftStorage'
 import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
@@ -80,7 +80,7 @@ interface Props {
   date: string
   getContent: (date: string, options?: { forceNetwork?: boolean }) => Promise<LoadedDiaryEntry | null>
   onCheckRemoteFreshness?: (date: string, knownVersion: string | null) => Promise<boolean>
-  onSave: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: { keepalive?: boolean }) => Promise<LoadedDiaryEntry>
+  onSave: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: DiarySaveOptions) => Promise<LoadedDiaryEntry>
   onDelete: (date: string, target?: { fileId: string; baseVersion: string }) => Promise<void>
   onMenuClick: () => void
   onDirtyChange: (isDirty: boolean) => void
@@ -261,7 +261,8 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const savedStatus = t.entry.savedStatus
   const [text, setText] = useState('')
   const charCount = text.length
-  const [savedText, setSavedText] = useState('')
+  const [savedBaseContent, setSavedBaseContent] = useState<string | null>('')
+  const savedText = savedBaseContent ?? ''
   const [baseVersion, setBaseVersion] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -354,7 +355,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const remoteCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [remoteUpdateAvailable, setRemoteUpdateAvailable] = useState(false)
-  const [mergedConflictNotice, setMergedConflictNotice] = useState(false)
+  const [followupMergeBase, setFollowupMergeBase] = useState<string | null>(null)
   const lastFreshnessCheckRef = useRef<{ date: string; at: number } | null>(null)
   const onCheckRemoteFreshnessRef = useLatestRef(onCheckRemoteFreshness)
   // Set when a save couldn't reach Drive because the device is offline; the
@@ -421,11 +422,13 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const getContentRef = useLatestRef(getContent)
   const textRef = useLatestRef(text)
   const savedTextRef = useLatestRef(savedText)
+  const baseContentRef = useRef<string | null>('')
   const baseVersionRef = useLatestRef(baseVersion)
   const savingRef = useLatestRef(saving)
   const hasConflictRef = useLatestRef(hasConflict)
   const autoSavePausedRef = useLatestRef(autoSavePaused)
   const isComposingRef = useLatestRef(isComposing)
+  const showDeleteModalRef = useLatestRef(showDeleteModal)
   const showHistoryModalRef = useLatestRef(showHistoryModal)
   const loadingRef = useLatestRef(loading)
   const loadFailedRef = useLatestRef(loadFailed)
@@ -433,9 +436,10 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
 
   // Write through to the ref so a synchronous read later in the same handler
   // (before React commits the state update) sees the new value.
-  const setSavedTextValue = useCallback((value: string) => {
-    savedTextRef.current = value
-    setSavedText(value)
+  const setSavedTextValue = useCallback((value: string | null) => {
+    savedTextRef.current = value ?? ''
+    baseContentRef.current = value
+    setSavedBaseContent(value)
   }, [savedTextRef])
 
   const setBaseVersionValue = useCallback((value: string | null) => {
@@ -606,7 +610,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   // detection if the entry changed on another device since the draft was made.
   const applyDraft = useCallback((draft: DraftEntry, fileId: string | null) => {
     setText(draft.content)
-    setSavedTextValue(draft.baseContent ?? '')
+    setSavedTextValue(draft.baseContent)
     setBaseVersionValue(draft.baseVersion)
     fileIdRef.current = fileId
     setPendingOfflineSave(true)
@@ -652,7 +656,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     setDraftWriteFailed(false)
     setHasConflict(false)
     setConflictRemote(null)
-    setMergedConflictNotice(false)
+    setFollowupMergeBase(null)
     setAutoSavePausedValue(false)
     isComposingRef.current = false
     setIsComposing(false)
@@ -783,17 +787,17 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const draftWriteGenRef = useRef(0)
   const savingContentRef = useRef<string | null>(null)
 
-  const persistLocalDraft = useCallback((content: string, forDate: string): Promise<boolean> => {
+  const persistLocalDraft = useCallback((content: string, forDate: string, conflicted = false): Promise<boolean> => {
     if (!draftOwner) return Promise.resolve(false)
-    if (content === savedTextRef.current || currentDateRef.current !== forDate) return Promise.resolve(true)
-    if (savingRef.current && savingContentRef.current === content) return Promise.resolve(true)
+    if (currentDateRef.current !== forDate) return Promise.resolve(true)
+    const alreadyPreserved = () => !conflicted && (content === savedTextRef.current || (savingRef.current && savingContentRef.current === content))
+    if (alreadyPreserved()) return Promise.resolve(true)
     const gen = ++draftWriteGenRef.current
     return getDraft(forDate, draftOwner).then(existing => {
       if (
         draftWriteGenRef.current !== gen ||
-        (savingRef.current && savingContentRef.current === content) ||
+        alreadyPreserved() ||
         textRef.current !== content ||
-        textRef.current === savedTextRef.current ||
         currentDateRef.current !== forDate
       ) return true
       return putDraft({
@@ -801,9 +805,9 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
         date: forDate,
         content,
         baseVersion: baseVersionRef.current,
-        baseContent: savedTextRef.current,
+        baseContent: baseContentRef.current,
         savedAt: nextDraftCheckpointTime(),
-        conflicted: existing?.conflicted,
+        conflicted: conflicted || existing?.conflicted,
       }).then(() => true)
     }).then((ok) => {
       if (ok && draftWriteGenRef.current === gen && currentDateRef.current === forDate && textRef.current === content) {
@@ -821,20 +825,21 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       window.clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
     }
-    if (loadingRef.current || hasConflictRef.current) return Promise.resolve(false)
-    if (textRef.current === savedTextRef.current) return Promise.resolve(true)
-    return persistLocalDraft(textRef.current, currentDateRef.current)
+    if (loadingRef.current) return Promise.resolve(false)
+    const conflicted = hasConflictRef.current
+    if (!conflicted && textRef.current === savedTextRef.current) return Promise.resolve(true)
+    return persistLocalDraft(textRef.current, currentDateRef.current, conflicted).then(ok => ok && !conflicted)
   }, [hasConflictRef, loadingRef, persistLocalDraft, savedTextRef, textRef])
 
   // Keep a small, account-scoped local recovery point while typing. This runs
   // independently of Drive auto-save, so an expired session or failed request
   // cannot be the first time we try to preserve the editor contents.
   useEffect(() => {
-    if (!draftOwner || !isDirty || loading || hasConflict || isComposing) return
+    if (!draftOwner || (!isDirty && !hasConflict) || loading || isComposing) return
     const content = text
     const timer = window.setTimeout(() => {
       if (draftTimerRef.current === timer) draftTimerRef.current = null
-      void persistLocalDraft(content, date)
+      void persistLocalDraft(content, date, hasConflict)
     }, 350)
     draftTimerRef.current = timer
     return () => {
@@ -908,38 +913,55 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
 
   const save = useCallback((explicit = true, options?: AutoSaveSaveOptions): Promise<boolean> => {
     if (saveInFlightRef.current) return saveInFlightRef.current
-    if (savingRef.current || loadFailedRef.current) return Promise.resolve(false)
+    if (savingRef.current || loadFailedRef.current || hasConflictRef.current) return Promise.resolve(false)
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
     }
     draftWriteGenRef.current += 1
     const currentText = textRef.current
+    const currentBaseVersion = baseVersionRef.current
+    const currentBaseContent = baseContentRef.current
     savingContentRef.current = currentText
     savingRef.current = true
     setSaving(true)
     if (explicit) startSave()
     if (explicit) {
       setStatus('')
-      setHasConflict(false)
-      setConflictRemote(null)
       setAutoSavePausedValue(false)
     }
     const run = async (): Promise<boolean> => {
       let success = false
       const dateGeneration = dateGenerationRef.current
       try {
-        const saved = await onSaveRef.current(date, currentText, baseVersionRef.current, undefined, savedTextRef.current, options)
+        const saved = await onSaveRef.current(date, currentText, currentBaseVersion, undefined, currentBaseContent, {
+          ...options, mergeOnConflict: true,
+        })
         if (dateGenerationRef.current !== dateGeneration) return true
         const newVersion = saved.meta.version ?? null
-        const newId = saved.meta.id
-        setSavedTextValue(currentText)
-        setBaseVersionValue(newVersion)
-        fileIdRef.current = newId
+        const savedContent = saved.entry.content
+        const merged = savedContent !== currentText
+        const rebased = merged ? mergeConflictTexts(textRef.current, savedContent, currentText) : null
+        const needsReview = rebased?.kind === 'combined'
+        if (needsReview) {
+          // Keep the working text and its original Drive base until the user
+          // resolves the overlap with the version that was just saved.
+          setFollowupMergeBase(currentText)
+          setHasConflict(true)
+          setConflictRemote(saved)
+        } else {
+          if (rebased) {
+            textRef.current = rebased.text
+            setText(rebased.text)
+          }
+          setSavedTextValue(savedContent)
+          setBaseVersionValue(newVersion)
+          fileIdRef.current = saved.meta.id
+        }
         setPendingOfflineSave(false)
         setAutoSavePausedValue(false)
-        setStatus(savedStatus)
-        triggerJustSaved()
+        setRemoteUpdateAvailable(false)
+        if (!needsReview) triggerJustSaved()
         // Captured only once the Drive save itself has resolved — the mirror is
         // scheduled server-side after that response, so starting the clock any
         // earlier would burn part of the poll/grace budget on the Drive round
@@ -950,6 +972,16 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
         const attemptStartedAt = saved.meta.modifiedTime ?? new Date().toISOString()
         lastSaveAtRef.current = { date, at: attemptStartedAt }
         pollS3Status(date, newVersion, attemptStartedAt)
+        if (needsReview) {
+          setStatus(t.entry.changedElsewhere)
+          haptics.warning()
+          if (draftOwner) await persistLocalDraft(textRef.current, date, true)
+          return false
+        }
+        setStatus(merged ? t.entry.mergedAndSaved : savedStatus)
+        if (rebased && draftOwner && textRef.current !== savedContent && !isComposingRef.current) {
+          await persistLocalDraft(textRef.current, date)
+        }
         success = true
         if (explicit) haptics.success()
         return true
@@ -963,65 +995,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
           return false
         }
         if (e instanceof EntryConflictError) {
-          if (e.remote) {
-            const merged = mergeConflictTexts(currentText, e.remote.entry.content, savedTextRef.current)
-            try {
-              const retrySaved = await onSaveRef.current(
-                date,
-                merged.text,
-                e.remote.meta.version ?? null,
-                false,
-                e.remote.entry.content,
-                options,
-              )
-              if (dateGenerationRef.current !== dateGeneration) return true
-              const newVersion = retrySaved.meta.version ?? null
-              if (textRef.current === currentText) {
-                textRef.current = merged.text
-                setText(merged.text)
-              }
-              setSavedTextValue(merged.text)
-              setBaseVersionValue(newVersion)
-              fileIdRef.current = retrySaved.meta.id
-              setPendingOfflineSave(false)
-              setAutoSavePausedValue(false)
-              setHasConflict(false)
-              setConflictRemote(null)
-              setRemoteUpdateAvailable(false)
-              if (merged.kind === 'combined') {
-                setMergedConflictNotice(true)
-                setStatus(savedStatus)
-                haptics.warning()
-              } else {
-                setMergedConflictNotice(false)
-                setStatus(t.entry.mergedAndSaved)
-                if (explicit) haptics.success()
-              }
-              triggerJustSaved()
-              const attemptStartedAt = retrySaved.meta.modifiedTime ?? new Date().toISOString()
-              lastSaveAtRef.current = { date, at: attemptStartedAt }
-              pollS3Status(date, newVersion, attemptStartedAt)
-              success = true
-              return true
-            } catch (retryErr) {
-              if (dateGenerationRef.current !== dateGeneration) return false
-              if (typeof navigator !== 'undefined' && !navigator.onLine) {
-                setPendingOfflineSave(true)
-                setStatus(t.entry.offlineSavePending)
-                return false
-              }
-              if (retryErr instanceof EntryConflictError) {
-                setHasConflict(true)
-                setConflictRemote(retryErr.remote)
-                setStatus(t.entry.changedElsewhere)
-                haptics.warning()
-              } else {
-                setStatus(t.entry.saveFailed)
-                if (explicit) haptics.error()
-              }
-              return false
-            }
-          }
+          setFollowupMergeBase(null)
           setHasConflict(true)
           setConflictRemote(e.remote)
           setStatus(t.entry.changedElsewhere)
@@ -1041,7 +1015,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     const pending = run().finally(() => { saveInFlightRef.current = null })
     saveInFlightRef.current = pending
     return pending
-  }, [date, savedStatus, t, setAutoSavePausedValue, setBaseVersionValue, setSavedTextValue, startSave, completeSave, pollS3Status, triggerJustSaved])
+  }, [date, draftOwner, savedStatus, t, setAutoSavePausedValue, setBaseVersionValue, setSavedTextValue, startSave, completeSave, pollS3Status, triggerJustSaved, persistLocalDraft])
 
   const handleExplicitSave = useCallback(async () => {
     const ok = await save(true)
@@ -1095,13 +1069,15 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const loadRemote = () => {
     const discardedDraft = textRef.current
     const remoteText = conflictRemote?.entry.content ?? ''
+    textRef.current = remoteText
     setText(remoteText)
     setSavedTextValue(remoteText)
     setBaseVersionValue(conflictRemote?.meta.version ?? null)
     fileIdRef.current = conflictRemote?.meta.id ?? null
     setHasConflict(false)
     setConflictRemote(null)
-    setMergedConflictNotice(false)
+    setFollowupMergeBase(null)
+    setRemoteUpdateAvailable(false)
     setAutoSavePausedValue(false)
     setPendingOfflineSave(false)
     if (draftOwner) deleteDraft(date, draftOwner, discardedDraft).catch(() => setDraftWriteFailed(true))
@@ -1111,13 +1087,18 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const keepLocal = () => {
     setHasConflict(false)
     setConflictRemote(null)
+    setFollowupMergeBase(null)
     if (autoSave) setAutoSavePausedValue(true)
     setStatus(t.entry.localKept)
   }
 
   const mergeRemote = () => {
     if (!conflictRemote) return
-    const merged = mergeConflictTexts(textRef.current, conflictRemote.entry.content, savedTextRef.current)
+    const merged = mergeConflictTexts(textRef.current, conflictRemote.entry.content, followupMergeBase ?? baseContentRef.current)
+    if (merged.text === conflictRemote.entry.content) {
+      loadRemote()
+      return
+    }
     textRef.current = merged.text
     setText(merged.text)
     setSavedTextValue(conflictRemote.entry.content)
@@ -1125,15 +1106,10 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     fileIdRef.current = conflictRemote.meta.id
     setHasConflict(false)
     setConflictRemote(null)
+    setFollowupMergeBase(null)
     setRemoteUpdateAvailable(false)
-    setAutoSavePausedValue(false)
-    if (merged.kind === 'combined') {
-      setMergedConflictNotice(true)
-      setStatus(t.entry.mergedReady)
-    } else {
-      setMergedConflictNotice(false)
-      setStatus(t.entry.mergedAutoReady)
-    }
+    setAutoSavePausedValue(autoSave)
+    setStatus(t.entry.mergedReady)
   }
 
   const copyRemoteVersion = async () => {
@@ -1167,6 +1143,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       fileIdRef.current = saved.meta.id
       setHasConflict(false)
       setConflictRemote(null)
+      setFollowupMergeBase(null)
       setRemoteUpdateAvailable(false)
       setAutoSavePausedValue(false)
       setPendingOfflineSave(false)
@@ -1200,6 +1177,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     try {
       const entry = await getContentRef.current(capturedDate, { forceNetwork: true })
       if (currentDateRef.current !== capturedDate) return
+      setFollowupMergeBase(null)
       setConflictRemote(entry)
       setHasConflict(true)
       setRemoteUpdateAvailable(false)
@@ -1225,23 +1203,32 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       if (textRef.current !== capturedText || savedTextRef.current !== capturedSavedText) return
       const remoteChanged = (entry?.entry.content ?? '') !== savedTextRef.current
       if (silent) {
+        if (showDeleteModalRef.current) {
+          // Keep the version on screen pinned to the deletion being confirmed.
+          if (remoteChanged || (entry?.meta.version ?? null) !== baseVersionRef.current || (entry?.meta.id ?? null) !== fileIdRef.current) {
+            setRemoteUpdateAvailable(true)
+          }
+          return
+        }
         if (textRef.current !== savedTextRef.current) {
           if (remoteChanged) setRemoteUpdateAvailable(true)
           return
         }
       } else if (textRef.current !== savedTextRef.current && !loadFailedRef.current) return
-      if (draft && draft.content !== (entry?.entry.content ?? '')) applyDraft(draft, entry?.meta.id ?? null)
+      const restoredDraft = draft && draft.content !== (entry?.entry.content ?? '') ? draft : undefined
+      if (restoredDraft) applyDraft(restoredDraft, entry?.meta.id ?? null)
       else applyLoadedEntry(entry)
       setRemoteUpdateAvailable(false)
       resetS3ForVersion(capturedDate, entry?.meta.version ?? null)
       setLoadFailed(false)
       setDraftReadFailed(false)
       setDraftKeyMismatch(false)
-      setHasConflict(false)
-      setConflictRemote(null)
-      setMergedConflictNotice(false)
+      setHasConflict(Boolean(restoredDraft?.conflicted))
+      setConflictRemote(restoredDraft?.conflicted ? entry : null)
+      setFollowupMergeBase(null)
       setAutoSavePausedValue(false)
-      if (silent && remoteChanged && !(draft && draft.content !== (entry?.entry.content ?? ''))) {
+      if (restoredDraft?.conflicted) setStatus(t.entry.changedElsewhere)
+      else if (silent && remoteChanged && !restoredDraft) {
         setStatus(t.entry.updatedFromOtherDevice)
       }
     } catch (error) {
@@ -1371,12 +1358,14 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       const { fileId, baseVersion } = target
       await onDelete(date, { fileId, baseVersion })
       setShowDeleteModal(false)
+      setRemoteUpdateAvailable(false)
       applyLoadedEntry(null)
       resetS3ForVersion(date, null)
       setStatus('')
       haptics.delete()
     } catch (e) {
       if (e instanceof EntryConflictError) {
+        setFollowupMergeBase(null)
         setHasConflict(true)
         setConflictRemote(e.remote)
         setStatus(t.entry.changedElsewhere)
@@ -1477,6 +1466,12 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const conflictDiff = useMemo(
     () => (hasConflict && conflictRemote ? diffConflictLines(text, conflictRemote.entry.content) : null),
     [hasConflict, conflictRemote, text],
+  )
+  const conflictMerge = useMemo(
+    () => hasConflict && conflictRemote && text !== '' && conflictRemote.entry.content !== ''
+      ? mergeConflictTexts(text, conflictRemote.entry.content, followupMergeBase ?? savedBaseContent)
+      : null,
+    [hasConflict, conflictRemote, text, followupMergeBase, savedBaseContent],
   )
 
   useKeyboardInset()
@@ -2152,27 +2147,6 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
         )}
       </AnimatePresence>
       <AnimatePresence>
-        {mergedConflictNotice && !hasConflict && (
-          <motion.div
-            className="conflict-panel"
-            role="status"
-            initial={{ opacity: 0, y: -6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <div>
-              <p>{t.entry.conflictMergedNotice}</p>
-            </div>
-            <div className="conflict-actions">
-              <button type="button" onClick={() => setMergedConflictNotice(false)}>
-                {t.entry.dismissNotice}
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-      <AnimatePresence>
         {remoteUpdateAvailable && !hasConflict && (
           <motion.div
             className="conflict-panel"
@@ -2216,7 +2190,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
           </div>
           <div className="conflict-actions">
             <button type="button" onClick={loadRemote}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
-            {conflictRemote && text.trim().length > 0 && conflictRemote.entry.content.trim().length > 0 && (
+            {conflictMerge && (
               <button type="button" onClick={mergeRemote} disabled={saving}>{t.entry.mergeBoth}</button>
             )}
             <button type="button" onClick={keepLocal}>{t.entry.keepLocal}</button>
@@ -2270,6 +2244,12 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
               </pre>
             </div>
           </div>
+          {conflictMerge && (
+            <div>
+              <strong>{t.entry.mergePreview}</strong>
+              <pre>{conflictMerge.text || t.entry.emptyVersion}</pre>
+            </div>
+          )}
         </details>
         </motion.div>
         )}

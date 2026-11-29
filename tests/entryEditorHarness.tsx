@@ -9,6 +9,7 @@ import { I18nProvider } from '../src/i18n'
 import { getAccountSnapshot, setActiveAccount } from '../src/lib/accountSession'
 import { getVaultUserId, unlockVaultWithKey } from '../src/lib/passkeyVault'
 import { confirmLegacyUpgrade, getDatabaseNotice, subscribeDatabaseNotice } from '../src/lib/diaryCache'
+import { mergeConflictTexts } from '../src/utils/conflictDiff'
 import '../src/styles.css'
 
 const theme = new URLSearchParams(location.search).get('theme')
@@ -78,6 +79,27 @@ let saveBlockResolvers: Array<() => void> = []
 
 function delaySave(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function attemptSave(d: string, content: string, baseVer: string | null, force?: boolean, baseContent?: string | null): Promise<LoadedDiaryEntry> {
+  if (!navigator.onLine) throw new Error('Network error')
+  if (saveBlocked) await new Promise<void>(resolve => saveBlockResolvers.push(resolve))
+  if (currentSaveDelayMs > 0) await delaySave(currentSaveDelayMs)
+  saveCalls.push({ date: d, content, baseVersion: baseVer, force })
+  fullSaveCalls.push({ date: d, content, baseVersion: baseVer, force, baseContent })
+  if (currentSaveReject === 'conflict' && !force && (currentConflictRemoteVersion === null || baseVer !== currentConflictRemoteVersion)) {
+    throw new EntryConflictError(currentConflictRemoteContent === null ? null : {
+      entry: { date: d, content: currentConflictRemoteContent },
+      meta: { id: 'file-1', name: `diary-${d}.json`, version: currentConflictRemoteVersion ?? undefined },
+    })
+  }
+  if (currentSaveReject === 'error') throw new Error('Network error')
+  currentRemoteContent = content
+  currentRemoteVersion = '2'
+  return {
+    entry: { date: d, content },
+    meta: { id: 'file-1', name: `diary-${d}.json`, version: currentRemoteVersion, modifiedTime: currentSaveModifiedTime ?? new Date().toISOString() },
+  }
 }
 
 // Mock window.open
@@ -166,36 +188,14 @@ function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPending
           meta: { id: 'file-1', name: `diary-${date}.json`, version: currentRemoteVersion ?? undefined, modifiedTime: '2026-05-01T10:00:00.000Z' },
         }
       }}
-      onSave={async (d, content, baseVer, force, baseContent) => {
-        // Simulate a network failure while offline, mirroring fetch in production.
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          throw new Error('Network error')
-        }
-        if (saveBlocked) {
-          await new Promise<void>(resolve => saveBlockResolvers.push(resolve))
-        }
-        if (currentSaveDelayMs > 0) {
-          await delaySave(currentSaveDelayMs)
-        }
-        saveCalls.push({ date: d, content, baseVersion: baseVer, force })
-        fullSaveCalls.push({ date: d, content, baseVersion: baseVer, force, baseContent })
-        if (currentSaveReject === 'conflict' && !force && (currentConflictRemoteVersion === null || baseVer !== currentConflictRemoteVersion)) {
-          const remote: LoadedDiaryEntry | null = currentConflictRemoteContent === null
-            ? null
-            : {
-                entry: { date: d, content: currentConflictRemoteContent },
-                meta: { id: 'file-1', name: `diary-${d}.json`, version: currentConflictRemoteVersion },
-              }
-          throw new EntryConflictError(remote)
-        }
-        if (currentSaveReject === 'error') {
-          throw new Error('Network error')
-        }
-        currentRemoteContent = content
-        currentRemoteVersion = '2'
-        return {
-          entry: { date: d, content },
-          meta: { id: 'file-1', name: `diary-${d}.json`, version: currentRemoteVersion, modifiedTime: currentSaveModifiedTime ?? new Date().toISOString() },
+      onSave={async (d, content, baseVer, force, baseContent, options) => {
+        try {
+          return await attemptSave(d, content, baseVer, force, baseContent)
+        } catch (error) {
+          if (!options?.mergeOnConflict || !(error instanceof EntryConflictError) || !error.remote?.meta.version) throw error
+          const merged = mergeConflictTexts(content, error.remote.entry.content, baseContent)
+          if (merged.kind === 'combined') throw error
+          return attemptSave(d, merged.text, error.remote.meta.version, false, error.remote.entry.content)
         }
       }}
       onDelete={async (d, target) => {
