@@ -202,6 +202,42 @@ describe('useDiary HTTP and storage integration', () => {
     expect(await getAllDrafts(email)).toMatchObject([{ content: 'A\nlocal', baseVersion: '1', conflicted: true }])
   })
 
+  it('keeps the original file ID when a socket refresh finds a replacement with the same version', async () => {
+    const original = entry(date, '1', 'A')
+    read.mockImplementation(async day => day === date ? json(original) : json(null, 404))
+    const { result } = await start([original.meta])
+    const base = (await result.current.getContent(date))!
+    const replacement = { ...entry(date, '1', 'A\nremote'), meta: { ...meta(), id: 'file-replacement' } }
+    read.mockResolvedValueOnce(json(replacement))
+    await act(async () => { await result.current.refreshSocketEntries(date) })
+
+    write.mockResolvedValueOnce(json({ conflict: replacement }, 409))
+    await act(async () => {
+      await expect(result.current.save(date, 'A\nlocal', base.meta.version!, false, base.entry.content, {
+        baseFileId: base.meta.id, mergeOnConflict: true,
+      })).rejects.toMatchObject({ remote: replacement })
+    })
+    expect(write).toHaveBeenCalledExactlyOnceWith(date, expect.objectContaining({ fileId: original.meta.id, baseVersion: '1' }))
+    expect(await getAllDrafts(email)).toMatchObject([{ baseFileId: original.meta.id, content: 'A\nlocal', conflicted: true }])
+  })
+
+  it.each([false, true])('replays a legacy draft only if its base text is confirmed (%s)', async baseMatches => {
+    const remote = entry(date, '1', baseMatches ? 'A' : 'Replacement')
+    read.mockImplementation(async day => day === date ? json(remote) : json(null, 404))
+    const { onExpired } = await start([remote.meta])
+    await putDraft({ owner: email, date, content: 'A\nlocal', baseVersion: '1', baseContent: 'A', savedAt: Date.now() })
+    write.mockResolvedValueOnce(json(meta(date, '2')))
+    act(() => { window.dispatchEvent(new Event('online')) })
+    if (baseMatches) {
+      await waitFor(async () => expect(await getAllDrafts(email)).toEqual([]))
+      expect(write).toHaveBeenCalledExactlyOnceWith(date, expect.objectContaining({ fileId: remote.meta.id, baseVersion: '1' }))
+    } else {
+      await waitFor(async () => expect(await getAllDrafts(email)).toMatchObject([{ content: 'A\nlocal', conflicted: true }]))
+      expect(write).not.toHaveBeenCalled()
+    }
+    expect(onExpired).not.toHaveBeenCalled()
+  })
+
   it('first save prepares without a fileId and persists the returned entry', async () => {
     const { result } = await start()
     write.mockResolvedValue(json(meta()))
@@ -326,7 +362,9 @@ describe('useDiary HTTP and storage integration', () => {
       await expect(result.current.save(date, 'pending content', '1', false, 'saved base')).rejects.toBeInstanceOf(TokenExpiredError)
     })
     expect(onExpired).toHaveBeenCalledOnce()
-    expect(await getAllDrafts(email)).toMatchObject([{ baseContent: 'saved base' }])
+    expect(await getAllDrafts(email)).toMatchObject([{ baseContent: 'saved base', baseFileId: meta().id }])
+    read.mockResolvedValueOnce(json({ ...entry(date, '1', 'replacement'), meta: { ...meta(), id: 'file-replacement' } }))
+    await act(async () => { await result.current.refreshSocketEntries(date) })
     write.mockResolvedValueOnce(json(meta(date, '2')))
     await act(async () => {
       expect((await result.current.retryPendingSave())?.meta.version).toBe('2')

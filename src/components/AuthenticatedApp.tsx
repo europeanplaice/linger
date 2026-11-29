@@ -286,8 +286,10 @@ export function AuthenticatedApp({
       diary.refreshEntries()
         .then(() => setEntryRefreshSignal(v => v + 1))
         .catch(() => {})
+    } else if (event.type === 'MILESTONES_UPDATED') {
+      void refreshMilestones('tab')
     }
-  }, [diary.refreshEntries]))
+  }, [diary.refreshEntries, refreshMilestones]))
 
   useDiarySocket(isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null, useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {

@@ -15,12 +15,13 @@ export interface CachedEntry {
 }
 
 // An edit that could not reach Drive (typically because the device was
-// offline). baseVersion/baseContent capture the entry state the edit was made
+// offline). The base fields capture the entry state the edit was made
 // against, so a later sync still goes through normal conflict detection.
 export interface DraftEntry {
   owner?: string
   date: string
   content: string
+  baseFileId?: string | null
   baseVersion: string | null
   baseContent: string | null
   savedAt: number

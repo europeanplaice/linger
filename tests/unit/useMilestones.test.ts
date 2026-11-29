@@ -156,6 +156,19 @@ test('refreshes confirmed milestones and preserves an unsynced edit on a later r
   expect(hook.result.current.milestones.map(item => item.label)).toEqual(['From another device', 'Pending local edit'])
 })
 
+test('unchanged refreshes preserve the shared revision so another open tab can save', async () => {
+  const first = await open()
+  const stored = new SecureLocalData<{ changeId: string }>('milestones')
+  const initial = await stored.get('list')
+  const second = await open()
+  await act(async () => { await second.result.current.refresh() })
+  expect(await stored.get('list')).toEqual(initial)
+
+  act(() => first.result.current.add('Still editable', '2020-05-10'))
+  await waitFor(() => expect(saveMilestones).toHaveBeenCalledOnce())
+  expect(first.result.current.storageError).toBe(false)
+})
+
 test('does not sync without a cross-tab lock and preserves the encrypted change', async () => {
   Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
   const hook = await open()

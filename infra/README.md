@@ -8,7 +8,7 @@ Review a plan before changing either Pages project. If a binding changes, update
 
 Use Terraform 1.11 or newer. CI validates with Terraform 1.16.1 and the checked-in provider lock file.
 
-Copy `infra/backend.s3.tfbackend.example` to `infra/backend.s3.tfbackend` and fill in the state bucket name and its AWS account ID. Git ignores this local file. Authenticate to that account using your AWS profile. Create `infra/terraform.tfvars` from `infra/terraform.tfvars.example` and fill in the Cloudflare account, zone, and API token. Run these commands from the repository root.
+Copy `infra/backend.s3.tfbackend.example` to `infra/backend.s3.tfbackend` and fill in the state bucket name and its AWS account ID. Git ignores this local file. Authenticate to that account using your AWS profile. Create `infra/terraform.tfvars` from `infra/terraform.tfvars.example` and fill in the Cloudflare account, zone, and API token. Run these commands from the repository root. If your checkout still holds the local state, follow [Migrate existing local state](#migrate-existing-local-state) before running a plan.
 
 ```sh
 terraform -chdir=infra init -backend-config=backend.s3.tfbackend -lockfile=readonly
@@ -18,6 +18,24 @@ terraform -chdir=infra plan -lock-timeout=60s
 If a checkout was initialized with the bucket and account in `main.tf`, add `-reconfigure` to the `init` command to use the local file with the same bucket. The S3 backend stores the default workspace state in `us-east-1` at `linger/infra/terraform.tfstate`. Terraform appends `.tflock` to that key for state locking. Keep saved plans out of Git because they include backend settings.
 
 For routine Terraform runs, grant `s3:ListBucket` on the bucket, `s3:GetObject` and `s3:PutObject` on the state key, and `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on the lock key. For recovery, also allow `s3:GetBucketVersioning` and `s3:ListBucketVersions` on the bucket and `s3:GetObjectVersion` on the state key. [S3 backend permissions](https://developer.hashicorp.com/terraform/language/backend/s3#permissions-required)
+
+## Migrate existing local state
+
+Pause Terraform runs and perform this once from the checkout containing the current `infra/terraform.tfstate`. Confirm the destination key is empty before copying the state. If the state has already been migrated, use the regular initialization steps to connect other checkouts to S3.
+
+```sh
+state_backup_dir=$(mktemp -d) && cp infra/terraform.tfstate "$state_backup_dir/terraform.tfstate"
+```
+
+Keep the backup directory private because state can contain secrets. Once the backup succeeds, initialize with `-migrate-state` and confirm the copy when prompted. [Terraform backend migration](https://developer.hashicorp.com/terraform/language/backend#change-configuration)
+
+```sh
+terraform -chdir=infra init -migrate-state -backend-config=backend.s3.tfbackend -lockfile=readonly
+terraform -chdir=infra state list
+terraform -chdir=infra plan -lock-timeout=60s
+```
+
+Verify that the remote state lists the existing resources and that the plan does not propose recreating them before resuming Terraform runs.
 
 ## Restore an earlier state version
 

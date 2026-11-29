@@ -4,6 +4,7 @@ import { loadMilestones, saveMilestones, TokenExpiredError } from '../api/driveM
 import { SecureLocalData } from '../lib/secureLocalData'
 import { LocalWriteConflictError } from '../lib/encryptedLocalStore'
 import { captureLocalContext } from '../lib/secureLocalContext'
+import { broadcastMessage } from '../utils/tabSync'
 import { useLatestRef } from './useEvent'
 
 const STORAGE_KEY = 'linger_milestones'
@@ -69,10 +70,11 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
             if (!current || current.changeId !== changeId) return
             await saveMilestones(next)
             state.assertCurrent()
-            await records.update('list', latest => {
+            const confirmed = await records.update('list', latest => {
               if (!latest) throw new Error('Milestone record disappeared')
               return latest.changeId === changeId ? { ...latest, pending: false } : latest
             })
+            if (confirmed.changeId === changeId) broadcastMessage({ type: 'MILESTONES_UPDATED' })
             if (generation === generationRef.current) setSyncError(false)
           })
         } catch (error) {
@@ -91,43 +93,44 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
     })
   }, [owner, onTokenExpiredRef])
 
-  const refresh = useCallback((): Promise<void> => {
+  const refresh = useCallback((source: 'drive' | 'tab' = 'drive'): Promise<void> => {
     if (authStatus !== 'signedIn' || !owner || !initializedRef.current) return Promise.resolve()
     const generation = generationRef.current
     const task = refreshQueueRef.current.then(async () => {
       if (generation !== generationRef.current || failedRef.current) return
       const state = captureLocalContext(owner)
       const version = mutationVersionRef.current
-      const expectedChangeId = changeIdRef.current
-      const local = await records.get('list')
+      const local = source === 'drive' ? await records.get('list') : null
       if (local?.pending) return
 
-      let remote: Milestone[]
-      try {
-        remote = await loadMilestones()
-      } catch (error) {
-        if (generation !== generationRef.current) return
-        if (error instanceof TokenExpiredError) onTokenExpiredRef.current()
-        setSyncError(true)
-        return
+      let remote: Milestone[] | undefined
+      if (source === 'drive') {
+        try {
+          remote = await loadMilestones()
+        } catch (error) {
+          if (generation !== generationRef.current) return
+          if (error instanceof TokenExpiredError) onTokenExpiredRef.current()
+          setSyncError(true)
+          return
+        }
       }
+      const remoteList = remote
 
       const apply = queueRef.current.then(async () => {
         if (generation !== generationRef.current || mutationVersionRef.current !== version || failedRef.current) return
         state.assertCurrent()
-        const changeId = generateId()
-        await records.update('list', current => {
-          if (current?.pending || current?.changeId !== local?.changeId || changeIdRef.current !== expectedChangeId) {
-            throw new LocalWriteConflictError()
-          }
-          return { list: remote, pending: false, changeId }
+        const confirmed = remoteList === undefined ? await records.get('list') : await records.update('list', current => {
+          if (current?.pending) throw new LocalWriteConflictError()
+          if (current && JSON.stringify(normalizeMilestones(current.list)) === JSON.stringify(remoteList)) return current
+          if (current?.changeId !== local?.changeId) throw new LocalWriteConflictError()
+          return { list: remoteList, pending: false, changeId: generateId() }
         })
         state.assertCurrent()
-        if (generation !== generationRef.current) return
-        changeIdRef.current = changeId
-        if (mutationVersionRef.current !== version) return
-        milestonesRef.current = remote
-        setMilestones(remote)
+        if (!confirmed || confirmed.pending || generation !== generationRef.current || mutationVersionRef.current !== version) return
+        const list = normalizeMilestones(confirmed.list)
+        changeIdRef.current = confirmed.changeId
+        milestonesRef.current = list
+        setMilestones(list)
         readyRef.current = true
         setReady(true)
         setRecoveryReady(true)

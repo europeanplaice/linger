@@ -661,4 +661,18 @@ describe('coordinated direct Drive uploads', () => {
     expect(drive.getEntryContent).not.toHaveBeenCalled()
     expect(drive.beginEntryUpload).not.toHaveBeenCalled()
   })
+
+  it('does not prepare an upload over a replacement with the same version as the deleted file', async () => {
+    const { auth, service, input } = await account()
+    const original = await (await service.mutateDiaryEntry(input('original'))).json() as DriveFileMeta
+    expect((await service.mutateDiaryEntry({ ...auth, date, method: 'DELETE', fileId: original.id, baseVersion: original.version })).status).toBe(204)
+    const replacement = await (await service.mutateDiaryEntry(input('replacement'))).json() as DriveFileMeta
+    expect(replacement.version).toBe(original.version)
+    const response = await service.uploadDiaryEntry({
+      ...auth, date, action: 'prepare', operationId: crypto.randomUUID(), origin: 'https://linger.example',
+      bytes: 3, fileId: original.id, baseVersion: original.version,
+    })
+    expect(response).toMatchObject({ status: 409, body: { conflict: replacement, canRebase: false } })
+    expect(drive.beginEntryUpload).not.toHaveBeenCalled()
+  })
 })

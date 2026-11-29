@@ -208,6 +208,7 @@ describe('useRevisions', () => {
       null,    // baseVersion
       undefined,
       'saved text', // savedText passed as baseContent
+      { baseFileId: 'file-1' },
     )
     expect(onRestored).toHaveBeenCalledOnce()
     expect(result.current.restoreError).toBeNull()

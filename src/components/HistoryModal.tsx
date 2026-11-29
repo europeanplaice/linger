@@ -14,7 +14,7 @@ interface Props {
   isDirty: boolean
   autoSave: boolean
   showUnsavedInAutoSave?: boolean
-  onSave: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null) => Promise<LoadedDiaryEntry>
+  onSave: Parameters<typeof useRevisions>[0]['onSave']
   onRestored: (result: LoadedDiaryEntry) => void
   onClose: () => void
   onExpired: () => void

@@ -435,16 +435,16 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       let folderId = await this.folder(input, session, false)
       const key = `file:v2:${dateKey}`
       const reservationKey = `create:v2:${dateKey}`
-      const knownFile = input.force || input.baseVersion !== null ? input.fileId : undefined
-      let meta = knownFile
-        ? await this.lookupEntry(input, session, input.date, knownFile)
-        : await this.findIndexedEntry(input, session, input.date, key)
-      if (!meta && !knownFile) {
+      let meta = input.fileId ? await this.lookupEntry(input, session, input.date, input.fileId) : null
+      if (!meta) {
+        meta = await this.findIndexedEntry(input, session, input.date, key)
+      }
+      if (!meta && !input.fileId) {
         const reservation = await this.readMetadata<{ id: string; folderId: string }>(reservationKey, input)
         if (reservation?.folderId === folderId) meta = await this.lookupEntry(input, session, input.date, reservation.id)
       }
       const identityMismatch = Boolean(meta && input.fileId && meta.id !== input.fileId)
-      if (identityMismatch || (!meta && (knownFile || (!input.force && input.baseVersion != null)))
+      if (identityMismatch || (!meta && (input.fileId || (!input.force && input.baseVersion != null)))
         || (meta && !input.force && (!meta.version || meta.version !== input.baseVersion))) {
         return { status: 409, body: { conflict: meta, canRebase: !identityMismatch && Boolean(meta?.version) } }
       }

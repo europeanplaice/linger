@@ -35,6 +35,7 @@ interface DiaryScope {
 }
 
 export interface DiarySaveOptions {
+  baseFileId?: string | null
   keepalive?: boolean
   mergeOnConflict?: boolean
 }
@@ -89,7 +90,7 @@ export class EntryConflictError extends Error {
   }
 }
 
-type PendingSave = { date: string; content: string; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number }
+type PendingSave = { date: string; content: string; baseFileId: string | null; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number }
 
 const SEARCH_RESULT_LIMIT = 30
 
@@ -657,13 +658,14 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const save = useCallback(async (date: string, content: string, baseVersion: string | null, force = false, baseContent?: string | null, options?: SaveOptions): Promise<LoadedDiaryEntry> => {
     const scope = getScope()
     if (!isSignedIn || !scope) throw new Error('Not signed in')
+    const baseFileId = options?.baseFileId === undefined ? cacheRef.current.get(date)?.meta.id ?? null : options.baseFileId
 
     // Dispatch the checkpoint at call time, before this operation can wait behind
     // another save for the same date. Later typing checkpoints are therefore
     // ordered after this captured snapshot.
     const checkpointTime = email !== null && !options?.skipDraftCheckpoint ? nextDraftCheckpointTime() : options?.draftSavedAt
     const checkpointDraft = email !== null && !options?.skipDraftCheckpoint && checkpointTime !== undefined
-      ? { owner: email, date, content, baseVersion, baseContent: baseContent ?? null, savedAt: checkpointTime }
+      ? { owner: email, date, content, baseFileId, baseVersion, baseContent: baseContent ?? null, savedAt: checkpointTime }
       : null
     const checkpoint = checkpointDraft
       ? putDraft(checkpointDraft).then(
@@ -684,11 +686,21 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           const checkpointResult = await checkpoint
           if (!checkpointResult.ok) throw checkpointResult.error ?? new Error('Could not save recovery draft')
         }
-        const fileId = cacheRef.current.get(date)?.meta.id
+        let fileId = baseFileId ?? undefined
+        let version = baseVersion
         const requestOptions = { signal: scope.controller.signal, keepalive: options?.keepalive }
         let meta: DriveFileMeta
+        // Old drafts have no file identity. Confirm their base text before
+        // associating them with a current file and using its version.
+        if (options?.baseFileId === null && baseVersion !== null && !force) {
+          const remote = await getContent(date, { forceNetwork: true })
+          if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
+          if (!remote?.meta.version || remote.entry.content !== baseContent) throw new SaveConflictError(remote)
+          fileId = remote.meta.id
+          version = remote.meta.version
+        }
         try {
-          meta = await saveEntry(date, entry, { ...requestOptions, fileId, baseVersion, baseContent, force })
+          meta = await saveEntry(date, entry, { ...requestOptions, fileId, baseVersion: version, baseContent, force })
         } catch (error) {
           if (!scope.active || !options?.mergeOnConflict || force || !(error instanceof SaveConflictError)) throw error
           const remote = error.remote
@@ -721,7 +733,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       } catch (e) {
         if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
         if (e instanceof TokenExpiredError) {
-          pendingSaveRef.current = { date, content, baseVersion, baseContent, draftSavedAt: checkpointTime }
+          pendingSaveRef.current = { date, content, baseFileId, baseVersion, baseContent, draftSavedAt: checkpointTime }
           setPendingSaveDate(date)
           onExpiredRef.current()
           throw e
@@ -761,7 +773,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     })
     saveQueueRef.current.set(date, run)
     return run
-  }, [isSignedIn, email, updateCache, storageAdapter, getScope])
+  }, [isSignedIn, email, updateCache, storageAdapter, getContent, getScope])
 
   const selectedDateRef = useLatestRef(selectedDate)
 
@@ -827,15 +839,16 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         if (draft.date === selectedDateRef.current) continue
         const latestDraft = await getDraft(draft.date, scope.email ?? undefined).catch(() => undefined)
         if (!scope.active) return
-        if (!latestDraft || latestDraft.content !== draft.content || latestDraft.savedAt !== draft.savedAt) continue
+        if (!latestDraft || latestDraft.conflicted || latestDraft.content !== draft.content || latestDraft.savedAt !== draft.savedAt ||
+          latestDraft.baseFileId !== draft.baseFileId || latestDraft.baseVersion !== draft.baseVersion || latestDraft.baseContent !== draft.baseContent) continue
         const cached = cacheRef.current.get(draft.date)
-        if (cached?.content?.content === draft.content) {
+        if (cached?.content?.content === draft.content && (!draft.baseFileId || draft.baseFileId === cached.meta.id)) {
           deleteDraft(draft.date, scope.email ?? undefined, draft.content, draft.savedAt).catch(() => {})
           continue
         }
         try {
           await save(draft.date, draft.content, draft.baseVersion, false, draft.baseContent, {
-            skipDraftCheckpoint: true, draftSavedAt: draft.savedAt, mergeOnConflict: true,
+            baseFileId: draft.baseFileId ?? null, skipDraftCheckpoint: true, draftSavedAt: draft.savedAt, mergeOnConflict: true,
           })
         } catch (e) {
           if (!scope.active) return
@@ -1026,7 +1039,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     pendingSaveRef.current = null
     setPendingSaveDate(null)
     return save(pending.date, pending.content, pending.baseVersion, false, pending.baseContent, {
-      skipDraftCheckpoint: true, draftSavedAt: pending.draftSavedAt,
+      baseFileId: pending.baseFileId, skipDraftCheckpoint: true, draftSavedAt: pending.draftSavedAt,
     })
   }, [save])
 

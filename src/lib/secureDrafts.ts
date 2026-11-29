@@ -123,6 +123,7 @@ export async function markSecureDraftConflicted(expected: DraftEntry): Promise<b
   state.assertCurrent()
   if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, expected.owner))) throw new Error('Stored draft owner does not match')
   if (!existing || existing.value.content !== expected.content || existing.value.savedAt !== expected.savedAt ||
+      existing.value.baseFileId !== expected.baseFileId ||
       existing.value.baseVersion !== expected.baseVersion || existing.value.baseContent !== expected.baseContent ||
       existing.value.conflicted !== expected.conflicted) return false
   await writeEncryptedLocal(state.userId, KIND, expected.date, { ...existing.value, conflicted: true }, existing.revision, state.guard, state.assertCurrent)

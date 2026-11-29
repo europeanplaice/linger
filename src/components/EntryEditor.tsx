@@ -659,14 +659,13 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     setFileIdValue(entry?.meta.id ?? null)
   }, [setBaseVersionValue, setFileIdValue, setSavedTextValue, setText])
 
-  // Restore an offline draft as dirty text. Keeping the draft's own
-  // baseVersion/baseContent means a save still goes through normal conflict
-  // detection if the entry changed on another device since the draft was made.
-  const applyDraft = useCallback((draft: DraftEntry, fileId: string | null) => {
+  // Restore the draft's original file identity, version, and text so that
+  // a later save checks for changes since the draft was made.
+  const applyDraft = useCallback((draft: DraftEntry) => {
     setText(draft.content)
     setSavedTextValue(draft.baseContent)
     setBaseVersionValue(draft.baseVersion)
-    setFileIdValue(fileId)
+    setFileIdValue(draft.baseFileId ?? null)
     setPendingOfflineSave(true)
     setStatus(t.entry.draftRestored)
   }, [setBaseVersionValue, setFileIdValue, setSavedTextValue, setText, t])
@@ -758,7 +757,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       if (cancelled) return
       if (loadError === null) {
         if (draft && draft.content !== (entry?.entry.content ?? '')) {
-          applyDraft(draft, entry?.meta.id ?? null)
+          applyDraft(draft)
           if (draft.conflicted) {
             setHasConflict(true)
             setConflictRemote(entry)
@@ -783,7 +782,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       } else if (draft) {
         // Couldn't reach Drive but an offline draft exists — let the user keep
         // editing it; it syncs once connectivity returns.
-        applyDraft(draft, null)
+        applyDraft(draft)
       } else if (dateKnownAbsentRef.current && typeof navigator !== 'undefined' && !navigator.onLine) {
         // Offline on a date known to have no entry: writing is safe, the text
         // is preserved as a draft on the first save attempt.
@@ -860,6 +859,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
         owner: draftOwner,
         date: forDate,
         content,
+        baseFileId: fileIdRef.current,
         baseVersion: baseVersionRef.current,
         baseContent: baseContentRef.current,
         savedAt: nextDraftCheckpointTime(),
@@ -976,6 +976,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     }
     draftWriteGenRef.current += 1
     const currentText = textRef.current
+    const currentFileId = fileIdRef.current
     const currentBaseVersion = baseVersionRef.current
     const currentBaseContent = baseContentRef.current
     savingContentRef.current = currentText
@@ -991,7 +992,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       const dateGeneration = dateGenerationRef.current
       try {
         const saved = await onSaveRef.current(date, currentText, currentBaseVersion, undefined, currentBaseContent, {
-          ...options, mergeOnConflict: true,
+          ...options, baseFileId: currentFileId, mergeOnConflict: true,
         })
         if (dateGenerationRef.current !== dateGeneration) return true
         const newVersion = saved.meta.version ?? null
@@ -1225,7 +1226,9 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       // still surfaces as a conflict instead of being silently clobbered.
       const targetVersion = conflictRemote?.meta.version ?? null
       const targetBaseContent = conflictRemote?.entry.content ?? null
-      const saved = await onSaveRef.current(date, currentText, targetVersion, false, targetBaseContent)
+      const saved = await onSaveRef.current(date, currentText, targetVersion, false, targetBaseContent, {
+        baseFileId: conflictRemote?.meta.id ?? null,
+      })
       const newVersion = saved.meta.version ?? null
       setSavedTextValue(currentText)
       setBaseVersionValue(newVersion)
@@ -1300,12 +1303,12 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
           return
         }
         if (textRef.current !== savedTextRef.current) {
-          if (remoteChanged) setRemoteUpdateAvailable(true)
+          if (remoteChanged || (fileIdRef.current && entry?.meta.id !== fileIdRef.current)) setRemoteUpdateAvailable(true)
           return
         }
       } else if (textRef.current !== savedTextRef.current && !loadFailedRef.current) return
       const restoredDraft = draft && draft.content !== (entry?.entry.content ?? '') ? draft : undefined
-      if (restoredDraft) applyDraft(restoredDraft, entry?.meta.id ?? null)
+      if (restoredDraft) applyDraft(restoredDraft)
       else applyLoadedEntry(entry)
       setRemoteUpdateAvailable(false)
       resetS3ForVersion(capturedDate, entry?.meta.version ?? null)
