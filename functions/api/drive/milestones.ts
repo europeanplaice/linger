@@ -154,10 +154,10 @@ export const onRequestPut: PagesFunction<Env, string, Data> = async (context) =>
     const usedCachedFolder = Boolean(session.folder_id)
     let folderId = await ensureFolder(accessToken, sessionId, session, context.env, { allowCached: true })
 
+    let meta
     if (session.milestones_file_id) {
       try {
-        const meta = await writeJsonFile(accessToken, folderId, FILE_NAME, sanitized, session.milestones_file_id)
-        return jsonResponse(meta)
+        meta = await writeJsonFile(accessToken, folderId, FILE_NAME, sanitized, session.milestones_file_id)
       } catch (e) {
         if (e instanceof DriveError && e.status === 404) {
           session.milestones_file_id = undefined
@@ -167,28 +167,26 @@ export const onRequestPut: PagesFunction<Env, string, Data> = async (context) =>
       }
     }
 
-    const writeWithDiscovery = async (targetFolderId: string) => {
-      const found = await findJsonFiles(accessToken, targetFolderId, [FILE_NAME, LEGACY_FILE_NAME])
-      const existingFileId = found[FILE_NAME]
-      const meta = await writeJsonFile(accessToken, targetFolderId, FILE_NAME, sanitized, existingFileId)
+    if (!meta) {
+      const writeWithDiscovery = async (targetFolderId: string) => {
+        const found = await findJsonFiles(accessToken, targetFolderId, [FILE_NAME, LEGACY_FILE_NAME])
+        const existingFileId = found[FILE_NAME]
+        const written = await writeJsonFile(accessToken, targetFolderId, FILE_NAME, sanitized, existingFileId)
 
-      // Only trash the legacy file after the replacement was written successfully.
-      if (!existingFileId && found[LEGACY_FILE_NAME]) {
-        await trashEntry(accessToken, found[LEGACY_FILE_NAME])
+        // Only trash the legacy file after the replacement was written successfully.
+        if (!existingFileId && found[LEGACY_FILE_NAME]) {
+          await trashEntry(accessToken, found[LEGACY_FILE_NAME])
+        }
+        return written
       }
-      return meta
-    }
 
-    let meta
-    try {
-      meta = await writeWithDiscovery(folderId)
-    } catch (e) {
-      if (usedCachedFolder && e instanceof DriveError && e.status === 404) {
+      try {
+        meta = await writeWithDiscovery(folderId)
+      } catch (e) {
+        if (!usedCachedFolder || !(e instanceof DriveError) || e.status !== 404) throw e
         session.folder_id = undefined
         folderId = await ensureFolder(accessToken, sessionId, session, context.env, { allowCached: false })
         meta = await writeWithDiscovery(folderId)
-      } else {
-        throw e
       }
     }
 

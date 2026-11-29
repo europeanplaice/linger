@@ -202,11 +202,14 @@ describe('useDiary HTTP and storage integration', () => {
     expect(await getAllDrafts(email)).toMatchObject([{ content: 'A\nlocal', baseVersion: '1', conflicted: true }])
   })
 
-  it('preserves the draft without retrying a save after conflicting line moves', async () => {
+  it.each([
+    { local: 'Walk\nBreakfast\nShopping\nDinner', remote: 'Walk\nShopping\nDinner\nBreakfast' },
+    { local: 'Walk\nShopping\nDinner', remote: 'Walk\nShopping\nDinner\nBreakfast' },
+    { local: 'Walk\nShopping\nDinner\nBreakfast', remote: 'Walk\nShopping\nDinner' },
+  ])('preserves the draft without retrying a save after a line move conflicts (%j)', async ({ local, remote: remoteContent }) => {
     const { result } = await start([meta()])
     const base = 'Breakfast\nWalk\nShopping\nDinner'
-    const local = 'Walk\nBreakfast\nShopping\nDinner'
-    const remote = entry(date, '2', 'Walk\nShopping\nDinner\nBreakfast')
+    const remote = entry(date, '2', remoteContent)
     write.mockResolvedValueOnce(json({ conflict: remote }, 409))
     await act(async () => {
       await expect(result.current.save(date, local, '1', false, base, { mergeOnConflict: true })).rejects.toMatchObject({ remote })

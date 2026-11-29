@@ -94,17 +94,9 @@ export interface MergeConflictResult {
   kind: 'auto-append' | 'three-way' | 'combined'
 }
 
-/**
- * Computes matched line indices from `base` to `target` using LCS.
- * Returns an array of length `base.length` where `matches[i]` is the
- * matched index in `target`, or `-1` if `base[i]` was deleted/modified.
- */
-function matchBaseLines(base: string[], target: string[]): number[] {
+function buildLcsTable(base: string[], target: string[]) {
   const m = base.length
   const n = target.length
-  const matches = new Array<number>(m).fill(-1)
-  if (m === 0 || n === 0) return matches
-
   const stride = n + 1
   const dp = new Uint32Array((m + 1) * stride)
   for (let i = m - 1; i >= 0; i--) {
@@ -120,6 +112,20 @@ function matchBaseLines(base: string[], target: string[]): number[] {
       }
     }
   }
+  return { stride, dp }
+}
+
+/**
+ * Computes matched line indices from `base` to `target` using LCS.
+ * Returns an array of length `base.length` where `matches[i]` is the
+ * matched index in `target`, or `-1` if `base[i]` was deleted/modified.
+ */
+function matchBaseLines(base: string[], target: string[]): number[] {
+  const m = base.length
+  const n = target.length
+  const matches = new Array<number>(m).fill(-1)
+  if (m === 0 || n === 0) return matches
+  const { stride, dp } = buildLcsTable(base, target)
 
   let i = 0
   let j = 0
@@ -181,8 +187,10 @@ function applyEdits(base: string[], start: number, end: number, edits: LineEdit[
   return out
 }
 
-function indexLines(lines: string[]) {
-  const index = new Map<string, { position: number; count: number }>()
+type LineIndex = Map<string, { position: number; count: number }>
+
+function indexLines(lines: string[]): LineIndex {
+  const index: LineIndex = new Map()
   for (const [position, line] of lines.entries()) {
     // Moving a CRLF line to the end can remove its trailing carriage return.
     const text = line.endsWith('\r') ? line.slice(0, -1) : line
@@ -193,21 +201,59 @@ function indexLines(lines: string[]) {
   return index
 }
 
+function hasMoveAgainstDeletion(base: LineIndex, moving: LineIndex, deleting: LineIndex): boolean {
+  // Only unique lines common to the base and the moving version identify a
+  // change of order. Replacements and insertions alone cannot move these lines.
+  const baseOrder = [...base.keys()].filter(line => base.get(line)?.count === 1 && moving.get(line)?.count === 1)
+  const deleted = new Set(baseOrder.filter(line => !deleting.has(line)))
+  if (deleted.size === 0) return false
+  const common = new Set(baseOrder)
+  const movingOrder = [...moving.keys()].filter(line => common.has(line))
+  if (baseOrder.every((line, position) => line === movingOrder.at(position))) return false
+
+  const { stride, dp } = buildLcsTable(baseOrder, movingOrder)
+  const reachable = new Uint8Array(dp.length)
+  reachable[0] = 1
+  // Any optimal alignment can explain the edits. If one skips a line that
+  // the other side deleted, the two edits may be moving and deleting it.
+  for (const [i, line] of baseOrder.entries()) {
+    for (let j = 0; j < stride; j++) {
+      const cell = i * stride + j
+      if (!reachable.at(cell)) continue
+      const score = dp.at(cell)
+      if (score === dp[cell + stride]) {
+        if (deleted.has(line)) return true
+        reachable[cell + stride] = 1
+      }
+      if (j === movingOrder.length) continue
+      if (score === dp[cell + 1]) reachable[cell + 1] = 1
+      if (line === movingOrder.at(j)) reachable[cell + stride + 1] = 1
+    }
+  }
+  return false
+}
+
 function preservesLineMoves(base: string[], local: string[], remote: string[], merged: string[]): boolean {
+  const baseIndex = indexLines(base)
   const localIndex = indexLines(local)
   const remoteIndex = indexLines(remote)
   const mergedIndex = indexLines(merged)
   const retained: { local: number; remote: number; merged: number }[] = []
-  for (const [line, { count }] of indexLines(base)) {
+  for (const [line, { count }] of baseIndex) {
     const left = localIndex.get(line)
     const right = remoteIndex.get(line)
-    if (left?.count !== count || right?.count !== count) continue
     const result = mergedIndex.get(line)
+    const fewestCopies = Math.min(left?.count ?? 0, right?.count ?? 0)
+    const addedCopies = Math.max(0, Math.max(left?.count ?? 0, right?.count ?? 0) - count)
+    // Preserve the deletion when the other side reinserts a moved copy.
+    if (fewestCopies < count && (result?.count ?? 0) > fewestCopies + addedCopies) return false
+    if (left?.count !== count || right?.count !== count) continue
     // LCS describes moves as separate deletes and inserts. Both versions can
     // keep the same number of copies while the merged edits duplicate a line.
     if (result?.count !== count) return false
     if (count === 1) retained.push({ local: left.position, remote: right.position, merged: result.position })
   }
+  if (hasMoveAgainstDeletion(baseIndex, localIndex, remoteIndex) || hasMoveAgainstDeletion(baseIndex, remoteIndex, localIndex)) return false
 
   // For lines that can be matched unambiguously, honor every change in
   // relative order. An adjacent swap can otherwise hide a competing move.

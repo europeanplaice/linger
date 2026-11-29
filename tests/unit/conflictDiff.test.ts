@@ -123,6 +123,42 @@ describe('mergeConflictTexts', () => {
     })
   })
 
+  it.each(['\n', '\r\n'])('keeps both versions when one version deletes a line that the other moves (%j)', newline => {
+    const base = ['Breakfast', 'Walk', 'Shopping', 'Dinner'].join(newline)
+    const deleted = ['Walk', 'Shopping', 'Dinner'].join(newline)
+    const moved = ['Walk', 'Shopping', 'Dinner', 'Breakfast'].join(newline)
+    expect(mergeConflictTexts(deleted, moved, base)).toEqual({
+      text: `${moved}\n\n---\n\n${deleted}`, kind: 'combined',
+    })
+    expect(mergeConflictTexts(moved, deleted, base)).toEqual({
+      text: `${deleted}\n\n---\n\n${moved}`, kind: 'combined',
+    })
+  })
+
+  it('keeps both versions when a deletion would hide an adjacent line move', () => {
+    const base = 'Breakfast\nWalk\nShopping\nDinner'
+    const deleted = 'Breakfast\nShopping\nDinner'
+    const moved = 'Walk\nBreakfast\nShopping\nDinner'
+    expect(mergeConflictTexts(deleted, moved, base).kind).toBe('combined')
+    expect(mergeConflictTexts(moved, deleted, base).kind).toBe('combined')
+  })
+
+  it('keeps both versions when merging would restore a deleted copy of a repeated line', () => {
+    const base = 'Note\nNote\nWalk\nDinner'
+    const deleted = 'Note\nWalk\nDinner'
+    const moved = 'Note\nWalk\nDinner\nNote'
+    expect(mergeConflictTexts(deleted, moved, base).kind).toBe('combined')
+  })
+
+  it('merges a line move that passes an independently deleted line', () => {
+    const base = 'Breakfast\nWalk\nShopping\nDinner\nRead'
+    const deleted = 'Breakfast\nWalk\nDinner\nRead'
+    const moved = 'Walk\nShopping\nDinner\nBreakfast\nRead'
+    expect(mergeConflictTexts(deleted, moved, base)).toEqual({
+      text: 'Walk\nDinner\nBreakfast\nRead', kind: 'three-way',
+    })
+  })
+
   it('merges a line move with an unrelated edit', () => {
     const base = 'Breakfast\nWalk\nShopping\nDinner'
     const local = 'Walk\nShopping\nDinner\nBreakfast'

@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { apiFetch, TokenExpiredError } from '../api/driveEntries'
+import { apiFetch } from '../api/driveEntries'
 import type { DiarySocketEvent } from '../types'
 import { useLatestRef } from './useEvent'
 
@@ -120,7 +120,8 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
       } catch (error) {
         if (disposed) return
         if (error instanceof DOMException && error.name === 'AbortError') return
-        if (error instanceof TokenExpiredError) return
+        // A ticket request can fail while Google credentials are refreshing.
+        // Each retry picks up the current credentials.
         scheduleReconnect()
       } finally {
         ticketController = null
