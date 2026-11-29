@@ -4067,7 +4067,7 @@ dialog.milestone-form-dialog::backdrop {
 .editor-status-line {
   color: var(--text-muted);
   font-size: var(--font-size-ui-sm);
-  margin: -0.2rem 0 0.5rem;
+  margin: 0.35rem 0;
 }
 .editor-date-group {
   display: flex;
