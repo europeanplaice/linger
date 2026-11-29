@@ -19,6 +19,9 @@
   --font-editor: 'Inter', 'LINE Seed JP', sans-serif;
   --font-display: 'Source Serif 4', 'Noto Serif JP', Georgia, serif;
   --font-size-diary-control: 0.9375rem;
+  --font-size-ui-lg: 1rem;
+  --font-size-ui: 0.9375rem;
+  --font-size-ui-sm: 0.875rem;
   /* Additional themeable tokens */
   --card-bg: #fcfbf8;
   --input-bg: #fcfbf8;
@@ -339,12 +342,13 @@ body {
 }
 .login-card > p {
   color: var(--text-muted);
+  font-size: var(--font-size-ui-lg);
   margin-bottom: 1.4rem;
   line-height: 1.65;
 }
 .session-expired-msg {
   color: var(--danger);
-  font-size: 0.85rem;
+  font-size: var(--font-size-ui);
   margin-bottom: 1rem !important;
   background: var(--expired-bg);
   border: 1px solid var(--expired-border);
@@ -371,18 +375,18 @@ body {
   margin-bottom: 0.4rem;
 }
 .auth-error-panel h2 {
-  font-size: 0.95rem;
+  font-size: var(--font-size-ui-lg);
   margin: 0 0 0.4rem;
   letter-spacing: normal;
 }
 .auth-error-panel p {
-  font-size: 0.82rem !important;
+  font-size: var(--font-size-ui-sm) !important;
   color: var(--text-muted);
   margin: 0 0 0.7rem !important;
-  line-height: 1.45;
+  line-height: 1.5;
 }
 .auth-error-steps {
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text);
   margin: 0 0 0.85rem;
   padding-left: 1.15rem;
@@ -399,7 +403,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  font-size: 0.8rem;
+  font-size: var(--font-size-ui-sm);
   font-weight: 600;
   color: var(--accent);
   text-decoration: none;
@@ -418,7 +422,7 @@ body {
   color: var(--text-muted);
   cursor: pointer;
   font-family: inherit;
-  font-size: 0.8rem;
+  font-size: var(--font-size-ui-sm);
   text-decoration: underline;
   padding: 0;
 }
@@ -472,7 +476,7 @@ body {
   color: var(--text-muted);
   cursor: pointer;
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui-sm);
   text-decoration: underline;
   text-underline-offset: 3px;
   padding: 0;
@@ -485,12 +489,12 @@ body {
   height: 18px;
   flex-shrink: 0;
 }
-.login-scope-note { font-size: 0.82rem !important; margin-top: -0.65rem; margin-bottom: 1.6rem; }
+.login-scope-note { font-size: var(--font-size-ui-sm) !important; margin-top: -0.65rem; margin-bottom: 1.6rem; }
 .login-footer {
   margin-top: 2rem !important;
   padding-top: 1.15rem;
   border-top: 1px solid var(--border);
-  font-size: 0.78rem !important;
+  font-size: var(--font-size-ui-sm) !important;
   margin-bottom: 0 !important;
 }
 .login-footer a { color: var(--text-muted); text-decoration: none; }
@@ -499,16 +503,16 @@ body {
   display: flex;
   justify-content: flex-start;
   align-items: center;
-  gap: 0.25rem;
+  gap: 0.35rem;
   margin-top: 0.75rem;
 }
 .login-lang-toggle button {
   background: none;
   border: none;
   cursor: pointer;
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   font-family: inherit;
-  line-height: 1;
+  line-height: 1.2;
   color: var(--text-muted);
   padding: 0;
 }
@@ -789,7 +793,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   margin-top: 4rem;
   padding-top: 1.5rem;
   border-top: 1px solid var(--border);
-  font-size: 0.84rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
 }
 .landing-tech-details {
@@ -1696,14 +1700,14 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   flex: 1;
 }
 .account-email {
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .account-sub {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
 }
 .account-gear {
@@ -1758,7 +1762,7 @@ dialog.settings-dialog::backdrop {
 .settings-subtitle {
   margin-top: 0.3rem;
   color: var(--text-muted);
-  font-size: 0.8rem;
+  font-size: var(--font-size-ui-sm);
   line-height: 1.5;
 }
 .settings-modal-close {
@@ -1785,7 +1789,7 @@ dialog.settings-dialog::backdrop {
 /* A persistent index and one continuous reading pane. */
 .settings-workspace {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: 216px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
@@ -1810,7 +1814,7 @@ dialog.settings-dialog::backdrop {
   border-radius: 8px;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   font-weight: 500;
   font-family: inherit;
   min-height: 2.65rem;
@@ -1833,7 +1837,7 @@ dialog.settings-dialog::backdrop {
   gap: 0.4rem;
   margin-top: auto;
   padding: 1.5rem 0.65rem 0.25rem;
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   line-height: 1.7;
   color: var(--text-muted);
 }
@@ -1872,7 +1876,7 @@ dialog.settings-dialog::backdrop {
 }
 .settings-item-description {
   color: var(--text-muted);
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   line-height: 1.6;
 }
 .settings-writing-preview {
@@ -1884,7 +1888,7 @@ dialog.settings-dialog::backdrop {
 }
 .settings-writing-preview figcaption {
   margin-bottom: 0.75rem;
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
 }
 .settings-writing-preview p {
@@ -1894,7 +1898,7 @@ dialog.settings-dialog::backdrop {
   overflow-wrap: anywhere;
 }
 .settings-item-label {
-  font-size: 0.9rem;
+  font-size: var(--font-size-ui-lg);
   font-weight: 500;
   color: var(--text);
   min-width: 0;
@@ -1908,7 +1912,7 @@ dialog.settings-dialog::backdrop {
   border-radius: 6px;
   background: var(--bg);
   color: var(--text);
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   font-family: inherit;
 }
 .settings-text-input:focus-visible {
@@ -1919,7 +1923,7 @@ dialog.settings-dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--danger, #b3453a);
   padding: 0 1.35rem 0.6rem;
   margin: 0;
@@ -1928,7 +1932,7 @@ dialog.settings-dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--save-success-flash);
   padding: 0 1.35rem 0.6rem;
   margin: 0;
@@ -1959,12 +1963,12 @@ dialog.settings-dialog::backdrop {
   padding: 0;
 }
 .settings-s3-actions-help {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   opacity: 0.8;
   margin-bottom: 0.5rem;
 }
 .settings-s3-field-help {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
   margin: -0.25rem 0 0.55rem;
   padding-inline: 1.35rem;
@@ -1974,7 +1978,7 @@ dialog.settings-dialog::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   font-weight: 600;
   text-transform: none;
   letter-spacing: 0;
@@ -2000,7 +2004,7 @@ dialog.settings-dialog::backdrop {
 }
 .settings-s3-manual-ids summary {
   cursor: pointer;
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
   user-select: none;
   padding: 0.25rem 0;
@@ -2018,7 +2022,7 @@ dialog.settings-dialog::backdrop {
   padding: 0.4rem 1.35rem 0.75rem;
 }
 .settings-s3-actions-help {
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   padding-inline: 0;
   margin: 0;
 }
@@ -2067,7 +2071,7 @@ dialog.settings-dialog::backdrop {
   gap: 0.75rem;
 }
 .settings-s3-restore-date {
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   opacity: 0.9;
 }
 .settings-account-info {
@@ -2077,7 +2081,7 @@ dialog.settings-dialog::backdrop {
   min-width: 0;
 }
 .settings-account-email {
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2092,7 +2096,7 @@ dialog.settings-dialog::backdrop {
   border-radius: 7px;
   color: var(--text-muted);
   cursor: pointer;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   font-family: inherit;
   padding: 0.35rem 0.75rem;
   white-space: nowrap;
@@ -2188,7 +2192,7 @@ dialog.settings-dialog::backdrop {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: ui-monospace, monospace;
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -2205,7 +2209,7 @@ dialog.settings-dialog::backdrop {
   border-radius: 7px;
   color: var(--on-accent);
   cursor: pointer;
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   font-weight: 500;
   font-family: inherit;
   padding: 0.42rem 0.7rem;
@@ -2277,7 +2281,7 @@ dialog.settings-dialog::backdrop {
 }
 .settings-milestone-type-help {
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   line-height: 1.4;
   margin: 0.2rem 0 0;
 }
@@ -2316,7 +2320,7 @@ dialog.settings-dialog::backdrop {
   line-height: 1;
 }
 .settings-font-label {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   font-family: var(--font-body);
   white-space: nowrap;
 }
@@ -2349,7 +2353,7 @@ dialog.settings-dialog::backdrop {
   color: var(--text);
 }
 .settings-theme-label {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   font-family: var(--font-body);
 }
 .settings-color-picker {
@@ -2391,7 +2395,7 @@ dialog.settings-dialog::backdrop {
 .settings-color-swatch[data-accent="sage"] { background: #4a6a4a; }
 .settings-color-swatch[data-accent="terracotta"] { background: #a8635c; }
 .settings-color-label {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   font-family: var(--font-body);
 }
 .settings-dialog :is(.settings-theme-option, .settings-color-option, .settings-font-option) {
@@ -2423,7 +2427,7 @@ dialog.settings-dialog::backdrop {
   color: var(--text);
   cursor: pointer;
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   min-width: 6rem;
   padding: 0.35rem 0.65rem;
   transition: border-color 0.15s;
@@ -2537,13 +2541,13 @@ dialog.settings-dialog::backdrop {
   padding-top: 0.3rem;
 }
 .settings-about-title {
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   font-weight: 700;
   color: var(--text-muted);
   margin: 0 0 0.6rem;
 }
 .settings-about-text {
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   color: var(--text-muted, var(--text));
   margin: 0 0 0.35rem;
 }
@@ -2558,7 +2562,7 @@ dialog.settings-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   font-weight: 700;
   color: var(--text-muted);
   padding: 1rem 1.35rem 0.4rem;
@@ -2622,14 +2626,14 @@ dialog.settings-dialog::backdrop {
   padding: 0;
   cursor: pointer;
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui-sm);
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
   vertical-align: middle;
 }
 .settings-about-list {
-  font-size: 0.8rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted, var(--text));
   margin: 0;
   padding-left: 1.2rem;
@@ -2655,7 +2659,7 @@ dialog.settings-dialog::backdrop {
   border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
 }
 .settings-shortcut-desc {
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   color: var(--text-muted, var(--text));
 }
 .settings-shortcut-keys {
@@ -2665,13 +2669,13 @@ dialog.settings-dialog::backdrop {
   flex-shrink: 0;
 }
 .settings-shortcut-keys span {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted, var(--text));
   opacity: 0.55;
 }
 .settings-shortcut-keys kbd {
   font-family: ui-monospace, monospace;
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   font-weight: 500;
   min-width: 1.5em;
   text-align: center;
@@ -2685,7 +2689,7 @@ dialog.settings-dialog::backdrop {
 }
 .settings-about-list code {
   font-family: ui-monospace, monospace;
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   background: var(--code-bg, var(--border));
   padding: 0.05em 0.3em;
   border-radius: 3px;
@@ -2693,7 +2697,7 @@ dialog.settings-dialog::backdrop {
 .settings-drive-link {
   color: var(--accent);
   display: inline-block;
-  font-size: 0.8rem;
+  font-size: var(--font-size-ui-sm);
   margin-top: 0.5rem;
   text-decoration: none;
 }
@@ -2728,7 +2732,7 @@ dialog.settings-dialog::backdrop {
   gap: 0.2rem 0.75rem;
 }
 .settings-milestone-none {
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
 }
 .settings-milestone-toggle {
@@ -2739,7 +2743,7 @@ dialog.settings-dialog::backdrop {
   color: var(--text-muted);
   cursor: pointer;
   display: flex;
-  font-size: 0.8rem;
+  font-size: var(--font-size-ui-sm);
   gap: 0.35rem;
   padding: 0.3rem 0.6rem;
   text-align: left;
@@ -2761,7 +2765,7 @@ dialog.settings-dialog::backdrop {
 .settings-milestone-usage,
 .settings-milestone-limit {
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
 }
 .settings-milestone-list {
   display: flex;
@@ -2800,13 +2804,13 @@ dialog.settings-dialog::backdrop {
 .settings-milestone-label {
   font-weight: 500;
   color: var(--text);
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   overflow-wrap: anywhere;
 }
 .settings-milestone-date {
   color: var(--text-muted);
   font-family: ui-monospace, monospace;
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
 }
 .settings-milestone-badge-toggle {
   background: transparent;
@@ -2948,7 +2952,7 @@ dialog.settings-dialog::backdrop {
   border-radius: 7px;
   color: var(--on-accent);
   cursor: pointer;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   font-weight: 500;
   padding: 0.42rem 0.85rem;
   font-family: inherit;
@@ -2977,7 +2981,7 @@ dialog.settings-dialog::backdrop {
   border: 1.5px solid var(--border);
   border-radius: 8px;
   padding: 0.35rem 0.65rem;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   font-family: inherit;
   background: var(--input-bg);
   color: var(--text);
@@ -3048,7 +3052,7 @@ dialog.settings-dialog::backdrop {
   margin-top: 0.15rem;
 }
 .settings-milestone-error {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--danger);
   font-weight: 500;
 }
@@ -3064,7 +3068,7 @@ dialog.settings-dialog::backdrop {
   border-radius: 8px;
   color: var(--on-accent);
   cursor: pointer;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   padding: 0.35rem 1rem;
   font-family: inherit;
   font-weight: 500;
@@ -3080,7 +3084,7 @@ dialog.settings-dialog::backdrop {
   border-radius: 8px;
   color: var(--text);
   cursor: pointer;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   padding: 0.35rem 1rem;
   font-family: inherit;
   transition: background-color 0.15s ease, border-color 0.15s ease;
@@ -3102,7 +3106,7 @@ dialog.settings-dialog::backdrop {
   gap: 0.35rem;
 }
 .settings-milestone-emoji-label {
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   font-weight: 600;
   color: var(--text-muted);
 }
@@ -3467,7 +3471,7 @@ dialog.settings-dialog::backdrop {
 
 .settings-section-title {
   display: block;
-  font-size: 1rem;
+  font-size: var(--font-size-ui-lg);
   font-weight: 600;
   color: var(--text);
   margin: 0;
@@ -3475,7 +3479,7 @@ dialog.settings-dialog::backdrop {
 }
 .settings-section-description {
   color: var(--text-muted);
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   line-height: 1.6;
   padding-inline: 1.35rem;
   margin-bottom: 0.8rem;
@@ -3490,7 +3494,7 @@ dialog.settings-dialog::backdrop {
   min-block-size: 3rem;
   margin-inline: 1.35rem;
   margin-block-end: 0.8rem;
-  font-size: 0.85rem;
+  font-size: var(--font-size-ui);
   line-height: 1.6;
   cursor: pointer;
 }
@@ -3563,7 +3567,7 @@ dialog.settings-dialog::backdrop {
   margin: 0.5rem 1.35rem 0;
   padding: 0.8rem 0 0.4rem;
   border-top: 1px solid var(--border);
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
 }
 .settings-legal a {
@@ -3582,7 +3586,7 @@ dialog.settings-dialog::backdrop {
   border-radius: 7px;
   color: var(--on-accent);
   cursor: pointer;
-  font-size: 0.82rem;
+  font-size: var(--font-size-ui);
   font-weight: 500;
   min-width: 8rem;
   justify-content: center;
@@ -4035,7 +4039,7 @@ dialog.milestone-form-dialog::backdrop {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem 0.5rem;
-  font-size: 0.8rem;
+  font-size: var(--font-size-ui-sm);
   line-height: 1.5;
   color: var(--text-muted);
   min-height: calc(28px + 0.3rem + 1px);
@@ -4062,7 +4066,7 @@ dialog.milestone-form-dialog::backdrop {
 }
 .editor-status-line {
   color: var(--text-muted);
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   margin: -0.2rem 0 0.5rem;
 }
 .editor-date-group {
@@ -5155,7 +5159,7 @@ dialog.session-expired-dialog::backdrop {
 .editor-charcount {
   margin-left: auto;
   text-align: right;
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
   user-select: none;
   pointer-events: none;
@@ -5170,7 +5174,7 @@ dialog.session-expired-dialog::backdrop {
   border: none;
   border-bottom: 1px solid var(--border);
   color: var(--accent);
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   font-family: inherit;
   cursor: pointer;
   text-align: left;
@@ -5191,7 +5195,7 @@ dialog.session-expired-dialog::backdrop {
   display: flex;
   align-items: center;
   gap: 0.3rem;
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
   white-space: nowrap;
   user-select: none;
@@ -5203,7 +5207,7 @@ dialog.session-expired-dialog::backdrop {
   gap: 0.35rem;
 }
 .editor-related-item {
-  font-size: 0.75rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--accent);
   background: transparent;
   border: 1px solid var(--border);
@@ -5233,7 +5237,7 @@ dialog.session-expired-dialog::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  font-size: 0.78rem;
+  font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
   background: transparent;
   border: none;
@@ -5929,7 +5933,7 @@ dialog.history-dialog::backdrop {
 
   .editor-actions button {
     padding: 0.5rem 0.8rem;
-    font-size: 0.82rem;
+    font-size: var(--font-size-ui-sm);
   }
 
   .editor-actions {
@@ -5946,7 +5950,7 @@ dialog.history-dialog::backdrop {
   }
 
   .editor-status-line {
-    font-size: 0.76rem;
+    font-size: var(--font-size-ui-sm);
   }
   .editor-save-retry::after {
     content: '';
@@ -5964,7 +5968,7 @@ dialog.history-dialog::backdrop {
   .editor-meta-milestone {
     border: none;
     padding: 6px 0;
-    font-size: 0.75rem;
+    font-size: var(--font-size-ui-sm);
   }
   .editor-meta-milestone,
   .editor-meta-milestone:hover {
@@ -6051,7 +6055,7 @@ dialog.history-dialog::backdrop {
     height: 2.1rem;
     padding: 0 0.8rem;
     border-radius: 999px;
-    font-size: 0.78rem;
+    font-size: var(--font-size-ui-sm);
     font-weight: 500;
     letter-spacing: 0.01em;
     background: var(--card-bg);
