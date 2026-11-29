@@ -7,6 +7,7 @@ import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nex
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
 import { SyncQueueManager } from '../lib/syncQueue'
+import { mergeConflictTexts } from '../utils/conflictDiff'
 import { broadcastMessage } from '../utils/tabSync'
 import { accountIdentity, getAccountSnapshot, readAuthEvent } from '../lib/accountSession'
 import { matchesLocalSessionOwner, readSessionOwner, updateLocalSessionOwner } from '../lib/localSessionOwner'
@@ -80,7 +81,7 @@ type PendingSave = { date: string; content: string; baseVersion: string | null; 
 const SEARCH_RESULT_LIMIT = 30
 
 // Cadence for the while-online draft replay poll (see the poll effect below).
-const DRAFT_RETRY_INTERVAL_MS = 10_000
+const DRAFT_RETRY_INTERVAL_MS = 5_000
 const SEARCH_REMOTE_FETCH_LIMIT = 30
 
 // All prefetch traffic (month warmup, neighbours, recollection, recent entries)
@@ -748,7 +749,20 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           if (!scope.active) return
           if (e instanceof TokenExpiredError) return
           if (e instanceof EntryConflictError) {
-            // Leave resolution to the user in the editor; stop auto-retrying.
+            if (e.remote) {
+              const merged = mergeConflictTexts(draft.content, e.remote.entry.content, draft.baseContent)
+              if (merged.kind !== 'combined') {
+                try {
+                  await save(draft.date, merged.text, e.remote.meta.version ?? null, false, e.remote.entry.content, { skipDraftCheckpoint: true, draftSavedAt: draft.savedAt })
+                  continue
+                } catch (retryErr) {
+                  if (!scope.active) return
+                  if (retryErr instanceof TokenExpiredError) return
+                  if (!(retryErr instanceof EntryConflictError)) continue
+                }
+              }
+            }
+            // Leave overlapping/deletion conflicts for review in the editor; stop auto-retrying.
             await markDraftConflicted(draft).catch(() => false)
           }
           // Network failures: the draft stays for the next replay.

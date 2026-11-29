@@ -51,7 +51,7 @@ const S3_RECENT_SAVE_CARRY_MS = 30_000
 // long as it stays 'backfilling' instead of giving up on a fixed retry count.
 const S3_BACKFILL_POLL_INTERVAL_MS = 8000
 // Lightweight metadata-only freshness check cadence while an entry stays open.
-const FRESHNESS_POLL_INTERVAL_MS = 90_000
+const FRESHNESS_POLL_INTERVAL_MS = 30_000
 const FIRST_EDIT_CHECK_COOLDOWN_MS = 30_000
 
 // Keep the textarea focused (and the mobile keyboard open) when tapping a
@@ -354,6 +354,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const remoteCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [remoteUpdateAvailable, setRemoteUpdateAvailable] = useState(false)
+  const [mergedConflictNotice, setMergedConflictNotice] = useState(false)
   const lastFreshnessCheckRef = useRef<{ date: string; at: number } | null>(null)
   const onCheckRemoteFreshnessRef = useLatestRef(onCheckRemoteFreshness)
   // Set when a save couldn't reach Drive because the device is offline; the
@@ -651,6 +652,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     setDraftWriteFailed(false)
     setHasConflict(false)
     setConflictRemote(null)
+    setMergedConflictNotice(false)
     setAutoSavePausedValue(false)
     isComposingRef.current = false
     setIsComposing(false)
@@ -961,6 +963,65 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
           return false
         }
         if (e instanceof EntryConflictError) {
+          if (e.remote) {
+            const merged = mergeConflictTexts(currentText, e.remote.entry.content, savedTextRef.current)
+            try {
+              const retrySaved = await onSaveRef.current(
+                date,
+                merged.text,
+                e.remote.meta.version ?? null,
+                false,
+                e.remote.entry.content,
+                options,
+              )
+              if (dateGenerationRef.current !== dateGeneration) return true
+              const newVersion = retrySaved.meta.version ?? null
+              if (textRef.current === currentText) {
+                textRef.current = merged.text
+                setText(merged.text)
+              }
+              setSavedTextValue(merged.text)
+              setBaseVersionValue(newVersion)
+              fileIdRef.current = retrySaved.meta.id
+              setPendingOfflineSave(false)
+              setAutoSavePausedValue(false)
+              setHasConflict(false)
+              setConflictRemote(null)
+              setRemoteUpdateAvailable(false)
+              if (merged.kind === 'combined') {
+                setMergedConflictNotice(true)
+                setStatus(savedStatus)
+                haptics.warning()
+              } else {
+                setMergedConflictNotice(false)
+                setStatus(t.entry.mergedAndSaved)
+                if (explicit) haptics.success()
+              }
+              triggerJustSaved()
+              const attemptStartedAt = retrySaved.meta.modifiedTime ?? new Date().toISOString()
+              lastSaveAtRef.current = { date, at: attemptStartedAt }
+              pollS3Status(date, newVersion, attemptStartedAt)
+              success = true
+              return true
+            } catch (retryErr) {
+              if (dateGenerationRef.current !== dateGeneration) return false
+              if (typeof navigator !== 'undefined' && !navigator.onLine) {
+                setPendingOfflineSave(true)
+                setStatus(t.entry.offlineSavePending)
+                return false
+              }
+              if (retryErr instanceof EntryConflictError) {
+                setHasConflict(true)
+                setConflictRemote(retryErr.remote)
+                setStatus(t.entry.changedElsewhere)
+                haptics.warning()
+              } else {
+                setStatus(t.entry.saveFailed)
+                if (explicit) haptics.error()
+              }
+              return false
+            }
+          }
           setHasConflict(true)
           setConflictRemote(e.remote)
           setStatus(t.entry.changedElsewhere)
@@ -1040,6 +1101,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     fileIdRef.current = conflictRemote?.meta.id ?? null
     setHasConflict(false)
     setConflictRemote(null)
+    setMergedConflictNotice(false)
     setAutoSavePausedValue(false)
     setPendingOfflineSave(false)
     if (draftOwner) deleteDraft(date, draftOwner, discardedDraft).catch(() => setDraftWriteFailed(true))
@@ -1064,8 +1126,14 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     setHasConflict(false)
     setConflictRemote(null)
     setRemoteUpdateAvailable(false)
-    if (autoSave) setAutoSavePausedValue(true)
-    setStatus(merged.kind === 'auto-append' ? t.entry.mergedAutoReady : t.entry.mergedReady)
+    setAutoSavePausedValue(false)
+    if (merged.kind === 'combined') {
+      setMergedConflictNotice(true)
+      setStatus(t.entry.mergedReady)
+    } else {
+      setMergedConflictNotice(false)
+      setStatus(t.entry.mergedAutoReady)
+    }
   }
 
   const copyRemoteVersion = async () => {
@@ -1155,12 +1223,12 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       const draft = draftOwner ? await getDraft(date, draftOwner) : undefined
       if (currentDateRef.current !== capturedDate) return
       if (textRef.current !== capturedText || savedTextRef.current !== capturedSavedText) return
+      const remoteChanged = (entry?.entry.content ?? '') !== savedTextRef.current
       if (silent) {
-        if ((entry?.entry.content ?? '') !== savedTextRef.current) {
-          setRemoteUpdateAvailable(true)
+        if (textRef.current !== savedTextRef.current) {
+          if (remoteChanged) setRemoteUpdateAvailable(true)
           return
         }
-        if (textRef.current !== savedTextRef.current) return
       } else if (textRef.current !== savedTextRef.current && !loadFailedRef.current) return
       if (draft && draft.content !== (entry?.entry.content ?? '')) applyDraft(draft, entry?.meta.id ?? null)
       else applyLoadedEntry(entry)
@@ -1171,7 +1239,11 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       setDraftKeyMismatch(false)
       setHasConflict(false)
       setConflictRemote(null)
+      setMergedConflictNotice(false)
       setAutoSavePausedValue(false)
+      if (silent && remoteChanged && !(draft && draft.content !== (entry?.entry.content ?? ''))) {
+        setStatus(t.entry.updatedFromOtherDevice)
+      }
     } catch (error) {
       if (currentDateRef.current === capturedDate && !silent) {
         if (error instanceof DraftKeyMismatchError) { setDraftReadFailed(true); setDraftKeyMismatch(true); setLoadFailed(true) }
@@ -1181,6 +1253,8 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       if (currentDateRef.current === capturedDate && !silent) setRefreshing(false)
     }
   }, [date, draftOwner, applyDraft, applyLoadedEntry, resetS3ForVersion])
+
+  const loadFreshEntryRef = useLatestRef(loadFreshEntry)
 
   useEffect(() => {
     if (refreshSignal <= 0) return
@@ -1211,10 +1285,11 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     const capturedVersion = baseVersionRef.current
     void onCheckRemoteFreshnessRef.current(capturedDate, capturedVersion).then(changed => {
       if (changed && currentDateRef.current === capturedDate && !hasConflictRef.current) {
-        setRemoteUpdateAvailable(true)
+        if (textRef.current === savedTextRef.current) void loadFreshEntryRef.current({ silent: true })
+        else setRemoteUpdateAvailable(true)
       }
     }).catch(() => {})
-  }, [date, isDirty, isSignedIn, isOnline, remoteUpdateAvailable, onCheckRemoteFreshnessRef, baseVersionRef, hasConflictRef])
+  }, [date, isDirty, isSignedIn, isOnline, remoteUpdateAvailable, onCheckRemoteFreshnessRef, baseVersionRef, hasConflictRef, loadFreshEntryRef])
 
   // Periodic lightweight metadata-only check while the entry remains open in the foreground.
   useEffect(() => {
@@ -1227,12 +1302,13 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       lastFreshnessCheckRef.current = { date: capturedDate, at: now }
       void onCheckRemoteFreshnessRef.current?.(capturedDate, baseVersionRef.current).then(changed => {
         if (changed && currentDateRef.current === capturedDate && !hasConflictRef.current) {
-          setRemoteUpdateAvailable(true)
+          if (textRef.current === savedTextRef.current) void loadFreshEntryRef.current({ silent: true })
+          else setRemoteUpdateAvailable(true)
         }
       }).catch(() => {})
     }, FRESHNESS_POLL_INTERVAL_MS)
     return () => window.clearInterval(id)
-  }, [date, onCheckRemoteFreshness, isSignedIn, isOnline, loading, loadFailed, hasConflict, remoteUpdateAvailable, onCheckRemoteFreshnessRef, baseVersionRef, hasConflictRef])
+  }, [date, onCheckRemoteFreshness, isSignedIn, isOnline, loading, loadFailed, hasConflict, remoteUpdateAvailable, onCheckRemoteFreshnessRef, baseVersionRef, hasConflictRef, loadFreshEntryRef])
 
   useEffect(() => {
     if (isSignedIn && tokenExpiredForDateRef.current === date) {
@@ -2071,6 +2147,27 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
               <button onClick={handleSaveAndNavigate} disabled={saving}>{t.common.save}</button>
               <button onClick={onPendingNavigate}>{t.common.discard}</button>
               <button onClick={onCancelNavigation}>{t.common.cancel}</button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {mergedConflictNotice && !hasConflict && (
+          <motion.div
+            className="conflict-panel"
+            role="status"
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <div>
+              <p>{t.entry.conflictMergedNotice}</p>
+            </div>
+            <div className="conflict-actions">
+              <button type="button" onClick={() => setMergedConflictNotice(false)}>
+                {t.entry.dismissNotice}
+              </button>
             </div>
           </motion.div>
         )}

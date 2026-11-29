@@ -484,10 +484,11 @@ test.describe('EntryEditor — auto-save', () => {
     expect(saveCalls[0].content).toBe('auto-save content')
   })
 
-  test('auto-save does not fire while hasConflict is true', async ({ page }) => {
+  test('auto-save does not fire while hasConflict is true (deletion conflict)', async ({ page }) => {
     await page.clock.install()
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', saveReject: 'conflict', autoSave: false })
+    await page.evaluate(() => window.editorHarness.setConflictRemote(null, null))
 
     await page.fill('textarea.editor-textarea', 'edited text')
 
@@ -509,7 +510,7 @@ test.describe('EntryEditor — auto-save', () => {
     expect(saveCalls).toHaveLength(0)
   })
 
-  test('pauses auto-save after clicking Keep local on conflict until the user explicitly saves', async ({ page }) => {
+  test('auto-combines overlapping edits Keep-style without pausing auto-save', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', saveReject: 'conflict', autoSave: true })
@@ -517,23 +518,19 @@ test.describe('EntryEditor — auto-save', () => {
     await page.fill('textarea.editor-textarea', 'local edits')
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
     await page.clock.fastForward(2501)
-    await page.waitForSelector('.conflict-panel')
 
-    await page.getByRole('button', { name: 'Keep local' }).click()
-    await expect(page.locator('.conflict-panel')).toHaveCount(0)
-    await expect(page.locator('.editor-save-status')).toHaveText('Auto-save paused')
+    await expect(page.getByText('Edits overlapped with another device, so both versions were combined and saved. Please review.')).toBeVisible()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote content\n\n---\n\nlocal edits')
 
-    await page.evaluate(() => window.editorHarness.clearCalls())
-    await page.fill('textarea.editor-textarea', 'more local edits')
-    await page.clock.fastForward(15000)
+    // Auto-save remains active (not paused) for subsequent edits.
+    await page.evaluate(() => {
+      window.editorHarness.setSaveReject(null)
+      window.editorHarness.clearCalls()
+    })
+    await page.fill('textarea.editor-textarea', 'remote content\n\n---\n\nlocal edits\nfollow-up')
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
+    await page.clock.fastForward(2501)
 
-    // Auto-save stays paused and does not re-trigger the conflict panel.
-    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
-    await expect(page.locator('.conflict-panel')).toHaveCount(0)
-
-    // Explicit save via "Save now" resumes saving (and surfaces conflict or succeeds).
-    await page.evaluate(() => window.editorHarness.setSaveReject(null))
-    await page.getByRole('button', { name: 'Save now' }).click()
     await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
     await expect(page.locator('.editor-save-status')).toHaveText('Saved')
   })
@@ -796,99 +793,68 @@ test.describe('EntryEditor — repeated saves', () => {
 })
 
 test.describe('EntryEditor — conflict resolution', () => {
-  test('loads the latest remote content from the conflict panel', async ({ page }) => {
-    await loadHarness(page)
-    await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
-
-    await page.fill('textarea.editor-textarea', 'local edits')
-    await page.locator('button.btn-save').click()
-    await page.waitForSelector('.conflict-panel')
-
-    await page.getByText('Compare versions').click()
-    await expect(page.locator('.conflict-comparison')).toContainText('local edits')
-    await expect(page.locator('.conflict-comparison')).toContainText('remote content')
-    await page.getByRole('button', { name: 'Load latest' }).click()
-
-    await expect(page.locator('.conflict-panel')).toHaveCount(0)
-    await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote content')
-    const saveCalls = await page.evaluate(() => window.editorHarness.saveCalls())
-    expect(saveCalls).toEqual([
-      { date: '2026-05-01', content: 'local edits', baseVersion: '1' },
-    ])
-  })
-
-  test('keeps local edits when resolving a conflict locally', async ({ page }) => {
-    await loadHarness(page)
-    await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
-
-    await page.fill('textarea.editor-textarea', 'local edits')
-    await page.locator('button.btn-save').click()
-    await page.waitForSelector('.conflict-panel')
-
-    await page.getByRole('button', { name: 'Keep local' }).click()
-
-    await expect(page.locator('.conflict-panel')).toHaveCount(0)
-    await expect(page.locator('textarea.editor-textarea')).toHaveValue('local edits')
-    await expect(page.locator('button.btn-save')).toBeEnabled()
-  })
-
-  test('overwrites the remote entry using the reviewed remote version without blind force', async ({ page }) => {
-    await loadHarness(page)
-    await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
-
-    await page.fill('textarea.editor-textarea', 'local edits')
-    await page.locator('button.btn-save').click()
-    await page.waitForSelector('.conflict-panel')
-
-    await page.getByRole('button', { name: 'Overwrite' }).click()
-    await expect(page.locator('.conflict-panel')).toHaveCount(0)
-
-    const saveCalls = await page.evaluate(() => window.editorHarness.saveCalls())
-    expect(saveCalls).toEqual([
-      { date: '2026-05-01', content: 'local edits', baseVersion: '1' },
-      { date: '2026-05-01', content: 'local edits', baseVersion: '99', force: false },
-    ])
-    await expect(page.locator('button.btn-save')).toHaveCount(0)
-    await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
-  })
-
-  test('re-surfaces conflict if remote changes again while reviewing the conflict panel', async ({ page }) => {
-    await loadHarness(page)
-    await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
-
-    await page.fill('textarea.editor-textarea', 'local edits')
-    await page.locator('button.btn-save').click()
-    await page.waitForSelector('.conflict-panel')
-
-    await page.evaluate(() => window.editorHarness.setConflictRemote('newer remote content', '100'))
-    await page.getByRole('button', { name: 'Overwrite' }).click()
-
-    await expect(page.locator('.conflict-panel')).toBeVisible()
-    await page.getByText('Compare versions').click()
-    await expect(page.locator('.conflict-comparison')).toContainText('newer remote content')
-  })
-
-  test('combines both versions and rebases onto the remote version so the next save succeeds', async ({ page }) => {
+  test('silently auto-merges non-overlapping edits and saves without showing conflict panel', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'Morning walk.', version: '1', saveReject: 'conflict', autoSave: false })
     await page.evaluate(() => window.editorHarness.setConflictRemote('Morning walk.\nAfternoon rain.', '99'))
 
     await page.fill('textarea.editor-textarea', 'Morning walk.\nEvening coffee.')
     await page.locator('button.btn-save').click()
-    await page.waitForSelector('.conflict-panel')
 
-    await page.getByRole('button', { name: 'Combine both' }).click()
     await expect(page.locator('.conflict-panel')).toHaveCount(0)
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('Morning walk.\nAfternoon rain.\nEvening coffee.')
-
-    await page.locator('button.btn-save').click()
-    await expect(page.locator('.conflict-panel')).toHaveCount(0)
+    await expect(page.getByText('Merged changes from another device')).toBeVisible()
     const saveCalls = await page.evaluate(() => window.editorHarness.saveCalls())
-    expect(saveCalls[1]).toEqual({
-      date: '2026-05-01',
-      content: 'Morning walk.\nAfternoon rain.\nEvening coffee.',
-      baseVersion: '99',
+    expect(saveCalls).toEqual([
+      { date: '2026-05-01', content: 'Morning walk.\nEvening coffee.', baseVersion: '1' },
+      { date: '2026-05-01', content: 'Morning walk.\nAfternoon rain.\nEvening coffee.', baseVersion: '99', force: false },
+    ])
+  })
+
+  test('combines overlapping edits Keep-style, saves immediately, and shows a dismissible notice', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
+
+    await page.fill('textarea.editor-textarea', 'local edits')
+    await page.locator('button.btn-save').click()
+
+    const notice = page.getByText('Edits overlapped with another device, so both versions were combined and saved. Please review.')
+    await expect(notice).toBeVisible()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote content\n\n---\n\nlocal edits')
+
+    await page.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(notice).toHaveCount(0)
+    await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
+  })
+
+  test('surfaces conflict panel when the remote entry was deleted', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
+    await page.evaluate(() => window.editorHarness.setConflictRemote(null, null))
+
+    await page.fill('textarea.editor-textarea', 'local edits')
+    await page.locator('button.btn-save').click()
+    await page.waitForSelector('.conflict-panel')
+
+    await expect(page.getByText('The remote entry was deleted. Keep editing locally or create it again by overwriting.')).toBeVisible()
+    await page.evaluate(() => window.editorHarness.setSaveReject(null))
+    await page.getByRole('button', { name: 'Overwrite' }).click()
+    await expect(page.locator('.conflict-panel')).toHaveCount(0)
+    await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
+  })
+
+  test('silently updates editor when a remote update arrives while clean', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: false })
+
+    await page.evaluate(() => {
+      window.editorHarness.setRemoteEntry('remote updated text', '2')
+      window.editorHarness.setRefreshSignal(1)
     })
+
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote updated text')
+    await expect(page.getByText('A newer version is available.')).toHaveCount(0)
+    await expect(page.getByText('Updated from another device')).toBeVisible()
   })
 
   test('offers Compare versions when a remote update arrives while local edits are unsaved', async ({ page }) => {
@@ -1498,7 +1464,7 @@ test.describe('EntryEditor — token expiry', () => {
 })
 
 test.describe('EntryEditor — silent refresh race condition', () => {
-  test('offers remote updates without changing the displayed text', async ({ page }) => {
+  test('silently applies remote updates when the editor is clean', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: false })
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('original')
@@ -1506,11 +1472,9 @@ test.describe('EntryEditor — silent refresh race condition', () => {
       window.editorHarness.setContentForDate('2026-05-01', 'updated elsewhere', '2')
       window.editorHarness.setRefreshSignal(1)
     })
-    await expect(page.getByText('A newer version is available.')).toBeVisible()
-    await expect(page.locator('textarea.editor-textarea')).toHaveValue('original')
-    await page.getByRole('button', { name: 'Load latest' }).click()
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('updated elsewhere')
     await expect(page.getByText('A newer version is available.')).toHaveCount(0)
+    await expect(page.getByText('Updated from another device')).toBeVisible()
   })
 
   test('preserves edits and offers Compare versions instead of overwriting while dirty', async ({ page }) => {
@@ -2019,15 +1983,12 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await page.evaluate(() => window.editorHarness.setContentForDate('2026-05-01', 'updated elsewhere', '2'))
     await page.evaluate(() => window.editorHarness.setRefreshSignal(1))
 
-    await page.getByRole('button', { name: 'Load latest' }).click()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('updated elsewhere')
     await expect(page.getByTitle('Checking AWS backup status…')).toBeVisible()
     await expect(page.getByTitle('Backed up to AWS')).toHaveCount(0)
   })
 
-  test('re-polls S3 status for the new version after overwriting a conflicting remote entry', async ({ page }) => {
-    // Regression test: overwriteRemote saved a new version (force: true) and updated
-    // baseVersion, but — unlike save() — never re-polled S3 status for it, so the
-    // badge kept describing whatever version was current before the conflict.
+  test('re-polls S3 status for the new version after auto-merging a conflicting remote entry', async ({ page }) => {
     await loadHarness(page)
     await page.route('**/api/s3/entry-status/**', async route => {
       const version = new URL(route.request().url()).searchParams.get('version')
@@ -2038,10 +1999,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
 
     await page.fill('textarea.editor-textarea', 'local edits')
     await page.locator('button.btn-save').click()
-    await page.waitForSelector('.conflict-panel')
-
-    await page.getByRole('button', { name: 'Overwrite' }).click()
-    await expect(page.locator('.conflict-panel')).toHaveCount(0)
+    await expect(page.getByText('Edits overlapped with another device, so both versions were combined and saved. Please review.')).toBeVisible()
 
     // The harness's onSave mock always returns version '2' regardless of input.
     await expect(page.getByTitle('Syncing to AWS…')).toBeVisible()

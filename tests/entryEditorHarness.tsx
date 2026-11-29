@@ -40,8 +40,8 @@ let selectedDateCalls: string[] = []
 let dirtyChanges: boolean[] = []
 
 let currentSaveReject: 'conflict' | 'error' | undefined
-let currentConflictRemoteContent = 'remote content'
-let currentConflictRemoteVersion = '99'
+let currentConflictRemoteContent: string | null = 'remote content'
+let currentConflictRemoteVersion: string | null = '99'
 let currentFreshnessChanged: boolean | null = null
 let currentGetContentReject: 'tokenExpired' | 'error' | undefined = undefined
 let currentDeleteReject: 'error' | undefined = undefined
@@ -179,11 +179,13 @@ function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPending
         }
         saveCalls.push({ date: d, content, baseVersion: baseVer, force })
         fullSaveCalls.push({ date: d, content, baseVersion: baseVer, force, baseContent })
-        if (currentSaveReject === 'conflict' && !force && baseVer !== currentConflictRemoteVersion) {
-          const remote: LoadedDiaryEntry = {
-            entry: { date: d, content: currentConflictRemoteContent },
-            meta: { id: 'file-1', name: `diary-${d}.json`, version: currentConflictRemoteVersion },
-          }
+        if (currentSaveReject === 'conflict' && !force && (currentConflictRemoteVersion === null || baseVer !== currentConflictRemoteVersion)) {
+          const remote: LoadedDiaryEntry | null = currentConflictRemoteContent === null
+            ? null
+            : {
+                entry: { date: d, content: currentConflictRemoteContent },
+                meta: { id: 'file-1', name: `diary-${d}.json`, version: currentConflictRemoteVersion },
+              }
           throw new EntryConflictError(remote)
         }
         if (currentSaveReject === 'error') {
@@ -316,7 +318,7 @@ window.editorHarness = {
     currentSaveModifiedTime = modifiedTime
   },
   setSaveReject: (value: 'conflict' | 'error' | null) => { currentSaveReject = value ?? undefined },
-  setConflictRemote: (content: string, version: string) => {
+  setConflictRemote: (content: string | null, version: string | null) => {
     currentConflictRemoteContent = content
     currentConflictRemoteVersion = version
   },

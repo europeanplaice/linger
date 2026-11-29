@@ -71,4 +71,31 @@ describe('mergeConflictTexts', () => {
       kind: 'auto-append',
     })
   })
+
+  it('performs a clean 3-way merge when edits touch different lines', () => {
+    const base = 'Morning coffee.\nWorked on project.\nEvening walk.'
+    const local = 'Morning coffee.\nWorked on project!\nEvening walk.'
+    const remote = 'Morning coffee.\nWorked on project.\nEvening walk.\nRead a book.'
+    const res = mergeConflictTexts(local, remote, base)
+    expect(res.kind).toBe('three-way')
+    expect(res.text).toBe('Morning coffee.\nWorked on project!\nEvening walk.\nRead a book.')
+  })
+
+  it('merges non-overlapping insertions and deletions cleanly', () => {
+    const base = 'Line 1\nLine 2\nLine 3\nLine 4'
+    const local = 'Line 1 edited\nLine 2\nLine 3\nLine 4'
+    const remote = 'Line 1\nLine 2\nLine 4\nLine 5'
+    const res = mergeConflictTexts(local, remote, base)
+    expect(res.kind).toBe('three-way')
+    expect(res.text).toBe('Line 1 edited\nLine 2\nLine 4\nLine 5')
+  })
+
+  it('combines only the conflicting hunk while preserving clean 3-way edits', () => {
+    const base = 'Header\nShared line\nMiddle\nFooter'
+    const local = 'Header\nLocal edit\nMiddle\nFooter local'
+    const remote = 'Header\nRemote edit\nMiddle\nFooter'
+    const res = mergeConflictTexts(local, remote, base)
+    expect(res.kind).toBe('combined')
+    expect(res.text).toBe('Header\nRemote edit\n\n---\n\nLocal edit\nMiddle\nFooter local')
+  })
 })
