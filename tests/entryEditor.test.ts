@@ -930,7 +930,7 @@ test.describe('EntryEditor — conflict resolution', () => {
     await expect(page.locator('.conflict-comparison')).toContainText('unsaved local edit')
   })
 
-  test('allows undoing Load latest on a conflict to restore local edits and conflict state', async ({ page }) => {
+  test('focuses Undo after keyboard activation and restores local edits and conflict state', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
 
@@ -938,16 +938,75 @@ test.describe('EntryEditor — conflict resolution', () => {
     await page.locator('button.btn-save').click()
     await page.waitForSelector('.conflict-panel')
 
-    await page.getByRole('button', { name: 'Load latest' }).click()
+    const loadLatest = page.getByRole('button', { name: 'Load latest' })
+    await loadLatest.focus()
+    await page.keyboard.press('Enter')
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('remote content')
     await expect(page.locator('.conflict-panel')).toHaveCount(0)
     await expect(page.locator('.discard-undo-toast')).toContainText('Loaded latest version — local edits discarded.')
 
-    await page.locator('.discard-undo-toast').getByRole('button', { name: 'Undo' }).click()
+    const undo = page.locator('.discard-undo-toast').getByRole('button', { name: 'Undo' })
+    await expect(undo).toBeFocused()
+    await page.keyboard.press('Space')
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('local edits')
+    await expect(page.locator('textarea.editor-textarea')).toBeFocused()
     await expect(page.locator('.conflict-panel')).toBeVisible()
     await expect(page.locator('.conflict-comparison')).toContainText('remote content')
     await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'local edits', conflicted: true }])
+  })
+
+  test('preserves the original undo snapshot when Load latest is activated twice', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
+
+    const textarea = page.locator('textarea.editor-textarea')
+    await textarea.fill('local edits')
+    await page.locator('button.btn-save').click()
+    await page.getByRole('button', { name: 'Load latest' }).evaluate(async button => {
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+      await Promise.resolve()
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
+    })
+
+    await expect(textarea).toHaveValue('remote content')
+    await page.locator('.discard-undo-toast').getByRole('button', { name: 'Undo' }).click()
+    await expect(textarea).toHaveValue('local edits')
+  })
+
+  test('expires the Load latest undo as soon as editing resumes', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
+
+    const textarea = page.locator('textarea.editor-textarea')
+    await textarea.fill('local edits')
+    await page.locator('button.btn-save').click()
+    await page.getByRole('button', { name: 'Load latest' }).click()
+    const toast = page.locator('.discard-undo-toast')
+    await expect(toast).toBeVisible()
+
+    await textarea.fill('remote content with new edits')
+    await expect(toast).toHaveCount(0, { timeout: 3000 })
+    await expect(textarea).toHaveValue('remote content with new edits')
+    await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'remote content with new edits', baseVersion: '99' }])
+  })
+
+  test('expires the Load latest undo when a refresh changes the saved version without changing the text', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false })
+
+    const textarea = page.locator('textarea.editor-textarea')
+    await textarea.fill('local edits')
+    await page.locator('button.btn-save').click()
+    await page.getByRole('button', { name: 'Load latest' }).click()
+    const toast = page.locator('.discard-undo-toast')
+    await expect(toast).toBeVisible()
+
+    await page.evaluate(() => {
+      window.editorHarness.setRemoteEntry('remote content', '100')
+      window.editorHarness.setRefreshSignal(1)
+    })
+    await expect(toast).toHaveCount(0, { timeout: 3000 })
+    await expect(textarea).toHaveValue('remote content')
   })
 
   test('runs a lightweight freshness check on the first edit and surfaces remote update banner', async ({ page }) => {
