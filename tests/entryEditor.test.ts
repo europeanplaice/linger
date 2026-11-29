@@ -930,6 +930,53 @@ test.describe('EntryEditor — conflict resolution', () => {
     await expect(page.locator('.conflict-comparison')).toContainText('unsaved local edit')
   })
 
+  test('recognizes when an offline draft has already synced in another tab', async ({ page }) => {
+    await loadHarness(page)
+    await clearDraftDb(page)
+    await renderEditor(page, { initialContent: 'original', version: '1', autoSave: false, token: 'tok' })
+    await page.evaluate(() => window.editorHarness.setOnline(false))
+    const textarea = page.locator('textarea.editor-textarea')
+    await textarea.fill('offline draft')
+    await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'offline draft' }])
+    await page.evaluate(() => {
+      window.editorHarness.setOnline(true)
+      window.editorHarness.setRemoteEntry('offline draft', '2')
+      window.editorHarness.setRefreshSignal(1)
+    })
+
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.getByText('A newer version is available.')).toHaveCount(0)
+    await expect(textarea).toHaveValue('offline draft')
+    await expect.poll(() => getDrafts(page)).toEqual([])
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toEqual([])
+
+    await textarea.fill('next edit')
+    await page.locator('button.btn-save').click()
+    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCallsWithBaseContent())).toMatchObject([
+      { content: 'next edit', baseVersion: '2', baseContent: 'offline draft' },
+    ])
+  })
+
+  test('dismisses the update notice if the version fetched for comparison matches the offline draft', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { initialContent: 'original', version: '1', autoSave: false })
+    await page.evaluate(() => window.editorHarness.setOnline(false))
+    await page.locator('textarea.editor-textarea').fill('offline edit')
+    await page.evaluate(() => {
+      window.editorHarness.setOnline(true)
+      window.editorHarness.setRemoteEntry('different text', '2')
+      window.editorHarness.setRefreshSignal(1)
+    })
+    const compare = page.getByRole('button', { name: 'Compare versions' })
+    await expect(compare).toBeVisible()
+    await page.evaluate(() => window.editorHarness.setRemoteEntry('offline edit', '3'))
+    await compare.click()
+
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.locator('.conflict-panel')).toHaveCount(0)
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toEqual([])
+  })
+
   test('focuses Undo after keyboard activation and restores local edits and conflict state', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'local base', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
@@ -1012,7 +1059,10 @@ test.describe('EntryEditor — conflict resolution', () => {
   test('runs a lightweight freshness check on the first edit and surfaces remote update banner', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: false, token: 'tok' })
-    await page.evaluate(() => window.editorHarness.setFreshnessChanged(true))
+    await page.evaluate(() => {
+      window.editorHarness.setRemoteEntry('updated remotely', '2')
+      window.editorHarness.setFreshnessChanged(true)
+    })
 
     await page.fill('textarea.editor-textarea', 'original plus edit')
     await expect(page.getByText('A newer version is available.')).toBeVisible()

@@ -1054,6 +1054,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
           setFollowupMergeBase(null)
           setHasConflict(true)
           setConflictRemote(e.remote)
+          setRemoteUpdateAvailable(false)
           setStatus(t.entry.changedElsewhere)
           haptics.warning()
         } else {
@@ -1262,54 +1263,66 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     }
   }
 
-  const openRemoteComparison = useCallback(async () => {
+  const loadFreshEntry = useCallback(async (mode: 'manual' | 'silent' | 'compare' = 'manual') => {
+    const silent = mode === 'silent'
     const capturedDate = date
-    setRefreshing(true)
-    setStatus('')
-    try {
-      const entry = await getContentRef.current(capturedDate, { forceNetwork: true })
-      if (currentDateRef.current !== capturedDate) return
-      setFollowupMergeBase(null)
-      setConflictRemote(entry)
-      setHasConflict(true)
-      setRemoteUpdateAvailable(false)
-      setStatus(t.entry.changedElsewhere)
-      haptics.warning()
-    } catch {
-      if (currentDateRef.current === capturedDate) setStatus(t.entry.failedToRefresh)
-    } finally {
-      if (currentDateRef.current === capturedDate) setRefreshing(false)
-    }
-  }, [date, setHasConflict, t.entry.changedElsewhere, t.entry.failedToRefresh])
-
-  const loadFreshEntry = useCallback(async ({ silent = false }: { silent?: boolean } = {}) => {
-    const capturedDate = date
+    const capturedGeneration = dateGenerationRef.current
     const capturedText = textRef.current
     const capturedSavedText = savedTextRef.current
-    if (!silent) setRefreshing(true)
-    setStatus('')
+    const capturedVersion = baseVersionRef.current
+    const capturedFileId = fileIdRef.current
+    if (!silent) {
+      setRefreshing(true)
+      setStatus('')
+    }
     try {
       const entry = await getContentRef.current(date, { forceNetwork: !silent })
-      const draft = draftOwner ? await getDraft(date, draftOwner) : undefined
-      if (currentDateRef.current !== capturedDate) return
-      if (textRef.current !== capturedText || savedTextRef.current !== capturedSavedText) return
+      const draft = draftOwner && (mode !== 'compare' || entry?.entry.content === textRef.current)
+        ? await getDraft(date, draftOwner)
+        : undefined
+      if (dateGenerationRef.current !== capturedGeneration || savingRef.current || hasConflictRef.current) return
+      if (savedTextRef.current !== capturedSavedText || baseVersionRef.current !== capturedVersion || fileIdRef.current !== capturedFileId) return
+      if (mode !== 'compare' && textRef.current !== capturedText) return
       const remoteChanged = (entry?.entry.content ?? '') !== savedTextRef.current
+      const fileChanged = (capturedFileId !== null || capturedVersion === null) && (entry?.meta.id ?? null) !== capturedFileId
+      const dirty = textRef.current !== savedTextRef.current
+      const syncedEdit = dirty && entry?.entry.content === textRef.current && !isComposingRef.current
       if (silent) {
         if (showDeleteModalRef.current) {
           // Keep the version on screen pinned to the deletion being confirmed.
-          if (remoteChanged || (entry?.meta.version ?? null) !== baseVersionRef.current || (entry?.meta.id ?? null) !== fileIdRef.current) {
+          if (remoteChanged || (entry?.meta.version ?? null) !== capturedVersion || fileChanged) {
             setRemoteUpdateAvailable(true)
           }
           return
         }
-        if (textRef.current !== savedTextRef.current) {
-          if (remoteChanged || (fileIdRef.current && entry?.meta.id !== fileIdRef.current)) setRemoteUpdateAvailable(true)
+        if (dirty && !syncedEdit) {
+          if (remoteChanged || fileChanged) setRemoteUpdateAvailable(true)
           return
         }
-      } else if (textRef.current !== savedTextRef.current && !loadFailedRef.current) return
-      const restoredDraft = draft && draft.content !== (entry?.entry.content ?? '') ? draft : undefined
+      } else if (mode === 'compare' && dirty && !syncedEdit) {
+        setRemoteUpdateAvailable(false)
+        if (remoteChanged || fileChanged) {
+          setFollowupMergeBase(null)
+          setConflictRemote(entry)
+          setHasConflict(true)
+          setStatus(t.entry.changedElsewhere)
+          haptics.warning()
+        }
+        return
+      } else if (dirty && !syncedEdit && !loadFailedRef.current) return
+
+      // If Drive already has the working text, leave any different stored draft for recovery.
+      const restoredDraft = !syncedEdit && draft && draft.content !== (entry?.entry.content ?? '') ? draft : undefined
       if (restoredDraft) applyDraft(restoredDraft)
-      else applyLoadedEntry(entry)
+      else {
+        applyLoadedEntry(entry)
+        setPendingOfflineSave(false)
+        if (draftOwner && draft && entry?.entry.content === draft.content) {
+          void deleteDraft(capturedDate, draftOwner, draft.content, draft.savedAt).catch(() => {
+            if (dateGenerationRef.current === capturedGeneration) setDraftWriteFailed(true)
+          })
+        }
+      }
       setRemoteUpdateAvailable(false)
       resetS3ForVersion(capturedDate, entry?.meta.version ?? null)
       setLoadFailed(false)
@@ -1320,26 +1333,40 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       setFollowupMergeBase(null)
       setAutoSavePausedValue(false)
       if (restoredDraft?.conflicted) setStatus(t.entry.changedElsewhere)
+      else if (syncedEdit) setStatus('')
       else if (silent && remoteChanged && !restoredDraft) {
         setStatus(t.entry.updatedFromOtherDevice)
       }
     } catch (error) {
-      if (currentDateRef.current === capturedDate && !silent) {
-        if (error instanceof DraftKeyMismatchError) { setDraftReadFailed(true); setDraftKeyMismatch(true); setLoadFailed(true) }
+      if (dateGenerationRef.current === capturedGeneration && !silent) {
+        if (mode === 'manual' && error instanceof DraftKeyMismatchError) { setDraftReadFailed(true); setDraftKeyMismatch(true); setLoadFailed(true) }
         setStatus(t.entry.failedToRefresh)
       }
     } finally {
-      if (currentDateRef.current === capturedDate && !silent) setRefreshing(false)
+      if (dateGenerationRef.current === capturedGeneration && !silent) setRefreshing(false)
     }
   }, [date, draftOwner, applyDraft, applyLoadedEntry, resetS3ForVersion, setHasConflict])
-
-  const loadFreshEntryRef = useLatestRef(loadFreshEntry)
 
   useEffect(() => {
     if (refreshSignal <= 0) return
     if (loadingRef.current || savingRef.current || refreshingRef.current || hasConflictRef.current) return
-    void loadFreshEntry({ silent: true })
+    void loadFreshEntry('silent')
   }, [refreshSignal, loadFreshEntry])
+
+  const checkRemoteFreshness = useEvent(async () => {
+    const check = onCheckRemoteFreshnessRef.current
+    if (!check) return
+    const generation = dateGenerationRef.current
+    const version = baseVersionRef.current
+    const fileId = fileIdRef.current
+    try {
+      if (!await check(date, version)) return
+      if (dateGenerationRef.current !== generation || baseVersionRef.current !== version || fileIdRef.current !== fileId) return
+      if (savingRef.current || refreshingRef.current || hasConflictRef.current) return
+      // A different Drive version can contain the local draft after it synced elsewhere.
+      await loadFreshEntry('silent')
+    } catch { /* a failed freshness check leaves the current entry intact */ }
+  })
 
   // Proactive lightweight metadata check on the first edit from a clean state,
   // so edits started on an open tab notice changes made on another device early.
@@ -1360,15 +1387,8 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     const last = lastFreshnessCheckRef.current
     if (last && last.date === date && now - last.at < FIRST_EDIT_CHECK_COOLDOWN_MS) return
     lastFreshnessCheckRef.current = { date, at: now }
-    const capturedDate = date
-    const capturedVersion = baseVersionRef.current
-    void onCheckRemoteFreshnessRef.current(capturedDate, capturedVersion).then(changed => {
-      if (changed && currentDateRef.current === capturedDate && !hasConflictRef.current) {
-        if (textRef.current === savedTextRef.current) void loadFreshEntryRef.current({ silent: true })
-        else setRemoteUpdateAvailable(true)
-      }
-    }).catch(() => {})
-  }, [date, isDirty, isSignedIn, isOnline, remoteUpdateAvailable, onCheckRemoteFreshnessRef, baseVersionRef, hasConflictRef, loadFreshEntryRef])
+    void checkRemoteFreshness()
+  }, [date, isDirty, isSignedIn, isOnline, remoteUpdateAvailable, onCheckRemoteFreshnessRef, hasConflictRef, checkRemoteFreshness])
 
   // Periodic lightweight metadata-only check while the entry remains open in the foreground.
   useEffect(() => {
@@ -1379,15 +1399,10 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       if (loadingRef.current || savingRef.current || refreshingRef.current || hasConflictRef.current) return
       const now = Date.now()
       lastFreshnessCheckRef.current = { date: capturedDate, at: now }
-      void onCheckRemoteFreshnessRef.current?.(capturedDate, baseVersionRef.current).then(changed => {
-        if (changed && currentDateRef.current === capturedDate && !hasConflictRef.current) {
-          if (textRef.current === savedTextRef.current) void loadFreshEntryRef.current({ silent: true })
-          else setRemoteUpdateAvailable(true)
-        }
-      }).catch(() => {})
+      void checkRemoteFreshness()
     }, FRESHNESS_POLL_INTERVAL_MS)
     return () => window.clearInterval(id)
-  }, [date, onCheckRemoteFreshness, isSignedIn, isOnline, loading, loadFailed, hasConflict, remoteUpdateAvailable, onCheckRemoteFreshnessRef, baseVersionRef, hasConflictRef, loadFreshEntryRef])
+  }, [date, onCheckRemoteFreshness, isSignedIn, isOnline, loading, loadFailed, hasConflict, remoteUpdateAvailable, hasConflictRef, checkRemoteFreshness])
 
   useEffect(() => {
     if (isSignedIn && tokenExpiredForDateRef.current === date) {
@@ -2263,7 +2278,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
             </div>
             <div className="conflict-actions">
               {text !== savedText ? (
-                <button type="button" onClick={() => void openRemoteComparison()} disabled={refreshing || saving}>
+                <button type="button" onClick={() => void loadFreshEntry('compare')} disabled={refreshing || saving}>
                   {refreshing ? t.entry.refreshingEntry : t.entry.remoteUpdateCompare}
                 </button>
               ) : (
