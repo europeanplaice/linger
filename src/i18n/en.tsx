@@ -413,7 +413,7 @@ export const en = {
     ] as ReactNode[],
     viewInDrive: 'View diary folder in Google Drive',
     sectionS3: 'S3 backup',
-    s3Help: 'Optional & advanced: your diary is already safely saved in Google Drive, so most people do not need this. If you have your own AWS account and can run Terraform from a terminal, you can mirror entries to an S3 bucket as an extra backup.',
+    s3Help: 'Optional AWS S3 mirror for advanced users (usually not needed; your diary is saved in Google Drive).',
     s3BackfillTabWarning: 'Keep this tab open until the backup finishes — closing or reloading pauses it.',
     s3FederationHelp: 'How access works: AWS verifies your Google sign-in and grants Linger temporary access to your bucket via an IAM role. You never hand over long-lived AWS access keys.',
     s3Steps: [

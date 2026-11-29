@@ -169,7 +169,6 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId:
 
   return <section className="settings-section passkey-settings" aria-labelledby="passkey-settings-title">
     <h4 className="settings-section-title" id="passkey-settings-title">{t.login.passkeyTitle}</h4>
-    <p className="settings-section-description">{t.login.passkeyProviderHelp}</p>
     <div className="passkey-settings-body">
     <div className="passkey-list-heading">
       <h5>{t.login.passkeySavedTitle}</h5>

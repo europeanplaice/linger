@@ -401,7 +401,7 @@ export const ja: Dictionary = {
     ] as ReactNode[],
     viewInDrive: 'Google Drive でフォルダを開く',
     sectionS3: 'S3バックアップ',
-    s3Help: '上級者向けの追加バックアップ（任意）: 日記はすでにGoogle Driveに安全に保存されているため、通常はこの設定は不要です。ご自身のAWSアカウントをお持ちで、PCのコマンド操作（Terraform）で環境を構築できる方向けの機能です。',
+    s3Help: '上級者向け・任意の AWS S3 バックアップ（通常は Google Drive に保存されるため不要です）。',
     s3BackfillTabWarning: 'バックアップ完了までこのタブを開いたままにしてください（閉じたり再読み込みすると一時停止します）。',
     s3FederationHelp: '仕組み: AWSがあなたのGoogleログインを確認し、一時的なアクセス権だけを渡すため、長期間有効なAWSアクセスキーをLingerに預ける必要はありません。',
     s3Steps: [

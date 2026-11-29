@@ -13,7 +13,7 @@ interface DiaryFolderSettingsProps {
 const COPY = {
   en: {
     title: 'Reconnect existing diary folder',
-    description: 'Choose the existing Google Drive folder that contains your diary. The selected folder will be used by your Linger account on all devices.',
+    description: 'Switch the Google Drive folder used on all devices (existing files stay put; sign in again after switching).',
     label: 'Google Drive folder',
     loading: 'Loading folders…',
     refresh: 'Refresh folders',
@@ -51,7 +51,7 @@ const COPY = {
   },
   ja: {
     title: '既存の日記フォルダに接続',
-    description: '日記が入っている既存の Google Drive フォルダを選択してください。この Linger アカウントの接続先が、他の端末でもこのフォルダに変わります。',
+    description: '全端末で使う Google Drive フォルダを切り替えます（既存ファイルは移動せず、再ログインが必要です）。',
     label: 'Google Drive フォルダ',
     loading: 'フォルダを読み込み中…',
     refresh: 'フォルダを再読み込み',
@@ -217,8 +217,7 @@ export function DiaryFolderSettings({ disabled = false, beforeSelect, onSelected
 
   return <section className="settings-section" aria-labelledby="diary-folder-settings-title">
     <h4 className="settings-section-title" id="diary-folder-settings-title">{copy.title}</h4>
-    <p className="settings-section-description">{copy.description}</p>
-    <p className="settings-section-description" id={`${selectId}-impact`}>{copy.impact} {copy.signIn}</p>
+    <p className="settings-section-description" id={`${selectId}-impact`}>{copy.description}</p>
     {folders.length > 0 && <div className="settings-item settings-folder-choice">
       <div className="settings-item-copytext">
         <label className="settings-item-description" htmlFor={selectId}>{copy.label}</label>

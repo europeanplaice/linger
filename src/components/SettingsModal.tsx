@@ -604,7 +604,6 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
       <div className="settings-modal-header">
         <div>
           <h3 id="settings-title">{t.settings.title}</h3>
-          <p className="settings-subtitle">{t.settings.subtitle}</p>
         </div>
         <button type="button" className="settings-modal-close" onClick={onClose} aria-label={t.settings.close}><X size={20} aria-hidden="true" /></button>
       </div>
@@ -656,7 +655,6 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
         {/* Appearance */}
         <div className="settings-section" id="settings-appearance">
           <h4 className="settings-section-title">{t.settings.sectionAppearance}</h4>
-          <p className="settings-section-description">{t.settings.appearanceDescription}</p>
           <div className="settings-item">
             <span className="settings-item-label-group">
               <span className="settings-item-label">{t.settings.theme}</span>
@@ -753,7 +751,6 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
         {/* Writing */}
         <div className="settings-section" id="settings-writing">
           <h4 className="settings-section-title">{t.settings.sectionWriting}</h4>
-          <p className="settings-section-description">{t.settings.writingDescription}</p>
           <div className="settings-item">
             <span className="settings-item-label-group">
               <span className="settings-item-label">{t.settings.serifFont}</span>
