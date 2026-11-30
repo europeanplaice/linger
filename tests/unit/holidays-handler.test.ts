@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { onRequestGet as onHolidays } from '../../functions/api/holidays/[country]/[year]'
+import { HOLIDAY_COUNTRY_CODES } from '../../src/utils/holidays'
 
 function makeContext(params: { country: string; year: string }, env: Record<string, unknown> = {}) {
   return {
@@ -18,6 +19,15 @@ afterEach(() => {
 })
 
 describe('holidays handler — input validation', () => {
+  it.each(HOLIDAY_COUNTRY_CODES)('accepts supported country %s from shared HOLIDAY_COUNTRY_CODES', async (country) => {
+    const cached = JSON.stringify({})
+    const ctx = makeContext({ country, year: thisYear }, {
+      SESSIONS: { get: vi.fn().mockResolvedValue(cached), put: vi.fn() },
+    })
+    const res = await onHolidays(ctx as any)
+    expect(res.status).toBe(200)
+  })
+
   it('rejects an unsupported country', async () => {
     const res = await onHolidays(makeContext({ country: 'ZZ', year: thisYear }) as any)
     expect(res.status).toBe(400)

@@ -35,7 +35,7 @@ export const onRequestPost: PagesFunction<Env, 'date', Data> = async ({ request,
   }
 
   const { action, bytes, operationId, fileId, baseVersion, force } = body
-  if (typeof operationId !== 'string' || !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(operationId)) {
+  if (typeof operationId !== 'string' || !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/.test(operationId)) {
     return jsonResponse({ error: 'Invalid upload ID' }, 400)
   }
   const auth = { date, operationId, sessionId, accountKey: session.user_id,

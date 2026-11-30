@@ -11,7 +11,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
   const session = await getSession(sessionId, env, request.headers.get('X-Linger-Vault-Key') ?? undefined)
   if (!session?.user_id || session.user_id !== request.headers.get('X-Linger-Vault-User')) return signedOutResponse()
-  let email: string | null = null
+  let email: string | null
   try {
     const claims = await verifyGoogleIdToken(idToken, env.GOOGLE_CLIENT_ID)
     if (session.google_sub && claims.sub !== session.google_sub) return signedOutResponse()

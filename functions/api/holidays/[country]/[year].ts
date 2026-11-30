@@ -1,13 +1,12 @@
 import type { Env, Data } from '../../../_shared/session'
 import { jsonResponse } from '../../../_shared/session'
+import { isHolidayCountryCode } from '../../../../src/utils/holidays'
 
 // Proxy + cache for public holidays. The browser calls this authenticated
 // endpoint; the third-party API (Nager.Date) is only ever reached server-side.
 // Results are immutable per (country, year), so we cache them in KV for a long
 // time and serve cache hits without touching the upstream.
 
-// Keep in sync with HOLIDAY_COUNTRY_CODES in src/utils/holidays.ts.
-const ALLOWED_COUNTRIES = new Set(['JP', 'US', 'GB', 'DE', 'FR'])
 const MIN_YEAR = 1975
 const CACHE_TTL = 60 * 60 * 24 * 90 // 90 days
 const UPSTREAM_FETCH_TIMEOUT_MS = 10_000
@@ -53,7 +52,7 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
   const year = Number(yearStr)
   const maxYear = new Date().getFullYear() + 5
 
-  if (!ALLOWED_COUNTRIES.has(country)) {
+  if (!isHolidayCountryCode(country)) {
     return jsonResponse({ error: 'Unsupported country' }, 400)
   }
   if (!/^\d{4}$/.test(yearStr) || year < MIN_YEAR || year > maxYear) {
@@ -64,7 +63,7 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
   try {
     const cached = await context.env.SESSIONS.get(cacheKey)
     if (cached) return jsonResponse({ holidays: JSON.parse(cached) as Record<string, HolidayInfo> })
-  } catch (e) {
+  } catch {
     console.error('holidays.ts: KV read failed')
   }
 
@@ -84,14 +83,14 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
         holidays[h.date] = { localName: h.localName, name: h.name }
       }
     }
-  } catch (e) {
+  } catch {
     console.error('holidays.ts: upstream fetch failed')
     return jsonResponse({ error: 'Upstream error' }, 500)
   }
 
   try {
     await context.env.SESSIONS.put(cacheKey, JSON.stringify(holidays), { expirationTtl: CACHE_TTL })
-  } catch (e) {
+  } catch {
     console.error('holidays.ts: KV write failed')
   }
 

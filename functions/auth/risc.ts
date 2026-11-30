@@ -206,7 +206,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let claims: SetClaims
   try {
     claims = await verifyJwt(body, env.GOOGLE_CLIENT_ID)
-  } catch (err) {
+  } catch {
     console.error('RISC SET verification failed')
     return jsonResponse({ error: 'invalid SET' }, 400)
   }

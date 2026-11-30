@@ -9,8 +9,8 @@ export type HolidayCountryCode = 'JP' | 'US' | 'GB' | 'DE' | 'FR'
 /** `'off'` disables the feature; otherwise a supported ISO-3166 country code. */
 export type HolidayCountry = 'off' | HolidayCountryCode
 
-// Countries offered in the settings holiday selector. Keep this in sync with the
-// allowlist in functions/api/holidays/[country]/[year].ts.
+// Countries offered in the settings holiday selector and allowed by
+// functions/api/holidays/[country]/[year].ts.
 export const HOLIDAY_COUNTRY_CODES: readonly HolidayCountryCode[] = ['JP', 'US', 'GB', 'DE', 'FR']
 
 export function isHolidayCountryCode(value: string): value is HolidayCountryCode {

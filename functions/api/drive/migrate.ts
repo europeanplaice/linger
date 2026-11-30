@@ -12,7 +12,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   let migratedDates: string[]
   try {
     migratedDates = await migrateMdToTxt(accessToken, sessionId, session, context.env)
-  } catch (e) {
+  } catch {
     console.error('migrate.ts: Failed to migrate entries')
     return jsonResponse({ error: 'Internal error' }, 500)
   }
@@ -34,7 +34,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
       // reserves the run together, so another tab cannot pass the same guard.
       const response = await forwardS3Backup(context, { kind: 'start', dates: migratedDates })
       s3Resyncing = response.ok
-    } catch (e) {
+    } catch {
       console.error('migrate.ts: Failed to start S3 re-mirror for migrated entries')
     }
   }

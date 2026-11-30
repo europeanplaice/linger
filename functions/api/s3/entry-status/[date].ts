@@ -191,7 +191,7 @@ export const onRequestGet: PagesFunction<Env, 'date', Data> = async (context) =>
     // eternal 'pending' so the client can stop polling blindly and offer a retry.
     if (since && elapsedMs < PENDING_GRACE_MS) return jsonResponse({ status: 'pending' })
     return jsonResponse({ status: 'unconfirmed' })
-  } catch (e) {
+  } catch {
     // A transient failure of this status check itself (network blip, STS hiccup)
     // is not the same as a recorded mirror failure — don't surface it as one.
     console.error('s3/entry-status.ts: check failed')

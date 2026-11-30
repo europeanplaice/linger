@@ -67,7 +67,6 @@ let lastRenderEnableMilestoneAdd = false
 let lastRenderRelatedDates: string[] | undefined
 type MilestoneAddCall = { label: string; date: string; emoji?: string; recurring?: boolean }
 let milestoneAddCalls: MilestoneAddCall[] = []
-let staleEntryDetectedCalls = 0
 
 let currentRefreshSignal = 0
 let currentReauthSaveResult: LoadedDiaryEntry | null = null
@@ -236,7 +235,6 @@ function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPending
       } : undefined}
       relatedDates={relatedDates}
       onCheckRemoteFreshness={async () => currentFreshnessChanged === true}
-      onS3StaleEntryDetected={() => { staleEntryDetectedCalls++ }}
     />
   )
 }
@@ -279,7 +277,6 @@ window.editorHarness = {
     nextDayCount = 0
     selectedDateCalls = []
     dirtyChanges = []
-    staleEntryDetectedCalls = 0
     currentSaveReject = opts.saveReject
     currentGetContentReject = opts.getContentReject
     currentDeleteReject = opts.deleteReject
@@ -406,5 +403,4 @@ window.editorHarness = {
   },
   expiredCalls: () => expiredCount,
   milestoneAddCalls: () => [...milestoneAddCalls],
-  staleEntryDetectedCalls: () => staleEntryDetectedCalls,
 }

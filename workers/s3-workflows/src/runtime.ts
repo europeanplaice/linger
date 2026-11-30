@@ -158,6 +158,7 @@ export function countedStep<T extends Rpc.Serializable<T>>(
     } catch (error) {
       const message = safeError(error)
       if (error instanceof NonRetryableError) throw new NonRetryableError(message)
+      // eslint-disable-next-line preserve-caught-error -- intentionally strips raw error to prevent credential/diary leakage in Workflows logs
       throw new Error(message)
     }
   }
@@ -440,7 +441,7 @@ export async function mirrorEntryForAuth(env: WorkflowEnv, input: MirrorEntryCor
   let backupEnabled: boolean | null
   try {
     backupEnabled = await index.getBackupEnabled()
-  } catch (error) {
+  } catch {
     console.warn('s3Workflows: could not read backup-enabled flag; mirroring anyway')
     backupEnabled = null
   }

@@ -230,7 +230,7 @@ export async function loadS3SettingsRecord(token: string, sessionId: string, ses
     session.s3_settings_negative_cache_at = Date.now()
     try {
       await saveSession(sessionId, session, env)
-    } catch (e) {
+    } catch {
       console.error('s3Settings.ts: failed to persist negative cache')
     }
     return null
@@ -260,7 +260,7 @@ export async function loadS3SettingsRecord(token: string, sessionId: string, ses
   if (sessionChanged) {
     try {
       await saveSession(sessionId, session, env)
-    } catch (e) {
+    } catch {
       console.error('s3Settings.ts: failed to persist settings/status fileId cache')
     }
   }
@@ -566,7 +566,7 @@ export async function backfillAllEntries(
         await reconcileS3Entry(accessToken, sessionId, session, env, record.config, creds, date)
         const failedIdx = failed.indexOf(date)
         if (failedIdx !== -1) failed.splice(failedIdx, 1)
-      } catch (e) {
+      } catch {
         console.error('s3Settings.ts: backfill failed')
         if (!failed.includes(date)) failed.push(date)
       }

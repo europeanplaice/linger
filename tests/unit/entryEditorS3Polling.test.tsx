@@ -12,7 +12,7 @@ vi.mock('../../src/api/s3Settings', () => ({
 const date = '2026-05-01'
 const noop = () => {}
 
-function renderEditor(onS3StaleEntryDetected = vi.fn()) {
+function renderEditor() {
   return render(
     <I18nProvider initialLanguage="en">
       <EntryEditor
@@ -25,7 +25,7 @@ function renderEditor(onS3StaleEntryDetected = vi.fn()) {
         autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
         pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
         reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
-        onExpired={noop} onS3StaleEntryDetected={onS3StaleEntryDetected}
+        onExpired={noop}
       />
     </I18nProvider>,
   )
@@ -50,27 +50,23 @@ afterEach(() => {
 describe('EntryEditor S3 status polling', () => {
   it('offers a retry when every status request fails', async () => {
     vi.mocked(getS3EntryStatus).mockRejectedValue(new Error('offline'))
-    const onStale = vi.fn()
-    await act(async () => { renderEditor(onStale) })
+    await act(async () => { renderEditor() })
     await act(async () => { await vi.advanceTimersByTimeAsync(27_000) })
 
     expect(getS3EntryStatus).toHaveBeenCalledTimes(7)
     expect(screen.getByTitle('Couldn’t check backup status — tap to check again').classList.contains('editor-meta-badge--unverified')).toBe(true)
     expect(retryS3EntrySync).not.toHaveBeenCalled()
-    expect(onStale).not.toHaveBeenCalled()
   })
 
   it('reports unconfirmed if a request succeeded before polling was exhausted', async () => {
     vi.mocked(getS3EntryStatus)
       .mockResolvedValueOnce({ status: 'pending' })
       .mockRejectedValue(new Error('offline'))
-    const onStale = vi.fn()
-    await act(async () => { renderEditor(onStale) })
+    await act(async () => { renderEditor() })
     await act(async () => { await vi.advanceTimersByTimeAsync(27_000) })
 
     expect(getS3EntryStatus).toHaveBeenCalledTimes(7)
     expect(screen.getByTitle('Not backed up yet — tap to retry').classList.contains('editor-meta-badge--unconfirmed')).toBe(true)
     expect(retryS3EntrySync).not.toHaveBeenCalled()
-    expect(onStale).not.toHaveBeenCalled()
   })
 })

@@ -98,12 +98,6 @@ interface Props {
   pendingSharedText?: string | null | false
   folderSharing?: DiaryFolderSharing | null
   onConsumeSharedText?: () => void
-  // Called (at most meaningfully once per session — throttling is the caller's
-  // job) when the S3 mirror status comes back 'unconfirmed' for an entry that
-  // was simply opened, not just-saved — the strongest signal that this account
-  // has entries that were never backfilled at all, as opposed to one save's
-  // mirror running behind.
-  onS3StaleEntryDetected?: () => void
 }
 
 function DiscardIcon() {
@@ -240,7 +234,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, onConsumeSharedText, onS3StaleEntryDetected }: Props) {
+export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, onConsumeSharedText }: Props) {
   const { t, locale, language } = useI18n()
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
@@ -407,7 +401,6 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   // Latest-value mirrors so debounce timers, listeners, and async save flows can
   // read current props/state without being torn down on every change.
   const onSaveRef = useLatestRef(onSave)
-  const onS3StaleEntryDetectedRef = useLatestRef(onS3StaleEntryDetected)
   const getContentRef = useLatestRef(getContent)
   const textRef = useLatestRef(text)
   const savedTextRef = useLatestRef(savedText)
@@ -585,15 +578,6 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
           return
         }
       }
-
-      // A since-less check (a plain open, not a save, and not a re-poll following a
-      // retry attempt — see staleDetect above) reporting 'unconfirmed' directly from
-      // the server (not via client-side exhaustion) is the strongest signal that this
-      // date was simply never mirrored at all — most often because the account has
-      // entries that predate S3 backup being enabled and a backfill never covered
-      // them. Surfaced once per stale-detection so the caller can offer to resume/run
-      // a backfill instead of only fixing this one date.
-      if (result.status === 'unconfirmed' && !since && staleDetect) onS3StaleEntryDetectedRef.current?.()
 
       setS3Status(effectiveStatus)
       if (!retry) return

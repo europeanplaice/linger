@@ -10,7 +10,7 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
   try {
     const settings = await getS3Settings(accessToken, sessionId, session, context.env)
     return jsonResponse(settings)
-  } catch (e) {
+  } catch {
     console.error('s3/settings.ts: GET failed')
     return jsonResponse({ error: 'Internal server error' }, 500)
   }

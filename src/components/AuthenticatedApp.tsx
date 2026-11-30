@@ -17,7 +17,6 @@ import { useOnline } from '../hooks/useOnline'
 import { useTabSync } from '../hooks/useTabSync'
 import { useDiarySocket } from '../hooks/useDiarySocket'
 import { useS3Backfill } from '../hooks/useS3Backfill'
-import { useS3StaleEntryAutoResync } from '../hooks/useS3StaleEntryAutoResync'
 import { Keyboard } from 'lucide-react'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
 import { PasskeySettings } from './PasskeySettings'
@@ -261,10 +260,6 @@ export function AuthenticatedApp({
 
   const isSignedIn = status === 'signedIn'
   const s3Backfill = useS3Backfill(isSignedIn, handleExpired, tokenExpired)
-  // Settings' own Save/Test/Resync actions rewrite s3_settings.json with no
-  // concurrency check against each other (see SettingsModal.tsx) — block the
-  // auto-resync while Settings is open to avoid racing one of those.
-  const handleS3StaleEntryDetected = useS3StaleEntryAutoResync(isSignedIn, s3Backfill, settingsOpen)
   const [initialLoadComplete, setInitialLoadComplete] = useState(false)
   const folderSharing = useDiaryFolderSharing(isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null)
   const loadingSeenRef = useRef(false)
@@ -987,7 +982,6 @@ export function AuthenticatedApp({
           pendingSharedText={pendingSharedText}
           folderSharing={folderSharing}
           onConsumeSharedText={handleConsumeSharedText}
-          onS3StaleEntryDetected={handleS3StaleEntryDetected}
         />
       </main>
     </div>

@@ -104,6 +104,14 @@ function challengeCookie(value: string, env: Env): string {
   return `${CHALLENGE_COOKIE}=${encodeURIComponent(value)}; HttpOnly; SameSite=Strict; Path=/auth/passkey; Max-Age=300${secureCookie(env) ? '; Secure' : ''}`
 }
 
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
 function clearChallengeCookie(env: Env): string {
   return `${CHALLENGE_COOKIE}=; HttpOnly; SameSite=Strict; Path=/auth/passkey; Max-Age=0${secureCookie(env) ? '; Secure' : ''}`
 }
@@ -111,7 +119,7 @@ function clearChallengeCookie(env: Env): string {
 function sameOrigin(request: Request, env: Env): Response | null {
   const origin = request.headers.get('Origin')
   let allowed: Set<string>
-  let isLocalDev = false
+  let isLocalDev: boolean
   try {
     allowed = passkeyAllowedOrigins(env)
     const configured = new URL(env.SESSION_DOMAIN)
@@ -575,7 +583,7 @@ export async function renameCredential(request: Request, env: Env): Promise<Resp
   if (!session || !await validateUnlockedProfile(request, env, session.userId)) return jsonResponse({ error: 'Vault unlock required' }, 401)
   const body = await readJson(request)
   if (!body || typeof body.credentialId !== 'string' || !body.credentialId || body.credentialId.length > 1024 ||
-    typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 80 || /[\u0000-\u001f\u007f]/.test(body.name)) {
+    typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 80 || hasControlCharacters(body.name)) {
     return jsonResponse({ error: 'Invalid passkey name' }, 400)
   }
   const envelope = await sealVaultValue(request.headers.get('X-Linger-Vault-Key')!, session.userId, `passkey-name:${body.credentialId}`, { name: body.name.trim() })

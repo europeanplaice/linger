@@ -35,7 +35,7 @@ export type DiarySyncChange =
 
 export type DiarySocketEvent = DiarySyncChange | { type: 'SESSION_REVOKED' }
 
-export type StorageMode = 'drive' | 'local' | 'fs'
+export type StorageMode = 'drive' | 'local'
 
 // Self-hosted S3 mirror connection (see self-hosted/aws-s3/). Stored per-user in
 // Drive, not in linger's own infra — linger holds no AWS credentials for this.

@@ -2542,8 +2542,6 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await expect(page.getByTitle('Backed up to AWS')).toBeVisible()
     await expect(page.locator('.editor-meta-badge--unconfirmed')).toHaveCount(0)
     expect(requestCount).toBe(2)
-    // Never actually confirmed as missing, so no account-wide resync needed.
-    expect(await page.evaluate(() => window.editorHarness.staleEntryDetectedCalls())).toBe(0)
   })
 
   test('a since-less open check still lands on a terminal unconfirmed badge after its one retry also comes back unconfirmed', async ({ page }) => {
@@ -2559,7 +2557,6 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await expect(badge).toBeVisible()
     await expect(badge).toHaveClass(/editor-meta-badge--unconfirmed/)
     expect(requestCount).toBe(4)
-    expect(await page.evaluate(() => window.editorHarness.staleEntryDetectedCalls())).toBe(0)
   })
 
   test('shows an unconfirmed S3 badge when nothing is actively working toward backing up this date', async ({ page }) => {
@@ -2719,7 +2716,6 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await expect(page.getByTitle('Not backed up yet — tap to retry')).toBeVisible()
 
     expect(resyncRequests).toBe(1)
-    expect(await page.evaluate(() => window.editorHarness.staleEntryDetectedCalls())).toBe(0)
   })
 
   test('a failed manual retry does not fire a plain-open stale-entry signal either', async ({ page }) => {
@@ -2743,7 +2739,6 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await expect(badge).toBeVisible()
     // The open-path automatic retry finishes before the manual retry is offered.
     expect(resyncRequests).toBe(1)
-    expect(await page.evaluate(() => window.editorHarness.staleEntryDetectedCalls())).toBe(0)
 
     await badge.click()
     await expect(badge).toHaveAttribute('aria-busy', 'true')
@@ -2752,10 +2747,6 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await expect.poll(() => statusRequests).toBe(6)
     await expect(badge).toBeVisible()
     await expect(badge).not.toHaveAttribute('aria-busy', 'true')
-
-    // Regression test: same staleDetect guard as the automatic-retry case
-    // above, applied to handleS3Retry's own re-poll.
-    expect(await page.evaluate(() => window.editorHarness.staleEntryDetectedCalls())).toBe(0)
   })
 
   test('does not report a stale entry after the automatic retry on open fails', async ({ page }) => {
@@ -2771,7 +2762,6 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     const badge = page.getByTitle('Not backed up yet — tap to retry')
     await expect(badge).toBeVisible()
     expect(resyncRequests).toBe(1)
-    expect(await page.evaluate(() => window.editorHarness.staleEntryDetectedCalls())).toBe(0)
   })
 
   test('does not report a stale entry when unconfirmed only arises from client-side poll exhaustion, not a genuine server signal', async ({ page }) => {
@@ -2804,13 +2794,6 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await page.clock.fastForward(9000)
     await expect.poll(() => requestCount).toBe(7)
     await expect(page.locator('.editor-meta-badge--unconfirmed')).toBeVisible()
-
-    // Regression check: that client-synthesized 'unconfirmed' must not be
-    // mistaken for the server's genuine "nothing is backing this date up at
-    // all" signal (see the `result.status` vs `effectiveStatus` distinction
-    // in pollS3Status) — that would misfire the account-wide auto-resync for
-    // what's really just a slow/stuck poll.
-    expect(await page.evaluate(() => window.editorHarness.staleEntryDetectedCalls())).toBe(0)
   })
 })
 
