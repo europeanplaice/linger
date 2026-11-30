@@ -1770,7 +1770,10 @@ dialog.settings-dialog::backdrop {
   font-family: inherit;
   font-size: var(--font-size-ui);
   font-weight: 500;
-  padding: 0.35rem 0.5rem 0.35rem 0.15rem;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  justify-content: center;
+  padding: 0.35rem 0.5rem;
   margin-left: -0.35rem;
   border-radius: 6px;
   flex-shrink: 0;
@@ -1783,9 +1786,7 @@ dialog.settings-dialog::backdrop {
   font-weight: 600;
   letter-spacing: 0.01em;
   margin: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .settings-title-mobile {
   display: none;
@@ -1990,6 +1991,8 @@ dialog.settings-dialog::backdrop {
 .settings-subview-back-bar {
   display: flex;
   align-items: center;
+  gap: 0.75rem;
+  flex-shrink: 0;
   padding: 0.65rem 1.5rem;
   border-bottom: 1px solid var(--border);
   background: var(--card-bg);
@@ -2011,9 +2014,15 @@ dialog.settings-dialog::backdrop {
   padding: 0.35rem 0.55rem 0.35rem 0.2rem;
   margin-left: -0.35rem;
   border-radius: 6px;
+  flex-shrink: 0;
 }
 .settings-subview-back-btn:hover {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.settings-subview-title {
+  font-size: var(--font-size-ui-lg);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 #settings-backup .settings-item:not(.settings-item-copy) {
   grid-template-columns: minmax(0, 1fr);
@@ -3473,12 +3482,14 @@ dialog.settings-dialog::backdrop {
   .settings-mobile-back {
     display: inline-flex;
   }
+  .settings-modal-header h3 {
+    font-size: 1.0625rem;
+  }
   .settings-title-desktop {
     display: none;
   }
   .settings-title-mobile {
     display: block;
-    font-size: 1.0625rem;
   }
   .settings-workspace {
     display: flex;
@@ -3530,6 +3541,12 @@ dialog.settings-dialog::backdrop {
   }
   .settings-list {
     padding-inline: 0;
+  }
+}
+
+@media (max-width: 380px) {
+  .settings-mobile-back span {
+    display: none;
   }
 }
 

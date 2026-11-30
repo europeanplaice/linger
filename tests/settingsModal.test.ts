@@ -61,16 +61,19 @@ test.describe('SettingsModal — section navigation and preview', () => {
     await expect(writing).toHaveAttribute('aria-current', 'page')
     await expect(page.getByRole('switch', { name: 'Auto-save' })).toBeVisible()
 
-    await openDataSubview(page, 'S3 backup')
-    await expect(page.locator('#settings-backup .settings-section-title')).toBeVisible()
+    await openCategory(page, 'Data & storage')
+    const s3 = page.getByRole('button', { name: /^S3 backup/ })
+    await s3.press('Enter')
+    await expect(page.getByRole('heading', { name: 'S3 backup', exact: true })).toBeFocused()
     await expect(page.getByRole('button', { name: 'Close settings' })).toBeVisible()
 
-    await page.locator('.settings-subview-back-btn').click()
+    await page.locator('.settings-subview-back-btn').press('Enter')
     await expect(page.locator('#settings-data .settings-section-title')).toBeVisible()
+    await expect(s3).toBeFocused()
   })
 
-  test('uses stack navigation on mobile (390px)', async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 })
+  test('uses stack navigation on mobile (320px) and keeps headings readable', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await loadHarness(page)
     await render(page)
@@ -78,20 +81,35 @@ test.describe('SettingsModal — section navigation and preview', () => {
     const workspace = page.locator('.settings-workspace')
     await expect(workspace).toHaveAttribute('data-mobile-view', 'root')
 
-    await openCategory(page, 'Writing & display')
+    const nav = page.getByRole('navigation', { name: 'Settings sections' })
+    const writing = nav.getByRole('button', { name: 'Writing & display Font & holidays' })
+    await writing.press('Enter')
     await expect(workspace).toHaveAttribute('data-mobile-view', 'category')
+    const title = page.getByRole('heading', { name: 'Writing & display', exact: true })
+    await expect(title).toBeFocused()
+    await expect.poll(() => title.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
     await expect(page.getByRole('switch', { name: 'Auto-save' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Calendar', exact: true })).toBeVisible()
 
-    await page.locator('.settings-mobile-back').click()
+    await page.locator('.settings-mobile-back').press('Enter')
     await expect(workspace).toHaveAttribute('data-mobile-view', 'root')
+    await expect(writing).toBeFocused()
 
-    await openDataSubview(page, 'S3 backup')
+    const data = nav.getByRole('button', { name: /^Data & storage/ })
+    await data.press('Enter')
+    await expect(page.getByRole('heading', { name: 'Data & storage', exact: true })).toBeFocused()
+    const s3 = page.getByRole('button', { name: /^S3 backup/ })
+    await s3.press('Enter')
     await expect(workspace).toHaveAttribute('data-mobile-view', 'subview')
-    await expect(page.locator('#settings-backup .settings-section-title')).toBeVisible()
+    const s3Title = page.getByRole('heading', { name: 'S3 backup', exact: true })
+    await expect(s3Title).toHaveCount(1)
+    await expect(s3Title).toBeFocused()
 
-    await page.locator('.settings-mobile-back').click()
+    await page.locator('.settings-mobile-back').press('Enter')
     await expect(workspace).toHaveAttribute('data-mobile-view', 'category')
-    await expect(page.locator('#settings-data .settings-section-title')).toBeVisible()
+    await expect(s3).toBeFocused()
+    await page.locator('.settings-mobile-back').press('Enter')
+    await expect(data).toBeFocused()
   })
 
   test('previews the selected font and size together', async ({ page }) => {
@@ -622,9 +640,8 @@ test.describe('SettingsModal — about data storage', () => {
     await loadHarness(page)
     await render(page, { subview: 'Google Drive', modalOpen: true })
 
-    const aboutSection = page.locator('.settings-section').filter({ has: page.locator('h4', { hasText: 'Google Drive' }) })
-    await expect(aboutSection).toBeVisible()
-    await expect(aboutSection.locator('h4')).toHaveText('Google Drive')
+    await expect(page.getByRole('heading', { name: 'Google Drive', exact: true })).toBeVisible()
+    const aboutSection = page.locator('#settings-storage')
     await expect(aboutSection.locator('.settings-about-text')).toContainText('Your diary entries are stored in your Google Drive:')
   })
 
@@ -632,7 +649,7 @@ test.describe('SettingsModal — about data storage', () => {
     await loadHarness(page)
     await render(page, { subview: 'Google Drive', modalOpen: true })
 
-    const aboutSection = page.locator('.settings-section').filter({ has: page.locator('h4', { hasText: 'Google Drive' }) })
+    const aboutSection = page.locator('#settings-storage')
     const listItems = aboutSection.locator('.settings-about-list li')
     await expect(listItems).toHaveCount(5)
     await expect(listItems.nth(0)).toContainText('linger_diary')
@@ -1381,6 +1398,38 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
     await expect(regionField(page)).toHaveValue('eu-west-1')
     await expect(roleArnField(page)).toHaveValue('arn:aws:iam::123456789012:role/x')
     await expect(statusBadge(page)).toHaveText('Active (auto-backup on)')
+  })
+
+  test('withholds backup status until settings load and allows retry on error', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loadHarness(page)
+    let resolveInitialLoad!: () => void
+    const initialLoad = new Promise<void>(resolve => { resolveInitialLoad = resolve })
+    await page.route('**/api/s3/settings', async route => {
+      await initialLoad
+      await route.fulfill({ status: 500 })
+    }, { times: 1 })
+    await render(page)
+
+    const data = page.getByRole('button', { name: 'Data & storage', exact: true })
+    await data.click()
+    const s3 = page.getByRole('button', { name: /^S3 backup/ })
+    await expect(s3.locator('.settings-drilldown-status')).toHaveCount(0)
+    await s3.click()
+    await expect(page.getByText('Loading S3 backup settings…')).toBeVisible()
+    await expect(statusBadge(page)).toHaveCount(0)
+    await expect(bucketField(page)).toHaveCount(0)
+
+    resolveInitialLoad()
+    await expect(page.getByText('Could not load S3 backup settings.')).toBeVisible()
+    await expect(statusBadge(page)).toHaveCount(0)
+    await routeS3(page, {
+      initial: { enabled: true, roleArn: 'arn:aws:iam::123456789012:role/x', bucket: 'existing-bucket', region: 'eu-west-1' },
+    })
+    await page.getByRole('button', { name: 'Reload backup settings' }).press('Enter')
+    await expect(page.getByRole('heading', { name: 'S3 backup', exact: true })).toBeFocused()
+    await expect(statusBadge(page)).toHaveText('Active (auto-backup on)')
+    await expect(bucketField(page)).toHaveValue('existing-bucket')
   })
 
   test('Test connection shows a success message on a valid connection', async ({ page }) => {

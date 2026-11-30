@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, BookOpen, Check, ChevronLeft, ChevronRight, HardDrive, Info, LogOut, Monitor, Moon, PartyPopper, Pencil, Sun, UserRound, X, type LucideIcon } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ExportButton } from './ExportButton'
@@ -28,7 +28,7 @@ import {
 } from '../types'
 
 type SettingsCategoryId = 'writing' | 'milestones' | 'account' | 'data' | 'about'
-type SettingsSubviewId = 'drive' | 's3' | null
+type SettingsSubviewId = 'drive' | 's3'
 
 const SETTINGS_CATEGORIES: {
   id: SettingsCategoryId
@@ -192,29 +192,42 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   const dialogRef = useRef<HTMLDialogElement>(null)
   const signOutDialogRef = useRef<HTMLDialogElement>(null)
   const paneRef = useRef<HTMLDivElement>(null)
+  const mobileTitleRef = useRef<HTMLSpanElement>(null)
+  const subviewTitleRef = useRef<HTMLHeadingElement>(null)
+  const activeCategoryButtonRef = useRef<HTMLButtonElement>(null)
+  const driveRowRef = useRef<HTMLButtonElement>(null)
+  const s3RowRef = useRef<HTMLButtonElement>(null)
+  const nextFocus = useRef<'heading' | 'category' | SettingsSubviewId | null>(null)
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('writing')
-  const [subview, setSubview] = useState<SettingsSubviewId>(null)
+  const [subview, setSubview] = useState<SettingsSubviewId | null>(null)
   const [mobileAtRoot, setMobileAtRoot] = useState(true)
-  const selectCategory = useCallback((id: SettingsCategoryId) => {
+  const selectCategory = (id: SettingsCategoryId) => {
+    if (id === activeCategory && !mobileAtRoot && subview === null) {
+      if (paneRef.current) paneRef.current.scrollTop = 0
+      return
+    }
+    nextFocus.current = 'heading'
     setActiveCategory(id)
     setSubview(null)
     setMobileAtRoot(false)
-    if (paneRef.current) paneRef.current.scrollTop = 0
-  }, [])
-  const openSubview = useCallback((view: Exclude<SettingsSubviewId, null>) => {
-    setActiveCategory('data')
+  }
+  const openSubview = (view: SettingsSubviewId) => {
+    nextFocus.current = 'heading'
     setSubview(view)
     setMobileAtRoot(false)
-    if (paneRef.current) paneRef.current.scrollTop = 0
-  }, [])
-  const handleMobileBack = useCallback(() => {
-    if (subview !== null) {
-      setSubview(null)
+  }
+  const backFromSubview = () => {
+    nextFocus.current = subview
+    setSubview(null)
+  }
+  const handleMobileBack = () => {
+    if (subview) {
+      backFromSubview()
     } else {
+      nextFocus.current = 'category'
       setMobileAtRoot(true)
     }
-    if (paneRef.current) paneRef.current.scrollTop = 0
-  }, [subview])
+  }
   const [appliedFlash, setAppliedFlash] = useState<string | null>(null)
   const appliedFlashTimer = useRef<number | undefined>(undefined)
   const flashApplied = useCallback((key: string) => {
@@ -242,6 +255,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   // Tracks the enabled value as of the last load/save, so we know whether the next Save
   // is a first-time enable (the only time the backfill precheck below needs to run).
   const [s3InitiallyEnabled, setS3InitiallyEnabled] = useState(false)
+  const [s3LoadState, setS3LoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [s3Prechecking, setS3Prechecking] = useState(false)
   const [s3OverwriteConfirmOpen, setS3OverwriteConfirmOpen] = useState(false)
   const [s3Collisions, setS3Collisions] = useState<string[]>([])
@@ -255,10 +269,32 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   const [s3RestoringDate, setS3RestoringDate] = useState<string | null>(null)
   const [s3RestoreError, setS3RestoreError] = useState<string | null>(null)
 
+  useLayoutEffect(() => {
+    const target = nextFocus.current
+    if (target === null) return
+    nextFocus.current = null
+    if (paneRef.current) paneRef.current.scrollTop = 0
+    if (target === 'heading') {
+      const mobileTitle = mobileTitleRef.current
+      const destination = mobileTitle?.getClientRects().length
+        ? mobileTitle.parentElement
+        : subviewTitleRef.current ?? activeCategoryButtonRef.current
+      destination?.focus({ preventScroll: true })
+    } else if (target === 'category') {
+      activeCategoryButtonRef.current?.focus()
+    } else {
+      const row = target === 'drive' ? driveRowRef.current : s3RowRef.current
+      row?.focus()
+    }
+  }, [activeCategory, mobileAtRoot, subview, s3LoadState])
+
   useEffect(() => {
+    if (s3LoadState !== 'loading') return
     let cancelled = false
     loadS3Settings().then(settings => {
-      if (cancelled || !settings) return
+      if (cancelled) return
+      setS3LoadState('ready')
+      if (!settings) return
       setS3Enabled(settings.enabled)
       setS3InitiallyEnabled(settings.enabled)
       setS3RoleArn(settings.roleArn)
@@ -267,9 +303,13 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
       // Once S3 is configured the long setup walkthrough is a distraction — collapse
       // it unless the user has already opened/closed it manually this session.
       if (settings.enabled && !s3SetupTouched.current) setS3SetupOpen(false)
-    }).catch(e => console.error('Failed to load S3 settings:', e))
+    }).catch(e => {
+      if (cancelled) return
+      console.error('Failed to load S3 settings:', e)
+      setS3LoadState('error')
+    })
     return () => { cancelled = true }
-  }, [])
+  }, [s3LoadState])
 
   useEffect(() => {
     const dialog = s3OverwriteDialogRef.current
@@ -327,18 +367,14 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
     }
   }, [s3RestoringDate, onEntryRestored, t])
 
-  const categorySummary = useMemo((): Record<SettingsCategoryId, string> => {
-    const fontLabel = fontMode === 'serif' ? t.settings.fontSerif : t.settings.fontSans
-    const sizeLabel = fontSize === 'sm' ? t.settings.fontSizeSm : fontSize === 'lg' ? t.settings.fontSizeLg : fontSize === 'xl' ? t.settings.fontSizeXl : t.settings.fontSizeMd
-    const s3Label = s3InitiallyEnabled ? t.settings.s3StatusOn : t.settings.s3StatusOff
-    return {
-      writing: `${fontLabel} / ${sizeLabel}`,
-      milestones: t.settings.milestoneCountSummary(milestones.length),
-      account: email || t.settings.account,
-      data: `S3 ${s3Label}`,
-      about: 'Linger',
-    }
-  }, [fontMode, fontSize, milestones.length, email, s3InitiallyEnabled, t])
+  const s3Status = s3InitiallyEnabled ? t.settings.s3StatusOn : t.settings.s3StatusOff
+  const categorySummary: Record<SettingsCategoryId, string | null> = {
+    writing: t.settings.writingDisplaySummary,
+    milestones: t.settings.milestoneCountSummary(milestones.length),
+    account: email || t.settings.account,
+    data: s3LoadState === 'ready' ? `S3 ${s3Status}` : null,
+    about: 'Linger',
+  }
 
   // The Role ARN / bucket / region are exactly what Save persists and Test
   // checks — once any of them changes, a prior "Saved"/"Connected" result no
@@ -589,13 +625,12 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
 
   const mobileView = subview ? 'subview' : mobileAtRoot ? 'root' : 'category'
   const activeCategoryMeta = SETTINGS_CATEGORIES.find(c => c.id === activeCategory) ?? SETTINGS_CATEGORIES[0]
-  const mobileHeaderTitle = subview === 'drive'
+  const subviewTitle = subview === 'drive'
     ? t.settings.aboutDataStorage
     : subview === 's3'
       ? t.settings.sectionS3
-      : !mobileAtRoot
-        ? t.settings[activeCategoryMeta.labelKey]
-        : t.settings.title
+      : null
+  const mobileHeaderTitle = subviewTitle ?? (mobileAtRoot ? t.settings.title : t.settings[activeCategoryMeta.labelKey])
   const mobileBackLabel = subview !== null ? t.settings.backToData : t.settings.backToSettings
 
   return (
@@ -616,14 +651,17 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
             <button
               type="button"
               className="settings-mobile-back"
+              aria-label={mobileBackLabel}
               onClick={handleMobileBack}
             >
               <ChevronLeft size={18} strokeWidth={2} aria-hidden="true" />
               <span>{mobileBackLabel}</span>
             </button>
           )}
-          <h3 id="settings-title" className="settings-title-desktop">{t.settings.title}</h3>
-          <h3 className="settings-title-mobile">{mobileHeaderTitle}</h3>
+          <h3 id="settings-title" tabIndex={-1}>
+            <span className="settings-title-desktop">{t.settings.title}</span>
+            <span className="settings-title-mobile" ref={mobileTitleRef}>{mobileHeaderTitle}</span>
+          </h3>
         </div>
         <button type="button" className="settings-modal-close" onClick={onClose} aria-label={t.settings.close}><X size={20} aria-hidden="true" /></button>
       </div>
@@ -632,6 +670,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
         {SETTINGS_CATEGORIES.map(c => (
           <button
             key={c.id}
+            ref={activeCategory === c.id ? activeCategoryButtonRef : undefined}
             type="button"
             className={`settings-nav-item${activeCategory === c.id ? ' active' : ''}`}
             aria-current={activeCategory === c.id ? 'page' : undefined}
@@ -640,7 +679,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
             <c.icon size={17} strokeWidth={1.7} aria-hidden="true" />
             <span className="settings-nav-label">{t.settings[c.labelKey]}</span>
             <span className="settings-nav-meta">
-              <span className="settings-nav-summary">{categorySummary[c.id]}</span>
+              {categorySummary[c.id] && <span className="settings-nav-summary">{categorySummary[c.id]}</span>}
               <ChevronRight size={15} strokeWidth={1.8} className="settings-nav-chevron" aria-hidden="true" />
             </span>
           </button>
@@ -648,6 +687,15 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
         <p className="settings-instant-note"><Check size={16} aria-hidden="true" />{t.settings.instantHelp}</p>
       </nav>
       <div className="settings-list" ref={paneRef}>
+        {subview && (
+          <div className="settings-subview-back-bar">
+            <button type="button" className="settings-subview-back-btn" onClick={backFromSubview}>
+              <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
+              {t.settings.backToData}
+            </button>
+            <h4 className="settings-subview-title" ref={subviewTitleRef} tabIndex={-1}>{subviewTitle}</h4>
+          </div>
+        )}
 
         {/* Account */}
         {activeCategory === 'account' && (
@@ -845,7 +893,11 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                   ]}
                 />
               </div>
-              <div className="settings-item" id="settings-calendar">
+            </div>
+
+            <div className="settings-section" id="settings-calendar">
+              <h4 className="settings-section-title">{t.settings.sectionCalendar}</h4>
+              <div className="settings-item">
                 <span className="settings-item-label-group">
                   <span className="settings-item-label">{t.settings.holidayCountry}</span>
                   <InfoTip text={t.settings.holidaysHelp} />
@@ -1058,6 +1110,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
 
             <div className="settings-section settings-drilldown-section">
               <button
+                ref={driveRowRef}
                 type="button"
                 className="settings-drilldown-row"
                 onClick={() => openSubview('drive')}
@@ -1071,6 +1124,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                 </span>
               </button>
               <button
+                ref={s3RowRef}
                 type="button"
                 className="settings-drilldown-row"
                 onClick={() => openSubview('s3')}
@@ -1080,9 +1134,9 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                   <span className="settings-item-description">{t.settings.s3SummaryDesc}</span>
                 </span>
                 <span className="settings-drilldown-trailing">
-                  <span className={`settings-drilldown-status${s3InitiallyEnabled ? ' active' : ''}`}>
-                    {s3InitiallyEnabled ? t.settings.s3StatusOn : t.settings.s3StatusOff}
-                  </span>
+                  {s3LoadState === 'ready' && (
+                    <span className={`settings-drilldown-status${s3InitiallyEnabled ? ' active' : ''}`}>{s3Status}</span>
+                  )}
                   <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
                 </span>
               </button>
@@ -1093,19 +1147,12 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
         {/* Google Drive subview */}
         {activeCategory === 'data' && subview === 'drive' && (
           <>
-            <div className="settings-subview-back-bar">
-              <button type="button" className="settings-subview-back-btn" onClick={() => setSubview(null)}>
-                <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
-                {t.settings.backToData}
-              </button>
-            </div>
             {onDiaryFolderSelected && <DiaryFolderSettings
               disabled={folderRecoveryDisabled || dataTransfers > 0 || s3SyncBusy || s3RestoringDate !== null}
               beforeSelect={beforeDiaryFolderSelect}
               onSelected={onDiaryFolderSelected}
             />}
             <div className="settings-section" id="settings-storage">
-              <h4 className="settings-section-title">{t.settings.aboutDataStorage}</h4>
               <div className="settings-about settings-about-body">
                 <p className="settings-about-text">
                   {t.settings.storageIntro}
@@ -1128,23 +1175,35 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
 
         {/* S3 backup subview */}
         {activeCategory === 'data' && subview === 's3' && (
-          <>
-            <div className="settings-subview-back-bar">
-              <button type="button" className="settings-subview-back-btn" onClick={() => setSubview(null)}>
-                <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
-                {t.settings.backToData}
-              </button>
-            </div>
-            <div className="settings-section" id="settings-backup">
-              <div className="settings-section-title-row">
-                <h4 className="settings-section-title">{t.settings.sectionS3}</h4>
-                <span className={`settings-s3-status-badge${s3InitiallyEnabled ? ' active' : ''}`}>
-                  {s3InitiallyEnabled ? t.settings.s3StatusActive : t.settings.s3StatusInactive}
-                </span>
+          <div className="settings-section" id="settings-backup">
+            {s3LoadState !== 'ready' ? (
+              <div className="settings-s3-actions-block">
+                <p className="settings-item-description" role="status">
+                  {s3LoadState === 'loading' ? t.settings.s3SettingsLoading : t.settings.s3SettingsLoadError}
+                </p>
+                {s3LoadState === 'error' && (
+                  <div className="settings-s3-actions">
+                    <button
+                      type="button"
+                      className="settings-action-btn settings-action-btn--secondary"
+                      onClick={() => {
+                        nextFocus.current = 'heading'
+                        setS3LoadState('loading')
+                      }}
+                    >{t.settings.s3SettingsRetry}</button>
+                  </div>
+                )}
               </div>
-              <p className="settings-section-description">
-                {t.settings.s3Help}
-              </p>
+            ) : (
+              <>
+                <div className="settings-section-title-row">
+                  <span className={`settings-s3-status-badge${s3InitiallyEnabled ? ' active' : ''}`}>
+                    {s3InitiallyEnabled ? t.settings.s3StatusActive : t.settings.s3StatusInactive}
+                  </span>
+                </div>
+                <p className="settings-section-description">
+                  {t.settings.s3Help}
+                </p>
 
           <div className="settings-item">
             <div className="settings-item-copytext">
@@ -1463,8 +1522,9 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               )}
             </>
           )}
-        </div>
-          </>
+              </>
+            )}
+          </div>
         )}
 
         {activeCategory === 'about' && (

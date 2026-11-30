@@ -116,7 +116,9 @@ test('clears linger_had_session on sign-out', async ({ page }) => {
   await expect(page.locator('.editor-textarea')).toBeVisible()
 
   await page.locator('.btn-settings').click()
-  await page.locator('.settings-signout-btn').click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await settings.getByRole('button', { name: 'Account', exact: true }).click()
+  await settings.getByRole('button', { name: 'Sign out', exact: true }).click()
   // Sign-out is now confirmed through a dialog before it takes effect. Scoped by
   // role/name — the S3 backfill overwrite dialog shares the `.signout-confirm-start`
   // class for styling and is always present in the DOM (just hidden).
