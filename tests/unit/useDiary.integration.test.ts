@@ -323,6 +323,28 @@ describe('useDiary HTTP and storage integration', () => {
     expect((await getAllCached())[0].content?.content).toBe('fresh text')
   })
 
+  it.each(['original', 'replacement'] as const)('finds a replacement after the list refresh returns %s metadata', async listed => {
+    const original = entry()
+    const replacement = { ...entry(date, '1', 'replacement text'), meta: { ...meta(), id: 'file-replacement' } }
+    read.mockImplementation(async day => day === date ? json(original) : json(null, 404))
+    const { result } = await start([original.meta])
+    const hintedLookup = deferred<Response>()
+    read.mockReturnValueOnce(hintedLookup.promise)
+    let reading!: ReturnType<typeof result.current.getContent>
+    act(() => { reading = result.current.getContent(date, { forceNetwork: true }) })
+    await waitFor(() => expect(read).toHaveBeenCalledOnce())
+
+    files = [listed === 'original' ? original.meta : replacement.meta]
+    await act(async () => { await result.current.refreshSocketEntries() })
+    read.mockResolvedValueOnce(json(replacement))
+    await act(async () => {
+      hintedLookup.resolve(json(null, 404))
+      expect(await reading).toEqual(replacement)
+    })
+    expect(fetchMock).toHaveBeenCalledWith(`/api/drive/entry/${date}?metadata=1`, expect.anything())
+    expect(await result.current.getContent(date)).toEqual(replacement)
+  })
+
   it.each(['older', 'missing'] as const)('keeps a completed save when an earlier read returns %s content', async response => {
     const { result } = await start()
     write.mockResolvedValueOnce(json(meta()))

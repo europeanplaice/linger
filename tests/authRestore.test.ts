@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import { baseUrl } from './baseUrl'
 import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
@@ -34,19 +35,30 @@ test('valid session skips login screen and shows diary directly', async ({ page 
   expect(await page.evaluate(() => localStorage.getItem('linger_serendipity_seen'))).toBeNull()
 })
 
-test('device unlock shows the selected cached entry read-only until the Drive entry arrives', async ({ page }) => {
+test('device unlock shows the selected cached entry read-only until the Drive entry arrives', ({ page }) => checkStartupEntry(page))
+test('device unlock finds a replacement entry by date when the cached file ID returns 404', ({ page }) => checkStartupEntry(page, 404))
+test('device unlock retries the entry after recovering Google credentials from a 401', ({ page }) => checkStartupEntry(page, 401))
+test('device unlock restores a local draft when the Drive entry request keeps returning 503', ({ page }) => checkStartupEntry(page, 503))
+
+async function checkStartupEntry(page: Page, failure?: 401 | 404 | 503) {
   const date = '2026-04-30'
   const email = 'startup@example.com'
   const googleSub = 'startup-google-account'
   const cachedContent = 'Previously saved entry'
   const freshContent = 'Latest entry from Drive'
+  const draftContent = 'Unsynced local draft'
   const meta = { id: 'startup-file', name: `diary-${date}.txt`, version: '1' }
+  const freshMeta = { ...meta, id: failure === 404 ? 'replacement-file' : meta.id, version: '2' }
   const secret = Buffer.alloc(32, 12).toString('base64url')
   let grant: { id: string; userId: string; expiresAt: number; secret: string }
   let reloading = false
   const vaultCheck = deferred<void>()
   const checkedVault = deferred<void>()
   const googleRefresh = deferred<void>()
+  const recoveringGoogle = deferred<void>()
+  const googleRecovery = deferred<void>()
+  let refreshCalls = 0
+  const entryList = deferred<void>()
   const entryLookup = deferred<void>()
   const requestedEntry = deferred<void>()
 
@@ -63,21 +75,44 @@ test('device unlock shows the selected cached entry read-only until the Drive en
     await route.fulfill({ json: { valid: true, googleSub } })
   })
   await page.route('/auth/refresh', async route => {
+    const recovering = ++refreshCalls > 1
     await googleRefresh.promise
-    await route.fulfill({ json: { accessToken: 'restored-access', idToken: 'restored-id', expiresAt: Date.now() + 3600_000 } })
+    if (failure === 401 && recovering) {
+      recoveringGoogle.resolve()
+      await googleRecovery.promise
+    }
+    const accessToken = recovering ? 'recovered-access' : 'restored-access'
+    await route.fulfill({ json: { accessToken, idToken: 'restored-id', expiresAt: Date.now() + 3600_000 } })
   })
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email, googleSub } }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [{ ...meta, version: reloading ? '2' : '1' }] } }))
+  await page.route('/api/drive/entries', async route => {
+    // Hold the list until the editor finishes so only its own lookup can recover.
+    if (reloading && failure !== undefined) await entryList.promise
+    await route.fulfill({ json: { files: [reloading ? freshMeta : meta] } })
+  })
   await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
   await page.route('/api/drive/entry/**', async route => {
-    if (!new URL(route.request().url()).pathname.endsWith(`/${date}`)) return route.fulfill({ status: 404 })
-    if (reloading) {
-      requestedEntry.resolve()
-      await entryLookup.promise
+    const url = new URL(route.request().url())
+    if (!url.pathname.endsWith(`/${date}`)) return route.fulfill({ status: 404 })
+    if (!reloading) return route.fulfill({ json: { meta } })
+
+    requestedEntry.resolve()
+    await entryLookup.promise
+    if (failure === 404 && url.searchParams.get('fileId') === meta.id) {
+      return route.fulfill({ status: 404 })
     }
-    await route.fulfill({ json: { meta: { ...meta, version: reloading ? '2' : '1' } } })
+    if (failure === 401 && route.request().headers().authorization !== 'Bearer recovered-access') {
+      return route.fulfill({ status: 401 })
+    }
+    if (failure === 503) return route.fulfill({ status: 503, headers: { 'Retry-After': '0' } })
+    await route.fulfill({ json: { meta: freshMeta } })
   })
-  await mockGoogleDrive(page, { read: id => id === meta.id ? (reloading ? freshContent : cachedContent) : undefined })
+  await mockGoogleDrive(page, {
+    read: id => {
+      const currentMeta = reloading ? freshMeta : meta
+      if (id === currentMeta.id) return reloading ? freshContent : cachedContent
+    },
+  })
 
   try {
     await page.goto(`${baseUrl}/#${date}`)
@@ -100,6 +135,16 @@ test('device unlock shows the selected cached entry read-only until the Drive en
       return { matching: matching?.content, different }
     }, { date, googleSub })).toEqual({ matching: cachedContent, different: null })
 
+    if (failure === 503) {
+      await page.evaluate(async ({ date, email, draftContent, cachedContent, meta }) => {
+        const path = '/src/lib/draftStorage.ts'
+        const { putDraft } = await import(/* @vite-ignore */ path)
+        await putDraft({
+          date, owner: email, content: draftContent, baseContent: cachedContent,
+          baseFileId: meta.id, baseVersion: meta.version, savedAt: Date.now(), conflicted: true,
+        })
+      }, { date, email, draftContent, cachedContent, meta })
+    }
     reloading = true
     await page.reload()
     await checkedVault.promise
@@ -120,15 +165,23 @@ test('device unlock shows the selected cached entry read-only until the Drive en
     await expect(preview).not.toBeEditable()
 
     entryLookup.resolve()
-    await expect(page.locator('.editor-textarea')).toHaveValue(freshContent)
+    if (failure === 401) {
+      await recoveringGoogle.promise
+      await expect(preview).toHaveValue(cachedContent)
+      await expect(preview).not.toBeEditable()
+      googleRecovery.resolve()
+    }
+    await expect(page.locator('.editor-textarea')).toHaveValue(failure === 503 ? draftContent : freshContent)
     await expect(page.locator('.editor-textarea')).toBeEditable()
     await expect(preview).toHaveCount(0)
   } finally {
     vaultCheck.resolve()
     googleRefresh.resolve()
+    googleRecovery.resolve()
     entryLookup.resolve()
+    entryList.resolve()
   }
-})
+}
 
 test('asks the user to close older tabs before upgrading legacy draft storage', async ({ page }) => {
   await installMockOAuthCredentials(page)

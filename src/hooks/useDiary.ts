@@ -367,8 +367,19 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     const doFetch = async (): Promise<LoadedDiaryEntry | null> => {
       if (!scope.active) return null
       try {
-        const current = cacheRef.current.get(date)
-        const loaded = await getEntryByDate(date, undefined, current?.meta.id, scope.controller.signal)
+        let current = cacheRef.current.get(date)
+        const signal = scope.controller.signal
+        let loaded = await getEntryByDate(date, undefined, current?.meta.id, signal)
+        if (!scope.active) return null
+        if (options.forceNetwork && loaded === null && current?.meta.id) {
+          const afterLookup = cacheRef.current.get(date)
+          // A missing file ID can mean the entry was replaced. A list refresh
+          // can copy the cached content, while a save or read replaces it.
+          if (afterLookup && (!afterLookup.content || afterLookup.content === current.content)) {
+            current = afterLookup
+            loaded = await getEntryByDate(date, undefined, undefined, signal)
+          }
+        }
         if (!scope.active) return null
         const latest = cacheRef.current.get(date)
         // A read started before a completed deletion must not recreate it.

@@ -247,6 +247,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const savedText = savedBaseContent ?? ''
   const [baseVersion, setBaseVersion] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState('')
   const [loadFailed, setLoadFailed] = useState(false)
@@ -348,7 +349,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // edits stay dirty and are retried automatically once connectivity returns.
   const [pendingOfflineSave, setPendingOfflineSave] = useState(false)
   const pendingOfflineSaveRef = useLatestRef(pendingOfflineSave)
-  const tokenExpiredForDateRef = useRef<string | null>(null)
+  const expiredEntryLoadRef = useRef<{ date: string; forceNetwork: boolean } | null>(null)
   const weekday = weekdayLabel(date, locale)
   const dateParts = diaryDateParts(date, locale, true)
   const isToday = date === todayYmd()
@@ -656,7 +657,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     // returned immediately, permanently stranding the editor on its skeleton.)
     let cancelled = false
     const fromStartupPreview = startupCachedContentRef.current !== undefined
+    if (expiredEntryLoadRef.current?.date !== date) expiredEntryLoadRef.current = null
+    const forceNetwork = fromStartupPreview || expiredEntryLoadRef.current?.forceNetwork === true
     const finishLoading = () => {
+      expiredEntryLoadRef.current = null
       if (fromStartupPreview) onStartupEntryLoadedRef.current?.()
       setLoading(false)
     }
@@ -664,7 +668,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     // skip the skeleton — show the empty editor immediately.
     // Even a date missing from Drive may have an encrypted local draft. Do not
     // let typing begin until its asynchronous lookup has completed.
-    setLoading(!dateKnownAbsentRef.current || !!draftOwner)
+    setLoading(forceNetwork || !dateKnownAbsentRef.current || !!draftOwner)
     setRefreshing(false)
     setRemoteUpdateAvailable(false)
     setText('')
@@ -703,16 +707,16 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       try {
         // A fresh list already establishes absence. Still read the local draft
         // below before enabling editing, but avoid a redundant Drive lookup.
-        if (fromStartupPreview) entry = await getContentRef.current(date, { forceNetwork: true })
+        if (forceNetwork) entry = await getContentRef.current(date, { forceNetwork: true })
         else if (!dateKnownAbsentRef.current) entry = await getContentRef.current(date)
       } catch (e) {
         loadError = e
       }
       if (cancelled) return
       if (loadError instanceof TokenExpiredError) {
-        if (fromStartupPreview) setLoadFailed(true)
-        else tokenExpiredForDateRef.current = date
-        finishLoading()
+        expiredEntryLoadRef.current = { date, forceNetwork }
+        // Keep the read-only preview on screen while Google credentials recover.
+        if (!forceNetwork) setLoading(false)
         return
       }
       let draft: DraftEntry | undefined
@@ -747,11 +751,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             pollS3Status(date, entry.meta.version, since)
           }
         }
-      } else if (draft && !fromStartupPreview) {
+      } else if (draft) {
         // Couldn't reach Drive but an offline draft exists — let the user keep
         // editing it; it syncs once connectivity returns.
         applyDraft(draft)
-      } else if (!fromStartupPreview && dateKnownAbsentRef.current && typeof navigator !== 'undefined' && !navigator.onLine) {
+      } else if (!forceNetwork && dateKnownAbsentRef.current && typeof navigator !== 'undefined' && !navigator.onLine) {
         // Offline on a date known to have no entry: writing is safe, the text
         // is preserved as a draft on the first save attempt.
         applyLoadedEntry(null)
@@ -762,7 +766,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       finishLoading()
     })()
     return () => { cancelled = true }
-  }, [date, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setSavedTextValue, setText, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
+  }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setSavedTextValue, setText, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
     if (loading || loadFailed || !pendingSharedText) return
@@ -1373,23 +1377,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [date, onCheckRemoteFreshness, isSignedIn, isOnline, loading, loadFailed, hasConflict, remoteUpdateAvailable, hasConflictRef, checkRemoteFreshness])
 
   useEffect(() => {
-    if (isSignedIn && tokenExpiredForDateRef.current === date) {
-      tokenExpiredForDateRef.current = null
-      let cancelled = false
-      setLoading(true)
-      setStatus('')
-      setLoadFailed(false)
-      getContentRef.current(date).then(entry => {
-        if (cancelled) return
-        applyLoadedEntry(entry)
-      }).catch(() => {
-        if (!cancelled) setStatus(t.entry.failedToRefresh)
-      }).finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-      return () => { cancelled = true }
+    if (isSignedIn && expiredEntryLoadRef.current?.date === date) {
+      setLoadAttempt(attempt => attempt + 1)
     }
-  }, [isSignedIn, date, applyLoadedEntry])
+  }, [isSignedIn, date])
 
   const handleDiscardClick = () => {
     const previous = text
