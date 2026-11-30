@@ -164,12 +164,6 @@ export function AuthenticatedApp({
     catch { setLegacyRecoveryError(true) }
   }, [email])
   const tfIdf = useTfIdfSearch(status === 'signedIn' ? email : null)
-  const getRecurringTopic = useCallback(
-    (forDate: string) => tfIdf.getRecurringTopic(forDate, language),
-    // indexVersion is included so a new identity is produced whenever the TF-IDF
-    // index rebuilds (getRecurringTopic itself is a stable ref/closure otherwise).
-    [tfIdf.getRecurringTopic, language, tfIdf.indexVersion],
-  )
   const isOnline = useOnline()
   const previewParams = new URLSearchParams(window.location.search).getAll('preview')
   const forceEmptyState = previewParams.includes('empty-state')
@@ -988,7 +982,6 @@ export function AuthenticatedApp({
           relatedDates={relatedDates}
           onSelectRelated={handleSelectRelated}
           getRelatedTokens={handleGetRelatedTokens}
-          getRecurringTopic={getRecurringTopic}
           backDate={previousDate ?? undefined}
           onGoBack={handleGoBack}
           pendingSharedText={pendingSharedText}

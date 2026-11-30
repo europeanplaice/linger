@@ -8,13 +8,9 @@ import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
 import type { DraftEntry } from '../lib/diaryCache'
 import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry, type S3EntrySyncStatus, type S3EntryStatusResult } from '../types'
 import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
-import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearEntry, sameMonthDayInPastYears } from '../utils/date'
+import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearEntry } from '../utils/date'
 import { diffConflictLines, mergeConflictTexts } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
-import { excerpt } from '../utils/text'
-import { writingPrompts, appendPrompts } from '../data/writingPrompts'
-import { buildDynamicPrompts } from '../utils/dynamicPrompts'
-import type { RecurringTopic } from '../utils/topicExtraction'
 import { HistoryModal, MilestoneFormModal } from './lazy'
 import { shareEntry } from '../utils/share'
 import { useI18n } from '../i18n'
@@ -29,7 +25,7 @@ import { useSwipeNav } from '../hooks/useSwipeNav'
 import { useHolidays } from '../hooks/useHolidays'
 import type { HolidayCountry } from '../utils/holidays'
 import { haptics } from '../utils/haptics'
-import { Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, RefreshCw, Share2, Sparkles, Trash2, X } from 'lucide-react'
+import { Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, Share2, Sparkles, Trash2 } from 'lucide-react'
 
 const dayNavWhileTap = { scale: 0.82 }
 const dayNavTransition = { type: 'spring' as const, stiffness: 600, damping: 25 }
@@ -58,16 +54,6 @@ const FIRST_EDIT_CHECK_COOLDOWN_MS = 30_000
 // toolbar button, so the keyboard doesn't collapse and shift the toolbar down.
 function preventFocusSteal(e: ReactPointerEvent) {
   e.preventDefault()
-}
-
-type IdeaCandidate = { kind: 'memory'; date: string } | { kind: 'prompt'; text: string }
-
-// Removes previously-inserted idea/prompt text before the entry's own text is
-// scanned for a "mentioned topic" signal, so a re-opened idea panel doesn't
-// pick a word out of a question it just suggested (e.g. "mentioned" from a
-// prior "You mentioned ... " prompt) instead of the user's actual writing.
-function stripInsertedIdeaText(text: string, inserted: readonly string[]): string {
-  return inserted.reduce((acc, snippet) => (snippet ? acc.split(snippet).join(' ') : acc), text)
 }
 
 export interface ReauthSaveFailure {
@@ -107,7 +93,6 @@ interface Props {
   relatedDates?: string[]
   onSelectRelated?: (date: string) => void
   getRelatedTokens?: (previewDate: string) => string[]
-  getRecurringTopic?: (forDate: string) => RecurringTopic | null
   backDate?: string
   onGoBack?: () => void
   pendingSharedText?: string | null | false
@@ -255,7 +240,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, getRecurringTopic, backDate, onGoBack, pendingSharedText, folderSharing, onConsumeSharedText, onS3StaleEntryDetected }: Props) {
+export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, onConsumeSharedText, onS3StaleEntryDetected }: Props) {
   const { t, locale, language } = useI18n()
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
@@ -340,16 +325,6 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   const [previewDate, setPreviewDate] = useState<string | null>(null)
   const [previewContent, setPreviewContent] = useState<string | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
-  const [ideaOpen, setIdeaOpen] = useState(false)
-  const [ideaIndex, setIdeaIndex] = useState(0)
-  const [ideaMemoryContent, setIdeaMemoryContent] = useState<string | null>(null)
-  const [ideaMemoryLoading, setIdeaMemoryLoading] = useState(false)
-  // Prompt text already inserted via "Use idea" for this date, so it can be
-  // excluded when a later pool rebuild scans the entry's own text for a
-  // mentioned-topic prompt — otherwise a rebuilt pool tends to pick a word
-  // out of the previously-inserted question itself rather than the user's
-  // own writing. Reset alongside ideaOpen/ideaIndex on date change below.
-  const insertedIdeaTextsRef = useRef<string[]>([])
   const previewDialogRef = useRef<HTMLDialogElement>(null)
   const moreMenuRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -720,9 +695,6 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     s3AutoRetryKeyRef.current = null
     setDiscardedText(null)
     clearConflictUndo()
-    setIdeaOpen(false)
-    setIdeaIndex(0)
-    insertedIdeaTextsRef.current = []
     if (discardToastTimerRef.current) { clearTimeout(discardToastTimerRef.current); discardToastTimerRef.current = null }
     if (justSavedTimerRef.current) { clearTimeout(justSavedTimerRef.current); justSavedTimerRef.current = null }
     setJustSaved(false)
@@ -1641,108 +1613,6 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     }
   }, [previewDate])
 
-  const pastIdeaDates = useMemo(
-    () => (knownDates ? sameMonthDayInPastYears(Array.from(knownDates), date) : []),
-    [knownDates, date]
-  )
-
-  const isEntryEmpty = text.trim().length === 0
-
-  // The idea UI is always available, but its candidate pool is only worth
-  // (re)building while empty (the original "need an idea?" case) or while the
-  // panel is actually open — recomputing the recurring-topic scan on every
-  // autosave-triggered index rebuild while the user is mid-sentence would be
-  // wasteful, and nobody's looking at the pool until they open it anyway.
-  const shouldBuildIdeas = isEntryEmpty || ideaOpen
-
-  // Signals derived from the user's own history/calendar rather than a fixed
-  // list — milestone proximity, entry cadence, weekday/season, holidays, and
-  // a topic they used to write about but haven't lately. Reused as-is once an
-  // entry already has content: these ask about the day in general, not about
-  // starting to write, so they read fine as an append nudge too. Once there's
-  // content, a snapshot of it (via textRef, not the reactive `text` state) is
-  // also passed in so one signal can reference something the user actually
-  // just wrote — snapshotted rather than live so typing while the idea card
-  // is open doesn't reshuffle the pool underneath the user. Text from a
-  // previously-inserted idea is stripped out first, so a rebuilt pool picks a
-  // word out of what the user actually wrote rather than echoing a word back
-  // from the question that was just appended.
-  const dynamicPrompts = useMemo(
-    () => (shouldBuildIdeas ? buildDynamicPrompts({
-      date,
-      knownDates: knownDates ? Array.from(knownDates) : [],
-      milestones: activeMilestones,
-      holiday: yearHolidays[date],
-      recurringTopic: getRecurringTopic?.(date) ?? null,
-      currentText: isEntryEmpty ? undefined : stripInsertedIdeaText(textRef.current, insertedIdeaTextsRef.current),
-      language,
-    }) : []),
-    [shouldBuildIdeas, date, knownDates, activeMilestones, yearHolidays, getRecurringTopic, language, isEntryEmpty]
-  )
-
-  // Curated fallback so the pool is never empty for a brand-new or sparse
-  // account — a "start from scratch" bank while empty, an "add to what's
-  // there" bank once the entry already has content.
-  const staticPrompts = useMemo(() => {
-    const bank = (isEntryEmpty ? writingPrompts : appendPrompts)[language] ?? (isEntryEmpty ? writingPrompts.en : appendPrompts.en)
-    const shuffled = [...bank]
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1))
-      ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
-    }
-    return shuffled.slice(0, 4)
-  }, [language, date, isEntryEmpty])
-
-  // Memory, dynamic, and static candidates are shuffled together into one pool
-  // (rather than a strict fallback chain) so the same tier doesn't always lead,
-  // and reshuffled only once per date so re-renders don't reorder it under the user.
-  const ideaCandidates = useMemo<IdeaCandidate[]>(() => {
-    const pool: IdeaCandidate[] = [
-      ...pastIdeaDates.map(d => ({ kind: 'memory' as const, date: d })),
-      ...dynamicPrompts.map(text => ({ kind: 'prompt' as const, text })),
-      ...staticPrompts.map(text => ({ kind: 'prompt' as const, text })),
-    ]
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1))
-      ;[pool[i], pool[j]] = [pool[j], pool[i]]
-    }
-    return pool
-  }, [pastIdeaDates, dynamicPrompts, staticPrompts])
-
-  const currentIdea = ideaCandidates[ideaIndex % ideaCandidates.length] ?? null
-
-  useEffect(() => {
-    if (!ideaOpen || !currentIdea || currentIdea.kind !== 'memory') { setIdeaMemoryContent(null); return }
-    let cancelled = false
-    setIdeaMemoryLoading(true)
-    getContent(currentIdea.date)
-      .then(result => {
-        if (!cancelled) { setIdeaMemoryContent(result?.entry.content ?? ''); setIdeaMemoryLoading(false) }
-      })
-      .catch(() => {
-        if (!cancelled) { setIdeaMemoryContent(''); setIdeaMemoryLoading(false) }
-      })
-    return () => { cancelled = true }
-  }, [ideaOpen, currentIdea, getContent])
-
-  const handleShuffleIdea = () => setIdeaIndex(i => (i + 1) % ideaCandidates.length)
-
-  const handleUseIdea = () => {
-    if (!currentIdea || currentIdea.kind !== 'prompt') return
-    const base = textRef.current
-    const next = base.trim().length === 0
-      ? `${currentIdea.text}\n\n`
-      : `${base.replace(/\s+$/, '')}\n\n${currentIdea.text}\n\n`
-    setText(next)
-    insertedIdeaTextsRef.current = [...insertedIdeaTextsRef.current, currentIdea.text].slice(-20)
-    if (status && status !== savedStatus && status !== t.entry.saveFailed && status !== t.entry.offlineSavePending) setStatus('')
-    setIdeaOpen(false)
-    requestAnimationFrame(() => {
-      const el = textareaRef.current
-      if (el) { el.focus(); el.setSelectionRange(next.length, next.length) }
-    })
-  }
-
   async function handleShareEntry() {
     setShowMoreMenu(false)
     const label = diaryDateLabel(date, true, 'long', locale)
@@ -2469,89 +2339,12 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       </div>
       <div className="editor-footer" ref={footerRef}>
       {draftWriteFailed && <p role="alert">{t.entry.draftWriteFailed}</p>}
-      {!loading && !loadFailed && (!isNewEmptyEntry || !ideaOpen) && (
+      {!loading && !loadFailed && !isNewEmptyEntry && (
         <div className="editor-footer-meta">
-          {!ideaOpen && (
-            <button
-              type="button"
-              className="editor-idea-trigger"
-              onClick={() => setIdeaOpen(true)}
-              onPointerDown={preventFocusSteal}
-            >
-              {t.entry.wantIdea}
-            </button>
-          )}
-          {!isNewEmptyEntry && (
-            <div className="editor-charcount" aria-hidden="true">
-              {t.entry.charCount(charCount)}
-            </div>
-          )}
+          <div className="editor-charcount" aria-hidden="true">
+            {t.entry.charCount(charCount)}
+          </div>
         </div>
-      )}
-      {!loading && !loadFailed && (
-        <AnimatePresence initial={false}>
-          {ideaOpen && currentIdea && (
-            <motion.div
-              className="editor-idea"
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 2 }}
-              transition={{ duration: 0.16, ease: 'easeOut' }}
-            >
-              <div className="editor-idea-card">
-                {currentIdea.kind === 'memory' ? (
-                  <>
-                    <p className="editor-idea-text">
-                      {t.recollection.hintOnThisDay(Number(date.slice(0, 4)) - Number(currentIdea.date.slice(0, 4)))}
-                    </p>
-                    {ideaMemoryLoading ? (
-                      <div className="editor-idea-skeleton" aria-hidden="true" />
-                    ) : (
-                      <p className="editor-idea-excerpt">{excerpt(ideaMemoryContent ?? '', 160)}</p>
-                    )}
-                  </>
-                ) : (
-                  <p className="editor-idea-text">{currentIdea.text}</p>
-                )}
-                <div className="editor-idea-actions">
-                  <button
-                    type="button"
-                    className="editor-idea-action"
-                    onClick={currentIdea.kind === 'memory'
-                      ? () => setPreviewDate(currentIdea.date)
-                      : handleUseIdea}
-                    onPointerDown={preventFocusSteal}
-                  >
-                    {currentIdea.kind === 'memory'
-                      ? t.entry.ideaViewFull
-                      : (isEntryEmpty ? t.entry.ideaUsePrompt : t.entry.ideaUsePromptAppend)}
-                  </button>
-                  {ideaCandidates.length > 1 && (
-                    <button
-                      type="button"
-                      className="editor-idea-icon-btn editor-idea-another"
-                      aria-label={t.entry.ideaAnother}
-                      onClick={handleShuffleIdea}
-                      onPointerDown={preventFocusSteal}
-                    >
-                      <RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
-                      <span>{t.entry.ideaAnother}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="editor-idea-icon-btn editor-idea-close"
-                    aria-label={t.common.close}
-                    onClick={() => setIdeaOpen(false)}
-                    onPointerDown={preventFocusSteal}
-                  >
-                    <X size={14} strokeWidth={1.8} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
       )}
       {relatedDates && relatedDates.length > 0 && !loading && !loadFailed && (
         <div className="editor-related">

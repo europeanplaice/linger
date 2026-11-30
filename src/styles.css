@@ -5329,8 +5329,6 @@ dialog.session-expired-dialog::backdrop {
 .editor-footer-meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
   padding: 0.45rem 0 0.15rem;
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   margin-top: 0.25rem;
@@ -5407,126 +5405,6 @@ dialog.session-expired-dialog::backdrop {
 }
 .editor-footer:empty {
   display: none;
-}
-.editor-idea {
-  padding: 0.35rem 0 0.2rem;
-}
-.editor-idea:first-child {
-  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  margin-top: 0.25rem;
-  padding-top: 0.55rem;
-}
-.editor-idea-trigger {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: var(--font-size-ui-sm);
-  color: var(--text-muted);
-  background: transparent;
-  border: none;
-  border-radius: 4px;
-  padding: 0.25rem 0.45rem;
-  margin-left: -0.45rem;
-  cursor: pointer;
-  font-family: inherit;
-  transition: background-color 0.15s, color 0.15s;
-}
-.editor-idea-trigger:hover {
-  color: var(--text);
-  background: var(--selected-bg);
-}
-.editor-idea-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.15rem 0 0.15rem 0.85rem;
-  border-left: 2px solid var(--border);
-}
-.editor-idea-text {
-  margin: 0;
-  font-size: 0.84rem;
-  color: var(--text);
-  line-height: 1.55;
-}
-.editor-idea-excerpt {
-  margin: 0;
-  font-size: 0.8rem;
-  color: var(--text-muted);
-  line-height: 1.55;
-}
-.editor-idea-skeleton {
-  height: 0.85rem;
-  width: 65%;
-  border-radius: 999px;
-  background-color: var(--skeleton-row-bg);
-  background-image: linear-gradient(90deg, transparent, var(--skeleton-overlay), transparent);
-  background-size: 220% 100%;
-  animation: entry-skeleton-shimmer 1.4s ease-in-out infinite;
-}
-.editor-idea-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-.editor-idea-action {
-  position: relative;
-  font-size: 0.76rem;
-  color: var(--accent);
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-  border-radius: 4px;
-  padding: 0.26rem 0.6rem;
-  cursor: pointer;
-  font-family: inherit;
-  transition: background-color 0.15s, border-color 0.15s;
-}
-.editor-idea-action:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-}
-.editor-idea-icon-btn {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.3rem;
-  padding: 0.26rem 0.45rem;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  border-radius: 4px;
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 0.76rem;
-  line-height: 1.2;
-  transition: background-color 0.15s, color 0.15s;
-}
-.editor-idea-icon-btn:hover {
-  background: var(--selected-bg);
-  color: var(--text);
-}
-.editor-idea-close {
-  margin-left: auto;
-  width: 1.75rem;
-  height: 1.75rem;
-  padding: 0;
-  border-radius: 999px;
-}
-.editor-idea-trigger:focus-visible,
-.editor-idea-action:focus-visible,
-.editor-idea-icon-btn:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-@media (pointer: coarse) {
-  .editor-idea-trigger::after,
-  .editor-idea-action::after,
-  .editor-idea-icon-btn::after {
-    content: '';
-    position: absolute;
-    inset: -6px;
-  }
 }
 
 @property --entry-date-mask-start {
@@ -6224,9 +6102,7 @@ dialog.history-dialog::backdrop {
   /* Today FAB — pill chip at bottom-right. Not affected by keyboard-inset so it
      naturally disappears behind the keyboard when the user is typing.
      Visual size is ~2.1rem; ::after expands the tap target to ≥44px.
-     `bottom` clears the editor footer (char count / "need an idea?" trigger
-     or card) — whose height is measured at runtime via --editor-footer-inset
-     (useFooterInset) since the idea card's height varies with its content. */
+     `bottom` uses --editor-footer-inset to clear the editor footer. */
   .editor-actions .btn-today-fab {
     display: flex;
     align-items: center;

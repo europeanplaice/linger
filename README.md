@@ -11,7 +11,7 @@ A private daily diary that saves plain-text entries to your Google Drive.
 - Search, revision history, and restore
 - Receive shared text and links in the installed app, then choose whether to add them to a diary entry
 - ZIP import/export, including a standalone offline viewer
-- Themes, fonts, writing prompts, keyboard shortcuts, and mobile support
+- Themes, fonts, keyboard shortcuts, and mobile support
 - Optional S3 backup to a bucket in your own AWS account
 - Passkey-protected account metadata and Google authorization
 
