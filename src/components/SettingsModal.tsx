@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertCircle, BookOpen, CalendarDays, Check, ChevronRight, CloudUpload, FolderOpen, HardDrive, Info, LogOut, Monitor, Moon, Palette, PartyPopper, Pencil, Sun, UserRound, X, type LucideIcon } from 'lucide-react'
+import { AlertCircle, BookOpen, Check, ChevronLeft, ChevronRight, HardDrive, Info, LogOut, Monitor, Moon, PartyPopper, Pencil, Sun, UserRound, X, type LucideIcon } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ExportButton } from './ExportButton'
 import { ImportButton } from './ImportButton'
@@ -27,19 +27,19 @@ import {
   type BackfillProgress,
 } from '../types'
 
-const SETTINGS_SECTIONS: {
-  id: string
-  labelKey: 'navAccount' | 'navAppearance' | 'navWriting' | 'navCalendar' | 'navMilestones' | 'navData' | 'navStorage' | 'navBackup'
+type SettingsCategoryId = 'writing' | 'milestones' | 'account' | 'data' | 'about'
+type SettingsSubviewId = 'drive' | 's3' | null
+
+const SETTINGS_CATEGORIES: {
+  id: SettingsCategoryId
+  labelKey: 'navWritingDisplay' | 'navMilestones' | 'navAccount' | 'navData' | 'navAbout'
   icon: LucideIcon
 }[] = [
-  { id: 'settings-account', labelKey: 'navAccount', icon: UserRound },
-  { id: 'settings-appearance', labelKey: 'navAppearance', icon: Palette },
-  { id: 'settings-writing', labelKey: 'navWriting', icon: BookOpen },
-  { id: 'settings-calendar', labelKey: 'navCalendar', icon: CalendarDays },
-  { id: 'settings-milestones', labelKey: 'navMilestones', icon: PartyPopper },
-  { id: 'settings-data', labelKey: 'navData', icon: FolderOpen },
-  { id: 'settings-storage', labelKey: 'navStorage', icon: HardDrive },
-  { id: 'settings-backup', labelKey: 'navBackup', icon: CloudUpload },
+  { id: 'writing', labelKey: 'navWritingDisplay', icon: BookOpen },
+  { id: 'milestones', labelKey: 'navMilestones', icon: PartyPopper },
+  { id: 'account', labelKey: 'navAccount', icon: UserRound },
+  { id: 'data', labelKey: 'navData', icon: HardDrive },
+  { id: 'about', labelKey: 'navAbout', icon: Info },
 ]
 
 function AppliedChip() {
@@ -191,9 +191,30 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   }, [locale, t])
   const dialogRef = useRef<HTMLDialogElement>(null)
   const signOutDialogRef = useRef<HTMLDialogElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
-  const navRef = useRef<HTMLElement>(null)
-  const [activeSection, setActiveSection] = useState(SETTINGS_SECTIONS[0].id)
+  const paneRef = useRef<HTMLDivElement>(null)
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('writing')
+  const [subview, setSubview] = useState<SettingsSubviewId>(null)
+  const [mobileAtRoot, setMobileAtRoot] = useState(true)
+  const selectCategory = useCallback((id: SettingsCategoryId) => {
+    setActiveCategory(id)
+    setSubview(null)
+    setMobileAtRoot(false)
+    if (paneRef.current) paneRef.current.scrollTop = 0
+  }, [])
+  const openSubview = useCallback((view: Exclude<SettingsSubviewId, null>) => {
+    setActiveCategory('data')
+    setSubview(view)
+    setMobileAtRoot(false)
+    if (paneRef.current) paneRef.current.scrollTop = 0
+  }, [])
+  const handleMobileBack = useCallback(() => {
+    if (subview !== null) {
+      setSubview(null)
+    } else {
+      setMobileAtRoot(true)
+    }
+    if (paneRef.current) paneRef.current.scrollTop = 0
+  }, [subview])
   const [appliedFlash, setAppliedFlash] = useState<string | null>(null)
   const appliedFlashTimer = useRef<number | undefined>(undefined)
   const flashApplied = useCallback((key: string) => {
@@ -306,41 +327,18 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
     }
   }, [s3RestoringDate, onEntryRestored, t])
 
-  // Scroll-spy for the section index nav: the active tab follows whichever
-  // section's top edge has crossed into the top of the scrollable list.
-  useEffect(() => {
-    const list = listRef.current
-    if (!list) return
-    const onScroll = () => {
-      if (!dialogRef.current?.open) return
-      const listTop = list.getBoundingClientRect().top
-      let current = SETTINGS_SECTIONS[0].id
-      for (const s of SETTINGS_SECTIONS) {
-        const el = document.getElementById(s.id)
-        if (el && el.getBoundingClientRect().top - listTop <= 28) current = s.id
-      }
-      setActiveSection(current)
+  const categorySummary = useMemo((): Record<SettingsCategoryId, string> => {
+    const fontLabel = fontMode === 'serif' ? t.settings.fontSerif : t.settings.fontSans
+    const sizeLabel = fontSize === 'sm' ? t.settings.fontSizeSm : fontSize === 'lg' ? t.settings.fontSizeLg : fontSize === 'xl' ? t.settings.fontSizeXl : t.settings.fontSizeMd
+    const s3Label = s3InitiallyEnabled ? t.settings.s3StatusOn : t.settings.s3StatusOff
+    return {
+      writing: `${fontLabel} / ${sizeLabel}`,
+      milestones: t.settings.milestoneCountSummary(milestones.length),
+      account: email || t.settings.account,
+      data: `S3 ${s3Label}`,
+      about: 'Linger',
     }
-    list.addEventListener('scroll', onScroll, { passive: true })
-    const frame = requestAnimationFrame(onScroll)
-    return () => {
-      cancelAnimationFrame(frame)
-      list.removeEventListener('scroll', onScroll)
-    }
-  }, [])
-
-  // Keep the current section visible in the mobile index without scrolling
-  // the content pane or moving keyboard focus away from the current control.
-  useEffect(() => {
-    const nav = navRef.current
-    const active = nav?.querySelector<HTMLElement>('[aria-current]')
-    if (!nav || !active || nav.scrollWidth <= nav.clientWidth) return
-    const navRect = nav.getBoundingClientRect()
-    const activeRect = active.getBoundingClientRect()
-    if (activeRect.left < navRect.left || activeRect.right > navRect.right) {
-      nav.scrollTo({ left: nav.scrollLeft + activeRect.left - navRect.left - (nav.clientWidth - active.clientWidth) / 2, behavior: 'instant' })
-    }
-  }, [activeSection])
+  }, [fontMode, fontSize, milestones.length, email, s3InitiallyEnabled, t])
 
   // The Role ARN / bucket / region are exactly what Save persists and Test
   // checks — once any of them changes, a prior "Saved"/"Connected" result no
@@ -589,6 +587,17 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
     if (e.target === dialogRef.current) onClose()
   }, [onClose])
 
+  const mobileView = subview ? 'subview' : mobileAtRoot ? 'root' : 'category'
+  const activeCategoryMeta = SETTINGS_CATEGORIES.find(c => c.id === activeCategory) ?? SETTINGS_CATEGORIES[0]
+  const mobileHeaderTitle = subview === 'drive'
+    ? t.settings.aboutDataStorage
+    : subview === 's3'
+      ? t.settings.sectionS3
+      : !mobileAtRoot
+        ? t.settings[activeCategoryMeta.labelKey]
+        : t.settings.title
+  const mobileBackLabel = subview !== null ? t.settings.backToData : t.settings.backToSettings
+
   return (
     <motion.dialog
       ref={dialogRef}
@@ -602,248 +611,260 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
       transition={{ type: 'spring', stiffness: 420, damping: 32 }}
     >
       <div className="settings-modal-header">
-        <div>
-          <h3 id="settings-title">{t.settings.title}</h3>
+        <div className="settings-header-leading">
+          {(subview !== null || !mobileAtRoot) && (
+            <button
+              type="button"
+              className="settings-mobile-back"
+              onClick={handleMobileBack}
+            >
+              <ChevronLeft size={18} strokeWidth={2} aria-hidden="true" />
+              <span>{mobileBackLabel}</span>
+            </button>
+          )}
+          <h3 id="settings-title" className="settings-title-desktop">{t.settings.title}</h3>
+          <h3 className="settings-title-mobile">{mobileHeaderTitle}</h3>
         </div>
         <button type="button" className="settings-modal-close" onClick={onClose} aria-label={t.settings.close}><X size={20} aria-hidden="true" /></button>
       </div>
-      <div className="settings-workspace">
-      <nav ref={navRef} className="settings-nav" aria-label={t.settings.navLabel}>
-        {SETTINGS_SECTIONS.map(s => (
+      <div className="settings-workspace" data-mobile-view={mobileView}>
+      <nav className="settings-nav" aria-label={t.settings.navLabel}>
+        {SETTINGS_CATEGORIES.map(c => (
           <button
-            key={s.id}
+            key={c.id}
             type="button"
-            className={`settings-nav-item${activeSection === s.id ? ' active' : ''}`}
-            aria-current={activeSection === s.id ? 'location' : undefined}
-            aria-controls={s.id}
-            onClick={() => {
-              const section = document.getElementById(s.id)
-              const list = listRef.current
-              if (!section || !list) return
-              list.scrollTo({ top: list.scrollTop + section.getBoundingClientRect().top - list.getBoundingClientRect().top, behavior: reducedMotion ? 'instant' : 'smooth' })
-            }}
+            className={`settings-nav-item${activeCategory === c.id ? ' active' : ''}`}
+            aria-current={activeCategory === c.id ? 'page' : undefined}
+            onClick={() => selectCategory(c.id)}
           >
-            <s.icon size={17} strokeWidth={1.7} aria-hidden="true" />
-            {t.settings[s.labelKey]}
+            <c.icon size={17} strokeWidth={1.7} aria-hidden="true" />
+            <span className="settings-nav-label">{t.settings[c.labelKey]}</span>
+            <span className="settings-nav-meta">
+              <span className="settings-nav-summary">{categorySummary[c.id]}</span>
+              <ChevronRight size={15} strokeWidth={1.8} className="settings-nav-chevron" aria-hidden="true" />
+            </span>
           </button>
         ))}
         <p className="settings-instant-note"><Check size={16} aria-hidden="true" />{t.settings.instantHelp}</p>
       </nav>
-      <div className="settings-list" ref={listRef}>
+      <div className="settings-list" ref={paneRef}>
 
         {/* Account */}
-        <div className="settings-section settings-section-account" id="settings-account">
-          <div className="settings-account-row">
-            {email && (
-              <span className="settings-account-avatar" aria-hidden="true">
-                {email[0].toUpperCase()}
-              </span>
-            )}
-            <div className="settings-account-info">
-              <span className="settings-item-label">{t.settings.account}</span>
-              {email && <span className="settings-account-email" title={email}>{email}</span>}
+        {activeCategory === 'account' && (
+          <>
+            <div className="settings-section settings-section-account" id="settings-account">
+              <div className="settings-account-row">
+                {email && (
+                  <span className="settings-account-avatar" aria-hidden="true">
+                    {email[0].toUpperCase()}
+                  </span>
+                )}
+                <div className="settings-account-info">
+                  <span className="settings-item-label">{t.settings.account}</span>
+                  {email && <span className="settings-account-email" title={email}>{email}</span>}
+                </div>
+                <button className="settings-signout-btn" onClick={() => setSignOutConfirmOpen(true)}>
+                  <LogOut size={14} strokeWidth={2} aria-hidden="true" />
+                  {t.app.signOut}
+                </button>
+              </div>
             </div>
-            <button className="settings-signout-btn" onClick={() => setSignOutConfirmOpen(true)}>
-              <LogOut size={14} strokeWidth={2} aria-hidden="true" />
-              {t.app.signOut}
-            </button>
-          </div>
-        </div>
+            {passkeyControls}
+          </>
+        )}
 
-        {passkeyControls}
+        {/* Writing & Display */}
+        {activeCategory === 'writing' && (
+          <>
+            <figure className="settings-writing-preview" aria-label={t.settings.previewLabel}>
+              <figcaption>{t.settings.previewLabel}</figcaption>
+              <p style={{
+                fontFamily: fontMode === 'serif' ? 'var(--font-display)' : 'var(--font-body)',
+                fontSize: FONT_SIZE_VALUES[fontSize],
+              }}>{t.settings.previewText}</p>
+            </figure>
 
-        {/* Appearance */}
-        <div className="settings-section" id="settings-appearance">
-          <h4 className="settings-section-title">{t.settings.sectionAppearance}</h4>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-label">{t.settings.theme}</span>
-              {appliedFlash === 'theme' && <AppliedChip />}
-            </span>
-            <div className="settings-theme-picker" role="group" aria-label={t.settings.theme}>
-              <button
-                type="button"
-                className={`settings-theme-option ${themeMode === 'light' ? 'active' : ''}`}
-                onClick={() => { flashApplied('theme'); onThemeModeChange('light') }}
-                aria-label={t.settings.themeLight}
-                aria-pressed={themeMode === 'light'}
-              >
-                <Sun size={15} strokeWidth={2} aria-hidden="true" />
-                <span className="settings-theme-label">{t.settings.themeLight}</span>
-              </button>
-              <button
-                type="button"
-                className={`settings-theme-option ${themeMode === 'dark' ? 'active' : ''}`}
-                onClick={() => { flashApplied('theme'); onThemeModeChange('dark') }}
-                aria-label={t.settings.themeDark}
-                aria-pressed={themeMode === 'dark'}
-              >
-                <Moon size={15} strokeWidth={2} aria-hidden="true" />
-                <span className="settings-theme-label">{t.settings.themeDark}</span>
-              </button>
-              <button
-                type="button"
-                className={`settings-theme-option ${themeMode === 'system' ? 'active' : ''}`}
-                onClick={() => { flashApplied('theme'); onThemeModeChange('system') }}
-                aria-label={t.settings.themeAuto}
-                aria-pressed={themeMode === 'system'}
-              >
-                <Monitor size={15} strokeWidth={2} aria-hidden="true" />
-                <span className="settings-theme-label">{t.settings.themeAuto}</span>
-              </button>
+            <div className="settings-section" id="settings-writing">
+              <h4 className="settings-section-title">{t.settings.sectionWriting}</h4>
+              <div className="settings-item">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-label">{t.settings.serifFont}</span>
+                  {appliedFlash === 'font' && <AppliedChip />}
+                </span>
+                <div className="settings-font-picker" role="group" aria-label={t.settings.serifFont}>
+                  <button
+                    type="button"
+                    className={`settings-font-option ${fontMode === 'sans' ? 'active' : ''}`}
+                    onClick={() => { if (fontMode !== 'sans') { flashApplied('font'); onFontToggle() } }}
+                    aria-label={t.settings.fontSans}
+                    aria-pressed={fontMode === 'sans'}
+                  >
+                    <span className="settings-font-sample" style={{ fontFamily: 'var(--font-body)' }}>Aあ</span>
+                    <span className="settings-font-label">{t.settings.fontSans}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`settings-font-option ${fontMode === 'serif' ? 'active' : ''}`}
+                    onClick={() => { if (fontMode !== 'serif') { flashApplied('font'); onFontToggle() } }}
+                    aria-label={t.settings.fontSerif}
+                    aria-pressed={fontMode === 'serif'}
+                  >
+                    <span className="settings-font-sample" style={{ fontFamily: 'var(--font-display)' }}>Aあ</span>
+                    <span className="settings-font-label">{t.settings.fontSerif}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="settings-item">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-label">{t.settings.fontSize}</span>
+                  {appliedFlash === 'fontSize' && <AppliedChip />}
+                </span>
+                <SettingsSelect
+                  aria-label={t.settings.fontSize}
+                  value={fontSize}
+                  onChange={val => { flashApplied('fontSize'); onFontSizeChange(val as FontSize) }}
+                  options={[
+                    { value: 'sm', label: t.settings.fontSizeSm },
+                    { value: 'md', label: t.settings.fontSizeMd },
+                    { value: 'lg', label: t.settings.fontSizeLg },
+                    { value: 'xl', label: t.settings.fontSizeXl },
+                  ]}
+                />
+              </div>
+              <div className="settings-item">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-copytext">
+                    <span className="settings-item-label">{t.settings.autoSave}</span>
+                    <span id="settings-autosave-help" className="settings-item-description">{t.settings.autoSaveHelp}</span>
+                  </span>
+                  {appliedFlash === 'autoSave' && <AppliedChip />}
+                </span>
+                <button
+                  className={`settings-switch ${autoSave ? 'active' : ''}`}
+                  onClick={() => { flashApplied('autoSave'); onAutoSaveToggle() }}
+                  role="switch"
+                  aria-label={t.settings.autoSave}
+                  aria-describedby="settings-autosave-help"
+                  aria-checked={autoSave}
+                >
+                  <span className="settings-switch-thumb" />
+                </button>
+              </div>
             </div>
-          </div>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-label">{t.settings.accentColor}</span>
-              {appliedFlash === 'accent' && <AppliedChip />}
-            </span>
-            <div className="settings-color-picker" role="group" aria-label={t.settings.accentColor}>
-              <button
-                type="button"
-                className={`settings-color-option ${accentColor === 'indigo' ? 'active' : ''}`}
-                onClick={() => { flashApplied('accent'); onAccentChange('indigo') }}
-                aria-label={t.settings.accentIndigo}
-                aria-pressed={accentColor === 'indigo'}
-              >
-                <span className="settings-color-swatch" data-accent="indigo" />
-                <span className="settings-color-label">{t.settings.accentIndigo}</span>
-              </button>
-              <button
-                type="button"
-                className={`settings-color-option ${accentColor === 'sage' ? 'active' : ''}`}
-                onClick={() => { flashApplied('accent'); onAccentChange('sage') }}
-                aria-label={t.settings.accentSage}
-                aria-pressed={accentColor === 'sage'}
-              >
-                <span className="settings-color-swatch" data-accent="sage" />
-                <span className="settings-color-label">{t.settings.accentSage}</span>
-              </button>
-              <button
-                type="button"
-                className={`settings-color-option ${accentColor === 'terracotta' ? 'active' : ''}`}
-                onClick={() => { flashApplied('accent'); onAccentChange('terracotta') }}
-                aria-label={t.settings.accentTerracotta}
-                aria-pressed={accentColor === 'terracotta'}
-              >
-                <span className="settings-color-swatch" data-accent="terracotta" />
-                <span className="settings-color-label">{t.settings.accentTerracotta}</span>
-              </button>
-            </div>
-          </div>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-label">{t.common.language}</span>
-              {appliedFlash === 'language' && <AppliedChip />}
-            </span>
-            <SettingsSelect
-              aria-label={t.common.language}
-              value={language}
-              onChange={val => { flashApplied('language'); setLanguage(val === 'en' ? 'en' : 'ja') }}
-              options={[
-                { value: 'ja', label: t.common.japanese },
-                { value: 'en', label: t.common.english },
-              ]}
-            />
-          </div>
-        </div>
 
-        {/* Writing */}
-        <div className="settings-section" id="settings-writing">
-          <h4 className="settings-section-title">{t.settings.sectionWriting}</h4>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-label">{t.settings.serifFont}</span>
-              {appliedFlash === 'font' && <AppliedChip />}
-            </span>
-            <div className="settings-font-picker" role="group" aria-label={t.settings.serifFont}>
-              <button
-                type="button"
-                className={`settings-font-option ${fontMode === 'sans' ? 'active' : ''}`}
-                onClick={() => { if (fontMode !== 'sans') { flashApplied('font'); onFontToggle() } }}
-                aria-label={t.settings.fontSans}
-                aria-pressed={fontMode === 'sans'}
-              >
-                <span className="settings-font-sample" style={{ fontFamily: 'var(--font-body)' }}>Aあ</span>
-                <span className="settings-font-label">{t.settings.fontSans}</span>
-              </button>
-              <button
-                type="button"
-                className={`settings-font-option ${fontMode === 'serif' ? 'active' : ''}`}
-                onClick={() => { if (fontMode !== 'serif') { flashApplied('font'); onFontToggle() } }}
-                aria-label={t.settings.fontSerif}
-                aria-pressed={fontMode === 'serif'}
-              >
-                <span className="settings-font-sample" style={{ fontFamily: 'var(--font-display)' }}>Aあ</span>
-                <span className="settings-font-label">{t.settings.fontSerif}</span>
-              </button>
+            <div className="settings-section" id="settings-appearance">
+              <h4 className="settings-section-title">{t.settings.sectionAppearance}</h4>
+              <div className="settings-item">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-label">{t.settings.theme}</span>
+                  {appliedFlash === 'theme' && <AppliedChip />}
+                </span>
+                <div className="settings-theme-picker" role="group" aria-label={t.settings.theme}>
+                  <button
+                    type="button"
+                    className={`settings-theme-option ${themeMode === 'light' ? 'active' : ''}`}
+                    onClick={() => { flashApplied('theme'); onThemeModeChange('light') }}
+                    aria-label={t.settings.themeLight}
+                    aria-pressed={themeMode === 'light'}
+                  >
+                    <Sun size={15} strokeWidth={2} aria-hidden="true" />
+                    <span className="settings-theme-label">{t.settings.themeLight}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`settings-theme-option ${themeMode === 'dark' ? 'active' : ''}`}
+                    onClick={() => { flashApplied('theme'); onThemeModeChange('dark') }}
+                    aria-label={t.settings.themeDark}
+                    aria-pressed={themeMode === 'dark'}
+                  >
+                    <Moon size={15} strokeWidth={2} aria-hidden="true" />
+                    <span className="settings-theme-label">{t.settings.themeDark}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`settings-theme-option ${themeMode === 'system' ? 'active' : ''}`}
+                    onClick={() => { flashApplied('theme'); onThemeModeChange('system') }}
+                    aria-label={t.settings.themeAuto}
+                    aria-pressed={themeMode === 'system'}
+                  >
+                    <Monitor size={15} strokeWidth={2} aria-hidden="true" />
+                    <span className="settings-theme-label">{t.settings.themeAuto}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="settings-item">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-label">{t.settings.accentColor}</span>
+                  {appliedFlash === 'accent' && <AppliedChip />}
+                </span>
+                <div className="settings-color-picker" role="group" aria-label={t.settings.accentColor}>
+                  <button
+                    type="button"
+                    className={`settings-color-option ${accentColor === 'indigo' ? 'active' : ''}`}
+                    onClick={() => { flashApplied('accent'); onAccentChange('indigo') }}
+                    aria-label={t.settings.accentIndigo}
+                    aria-pressed={accentColor === 'indigo'}
+                  >
+                    <span className="settings-color-swatch" data-accent="indigo" />
+                    <span className="settings-color-label">{t.settings.accentIndigo}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`settings-color-option ${accentColor === 'sage' ? 'active' : ''}`}
+                    onClick={() => { flashApplied('accent'); onAccentChange('sage') }}
+                    aria-label={t.settings.accentSage}
+                    aria-pressed={accentColor === 'sage'}
+                  >
+                    <span className="settings-color-swatch" data-accent="sage" />
+                    <span className="settings-color-label">{t.settings.accentSage}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`settings-color-option ${accentColor === 'terracotta' ? 'active' : ''}`}
+                    onClick={() => { flashApplied('accent'); onAccentChange('terracotta') }}
+                    aria-label={t.settings.accentTerracotta}
+                    aria-pressed={accentColor === 'terracotta'}
+                  >
+                    <span className="settings-color-swatch" data-accent="terracotta" />
+                    <span className="settings-color-label">{t.settings.accentTerracotta}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="settings-item">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-label">{t.common.language}</span>
+                  {appliedFlash === 'language' && <AppliedChip />}
+                </span>
+                <SettingsSelect
+                  aria-label={t.common.language}
+                  value={language}
+                  onChange={val => { flashApplied('language'); setLanguage(val === 'en' ? 'en' : 'ja') }}
+                  options={[
+                    { value: 'ja', label: t.common.japanese },
+                    { value: 'en', label: t.common.english },
+                  ]}
+                />
+              </div>
+              <div className="settings-item" id="settings-calendar">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-label">{t.settings.holidayCountry}</span>
+                  <InfoTip text={t.settings.holidaysHelp} />
+                  {appliedFlash === 'calendar' && <AppliedChip />}
+                </span>
+                <SettingsSelect
+                  aria-label={t.settings.holidayCountry}
+                  value={holidayCountry}
+                  onChange={val => { flashApplied('calendar'); onHolidayCountryChange(isHolidayCountry(val) ? val : 'off') }}
+                  options={holidayOptions}
+                />
+              </div>
             </div>
-          </div>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-label">{t.settings.fontSize}</span>
-              {appliedFlash === 'fontSize' && <AppliedChip />}
-            </span>
-            <SettingsSelect
-              aria-label={t.settings.fontSize}
-              value={fontSize}
-              onChange={val => { flashApplied('fontSize'); onFontSizeChange(val as FontSize) }}
-              options={[
-                { value: 'sm', label: t.settings.fontSizeSm },
-                { value: 'md', label: t.settings.fontSizeMd },
-                { value: 'lg', label: t.settings.fontSizeLg },
-                { value: 'xl', label: t.settings.fontSizeXl },
-              ]}
-            />
-          </div>
-          <figure className="settings-writing-preview" aria-label={t.settings.previewLabel}>
-            <figcaption>{t.settings.previewLabel}</figcaption>
-            <p style={{
-              fontFamily: fontMode === 'serif' ? 'var(--font-display)' : 'var(--font-body)',
-              fontSize: FONT_SIZE_VALUES[fontSize],
-            }}>{t.settings.previewText}</p>
-          </figure>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-copytext">
-                <span className="settings-item-label">{t.settings.autoSave}</span>
-                <span id="settings-autosave-help" className="settings-item-description">{t.settings.autoSaveHelp}</span>
-              </span>
-              {appliedFlash === 'autoSave' && <AppliedChip />}
-            </span>
-            <button
-              className={`settings-switch ${autoSave ? 'active' : ''}`}
-              onClick={() => { flashApplied('autoSave'); onAutoSaveToggle() }}
-              role="switch"
-              aria-label={t.settings.autoSave}
-              aria-describedby="settings-autosave-help"
-              aria-checked={autoSave}
-            >
-              <span className="settings-switch-thumb" />
-            </button>
-          </div>
-        </div>
-
-        {/* Calendar */}
-        <div className="settings-section" id="settings-calendar">
-          <h4 className="settings-section-title">{t.settings.sectionCalendar}</h4>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-label">{t.settings.holidayCountry}</span>
-              <InfoTip text={t.settings.holidaysHelp} />
-              {appliedFlash === 'calendar' && <AppliedChip />}
-            </span>
-            <SettingsSelect
-              aria-label={t.settings.holidayCountry}
-              value={holidayCountry}
-              onChange={val => { flashApplied('calendar'); onHolidayCountryChange(isHolidayCountry(val) ? val : 'off') }}
-              options={holidayOptions}
-            />
-          </div>
-        </div>
+          </>
+        )}
 
         {/* Milestones */}
-        <div className="settings-section" id="settings-milestones">
+        {activeCategory === 'milestones' && (
+          <div className="settings-section" id="settings-milestones">
           <div className="settings-section-title-row">
             <span className="settings-item-label-group">
               <h4 className="settings-section-title">{t.settings.milestones}</h4>
@@ -1001,76 +1022,129 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
             </div>
           </div>
         </div>
+        )}
 
-        {/* Import and export */}
-        <div className="settings-section" id="settings-data">
-          <h4 className="settings-section-title">{t.settings.sectionData}</h4>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-label">{t.settings.exportAllEntries}</span>
-              <InfoTip text={t.settings.exportHelp} />
-            </span>
-            <ExportButton dates={dates} onExport={async progress => {
-              setDataTransfers(count => count + 1)
-              try { return await onExport(progress) } finally { setDataTransfers(count => count - 1) }
-            }} />
-          </div>
-          <div className="settings-item">
-            <span className="settings-item-label-group">
-              <span className="settings-item-label">{t.settings.importAllEntries}</span>
-              <InfoTip text={t.settings.importHelp} />
-            </span>
-            <ImportButton
-              existingDates={dates}
-              onImport={async (entries, progress) => {
-                setDataTransfers(count => count + 1)
-                try { return await onImport(entries, progress) } finally { setDataTransfers(count => count - 1) }
-              }}
-              existingMilestones={milestones}
-              onImportMilestones={onMilestoneAdd ? handleImportMilestones : undefined}
-            />
-          </div>
-        </div>
+        {/* Data & Storage overview */}
+        {activeCategory === 'data' && subview === null && (
+          <>
+            <div className="settings-section" id="settings-data">
+              <h4 className="settings-section-title">{t.settings.sectionData}</h4>
+              <div className="settings-item">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-label">{t.settings.exportAllEntries}</span>
+                  <InfoTip text={t.settings.exportHelp} />
+                </span>
+                <ExportButton dates={dates} onExport={async progress => {
+                  setDataTransfers(count => count + 1)
+                  try { return await onExport(progress) } finally { setDataTransfers(count => count - 1) }
+                }} />
+              </div>
+              <div className="settings-item">
+                <span className="settings-item-label-group">
+                  <span className="settings-item-label">{t.settings.importAllEntries}</span>
+                  <InfoTip text={t.settings.importHelp} />
+                </span>
+                <ImportButton
+                  existingDates={dates}
+                  onImport={async (entries, progress) => {
+                    setDataTransfers(count => count + 1)
+                    try { return await onImport(entries, progress) } finally { setDataTransfers(count => count - 1) }
+                  }}
+                  existingMilestones={milestones}
+                  onImportMilestones={onMilestoneAdd ? handleImportMilestones : undefined}
+                />
+              </div>
+            </div>
 
-        {onDiaryFolderSelected && <DiaryFolderSettings
-          disabled={folderRecoveryDisabled || dataTransfers > 0 || s3SyncBusy || s3RestoringDate !== null}
-          beforeSelect={beforeDiaryFolderSelect}
-          onSelected={onDiaryFolderSelected}
-        />}
+            <div className="settings-section settings-drilldown-section">
+              <button
+                type="button"
+                className="settings-drilldown-row"
+                onClick={() => openSubview('drive')}
+              >
+                <span className="settings-item-copytext">
+                  <span className="settings-item-label">{t.settings.aboutDataStorage}</span>
+                  <span className="settings-item-description">{t.settings.driveSummaryDesc}</span>
+                </span>
+                <span className="settings-drilldown-trailing">
+                  <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
+                </span>
+              </button>
+              <button
+                type="button"
+                className="settings-drilldown-row"
+                onClick={() => openSubview('s3')}
+              >
+                <span className="settings-item-copytext">
+                  <span className="settings-item-label">{t.settings.sectionS3}</span>
+                  <span className="settings-item-description">{t.settings.s3SummaryDesc}</span>
+                </span>
+                <span className="settings-drilldown-trailing">
+                  <span className={`settings-drilldown-status${s3InitiallyEnabled ? ' active' : ''}`}>
+                    {s3InitiallyEnabled ? t.settings.s3StatusOn : t.settings.s3StatusOff}
+                  </span>
+                  <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
+                </span>
+              </button>
+            </div>
+          </>
+        )}
 
-        {/* Google Drive */}
-        <div className="settings-section" id="settings-storage">
-          <h4 className="settings-section-title">{t.settings.aboutDataStorage}</h4>
-          <div className="settings-about settings-about-body">
-            <p className="settings-about-text">
-              {t.settings.storageIntro}
-            </p>
-            <ul className="settings-about-list">
-              {t.settings.storageItems.map((item, i) => <li key={i}>{item}</li>)}
-            </ul>
-            <a
-              href={`https://drive.google.com/drive/search?q=${folderNameForHostname(window.location.hostname)}${email ? `&authuser=${encodeURIComponent(email)}` : ''}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="settings-drive-link"
-            >
-              {t.settings.viewInDrive} ↗
-            </a>
-          </div>
-        </div>
+        {/* Google Drive subview */}
+        {activeCategory === 'data' && subview === 'drive' && (
+          <>
+            <div className="settings-subview-back-bar">
+              <button type="button" className="settings-subview-back-btn" onClick={() => setSubview(null)}>
+                <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
+                {t.settings.backToData}
+              </button>
+            </div>
+            {onDiaryFolderSelected && <DiaryFolderSettings
+              disabled={folderRecoveryDisabled || dataTransfers > 0 || s3SyncBusy || s3RestoringDate !== null}
+              beforeSelect={beforeDiaryFolderSelect}
+              onSelected={onDiaryFolderSelected}
+            />}
+            <div className="settings-section" id="settings-storage">
+              <h4 className="settings-section-title">{t.settings.aboutDataStorage}</h4>
+              <div className="settings-about settings-about-body">
+                <p className="settings-about-text">
+                  {t.settings.storageIntro}
+                </p>
+                <ul className="settings-about-list">
+                  {t.settings.storageItems.map((item, i) => <li key={i}>{item}</li>)}
+                </ul>
+                <a
+                  href={`https://drive.google.com/drive/search?q=${folderNameForHostname(window.location.hostname)}${email ? `&authuser=${encodeURIComponent(email)}` : ''}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="settings-drive-link"
+                >
+                  {t.settings.viewInDrive}
+                </a>
+              </div>
+            </div>
+          </>
+        )}
 
-        {/* S3 backup */}
-        <div className="settings-section" id="settings-backup">
-          <div className="settings-section-title-row">
-            <h4 className="settings-section-title">{t.settings.sectionS3}</h4>
-            <span className={`settings-s3-status-badge${s3InitiallyEnabled ? ' active' : ''}`}>
-              <span className="settings-s3-status-dot" aria-hidden="true" />
-              {s3InitiallyEnabled ? t.settings.s3StatusActive : t.settings.s3StatusInactive}
-            </span>
-          </div>
-          <p className="settings-section-description">
-            {t.settings.s3Help}
-          </p>
+        {/* S3 backup subview */}
+        {activeCategory === 'data' && subview === 's3' && (
+          <>
+            <div className="settings-subview-back-bar">
+              <button type="button" className="settings-subview-back-btn" onClick={() => setSubview(null)}>
+                <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
+                {t.settings.backToData}
+              </button>
+            </div>
+            <div className="settings-section" id="settings-backup">
+              <div className="settings-section-title-row">
+                <h4 className="settings-section-title">{t.settings.sectionS3}</h4>
+                <span className={`settings-s3-status-badge${s3InitiallyEnabled ? ' active' : ''}`}>
+                  {s3InitiallyEnabled ? t.settings.s3StatusActive : t.settings.s3StatusInactive}
+                </span>
+              </div>
+              <p className="settings-section-description">
+                {t.settings.s3Help}
+              </p>
 
           <div className="settings-item">
             <div className="settings-item-copytext">
@@ -1220,7 +1294,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  {t.settings.s3SetupGuide} ↗
+                  {t.settings.s3SetupGuide}
                 </a>
               </p>
               <p className="settings-s3-field-help">{t.settings.s3DownloadTfvarsHint}</p>
@@ -1390,7 +1464,10 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
             </>
           )}
         </div>
+          </>
+        )}
 
+        {activeCategory === 'about' && (
         <footer className="settings-footer">
           <DeploymentVerification />
           {(canInstall || isIosInstallable) && (
@@ -1417,12 +1494,11 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
           </div>
           <div className="settings-legal">
             <a href="/privacy" target="_blank" rel="noopener noreferrer">{t.settings.privacyPolicy}</a>
-            {' · '}
             <a href="/terms-of-service" target="_blank" rel="noopener noreferrer">{t.settings.termsOfService}</a>
-            {' · '}
             <a href="https://github.com/europeanplaice/linger" target="_blank" rel="noopener noreferrer">{t.settings.github}</a>
           </div>
         </footer>
+        )}
       </div>
       </div>
       <div className="sr-only" role="status">{appliedFlash ? t.settings.applied : ''}</div>

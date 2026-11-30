@@ -37,7 +37,7 @@ function deferred<T>() {
 
 function renderSettings() {
   const noop = () => {}
-  return render(
+  const view = render(
     <I18nProvider initialLanguage="en">
       <SettingsModal
         autoSave={false}
@@ -65,6 +65,9 @@ function renderSettings() {
       />
     </I18nProvider>,
   )
+  fireEvent.click(screen.getByRole('button', { name: /Data & storage/ }))
+  fireEvent.click(screen.getByRole('button', { name: /S3 backup/ }))
+  return view
 }
 
 beforeEach(() => {

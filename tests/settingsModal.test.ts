@@ -8,12 +8,25 @@ async function loadHarness(page: import('@playwright/test').Page) {
 
 async function render(
   page: import('@playwright/test').Page,
-  opts: { autoSave?: boolean; modalOpen?: boolean; milestones?: import('../src/types').Milestone[]; accentColor?: import('../src/hooks/useAccentColor').AccentColor } = {},
+  opts: {
+    autoSave?: boolean
+    modalOpen?: boolean
+    milestones?: import('../src/types').Milestone[]
+    accentColor?: import('../src/hooks/useAccentColor').AccentColor
+    email?: string
+    category?: 'Writing & display' | 'Milestones' | 'Account' | 'Data & storage' | 'About'
+    subview?: 'Google Drive' | 'S3 backup'
+  } = {},
 ) {
-  await page.evaluate(({ autoSave, modalOpen, milestones, accentColor }) => {
-    window.settingsHarness.render({ autoSave, modalOpen, milestones, accentColor })
-  }, { autoSave: opts.autoSave, modalOpen: opts.modalOpen, milestones: opts.milestones, accentColor: opts.accentColor })
+  await page.evaluate(({ autoSave, modalOpen, milestones, accentColor, email }) => {
+    window.settingsHarness.render({ autoSave, modalOpen, milestones, accentColor, email })
+  }, { autoSave: opts.autoSave, modalOpen: opts.modalOpen, milestones: opts.milestones, accentColor: opts.accentColor, email: opts.email })
   await page.waitForSelector('.settings-dialog')
+  if (opts.subview) {
+    await openDataSubview(page, opts.subview)
+  } else if (opts.category) {
+    await openCategory(page, opts.category)
+  }
 }
 
 async function expandMilestoneList(page: import('@playwright/test').Page) {
@@ -27,35 +40,59 @@ function milestoneRow(page: import('@playwright/test').Page, label: string) {
   })
 }
 
+async function openCategory(page: import('@playwright/test').Page, name: string) {
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: new RegExp(`^${name}`) }).click()
+}
+
+async function openDataSubview(page: import('@playwright/test').Page, name: string) {
+  await openCategory(page, 'Data & storage')
+  await page.locator('.settings-drilldown-row', { hasText: name }).click()
+}
+
 test.describe('SettingsModal — section navigation and preview', () => {
-  for (const width of [1280, 390]) {
-    test(`keeps navigation available while jumping between sections at ${width}px`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 844 })
-      await page.emulateMedia({ reducedMotion: 'reduce' })
-      await loadHarness(page)
-      await render(page)
+  test('switches categories and drilldowns on desktop (1280px)', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await loadHarness(page)
+    await render(page)
 
-      const nav = page.getByRole('navigation', { name: 'Settings sections' })
-      await expect(nav.getByRole('button', { name: 'Account', exact: true })).toHaveAttribute('aria-current', 'location')
-      const writing = nav.getByRole('button', { name: 'Writing', exact: true })
-      await writing.focus()
-      await page.keyboard.press('Enter')
-      await expect(writing).toHaveAttribute('aria-current', 'location')
-      await expect(page.getByRole('switch', { name: 'Auto-save' })).toBeInViewport()
+    const nav = page.getByRole('navigation', { name: 'Settings sections' })
+    const writing = nav.getByRole('button', { name: /^Writing & display/ })
+    await expect(writing).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByRole('switch', { name: 'Auto-save' })).toBeVisible()
 
-      const backup = nav.getByRole('button', { name: 'S3 backup', exact: true })
-      await backup.click()
-      await expect(backup).toHaveAttribute('aria-current', 'location')
-      await expect(page.locator('#settings-backup .settings-section-title')).toBeInViewport()
-      await expect(page.getByRole('button', { name: 'Close settings' })).toBeInViewport()
+    await openDataSubview(page, 'S3 backup')
+    await expect(page.locator('#settings-backup .settings-section-title')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Close settings' })).toBeVisible()
 
-      // Scrolling the reading pane also updates and reveals the current index item.
-      await page.locator('.settings-list').evaluate(el => el.scrollTo({ top: 0 }))
-      const account = nav.getByRole('button', { name: 'Account', exact: true })
-      await expect(account).toHaveAttribute('aria-current', 'location')
-      await expect(account).toBeInViewport()
-    })
-  }
+    await page.locator('.settings-subview-back-btn').click()
+    await expect(page.locator('#settings-data .settings-section-title')).toBeVisible()
+  })
+
+  test('uses stack navigation on mobile (390px)', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await loadHarness(page)
+    await render(page)
+
+    const workspace = page.locator('.settings-workspace')
+    await expect(workspace).toHaveAttribute('data-mobile-view', 'root')
+
+    await openCategory(page, 'Writing & display')
+    await expect(workspace).toHaveAttribute('data-mobile-view', 'category')
+    await expect(page.getByRole('switch', { name: 'Auto-save' })).toBeVisible()
+
+    await page.locator('.settings-mobile-back').click()
+    await expect(workspace).toHaveAttribute('data-mobile-view', 'root')
+
+    await openDataSubview(page, 'S3 backup')
+    await expect(workspace).toHaveAttribute('data-mobile-view', 'subview')
+    await expect(page.locator('#settings-backup .settings-section-title')).toBeVisible()
+
+    await page.locator('.settings-mobile-back').click()
+    await expect(workspace).toHaveAttribute('data-mobile-view', 'category')
+    await expect(page.locator('#settings-data .settings-section-title')).toBeVisible()
+  })
 
   test('previews the selected font and size together', async ({ page }) => {
     await loadHarness(page)
@@ -77,7 +114,7 @@ test.describe('SettingsModal — section navigation and preview', () => {
 test.describe('SettingsModal — milestones', () => {
   test('adds, toggles, and confirms deletion of a milestone', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     await page.getByRole('button', { name: 'Add' }).click()
     const milestoneDialog = page.getByRole('dialog', { name: 'Add Milestone' })
@@ -108,7 +145,7 @@ test.describe('SettingsModal — milestones', () => {
 
   test('allows at most fifty milestones', async ({ page }) => {
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Milestones',
       milestones: Array.from({ length: 50 }, (_, i) => ({
         id: `milestone-${i + 1}`,
         label: `Milestone ${i + 1}`,
@@ -123,7 +160,7 @@ test.describe('SettingsModal — milestones', () => {
 
   test('milestone list is expanded by default when milestones exist', async ({ page }) => {
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Milestones',
       milestones: [
         { id: 'one', label: 'Birthday', date: '2020-01-01' },
         { id: 'two', label: 'Anniversary', date: '2021-02-14' },
@@ -136,7 +173,7 @@ test.describe('SettingsModal — milestones', () => {
 
   test('clicking the toggle collapses and re-expands the milestone list', async ({ page }) => {
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Milestones',
       milestones: [
         { id: 'one', label: 'Birthday', date: '2020-01-01' },
       ],
@@ -153,7 +190,7 @@ test.describe('SettingsModal — milestones', () => {
 
   test('milestone list is visible by default when no milestones exist', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     await expect(page.locator('.settings-milestone-none')).toBeVisible()
     await expect(page.getByRole('button', { name: /show milestones/i })).toHaveCount(0)
@@ -161,7 +198,7 @@ test.describe('SettingsModal — milestones', () => {
 
   test('Add button appears in the title row alongside the usage count', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     const titleActions = page.locator('.settings-milestone-title-actions')
     await expect(titleActions.getByRole('button', { name: 'Add' })).toBeVisible()
@@ -170,7 +207,7 @@ test.describe('SettingsModal — milestones', () => {
 
   test('sizes the add button to its label', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     const titleActions = page.locator('.settings-milestone-title-actions')
     const addButton = page.getByRole('button', { name: 'Add' })
@@ -187,7 +224,7 @@ test.describe('SettingsModal — milestones', () => {
   test('title row with add button does not overflow on narrow screens', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     const titleRow = page.locator('.settings-section-title-row').filter({
       has: page.locator('.settings-milestone-title-actions'),
@@ -197,7 +234,7 @@ test.describe('SettingsModal — milestones', () => {
 
   test('keeps the date input compact and right-aligned when the form opens', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     await page.getByRole('button', { name: 'Add' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add Milestone' })
@@ -218,7 +255,7 @@ test.describe('SettingsModal — milestones', () => {
 
   test('allows at most five enabled milestone badges', async ({ page }) => {
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Milestones',
       milestones: [
         { id: 'one', label: 'One', date: '2020-01-01' },
         { id: 'two', label: 'Two', date: '2020-02-01' },
@@ -245,7 +282,7 @@ test.describe('SettingsModal — milestones', () => {
   test('keeps milestone content within the modal on narrow screens', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Milestones',
       milestones: [
         { id: 'one', label: 'Birthday', date: '2020-01-01' },
         { id: 'two', label: 'Wedding anniversary with a very long label', date: '2021-02-14' },
@@ -271,7 +308,7 @@ test.describe('SettingsModal — milestones', () => {
   test('keeps the add form and delete confirmation usable on narrow screens', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Milestones',
       milestones: [
         { id: 'one', label: 'Wedding anniversary with a very long label', date: '2021-02-14' },
       ],
@@ -308,7 +345,7 @@ test.describe('SettingsModal — milestones', () => {
 test.describe('SettingsModal — EmojiPicker', () => {
   test('Escape closes the picker without dismissing the settings modal', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
     await page.getByRole('button', { name: 'Add' }).click()
 
     await page.getByRole('button', { name: 'Emoji' }).click()
@@ -321,7 +358,7 @@ test.describe('SettingsModal — EmojiPicker', () => {
 
   test('selected emoji is saved with the new milestone', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
     await page.getByRole('button', { name: 'Add' }).click()
     const milestoneDialog = page.getByRole('dialog', { name: 'Add Milestone' })
     await expect(milestoneDialog).toBeVisible()
@@ -351,7 +388,7 @@ test.describe('SettingsModal — EmojiPicker', () => {
 
   test('clicking the active emoji again clears the selection', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
     await page.getByRole('button', { name: 'Add' }).click()
 
     const trigger = page.getByRole('button', { name: 'Emoji' })
@@ -371,7 +408,7 @@ test.describe('SettingsModal — EmojiPicker', () => {
 
   test('searching filters results and hides category tabs', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
     await page.getByRole('button', { name: 'Add' }).click()
     await page.getByRole('button', { name: 'Emoji' }).click()
 
@@ -386,7 +423,7 @@ test.describe('SettingsModal — EmojiPicker', () => {
 
   test('searching with no match shows a no-results message', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
     await page.getByRole('button', { name: 'Add' }).click()
     await page.getByRole('button', { name: 'Emoji' }).click()
 
@@ -399,7 +436,7 @@ test.describe('SettingsModal — EmojiPicker', () => {
 
   test('new milestone form shows 🎀 as the default emoji', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
     await page.getByRole('button', { name: 'Add' }).click()
 
     const trigger = page.getByRole('dialog', { name: 'Add Milestone' }).getByRole('button', { name: 'Emoji' })
@@ -408,7 +445,7 @@ test.describe('SettingsModal — EmojiPicker', () => {
 
   test('saving without changing the emoji shows 🎀 in the milestone list', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
     await page.getByRole('button', { name: 'Add' }).click()
     const milestoneDialog = page.getByRole('dialog', { name: 'Add Milestone' })
     await milestoneDialog.getByLabel('Name (e.g. Birthday)').fill('Work anniversary')
@@ -429,7 +466,7 @@ test.describe('SettingsModal — EmojiPicker', () => {
 
   test('edit form initializes the picker with the milestone\'s existing emoji', async ({ page }) => {
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Milestones',
       milestones: [{ id: 'one', label: 'Birthday', date: '2020-05-10', emoji: '🎂' }],
     })
 
@@ -583,7 +620,7 @@ test.describe('SettingsModal — theme picker', () => {
 test.describe('SettingsModal — about data storage', () => {
   test('shows about data storage section', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { subview: 'Google Drive', modalOpen: true })
 
     const aboutSection = page.locator('.settings-section').filter({ has: page.locator('h4', { hasText: 'Google Drive' }) })
     await expect(aboutSection).toBeVisible()
@@ -593,7 +630,7 @@ test.describe('SettingsModal — about data storage', () => {
 
   test('lists correct storage details', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { subview: 'Google Drive', modalOpen: true })
 
     const aboutSection = page.locator('.settings-section').filter({ has: page.locator('h4', { hasText: 'Google Drive' }) })
     const listItems = aboutSection.locator('.settings-about-list li')
@@ -607,19 +644,19 @@ test.describe('SettingsModal — about data storage', () => {
 
   test('about section appears after export section', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     const exportSection = page.locator('.settings-item').filter({ hasText: 'Export all entries' })
-    const aboutSection = page.locator('.settings-section').filter({ has: page.locator('h4', { hasText: 'Google Drive' }) })
+    const driveRow = page.locator('.settings-drilldown-row', { hasText: 'Google Drive' })
     await expect(exportSection).toBeVisible()
-    await expect(aboutSection).toBeVisible()
+    await expect(driveRow).toBeVisible()
 
     const exportBox = await exportSection.boundingBox()
-    const aboutBox = await aboutSection.boundingBox()
+    const driveBox = await driveRow.boundingBox()
     expect(exportBox).not.toBeNull()
-    expect(aboutBox).not.toBeNull()
-    if (exportBox && aboutBox) {
-      expect(aboutBox.y).toBeGreaterThan(exportBox.y)
+    expect(driveBox).not.toBeNull()
+    if (exportBox && driveBox) {
+      expect(driveBox.y).toBeGreaterThan(exportBox.y)
     }
   })
 })
@@ -627,7 +664,7 @@ test.describe('SettingsModal — about data storage', () => {
 test.describe('SettingsModal — export confirm modal', () => {
   test('clicking Export all opens confirm modal', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     await page.locator('.btn-export-modern').click()
     await expect(page.locator('.export-confirm-dialog')).toBeVisible()
@@ -635,7 +672,7 @@ test.describe('SettingsModal — export confirm modal', () => {
 
   test('confirm modal shows entry count', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     await page.locator('.btn-export-modern').click()
     await expect(page.locator('.export-confirm-desc')).toContainText('2 entries')
@@ -643,7 +680,7 @@ test.describe('SettingsModal — export confirm modal', () => {
 
   test('cancel button closes confirm modal', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     await page.locator('.btn-export-modern').click()
     await page.locator('.export-confirm-cancel').click()
@@ -652,7 +689,7 @@ test.describe('SettingsModal — export confirm modal', () => {
 
   test('Escape key closes confirm modal', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     await page.locator('.btn-export-modern').click()
     await page.keyboard.press('Escape')
@@ -661,7 +698,7 @@ test.describe('SettingsModal — export confirm modal', () => {
 
   test('overlay click closes confirm modal', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     await page.locator('.btn-export-modern').click()
     await page.mouse.click(5, 5)
@@ -670,7 +707,7 @@ test.describe('SettingsModal — export confirm modal', () => {
 
   test('Start export calls handler', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     await page.locator('.btn-export-modern').click()
     await page.locator('.export-confirm-start').click()
@@ -682,7 +719,7 @@ test.describe('SettingsModal — export confirm modal', () => {
 
   test('confirm modal explains the ZIP format with a note', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     await page.locator('.btn-export-modern').click()
 
@@ -693,7 +730,7 @@ test.describe('SettingsModal — export confirm modal', () => {
 
   test('confirm modal shows a file tree with the zip name and per-day files', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     await page.locator('.btn-export-modern').click()
 
@@ -736,7 +773,7 @@ test.describe('SettingsModal — import milestones', () => {
 
   test('imports new milestones and skips ones that already exist', async ({ page }) => {
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Data & storage',
       modalOpen: true,
       milestones: [{ id: 'existing-1', label: 'Birthday', date: '2020-01-01' }],
     })
@@ -753,6 +790,7 @@ test.describe('SettingsModal — import milestones', () => {
     await page.locator('.import-confirm-start').click() // dismiss the "Done" summary dialog
     await expect(page.locator('.import-confirm-dialog')).not.toBeVisible()
 
+    await openCategory(page, 'Milestones')
     await expandMilestoneList(page)
     await expect(page.locator('.settings-milestone-row', { hasText: 'Birthday' })).toHaveCount(1)
     await expect(page.locator('.settings-milestone-row', { hasText: 'Anniversary' })).toHaveCount(1)
@@ -761,7 +799,7 @@ test.describe('SettingsModal — import milestones', () => {
 
   test('does not exceed the 50-milestone cap when importing', async ({ page }) => {
     await loadHarness(page)
-    await render(page, {
+    await render(page, { category: 'Data & storage',
       modalOpen: true,
       milestones: Array.from({ length: 49 }, (_, i) => ({
         id: `existing-${i + 1}`,
@@ -781,6 +819,8 @@ test.describe('SettingsModal — import milestones', () => {
     await page.locator('.import-confirm-start').click()
     await expect(page.locator('.import-confirm-desc')).toContainText('Milestones: 1 added, 2 skipped')
 
+    await page.locator('.import-confirm-start').click()
+    await openCategory(page, 'Milestones')
     await expect(page.getByText('50 / 50 registered')).toBeVisible()
   })
 })
@@ -788,7 +828,7 @@ test.describe('SettingsModal — import milestones', () => {
 test.describe('SettingsModal — Drive folder link', () => {
   test('shows a link to the Drive folder', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { subview: 'Google Drive', modalOpen: true })
 
     const link = page.locator('.settings-drive-link')
     await expect(link).toBeVisible()
@@ -800,7 +840,7 @@ test.describe('SettingsModal — Drive folder link', () => {
 
   test('link opens in a new tab', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { subview: 'Google Drive', modalOpen: true })
 
     const link = page.locator('.settings-drive-link')
     await expect(link).toHaveAttribute('target', '_blank')
@@ -809,8 +849,7 @@ test.describe('SettingsModal — Drive folder link', () => {
 
   test('link includes authuser param when email is provided', async ({ page }) => {
     await loadHarness(page)
-    await page.evaluate(() => window.settingsHarness.render({ modalOpen: true, email: 'test@example.com' }))
-    await page.waitForSelector('.settings-dialog')
+    await render(page, { subview: 'Google Drive', modalOpen: true, email: 'test@example.com' })
 
     const link = page.locator('.settings-drive-link')
     const href = await link.getAttribute('href')
@@ -819,7 +858,7 @@ test.describe('SettingsModal — Drive folder link', () => {
 
   test('link has no authuser param when email is not provided', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { subview: 'Google Drive', modalOpen: true })
 
     const link = page.locator('.settings-drive-link')
     const href = await link.getAttribute('href')
@@ -912,7 +951,7 @@ test.describe('SettingsModal — font size select', () => {
 test.describe('SettingsModal — sign out button', () => {
   test('is in the account section and has transparent background at rest', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Account' })
 
     const signOut = page.locator('.settings-account-row .settings-signout-btn')
     await expect(signOut).toBeVisible()
@@ -930,7 +969,7 @@ test.describe('SettingsModal — sign out button', () => {
 
   test('does not sign out immediately — shows a confirmation dialog first', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Account' })
 
     await page.locator('.settings-signout-btn').click()
 
@@ -944,7 +983,7 @@ test.describe('SettingsModal — sign out button', () => {
 
   test('cancelling the confirmation keeps the session', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Account' })
 
     await page.locator('.settings-signout-btn').click()
     const confirm = page.getByRole('dialog', { name: 'Sign out?' })
@@ -958,7 +997,7 @@ test.describe('SettingsModal — sign out button', () => {
 
   test('confirming triggers sign out', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Account' })
 
     await page.locator('.settings-signout-btn').click()
     const confirm = page.getByRole('dialog', { name: 'Sign out?' })
@@ -1070,7 +1109,7 @@ test.describe('SettingsModal — InfoTip', () => {
     await loadHarness(page)
     await render(page)
 
-    const holidaysItem = page.locator('#settings-calendar .settings-item')
+    const holidaysItem = page.locator('#settings-calendar')
     await holidaysItem.getByRole('button', { name: 'More information' }).click()
     const popover = page.locator('.infotip-popover').filter({ hasText: 'Shows public holidays' })
     await expect(popover).toBeVisible()
@@ -1083,7 +1122,7 @@ test.describe('SettingsModal — InfoTip', () => {
     await loadHarness(page)
     await render(page)
 
-    const holidaysItem = page.locator('#settings-calendar .settings-item')
+    const holidaysItem = page.locator('#settings-calendar')
     await holidaysItem.getByRole('button', { name: 'More information' }).click()
     const popover = page.locator('.infotip-popover').filter({ hasText: 'Shows public holidays' })
     await expect(popover).toBeVisible()
@@ -1096,7 +1135,7 @@ test.describe('SettingsModal — InfoTip', () => {
     await loadHarness(page)
     await render(page)
 
-    const holidaysItem = page.locator('#settings-calendar .settings-item')
+    const holidaysItem = page.locator('#settings-calendar')
     const infoBtn = holidaysItem.getByRole('button', { name: 'More information' })
 
     await expect(infoBtn).toHaveAttribute('aria-expanded', 'false')
@@ -1108,7 +1147,7 @@ test.describe('SettingsModal — InfoTip', () => {
 
   test('clicking the Share info button shows help text', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'About', modalOpen: true })
 
     const shareItem = page.locator('.settings-item', { hasText: 'Share this app' })
     await shareItem.getByRole('button', { name: 'More information' }).click()
@@ -1119,7 +1158,7 @@ test.describe('SettingsModal — InfoTip', () => {
 
   test('Share info popover closes on outside click', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'About', modalOpen: true })
 
     const shareItem = page.locator('.settings-item', { hasText: 'Share this app' })
     await shareItem.getByRole('button', { name: 'More information' }).click()
@@ -1134,7 +1173,7 @@ test.describe('SettingsModal — InfoTip', () => {
 test.describe('SettingsModal — milestone form help text', () => {
   test('shows recurring help text by default in the add form', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     await page.getByRole('button', { name: 'Add' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add Milestone' })
@@ -1145,7 +1184,7 @@ test.describe('SettingsModal — milestone form help text', () => {
 
   test('switches help text when toggling to one-time', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     await page.getByRole('button', { name: 'Add' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add Milestone' })
@@ -1156,7 +1195,7 @@ test.describe('SettingsModal — milestone form help text', () => {
 
   test('switches back to recurring help text when toggling back', async ({ page }) => {
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Milestones' })
 
     await page.getByRole('button', { name: 'Add' }).click()
     const dialog = page.getByRole('dialog', { name: 'Add Milestone' })
@@ -1182,13 +1221,13 @@ test.describe('SettingsModal — settings-item layout', () => {
 
   test('Export all and Share buttons have equal width', async ({ page }) => {
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     const exportBtn = page.locator('.btn-export-modern')
-    // `.settings-action-btn` is shared with the S3 section's Test/Save buttons —
-    // scope by accessible name to get the Share button specifically.
-    const shareBtn = page.getByRole('button', { name: 'Share' })
     const exportBox = await exportBtn.boundingBox()
+
+    await openCategory(page, 'About')
+    const shareBtn = page.getByRole('button', { name: 'Share' })
     const shareBox = await shareBtn.boundingBox()
 
     expect(exportBox).not.toBeNull()
@@ -1226,7 +1265,7 @@ test.describe('SettingsModal — mobile layout (≤480px)', () => {
   test('picker items do not overflow the dialog on 360px screen', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 812 })
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Writing & display' })
 
     for (const selector of [
       '.settings-item:has(.settings-theme-picker)',
@@ -1241,7 +1280,7 @@ test.describe('SettingsModal — mobile layout (≤480px)', () => {
   test('theme picker stacks below its label on 360px screen', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 812 })
     await loadHarness(page)
-    await render(page)
+    await render(page, { category: 'Writing & display' })
 
     const label = page.locator('.settings-item:has(.settings-theme-picker) .settings-item-label')
     const picker = page.locator('.settings-theme-picker')
@@ -1258,8 +1297,7 @@ test.describe('SettingsModal — mobile layout (≤480px)', () => {
   test('account email wraps instead of truncating on narrow screens', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 812 })
     await loadHarness(page)
-    await page.evaluate(() => window.settingsHarness.render({ email: 'a.very.long.email.address@example.com' }))
-    await page.waitForSelector('.settings-dialog')
+    await render(page, { category: 'Account', email: 'a.very.long.email.address@example.com' })
 
     const email = page.locator('.settings-account-email')
     const whiteSpace = await email.evaluate(el => getComputedStyle(el).whiteSpace)
@@ -1270,13 +1308,13 @@ test.describe('SettingsModal — mobile layout (≤480px)', () => {
   test('export and share items do not overflow on 360px screen', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 812 })
     await loadHarness(page)
-    await render(page, { modalOpen: true })
+    await render(page, { category: 'Data & storage', modalOpen: true })
 
     const exportItem = page.locator('.settings-item:has(.settings-export)')
     expect(await exportItem.evaluate(el => el.scrollWidth)).toBe(await exportItem.evaluate(el => el.clientWidth))
 
-    // `.settings-action-btn` is shared with the S3 section's Test/Save buttons —
-    // scope by accessible name to get the Share row specifically.
+    await page.locator('.settings-mobile-back').click()
+    await openCategory(page, 'About')
     const shareItem = page.locator('.settings-item', { has: page.getByRole('button', { name: 'Share' }) })
     expect(await shareItem.evaluate(el => el.scrollWidth)).toBe(await shareItem.evaluate(el => el.clientWidth))
   })
@@ -1337,7 +1375,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
     await routeS3(page, {
       initial: { enabled: true, roleArn: 'arn:aws:iam::123456789012:role/x', bucket: 'existing-bucket', region: 'eu-west-1' },
     })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
 
     await expect(bucketField(page)).toHaveValue('existing-bucket')
     await expect(regionField(page)).toHaveValue('eu-west-1')
@@ -1348,7 +1386,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
   test('Test connection shows a success message on a valid connection', async ({ page }) => {
     await loadHarness(page)
     await routeS3(page, { testResult: { ok: true } })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
     await fillConnectionFields(page)
 
     await page.getByRole('button', { name: 'Test connection' }).click()
@@ -1360,7 +1398,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
   test('Test connection surfaces the server error message on failure', async ({ page }) => {
     await loadHarness(page)
     await routeS3(page, { testResult: { ok: false, error: 'Access denied' } })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
     await fillConnectionFields(page)
 
     await page.getByRole('button', { name: 'Test connection' }).click()
@@ -1372,7 +1410,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
     await loadHarness(page)
     let called = false
     await routeS3(page, { onTest: () => { called = true } })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
 
     const testBtn = page.getByRole('button', { name: 'Test connection' })
     await expect(testBtn).toBeEnabled()
@@ -1399,7 +1437,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
       precheckResult: { ok: true, collisions: [] },
       onSave: body => { saved = body },
     })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
     await fillConnectionFields(page)
 
     await page.getByRole('button', { name: 'Enable S3 backup', exact: true }).click()
@@ -1416,7 +1454,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
       precheckResult: { ok: true, collisions: ['diary-2026-01-01.txt', 'diary-2026-01-02.txt'] },
       onSave: () => { saveCount++ },
     })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
     await fillConnectionFields(page)
 
     await page.getByRole('button', { name: 'Enable S3 backup', exact: true }).click()
@@ -1440,7 +1478,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
       precheckResult: { ok: true, collisions: ['diary-2026-01-01.txt'] },
       onSave: () => { saveCount++ },
     })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
     await fillConnectionFields(page)
     await page.getByRole('button', { name: 'Enable S3 backup', exact: true }).click()
 
@@ -1466,7 +1504,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
       precheckCalled = true
       await route.fulfill({ json: { ok: true, collisions: ['should-not-be-checked.txt'] } })
     })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
     await expect(statusBadge(page)).toHaveText('Active (auto-backup on)')
 
     await page.getByRole('button', { name: 'Save changes', exact: true }).click()
@@ -1488,7 +1526,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
         lastSyncErrorAt: '2026-07-01T00:00:00.000Z',
       },
     })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
 
     await expect(page.getByText(/Backup sync failing: Access Denied/)).toBeVisible()
 
@@ -1516,7 +1554,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
       continued++
       await route.fulfill({ json: { ok: true } })
     })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
     await expect(statusBadge(page)).toHaveText('Active (auto-backup on)')
     await bucketField(page).fill('new-bucket')
     await page.getByRole('button', { name: 'Save changes', exact: true }).click()
@@ -1526,7 +1564,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
   test('editing a connection field after a successful Test clears the stale result', async ({ page }) => {
     await loadHarness(page)
     await routeS3(page, { testResult: { ok: true } })
-    await render(page)
+    await render(page, { subview: 'S3 backup' })
     await fillConnectionFields(page)
     await page.getByRole('button', { name: 'Test connection' }).click()
     await expect(page.getByRole('button', { name: 'Connected' })).toBeVisible()
