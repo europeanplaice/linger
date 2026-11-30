@@ -464,13 +464,13 @@ test.describe('EntryEditor — date header', () => {
 })
 
 test.describe('EntryEditor — auto-save', () => {
-  test('auto-save fires after a short idle period and briefly shows saved state', async ({ page }) => {
+  test('auto-save silently waits for a short idle period and reports when saved', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: '' })
 
     await page.fill('textarea.editor-textarea', 'auto-save content')
-    await expect(page.locator('.editor-save-status')).toHaveText('Waiting to save')
+    await expect(page.locator('.editor-save-status')).toHaveAttribute('data-phase', 'waiting')
     // Ensure React has registered the auto-save timer after the fill
     await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
 
@@ -482,6 +482,7 @@ test.describe('EntryEditor — auto-save', () => {
     const saveCalls = await page.evaluate(() => window.editorHarness.saveCalls())
     expect(saveCalls).toHaveLength(1)
     expect(saveCalls[0].content).toBe('auto-save content')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
   })
 
   test('auto-save does not fire while hasConflict is true (deletion conflict)', async ({ page }) => {
@@ -564,7 +565,7 @@ test.describe('EntryEditor — auto-save', () => {
     await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: true })
 
     await page.fill('textarea.editor-textarea', 'dirty auto-save content')
-    await expect(page.getByRole('button', { name: 'Save now' })).toBeVisible()
+    await expect(page.locator('.editor-save-status')).toHaveAttribute('data-phase', 'waiting')
 
     await page.keyboard.press('Control+S')
     await page.waitForFunction(() => window.editorHarness.saveCalls().length > 0)
@@ -2807,17 +2808,18 @@ test.describe('EntryEditor — unsaved indicator', () => {
     await expect(status.locator('.editor-save-dot--waiting')).toBeVisible()
   })
 
-  test('unsaved label stays visible during auto-save without adding a text separator', async ({ page }) => {
+  test('auto-save shows no status message or save button while waiting', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: true })
 
     await page.fill('textarea.editor-textarea', 'edited content')
 
-    const unsaved = page.locator('.editor-save-status')
-    await expect(unsaved).toBeVisible()
-    await expect(unsaved).toHaveText('Waiting to save')
-    expect(await unsaved.textContent()).not.toContain('·')
+    const status = page.locator('.editor-save-status')
+    await expect(status).toHaveAttribute('data-phase', 'waiting')
+    await expect(status).toHaveClass(/sr-only/)
+    await expect(status).toBeEmpty()
+    await expect(page.getByRole('button', { name: 'Save now' })).toHaveCount(0)
   })
 
   test('unsaved label disappears after saving', async ({ page }) => {

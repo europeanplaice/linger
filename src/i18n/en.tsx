@@ -241,7 +241,6 @@ export const en = {
     failedToLoadHint: 'Check your connection, then try loading this entry again.',
     changedElsewhere: 'This entry changed on another device.',
     saveFailed: 'Save failed.',
-    saveWaiting: 'Waiting to save',
     saveSyncPending: 'Waiting to sync',
     autoSavePaused: 'Auto-save paused',
     saveRetry: 'Retry',

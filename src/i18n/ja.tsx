@@ -229,7 +229,6 @@ export const ja: Dictionary = {
     failedToLoadHint: '接続を確認してから、もう一度読み込んでください。',
     changedElsewhere: 'この日記は別の端末で変更されています。',
     saveFailed: '保存に失敗しました。',
-    saveWaiting: '保存待ち',
     saveSyncPending: '同期待ち',
     autoSavePaused: '自動保存を一時停止中',
     saveRetry: '再試行',

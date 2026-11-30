@@ -1771,17 +1771,17 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     : savePhase === 'offline' ? t.entry.saveSyncPending
     : savePhase === 'error' ? t.entry.saveFailed
     : savePhase === 'paused' ? t.entry.autoSavePaused
-    : savePhase === 'waiting' ? (autoSave ? t.entry.saveWaiting : t.common.unsaved)
+    : savePhase === 'waiting' && !autoSave ? t.common.unsaved
     : savePhase === 'saved' ? t.common.saved
     : ''
 
-  const saveStatusVisible = savePhase !== 'saved' && savePhase !== 'idle'
+  const saveStatusVisible = saveStatusText !== '' && savePhase !== 'saved'
   const saveAction: 'save' | 'save-now' | 'retry' | null =
-    !isDirty || hasConflict || saving || loading || loadFailed
+    !isDirty || hasConflict || saving || loading || loadFailed || savePhase === 'offline'
       ? null
-      : autoSave
-        ? (isOnline ? (status === t.entry.saveFailed ? 'retry' : 'save-now') : null)
-        : (savePhase === 'offline' ? null : status === t.entry.saveFailed ? 'retry' : 'save')
+      : savePhase === 'error' ? 'retry'
+      : savePhase === 'paused' ? 'save-now'
+      : autoSave ? null : 'save'
 
   return (
     <>
