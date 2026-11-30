@@ -3,6 +3,7 @@ import { broadcastDeviceSessionChanged, requestVaultKeyFromSiblingTab } from './
 
 export type RememberDays = 0 | 1 | 7
 export type TabSessionRestore = 'restored' | 'missing' | 'unavailable'
+export interface RestoredDeviceAccount { userId: string; googleSub: string }
 
 const LEGACY_TAB_KEY = 'linger_tab_session_v1'
 const LEGACY_DEVICE_KEY = 'linger_device_session_v1'
@@ -230,7 +231,9 @@ function isCurrentRecord(record: StoredDeviceUnlock): boolean {
       (typeof record.encrypted?.iv === 'string' && typeof record.encrypted.ciphertext === 'string'))
 }
 
-async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promise<'ok' | 'rejected' | 'unavailable'> {
+async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promise<
+  { status: 'ok'; googleSub: string | null } | { status: 'rejected' | 'unavailable' }
+> {
   try {
     const headers = new Headers()
     setVaultHeadersForKey(headers, userId, rawKey)
@@ -241,11 +244,14 @@ async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promis
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
-    if (response.ok) return 'ok'
-    if (response.status === 408 || response.status === 429 || response.status >= 500) return 'unavailable'
-    return 'rejected'
+    if (response.ok) {
+      const payload = await response.json().catch(() => null) as { googleSub?: unknown } | null
+      return { status: 'ok', googleSub: typeof payload?.googleSub === 'string' ? payload.googleSub : null }
+    }
+    if (response.status === 408 || response.status === 429 || response.status >= 500) return { status: 'unavailable' }
+    return { status: 'rejected' }
   } catch {
-    return 'unavailable'
+    return { status: 'unavailable' }
   }
 }
 
@@ -391,7 +397,7 @@ export function enableTabSession(
   })
 }
 
-async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => boolean): Promise<TabSessionRestore> {
+async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => boolean, onAccountRestored?: (account: RestoredDeviceAccount) => void): Promise<TabSessionRestore> {
   if (!isCurrentRecord(record)) {
     // v1 records lack a server-bound grant. Discard them without restoring.
     await updateStoredRecord(record)
@@ -433,8 +439,8 @@ async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => 
       return 'missing'
     }
     const check = await verifyVaultWithServer(record.userId, rawKey)
-    if (check === 'unavailable') return 'unavailable'
-    if (check === 'rejected') {
+    if (check.status === 'unavailable') return 'unavailable'
+    if (check.status !== 'ok') {
       await updateStoredRecord(record)
       return 'missing'
     }
@@ -445,6 +451,7 @@ async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => 
     // A new tab must use the saved grant independently. Sharing this key in
     // memory would bypass the grant check once the deadline passes.
     unlockVaultWithKey(record.userId, rawKey, false)
+    if (check.googleSub) onAccountRestored?.({ userId: record.userId, googleSub: check.googleSub })
     return 'restored'
   } finally {
     payload?.secretBytes.fill(0)
@@ -452,7 +459,7 @@ async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => 
   }
 }
 
-export function restoreTabSession(stillCurrent: () => boolean = () => true): Promise<TabSessionRestore> {
+export function restoreTabSession(stillCurrent: () => boolean = () => true, onDeviceAccountRestored?: (account: RestoredDeviceAccount) => void): Promise<TabSessionRestore> {
   removeLegacyStorage()
   const generation = sessionGeneration
   const revision = getVaultRevision()
@@ -461,15 +468,15 @@ export function restoreTabSession(stillCurrent: () => boolean = () => true): Pro
     if (!isCurrent() || getVaultUserId()) return 'missing'
     const record = await readStoredRecord()
     if (!isCurrent()) return 'missing'
-    if (record) return restoreDeviceRecord(record, isCurrent)
+    if (record) return restoreDeviceRecord(record, isCurrent, onDeviceAccountRestored)
 
     const handoff = await requestVaultKeyFromSiblingTab()
     if (!handoff) return 'missing'
     try {
       if (!isCurrent()) return 'missing'
       const check = await verifyVaultWithServer(handoff.userId, handoff.key)
-      if (check === 'unavailable') return 'unavailable'
-      if (check !== 'ok' || !isCurrent() || await readStoredRecord() || !isCurrent()) return 'missing'
+      if (check.status === 'unavailable') return 'unavailable'
+      if (check.status !== 'ok' || !isCurrent() || await readStoredRecord() || !isCurrent()) return 'missing'
       unlockVaultWithKey(handoff.userId, handoff.key)
       return 'restored'
     } finally {

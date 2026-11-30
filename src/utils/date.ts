@@ -7,6 +7,16 @@ export function todayYmd(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+export function dateFromHash(): string | null {
+  const hash = typeof window === 'undefined' ? '' : window.location.hash.slice(1)
+  return /^\d{4}-\d{2}-\d{2}$/.test(hash) ? hash : null
+}
+
+export function initialDiaryDate(): string {
+  if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('shortcut') === 'today') return todayYmd()
+  return dateFromHash() ?? todayYmd()
+}
+
 export function yesterdayYmd(): string {
   const d = new Date()
   d.setDate(d.getDate() - 1)

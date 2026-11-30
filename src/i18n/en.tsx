@@ -311,6 +311,8 @@ export const en = {
     keepLocal: 'Keep local',
     overwrite: 'Overwrite',
     loadingEntry: 'Loading entry',
+    cachedEntry: 'Cached diary entry',
+    checkingCachedEntry: 'Showing the saved copy while checking for updates…',
     placeholder: 'Write your thoughts here...',
     newPlaceholder: 'What would you like to remember about this day?',
     charCount: (n: number) => `${n} ${n === 1 ? 'char' : 'chars'}`,

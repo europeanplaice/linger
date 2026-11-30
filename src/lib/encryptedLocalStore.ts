@@ -31,7 +31,7 @@ export class LocalWriteConflictError extends Error {
 interface DraftKeyMarker { ownerHash: string; userId: string; group: string; revision: string; envelope: LocalDataEnvelope }
 export interface DraftKeyGuard { ownerHash: string; revision: string }
 
-async function draftOwnerHash(owner: string): Promise<string> {
+export async function draftOwnerHash(owner: string): Promise<string> {
   const normalized = owner.trim().toLowerCase()
   if (!normalized) throw new Error('A verified draft owner is required')
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`linger-draft-owner-v1:${normalized}`))

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { baseUrl } from './baseUrl'
 import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
+import { deferred } from './helpers/deferred'
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -31,6 +32,102 @@ test('valid session skips login screen and shows diary directly', async ({ page 
   await expect(page.locator('.login-screen')).toHaveCount(0)
   await expect.poll(() => page.evaluate(() => localStorage.getItem('linger_session_user'))).toMatch(/^sha256:[0-9a-f]{64}$/)
   expect(await page.evaluate(() => localStorage.getItem('linger_serendipity_seen'))).toBeNull()
+})
+
+test('device unlock shows the selected cached entry read-only until the Drive entry arrives', async ({ page }) => {
+  const date = '2026-04-30'
+  const email = 'startup@example.com'
+  const googleSub = 'startup-google-account'
+  const cachedContent = 'Previously saved entry'
+  const freshContent = 'Latest entry from Drive'
+  const meta = { id: 'startup-file', name: `diary-${date}.txt`, version: '1' }
+  const secret = Buffer.alloc(32, 12).toString('base64url')
+  let grant: { id: string; userId: string; expiresAt: number; secret: string }
+  let reloading = false
+  const vaultCheck = deferred<void>()
+  const checkedVault = deferred<void>()
+  const googleRefresh = deferred<void>()
+  const entryLookup = deferred<void>()
+  const requestedEntry = deferred<void>()
+
+  await installMockOAuthCredentials(page, { seedOnModuleLoad: 1, seedVaultOnModuleLoad: 1 })
+  await page.route('/auth/passkey/device-unlock', async route => {
+    if (route.request().method() === 'POST') {
+      grant = { id: route.request().postDataJSON().id, userId: route.request().headers()['x-linger-vault-user'], expiresAt: Date.now() + 86_400_000, secret }
+    }
+    await route.fulfill({ json: grant })
+  })
+  await page.route('/auth/passkey/session', async route => {
+    checkedVault.resolve()
+    await vaultCheck.promise
+    await route.fulfill({ json: { valid: true, googleSub } })
+  })
+  await page.route('/auth/refresh', async route => {
+    await googleRefresh.promise
+    await route.fulfill({ json: { accessToken: 'restored-access', idToken: 'restored-id', expiresAt: Date.now() + 3600_000 } })
+  })
+  await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email, googleSub } }))
+  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [{ ...meta, version: reloading ? '2' : '1' }] } }))
+  await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
+  await page.route('/api/drive/entry/**', async route => {
+    if (!new URL(route.request().url()).pathname.endsWith(`/${date}`)) return route.fulfill({ status: 404 })
+    if (reloading) {
+      requestedEntry.resolve()
+      await entryLookup.promise
+    }
+    await route.fulfill({ json: { meta: { ...meta, version: reloading ? '2' : '1' } } })
+  })
+  await mockGoogleDrive(page, { read: id => id === meta.id ? (reloading ? freshContent : cachedContent) : undefined })
+
+  try {
+    await page.goto(`${baseUrl}/#${date}`)
+    await expect(page.locator('.editor-textarea')).toHaveValue(cachedContent)
+    await page.evaluate(async () => {
+      const path = '/src/lib/tabSession.ts'
+      const { enableTabSession } = await import(/* @vite-ignore */ path)
+      await enableTabSession(1)
+    })
+    await expect.poll(() => page.evaluate(async ({ date, googleSub }) => {
+      const cachePath = '/src/lib/secureCache.ts'
+      const vaultPath = '/src/lib/passkeyVault.ts'
+      const { getVaultUserId } = await import(/* @vite-ignore */ vaultPath)
+      const { readStartupCachedEntry } = await import(/* @vite-ignore */ cachePath)
+      const userId = getVaultUserId()
+      const [matching, different] = await Promise.all([
+        readStartupCachedEntry({ userId, googleSub }, date),
+        readStartupCachedEntry({ userId, googleSub: 'different-google-account' }, date),
+      ])
+      return { matching: matching?.content, different }
+    }, { date, googleSub })).toEqual({ matching: cachedContent, different: null })
+
+    reloading = true
+    await page.reload()
+    await checkedVault.promise
+    const preview = page.getByRole('textbox', { name: 'Cached diary entry' })
+    await expect(preview).toHaveCount(0)
+
+    vaultCheck.resolve()
+    await expect(page.locator('.restoring-app')).toBeVisible()
+    await expect(preview).toBeVisible()
+    await expect(preview).toHaveValue(cachedContent)
+    await expect(preview).not.toBeEditable()
+
+    googleRefresh.resolve()
+    await requestedEntry.promise
+    await expect(page.locator('.restoring-app')).toHaveCount(0)
+    await expect(preview).toBeVisible()
+    await expect(preview).toHaveValue(cachedContent)
+    await expect(preview).not.toBeEditable()
+
+    entryLookup.resolve()
+    await expect(page.locator('.editor-textarea')).toHaveValue(freshContent)
+    await expect(page.locator('.editor-textarea')).toBeEditable()
+    await expect(preview).toHaveCount(0)
+  } finally {
+    vaultCheck.resolve()
+    googleRefresh.resolve()
+    entryLookup.resolve()
+  }
 })
 
 test('asks the user to close older tabs before upgrading legacy draft storage', async ({ page }) => {

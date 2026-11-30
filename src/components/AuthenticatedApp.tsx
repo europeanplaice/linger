@@ -29,7 +29,7 @@ import { SearchBar } from './SearchBar'
 import type { SearchBarHandle } from './SearchBar'
 import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal } from './lazy'
 import { AppIcon } from './AppIcon'
-import { todayYmd, shiftDate } from '../utils/date'
+import { dateFromHash, initialDiaryDate, todayYmd, shiftDate } from '../utils/date'
 import { recollectionDatesToPrefetch, recollectionRandomCandidates } from '../utils/recollectionDates'
 import { recollectionHint } from '../utils/recollectionHint'
 import { weightedOrder } from '../utils/serendipityWeights'
@@ -41,17 +41,11 @@ import { useTfIdfSearch } from '../hooks/useTfIdfSearch'
 import type { LoadedDiaryEntry } from '../types'
 import { useI18n } from '../i18n'
 
-const DATE_HASH_RE = /^\d{4}-\d{2}-\d{2}$/
 const MOBILE_MEDIA_QUERY = '(max-width: 640px)'
 const FOCUS_REFRESH_MIN_MS = 1000
 
 interface SidebarHistoryState {
   grassPufferSidebar?: boolean
-}
-
-function dateFromHash(): string | null {
-  const hash = window.location.hash.slice(1)
-  return DATE_HASH_RE.test(hash) ? hash : null
 }
 
 function readStoredAutoSave(): boolean {
@@ -119,6 +113,8 @@ export function AuthenticatedApp({
     status,
     tokenExpired,
     expiryRecovering,
+    startupPreview,
+    dismissStartupPreview,
     email,
     googleSub,
     googleClientId,
@@ -166,7 +162,7 @@ export function AuthenticatedApp({
   const isOnline = useOnline()
   const previewParams = new URLSearchParams(window.location.search).getAll('preview')
   const forceEmptyState = previewParams.includes('empty-state')
-  const [selectedDate, setSelectedDate] = useState(() => dateFromHash() ?? todayYmd())
+  const [selectedDate, setSelectedDate] = useState(initialDiaryDate)
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
   useEffect(() => {
@@ -226,6 +222,10 @@ export function AuthenticatedApp({
   const editorDirtyRef = useRef(editorDirty)
   const sidebarOpenRef = useRef(sidebarOpen)
   const lastFocusRefreshRef = useRef(0)
+
+  useEffect(() => {
+    if (startupPreview && selectedDate !== startupPreview.date) dismissStartupPreview()
+  }, [startupPreview, selectedDate, dismissStartupPreview])
 
   useEffect(() => {
     selectedDateRef.current = selectedDate
@@ -948,6 +948,8 @@ export function AuthenticatedApp({
         <EntryEditor
           key={`account:${googleSub ?? email ?? 'unknown'}`}
           date={selectedDate}
+          startupCachedContent={startupPreview?.date === selectedDate ? startupPreview.content : undefined}
+          onStartupEntryLoaded={dismissStartupPreview}
           getContent={diary.getContent}
           onCheckRemoteFreshness={diary.checkEntryFreshness}
           onSave={handleSave}

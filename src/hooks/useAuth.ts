@@ -2,10 +2,10 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { startSignIn, checkSession, revokeSession, refreshGoogleCredentials, clearPendingGoogleCredential, hasPendingGoogleCredential } from '../api/auth'
 import { accountIdentity, announceAccount, getAccountSnapshot, invalidateAccount, matchesAuthEventAccount, readAuthEvent, setActiveAccount, subscribeAccountChanges } from '../lib/accountSession'
 import { clearOAuthCredentials, getOAuthCredentials } from '../lib/oauthCredentials'
-import { clearVaultKey, getVaultUserId } from '../lib/passkeyVault'
+import { clearVaultKey, getVaultRevision, getVaultUserId } from '../lib/passkeyVault'
 import { addPasskey as addPasskeyCredential, loginWithPasskey, registerPasskey } from '../api/passkeys'
 import { clearTabSession, enableTabSession, restoreTabSession } from '../lib/tabSession'
-import type { RememberDays } from '../lib/tabSession'
+import type { RememberDays, RestoredDeviceAccount } from '../lib/tabSession'
 import { broadcastVaultLock, subscribeVaultHandoff } from '../lib/vaultHandoff'
 import { authFeedbackCode } from '../lib/authFeedback'
 import type { PasskeyPhase } from '../lib/authFeedback'
@@ -18,6 +18,12 @@ export type AuthErrorCode = 'sign_in_failed' | 'account_mismatch' | 'cancelled' 
 export type GoogleConnection = 'idle' | 'restoring' | 'unavailable' | 'required'
 export type SavedSessionConnection = Exclude<GoogleConnection, 'required'>
 
+interface StartupPreview extends RestoredDeviceAccount {
+  date: string
+  owner: string
+  content: string
+}
+
 interface SignInOptions {
   selectAccount?: boolean
   expectedGoogleSub?: string | null
@@ -29,6 +35,8 @@ export interface AuthState {
   /** True while a silent credential refresh is still deciding whether the expiry is real. */
   expiryRecovering: boolean
   hadSession: boolean
+  startupPreview: StartupPreview | null
+  dismissStartupPreview: () => void
   email: string | null
   googleSub: string | null
   googleClientId: string | null
@@ -66,7 +74,7 @@ function rememberSession(signedIn: boolean): void {
   try { localStorage.setItem('linger_had_session', String(signedIn)) } catch { /* Tracking must not prevent authentication changes. */ }
 }
 
-export function useAuth(): AuthState {
+export function useAuth(startupDate?: string): AuthState {
   const [status, setStatus] = useState<AuthStatus>('initializing')
   const [tokenExpired, setTokenExpired] = useState(false)
   // A 401 often only means the access token lapsed while the PWA was suspended
@@ -81,6 +89,8 @@ export function useAuth(): AuthState {
   const [hadSession] = useState<boolean>(
     () => { try { return localStorage.getItem('linger_had_session') === 'true' } catch { return false } }
   )
+  const [startupPreview, setStartupPreview] = useState<StartupPreview | null>(null)
+  const dismissStartupPreview = useCallback(() => setStartupPreview(null), [])
   const [authError, setAuthError] = useState<AuthErrorCode | null>(null)
   const [signingIn, setSigningIn] = useState(false)
   const [vaultStatus, setVaultStatus] = useState<'locked' | 'unlocked' | 'unsupported'>('locked')
@@ -109,6 +119,7 @@ export function useAuth(): AuthState {
   const needsGoogleCredential = useRef(true)
 
   const lockVaultLocal = useCallback(() => {
+    setStartupPreview(null)
     setRememberDeviceRetry(null)
     setGoogleConnection('idle')
     setSavedSessionConnection('idle')
@@ -173,11 +184,13 @@ export function useAuth(): AuthState {
   useEffect(() => {
     clearSeen()
     const unsubscribe = subscribeAccountChanges(event => {
+      setStartupPreview(preview => preview && matchesAuthEventAccount(event.account, accountIdentity(preview)) ? preview : null)
       // Initial session restoration checks the event again after the response;
       // two tabs restoring the same account must not sign each other out.
       if (restoring.current && event.account !== null) return
       if (event.account === null || !matchesAuthEventAccount(event.account, getAccountSnapshot().account)) invalidateAccount()
     }, () => {
+      setStartupPreview(null)
       authRevision.current++
       needsGoogleCredential.current = true
       restoring.current = false
@@ -212,6 +225,7 @@ export function useAuth(): AuthState {
 
   useEffect(() => {
     const clearOnPageExit = () => {
+      setStartupPreview(null)
       vaultOperation.current?.abort()
       vaultOperation.current = null
       clearVaultKey()
@@ -265,7 +279,23 @@ export function useAuth(): AuthState {
     const startedEvent = readAuthEvent()?.id
     const isCurrent = () => !cancelled && revision === authRevision.current
     restoring.current = true
-    restoreTabSession(isCurrent).then(async restored => {
+    let previewPending = true
+    const showCachedEntry = (account: RestoredDeviceAccount) => {
+      if (!hadSession || !startupDate) return
+      const keyRevision = getVaultRevision()
+      const canShowPreview = () => {
+        const event = readAuthEvent()
+        return previewPending && isCurrent() && getVaultRevision() === keyRevision &&
+          (!event || matchesAuthEventAccount(event.account, accountIdentity(account)))
+      }
+      if (!canShowPreview()) return
+      void import('../lib/secureCache').then(async ({ readStartupCachedEntry }) => {
+        if (!canShowPreview()) return
+        const entry = await readStartupCachedEntry(account, startupDate)
+        if (entry && canShowPreview()) setStartupPreview({ ...account, ...entry, date: startupDate })
+      }).catch(() => {})
+    }
+    restoreTabSession(isCurrent, showCachedEntry).then(async restored => {
       if (!isCurrent() || restored === 'unavailable') return null
       if (restored === 'restored') {
         try {
@@ -285,7 +315,11 @@ export function useAuth(): AuthState {
         return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
       })
     }).then(info => {
+      previewPending = false
       if (!isCurrent()) return
+      const activeVaultUser = getVaultUserId()
+      setStartupPreview(preview => preview && info?.signedIn && info.googleSub === preview.googleSub &&
+        activeVaultUser === preview.userId && info.email?.trim().toLowerCase() === preview.owner.trim().toLowerCase() ? preview : null)
       const account = info?.signedIn ? accountIdentity(info) : null
       const latest = readAuthEvent()
       if (latest && latest.id !== startedEvent && !matchesAuthEventAccount(latest.account, account)) {
@@ -299,7 +333,6 @@ export function useAuth(): AuthState {
         return
       }
       setSavedSessionConnection('idle')
-      const activeVaultUser = getVaultUserId()
       if (activeVaultUser) {
         setVaultUserId(activeVaultUser)
         setVaultStatus('unlocked')
@@ -319,7 +352,16 @@ export function useAuth(): AuthState {
       setGoogleClientId(info.googleClientId)
     })
     return () => { cancelled = true }
-  }, [restoreAttempt])
+  }, [hadSession, restoreAttempt, startupDate])
+
+  useEffect(() => {
+    if (status !== 'signedIn' || !vaultUserId || !googleSub || !email) return
+    let current = true
+    void import('../lib/secureCache').then(({ rememberStartupCacheOwner }) => {
+      if (current) return rememberStartupCacheOwner(googleSub)
+    }).catch(() => {})
+    return () => { current = false }
+  }, [status, vaultUserId, googleSub, email])
 
   useEffect(() => {
     if (savedSessionConnection !== 'unavailable') return
@@ -329,6 +371,7 @@ export function useAuth(): AuthState {
   }, [savedSessionConnection, retrySavedSession])
 
   const signIn = useCallback((options: SignInOptions = {}) => {
+    setStartupPreview(null)
     const revision = ++authRevision.current
     restoring.current = false
     setAuthError(null)
@@ -421,6 +464,7 @@ export function useAuth(): AuthState {
 
   const runVaultAction = useCallback(async (action: 'setup' | 'unlock' | 'add', remember: RememberDays = 0, preferImmediate = false, recovery = false, token?: string | Promise<string>) => {
     if (action !== 'add') {
+      setStartupPreview(null)
       // Explicit authentication supersedes startup restoration. A delayed
       // response must not invalidate the account unlocked by this operation.
       authRevision.current++
@@ -530,6 +574,7 @@ export function useAuth(): AuthState {
   const clearVaultError = useCallback(() => setVaultError(null), [])
 
   const signOut = useCallback(() => {
+    setStartupPreview(null)
     setRememberDeviceRetry(null)
     setGoogleConnection('idle')
     setSavedSessionConnection('idle')
@@ -662,5 +707,5 @@ export function useAuth(): AuthState {
     signIn({ selectAccount, expectedGoogleSub: googleSub })
   }, [googleSub, signIn])
 
-  return { status, tokenExpired, expiryRecovering, hadSession, email, googleSub, googleClientId, authError, signingIn, clearAuthError, signIn, signOut, handleExpired, retryAfterExpired, vaultStatus, vaultBusy, vaultError, vaultUserId, vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, addPasskey, lockVault, clearVaultError }
+  return { status, tokenExpired, expiryRecovering, hadSession, startupPreview, dismissStartupPreview, email, googleSub, googleClientId, authError, signingIn, clearAuthError, signIn, signOut, handleExpired, retryAfterExpired, vaultStatus, vaultBusy, vaultError, vaultUserId, vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, addPasskey, lockVault, clearVaultError }
 }

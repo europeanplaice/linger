@@ -11,10 +11,11 @@ import { PasskeyGate } from './components/PasskeyGate'
 import { RememberDevicePrompt } from './components/RememberDevicePrompt'
 import { AuthenticatedApp, loadAuthenticatedApp } from './components/lazy'
 import { AppIcon } from './components/AppIcon'
-import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts } from './utils/date'
+import { StartupEntryPreview } from './components/StartupEntryPreview'
+import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, initialDiaryDate } from './utils/date'
 import { useI18n } from './i18n'
 
-function RestoringScreen({ selectedDate }: { selectedDate: string }) {
+function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string; cachedContent?: string }) {
   const { t, locale } = useI18n()
   const weekday = weekdayLabel(selectedDate, locale)
   const dateParts = diaryDateParts(selectedDate, locale, true)
@@ -70,14 +71,16 @@ function RestoringScreen({ selectedDate }: { selectedDate: string }) {
             {isToday ? <span className="editor-meta-today">{t.common.today}</span> : null}
           </div>
           <div className="restoring-editor-body">
-            <div className="entry-skeleton" aria-label={t.app.loading} aria-live="polite">
-              <div className="entry-skeleton-row short" />
-              <div className="entry-skeleton-row" />
-              <div className="entry-skeleton-row medium" />
-              <div className="entry-skeleton-row" />
-              <div className="entry-skeleton-row long" />
-              <div className="entry-skeleton-row medium" />
-            </div>
+            {cachedContent !== undefined ? <StartupEntryPreview content={cachedContent} /> : (
+              <div className="entry-skeleton" aria-label={t.app.loading} aria-live="polite">
+                <div className="entry-skeleton-row short" />
+                <div className="entry-skeleton-row" />
+                <div className="entry-skeleton-row medium" />
+                <div className="entry-skeleton-row" />
+                <div className="entry-skeleton-row long" />
+                <div className="entry-skeleton-row medium" />
+              </div>
+            )}
           </div>
         </div>
       </main>
@@ -86,11 +89,13 @@ function RestoringScreen({ selectedDate }: { selectedDate: string }) {
 }
 
 export default function App() {
-  const auth = useAuth()
+  const [initialDate] = useState(initialDiaryDate)
+  const auth = useAuth(initialDate)
   const {
     status,
     tokenExpired,
     hadSession,
+    startupPreview,
     email,
     authError,
     signingIn,
@@ -105,7 +110,7 @@ export default function App() {
   const font = useFont()
   const fontSizeControl = useFontSize()
   const [editorDirty, setEditorDirty] = useState(false)
-  const [initialDate] = useState(todayYmd)
+  const [restoringDate, setRestoringDate] = useState(initialDate)
   const { triggerUpdateCheck, updatePending, dismissUpdate, applyUpdate } = useServiceWorkerUpdate(
     editorDirty,
     status !== 'signedOut' || vaultStatus === 'unlocked' || vaultBusy || signingIn || setupEmail !== null,
@@ -118,6 +123,13 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.remove('session-restoring')
   }, [])
+
+  useEffect(() => {
+    if (status !== 'initializing') return
+    const onHashChange = () => setRestoringDate(initialDiaryDate())
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [status])
 
   // Preload the authenticated shell in parallel with session restore for
   // returning visitors so there is no extra waterfall once auth resolves.
@@ -132,13 +144,14 @@ export default function App() {
       onSetup={(remember, recovery, token) => { void setupPasskey(remember, recovery, token) }} onUnlock={(remember, preferImmediate, token) => { void unlockPasskey(remember, preferImmediate, token) }}
       onClearError={clearVaultError} savedSessionConnection={savedSessionConnection} onRetrySavedSession={retrySavedSession} />
   ) : undefined
+  const restoringScreen = <RestoringScreen selectedDate={restoringDate} cachedContent={startupPreview?.date === restoringDate ? startupPreview.content : undefined} />
 
   if (status === 'initializing') {
     // A returning session restores into the app shell; everyone else (including
     // crawlers and first-time visitors) sees the landing, which matches the
     // build-time prerendered HTML so there is no flash before React mounts.
     return hadSession
-      ? <RestoringScreen selectedDate={initialDate} />
+      ? restoringScreen
       : <Landing googleConnection={googleConnection} onRetryConnection={() => { void retryGoogleConnection() }} signingIn={signingIn} email={email} passkeyGate={passkeyGate} onLockVault={vaultStatus === 'unlocked' ? lockVault : undefined} onSignIn={() => signIn()} onUseAnotherAccount={() => signIn({ selectAccount: true })} onRetry={() => retryAfterExpired()} authError={authError} onDismissAuthError={clearAuthError} />
   }
 
@@ -164,7 +177,7 @@ export default function App() {
   }
 
   return (
-    <Suspense fallback={<RestoringScreen selectedDate={initialDate} />}>
+    <Suspense fallback={restoringScreen}>
       <AuthenticatedApp
         auth={auth}
         theme={theme}

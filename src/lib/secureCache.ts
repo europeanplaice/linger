@@ -1,10 +1,13 @@
 import { getAllCached as getLegacyCached } from './diaryCache'
 import type { CachedEntry } from './diaryCache'
-import { migrateEncryptedCache, syncEncryptedLocalBatch } from './encryptedLocalStore'
+import { draftOwnerHash, migrateEncryptedCache, readEncryptedLocal, syncEncryptedLocalBatch, writeEncryptedLocal } from './encryptedLocalStore'
+import { accountIdentity, getAccountSnapshot } from './accountSession'
 import { SecureLocalData } from './secureLocalData'
 import { captureLocalContext, prepareLocalContext, sameLocalOwner } from './secureLocalContext'
+import type { RestoredDeviceAccount } from './tabSession'
 
 const records = new SecureLocalData<CachedEntry>('diary-cache')
+const STARTUP_OWNER_KIND = 'diary-cache-startup-owner'
 const pending = new Map<string, Promise<void>>()
 let inflightList: { key: string; promise: Promise<CachedEntry[]> } | null = null
 
@@ -39,6 +42,24 @@ async function migrate(prepared?: Awaited<ReturnType<typeof prepareLocalContext>
       await migrateEncryptedCache(state.userId, entry, state.guard, state.assertCurrent)
     }
   }
+}
+
+export async function rememberStartupCacheOwner(googleSub: string): Promise<void> {
+  const context = captureLocalContext()
+  if (getAccountSnapshot().account !== accountIdentity({ googleSub })) return
+  const current = await readEncryptedLocal<string>(context.userId, STARTUP_OWNER_KIND, googleSub)
+  if (current?.value === context.owner) return
+  await writeEncryptedLocal(context.userId, STARTUP_OWNER_KIND, googleSub, context.owner, current?.revision ?? null, undefined, context.assertCurrent)
+}
+
+/** Look up just the requested date using the owner previously verified for this vault and Google subject. */
+export async function readStartupCachedEntry({ userId, googleSub }: RestoredDeviceAccount, date: string): Promise<{ owner: string; content: string } | null> {
+  const owner = (await readEncryptedLocal<string>(userId, STARTUP_OWNER_KIND, googleSub))?.value
+  if (typeof owner !== 'string' || !owner.trim()) return null
+  const kind = `diary-cache:${await draftOwnerHash(owner)}`
+  const entry = (await readEncryptedLocal<CachedEntry>(userId, kind, date))?.value
+  if (!entry?.owner || !sameLocalOwner(owner, entry.owner) || entry.date !== date || typeof entry.content?.content !== 'string') return null
+  return { owner, content: entry.content.content }
 }
 
 export async function getAllCached(): Promise<CachedEntry[]> {

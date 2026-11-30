@@ -299,6 +299,8 @@ export const ja: Dictionary = {
     keepLocal: 'ローカルを保持',
     overwrite: '上書き',
     loadingEntry: '日記を読み込み中',
+    cachedEntry: '保存済みの日記',
+    checkingCachedEntry: '保存済みの本文を表示しています。最新版を確認中…',
     placeholder: 'ここに記入してください...',
     newPlaceholder: 'この日のことを、少しだけ書いてみませんか？',
     charCount: (n: number) => `${n}文字`,

@@ -12,6 +12,7 @@ import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearE
 import { diffConflictLines, mergeConflictTexts } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
 import { HistoryModal, MilestoneFormModal } from './lazy'
+import { StartupEntryPreview } from './StartupEntryPreview'
 import { shareEntry } from '../utils/share'
 import { useI18n } from '../i18n'
 import { useSaveProgress } from '../hooks/useSaveProgress'
@@ -65,6 +66,8 @@ export interface ReauthSaveFailure {
 interface Props {
   date: string
   getContent: (date: string, options?: { forceNetwork?: boolean }) => Promise<LoadedDiaryEntry | null>
+  startupCachedContent?: string
+  onStartupEntryLoaded?: () => void
   onCheckRemoteFreshness?: (date: string, knownVersion: string | null) => Promise<boolean>
   onSave: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: DiarySaveOptions) => Promise<LoadedDiaryEntry>
   onDelete: (date: string, target?: { fileId: string; baseVersion: string }) => Promise<void>
@@ -234,7 +237,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, onConsumeSharedText }: Props) {
+export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, onConsumeSharedText }: Props) {
   const { t, locale, language } = useI18n()
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
@@ -402,6 +405,8 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
   // read current props/state without being torn down on every change.
   const onSaveRef = useLatestRef(onSave)
   const getContentRef = useLatestRef(getContent)
+  const startupCachedContentRef = useLatestRef(startupCachedContent)
+  const onStartupEntryLoadedRef = useLatestRef(onStartupEntryLoaded)
   const textRef = useLatestRef(text)
   const savedTextRef = useLatestRef(savedText)
   const baseContentRef = useRef<string | null>('')
@@ -650,6 +655,11 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     // effect on mount, so the second, real invocation saw it already "loaded" and
     // returned immediately, permanently stranding the editor on its skeleton.)
     let cancelled = false
+    const fromStartupPreview = startupCachedContentRef.current !== undefined
+    const finishLoading = () => {
+      if (fromStartupPreview) onStartupEntryLoadedRef.current?.()
+      setLoading(false)
+    }
     // If we already know this date has no entry (list is loaded and date absent),
     // skip the skeleton — show the empty editor immediately.
     // Even a date missing from Drive may have an encrypted local draft. Do not
@@ -685,7 +695,7 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
     setFileIdValue(null)
     void (async () => {
       if (isSignedIn && !draftOwner) {
-        if (!cancelled) { setDraftReadFailed(true); setLoadFailed(true); setLoading(false) }
+        if (!cancelled) { setDraftReadFailed(true); setLoadFailed(true); finishLoading() }
         return
       }
       let entry: LoadedDiaryEntry | null = null
@@ -693,21 +703,23 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
       try {
         // A fresh list already establishes absence. Still read the local draft
         // below before enabling editing, but avoid a redundant Drive lookup.
-        entry = dateKnownAbsentRef.current ? null : await getContentRef.current(date)
+        if (fromStartupPreview) entry = await getContentRef.current(date, { forceNetwork: true })
+        else if (!dateKnownAbsentRef.current) entry = await getContentRef.current(date)
       } catch (e) {
         loadError = e
       }
       if (cancelled) return
       if (loadError instanceof TokenExpiredError) {
-        tokenExpiredForDateRef.current = date
-        setLoading(false)
+        if (fromStartupPreview) setLoadFailed(true)
+        else tokenExpiredForDateRef.current = date
+        finishLoading()
         return
       }
       let draft: DraftEntry | undefined
       try {
         draft = draftOwner ? await getDraft(date, draftOwner) : undefined
       } catch (error) {
-        if (!cancelled) { setDraftReadFailed(true); setDraftKeyMismatch(error instanceof DraftKeyMismatchError); setLoadFailed(true); setLoading(false) }
+        if (!cancelled) { setDraftReadFailed(true); setDraftKeyMismatch(error instanceof DraftKeyMismatchError); setLoadFailed(true); finishLoading() }
         return
       }
       if (cancelled) return
@@ -735,11 +747,11 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
             pollS3Status(date, entry.meta.version, since)
           }
         }
-      } else if (draft) {
+      } else if (draft && !fromStartupPreview) {
         // Couldn't reach Drive but an offline draft exists — let the user keep
         // editing it; it syncs once connectivity returns.
         applyDraft(draft)
-      } else if (dateKnownAbsentRef.current && typeof navigator !== 'undefined' && !navigator.onLine) {
+      } else if (!fromStartupPreview && dateKnownAbsentRef.current && typeof navigator !== 'undefined' && !navigator.onLine) {
         // Offline on a date known to have no entry: writing is safe, the text
         // is preserved as a draft on the first save attempt.
         applyLoadedEntry(null)
@@ -747,10 +759,10 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
         setLoadFailed(true)
         setStatus(t.entry.failedToLoad)
       }
-      setLoading(false)
+      finishLoading()
     })()
     return () => { cancelled = true }
-  }, [date, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setSavedTextValue, setText, isComposingRef])
+  }, [date, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setSavedTextValue, setText, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
     if (loading || loadFailed || !pendingSharedText) return
@@ -2245,7 +2257,9 @@ export function EntryEditor({ date, getContent, onCheckRemoteFreshness, onSave, 
           style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}
         >
           <AnimatePresence mode="wait" initial={false}>
-            {loading ? (
+            {loading && startupCachedContent !== undefined ? (
+              <StartupEntryPreview key="startup-preview" content={startupCachedContent} />
+            ) : loading ? (
               <motion.div
                 key="skeleton"
                 className="entry-skeleton"
