@@ -236,51 +236,6 @@ dialog::backdrop {
   border-radius: 4px;
 }
 
-/* ── Scrollbars (desktop) ── */
-.sidebar,
-.settings-list,
-.editor-textarea,
-.history-revision-list,
-.history-preview-diff,
-dialog.recollection-dialog {
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
-}
-.sidebar::-webkit-scrollbar,
-.settings-list::-webkit-scrollbar,
-.editor-textarea::-webkit-scrollbar,
-.history-revision-list::-webkit-scrollbar,
-.history-preview-diff::-webkit-scrollbar,
-dialog.recollection-dialog::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-.sidebar::-webkit-scrollbar-track,
-.settings-list::-webkit-scrollbar-track,
-.editor-textarea::-webkit-scrollbar-track,
-.history-revision-list::-webkit-scrollbar-track,
-.history-preview-diff::-webkit-scrollbar-track,
-dialog.recollection-dialog::-webkit-scrollbar-track {
-  background: transparent;
-}
-.sidebar::-webkit-scrollbar-thumb,
-.settings-list::-webkit-scrollbar-thumb,
-.editor-textarea::-webkit-scrollbar-thumb,
-.history-revision-list::-webkit-scrollbar-thumb,
-.history-preview-diff::-webkit-scrollbar-thumb,
-dialog.recollection-dialog::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 3px;
-}
-.sidebar::-webkit-scrollbar-thumb:hover,
-.settings-list::-webkit-scrollbar-thumb:hover,
-.editor-textarea::-webkit-scrollbar-thumb:hover,
-.history-revision-list::-webkit-scrollbar-thumb:hover,
-.history-preview-diff::-webkit-scrollbar-thumb:hover,
-dialog.recollection-dialog::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
-}
-
 html,
 body,
 #root {
@@ -1833,7 +1788,6 @@ dialog.settings-dialog::backdrop {
   overflow-y: auto;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--border);
-  scrollbar-width: thin;
 }
 .settings-nav-item {
   display: inline-flex;
@@ -3913,8 +3867,6 @@ dialog.related-preview-dialog::backdrop {
   flex: 1;
   overflow-y: auto;
   padding: 1rem 1.2rem;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
 }
 .related-preview-content {
   font-size: 0.9rem;
@@ -5427,7 +5379,9 @@ dialog.session-expired-dialog::backdrop {
 .editor-scroll-wrap {
   --entry-date-mask-start: 0%;
   --entry-date-mask-end: 0%;
+  --editor-scroll-shadow: color-mix(in srgb, var(--text) 12%, transparent);
   position: relative;
+  isolation: isolate;
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -5486,21 +5440,22 @@ dialog.session-expired-dialog::backdrop {
   left: 0;
   right: 0;
   pointer-events: none;
-  z-index: 1;
+  /* Paint behind the text and native scrollbar, including overlay scrollbars. */
+  z-index: -1;
   opacity: 0;
   transition: opacity 0.2s ease;
 }
 
 .editor-scroll-wrap::before {
   top: 0;
-  height: 32px;
-  background: linear-gradient(to bottom, var(--bg) 0, var(--bg) 0px, transparent 100%);
+  height: 12px;
+  background: linear-gradient(to bottom, var(--editor-scroll-shadow), transparent);
 }
 
 .editor-scroll-wrap::after {
   bottom: 0;
-  height: 64px;
-  background: linear-gradient(to top, var(--bg), transparent);
+  height: 16px;
+  background: linear-gradient(to top, var(--editor-scroll-shadow), transparent);
 }
 
 .editor-scroll-wrap:not(.scroll-at-top)::before {
@@ -5514,6 +5469,7 @@ dialog.session-expired-dialog::backdrop {
 @supports (not (mask-image: linear-gradient(to right, black, transparent))) and (not (-webkit-mask-image: linear-gradient(to right, black, transparent))) {
   .editor-scroll-wrap.date-transition-mask-left::before,
   .editor-scroll-wrap.date-transition-mask-right::after {
+    z-index: 1;
     opacity: 1;
   }
 
@@ -5655,8 +5611,6 @@ dialog.history-dialog::backdrop {
   display: flex;
   flex-direction: column;
   padding: 0.4rem 0;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
 }
 .history-revision-list ul {
   list-style: none;
@@ -5755,8 +5709,6 @@ dialog.history-dialog::backdrop {
   cursor: default;
   white-space: pre-wrap;
   word-break: break-word;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
   will-change: opacity, transform, filter;
 }
 .history-preview-diff > div {
@@ -5910,20 +5862,6 @@ dialog.history-dialog::backdrop {
 
   .settings-shortcuts-section { display: none; }
   .settings-nav-item--shortcuts { display: none; }
-
-  /* モバイルでスクロールバーを非表示にしてUX向上 */
-  * {
-    -ms-overflow-style: none;
-    scrollbar-width: none;
-  }
-  *::-webkit-scrollbar,
-  .sidebar::-webkit-scrollbar,
-  .settings-list::-webkit-scrollbar,
-  .history-revision-list::-webkit-scrollbar,
-  .history-preview-diff::-webkit-scrollbar,
-  dialog.recollection-dialog::-webkit-scrollbar {
-    display: none;
-  }
 
   .login-card {
     padding: 2.5rem 1.8rem;
@@ -6080,10 +6018,6 @@ dialog.history-dialog::backdrop {
     font-size: var(--editor-font-size, 1rem);
     padding-bottom: calc(1rem + var(--mobile-save-action-space));
     scroll-padding-bottom: calc(1rem + var(--mobile-save-action-space));
-    scrollbar-width: none;
-  }
-  .editor-textarea::-webkit-scrollbar {
-    display: none;
   }
 
   /* Icon-only action buttons on mobile */

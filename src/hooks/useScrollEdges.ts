@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 
 // Tracks whether a scrollable element is pinned to its top/bottom edge so the
-// caller can fade scroll affordances. Listeners are re-attached whenever the
+// caller can show scroll shadows. Listeners are re-attached whenever the
 // content changes; callers also call `attachScrollListeners` again once an
 // enter animation finishes and the real element is in place.
 export function useScrollEdges<T extends HTMLElement>(
@@ -19,10 +19,8 @@ export function useScrollEdges<T extends HTMLElement>(
     const el = elementRef.current
     if (!el) return
     const update = () => {
-      // Treat "near the top" (within ~half a line) as the top edge: focusing a
-      // textarea can auto-scroll the caret a few px, and the 32px top fade band
-      // would otherwise cover the still-visible first line. Real one-line scrolls
-      // (~28-32px) stay well past this threshold.
+      // Focusing a textarea can move the caret a few pixels. Keep the top shadow
+      // hidden until the user has moved farther into the document.
       setScrollAtTop(el.scrollTop < 16)
       setScrollAtBottom(el.scrollTop + el.clientHeight >= el.scrollHeight - 2)
     }

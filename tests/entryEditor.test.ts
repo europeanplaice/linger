@@ -396,6 +396,29 @@ test.describe('EntryEditor — date header', () => {
     })
   })
 
+  test('keeps the native scrollbar and only shows shadows where the entry continues', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 520 })
+    await loadHarness(page)
+    await renderEditor(page, { initialContent: 'Short entry', autoSave: false })
+
+    const textarea = page.locator('textarea.editor-textarea')
+    const readShadows = () => page.locator('.editor-scroll-wrap').evaluate(wrap => [
+      getComputedStyle(wrap, '::before').opacity,
+      getComputedStyle(wrap, '::after').opacity,
+    ])
+
+    await expect.poll(readShadows).toEqual(['0', '0'])
+
+    const longEntry = Array.from({ length: 80 }, (_, i) => `line ${i + 1}`).join('\n')
+    await textarea.fill(longEntry)
+    await textarea.evaluate(el => { el.scrollTop = 0 })
+    await expect(textarea).toHaveCSS('scrollbar-width', 'auto')
+    await expect.poll(readShadows).toEqual(['0', '1'])
+
+    await textarea.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect.poll(readShadows).toEqual(['1', '0'])
+  })
+
   test('keeps the mobile header divider stable when more menu appears after loading', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 700 })
     await loadHarness(page)
