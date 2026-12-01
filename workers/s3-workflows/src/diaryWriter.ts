@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
 import { DIARY_UPLOAD_URL, DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_TICKET_TTL_SECONDS, DIARY_WS_URL, diaryUploadResponse } from '../../../functions/_shared/diaryWriter'
 import { activePasskeySessionHandles, durableSessionHandle } from '../../../functions/_shared/authStore'
-import type { DiarySocketEvent, DiarySyncChange } from '../../../src/types'
+import type { BackfillProgress, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent, DiarySyncChange } from '../../../src/types'
 import { removeDiaryEntry, saveDiaryEntry } from '../../../functions/_shared/entryMutation'
 import { mirrorCurrentEntry, mirrorEntryDelete, mirrorEntrySave } from '../../../functions/_shared/s3Settings'
 import { beginEntryUpload, cancelEntryUpload, DriveConflictError, DriveError, ensureFolder, entryUploadStatus, findEntryMeta, generateFileIds, getDiaryFileMeta, getEntryContent, getEntryMeta, inspectDriveFolder, listDriveFolders, saveEntry } from '../../../functions/_shared/drive'
@@ -21,6 +21,121 @@ const UPLOAD_IDLE_MS = 60_000
 const MAX_PENDING_UPLOADS = 32
 const WS_TICKET_PREFIX = 'ws-ticket:'
 const WS_TICKET_TTL_MS = DIARY_WS_TICKET_TTL_SECONDS * 1_000
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const MAX_WS_CLIENT_MESSAGE_BYTES = 512
+
+interface WsAttachment {
+  editingDate?: string | null
+  bulkKind?: 'import' | 'migrate' | null
+}
+
+function readWsAttachment(ws: WebSocket): WsAttachment {
+  try {
+    const raw = (ws as WebSocket & { deserializeAttachment?: () => unknown }).deserializeAttachment?.()
+    if (!raw || typeof raw !== 'object') return {}
+    const record = raw as Record<string, unknown>
+    const editingDate = typeof record.editingDate === 'string' && DATE_RE.test(record.editingDate) ? record.editingDate : null
+    const bulkKind = record.bulkKind === 'import' || record.bulkKind === 'migrate' ? record.bulkKind : null
+    return { editingDate, bulkKind }
+  } catch {
+    return {}
+  }
+}
+
+function writeWsAttachment(ws: WebSocket, attachment: WsAttachment): void {
+  try {
+    ;(ws as WebSocket & { serializeAttachment?: (value: unknown) => void }).serializeAttachment?.(attachment)
+  } catch {
+    // Ignore if attachment serialization is unavailable
+  }
+}
+
+function serializePublicSyncEvent(event: DiarySyncChange): string {
+  switch (event.type) {
+    case 'DIARY_UPDATED':
+      return JSON.stringify({
+        type: 'DIARY_UPDATED',
+        date: event.date,
+        ...(event.version !== undefined ? { version: event.version } : {}),
+        ...(event.source === 'share' ? { source: 'share' } : {}),
+      })
+    case 'DIARY_REMOVED':
+      return JSON.stringify({ type: 'DIARY_REMOVED', date: event.date })
+    case 'MILESTONES_UPDATED':
+      return JSON.stringify({ type: 'MILESTONES_UPDATED' })
+    case 'S3_STATUS_UPDATED':
+      return JSON.stringify({ type: 'S3_STATUS_UPDATED', date: event.date })
+    case 'S3_SETTINGS_UPDATED':
+      return JSON.stringify({ type: 'S3_SETTINGS_UPDATED' })
+    case 'S3_BACKFILL_PROGRESS': {
+      const progress: BackfillProgress | null = event.progress ? {
+        total: event.progress.total,
+        done: event.progress.done,
+        failed: Array.isArray(event.progress.failed) ? [...event.progress.failed] : [],
+        ...(typeof event.progress.finishedAt === 'string' ? { finishedAt: event.progress.finishedAt } : {}),
+        ...(typeof event.progress.updatedAt === 'string' ? { updatedAt: event.progress.updatedAt } : {}),
+      } : null
+      return JSON.stringify({
+        type: 'S3_BACKFILL_PROGRESS',
+        progress,
+        ...(event.lastSyncError !== undefined ? { lastSyncError: event.lastSyncError } : {}),
+        ...(event.lastSyncErrorAt !== undefined ? { lastSyncErrorAt: event.lastSyncErrorAt } : {}),
+      })
+    }
+    case 'PASSKEYS_UPDATED':
+      return JSON.stringify({ type: 'PASSKEYS_UPDATED', action: event.action })
+    case 'FOLDER_CHANGED':
+      return JSON.stringify({ type: 'FOLDER_CHANGED' })
+    case 'FOLDER_SHARING_UPDATED':
+      return JSON.stringify({ type: 'FOLDER_SHARING_UPDATED', sharing: event.sharing })
+    case 'BULK_OPERATION_STARTED':
+      return JSON.stringify({ type: 'BULK_OPERATION_STARTED', kind: event.kind })
+    case 'BULK_OPERATION_FINISHED':
+      return JSON.stringify({ type: 'BULK_OPERATION_FINISHED', kind: event.kind, count: event.count })
+  }
+}
+
+function isValidSharing(value: unknown): value is DiaryFolderSharing {
+  return value === 'private' || value === 'shared' || value === 'unknown'
+}
+
+function parseClientMessage(raw: string): DiarySocketClientMessage | null {
+  if (!raw || raw === 'ping' || raw.length > MAX_WS_CLIENT_MESSAGE_BYTES) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) return null
+  const msg = parsed as Record<string, unknown>
+  if (msg.type === 'EDITING_STATE') {
+    if (msg.date === null || (typeof msg.date === 'string' && DATE_RE.test(msg.date))) {
+      return { type: 'EDITING_STATE', date: msg.date }
+    }
+    return null
+  }
+  if (msg.type === 'BULK_STATE') {
+    if ((msg.kind === 'import' || msg.kind === 'migrate') && (msg.state === 'started' || msg.state === 'finished')) {
+      const count = typeof msg.count === 'number' && Number.isFinite(msg.count) ? Math.max(0, Math.floor(msg.count)) : undefined
+      return { type: 'BULK_STATE', kind: msg.kind, state: msg.state, ...(count !== undefined ? { count } : {}) }
+    }
+    return null
+  }
+  if (msg.type === 'SHARE_APPENDED') {
+    if (typeof msg.date === 'string' && DATE_RE.test(msg.date)) {
+      return { type: 'SHARE_APPENDED', date: msg.date }
+    }
+    return null
+  }
+  if (msg.type === 'FOLDER_SHARING_REPORT') {
+    if (isValidSharing(msg.sharing)) {
+      return { type: 'FOLDER_SHARING_REPORT', sharing: msg.sharing }
+    }
+    return null
+  }
+  return null
+}
 
 interface WsTicketRecord {
   sessionHandle: string
@@ -81,15 +196,17 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     const sourceHandle = sourceSessionId ? await durableSessionHandle(sourceSessionId, this.env) : undefined
     const active = await activePasskeySessionHandles(sockets.map(({ handle }) => handle).filter(Boolean), this.env)
     // Copy only public fields so RPC metadata cannot enter the payload.
-    const payload = event.type === 'DIARY_UPDATED'
-      ? JSON.stringify({ type: event.type, date: event.date, version: event.version })
-      : 'date' in event ? JSON.stringify({ type: event.type, date: event.date }) : JSON.stringify({ type: event.type })
+    const payload = serializePublicSyncEvent(event)
+    let revokedAny = false
     for (const { socket, handle } of sockets) {
-      if (!active.has(handle)) this.closeRevokedSocket(socket)
-      else if (handle !== sourceHandle) {
+      if (!active.has(handle)) {
+        this.closeRevokedSocket(socket)
+        revokedAny = true
+      } else if (handle !== sourceHandle) {
         try { socket.send(payload) } catch { /* already closed */ }
       }
     }
+    if (revokedAny) this.broadcastSocketState()
   }
 
   private queueSyncEvent(event: DiarySyncChange, sourceSessionId?: string): void {
@@ -99,7 +216,23 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   }
 
   revokeSocketSession(sessionHandle: string): void {
-    for (const socket of this.ctx.getWebSockets(sessionHandle)) this.closeRevokedSocket(socket)
+    const targets = this.ctx.getWebSockets(sessionHandle)
+    if (!targets.length) return
+    for (const socket of targets) this.closeRevokedSocket(socket)
+    this.broadcastSocketState()
+  }
+
+  revokeOtherSockets(keepSessionHandle: string): void {
+    if (typeof this.ctx.getWebSockets !== 'function') return
+    let closedAny = false
+    for (const socket of this.ctx.getWebSockets()) {
+      const handle = this.ctx.getTags(socket)[0]
+      if (handle !== keepSessionHandle) {
+        this.closeRevokedSocket(socket)
+        closedAny = true
+      }
+    }
+    if (closedAny) this.broadcastSocketState()
   }
 
   revokeAllSockets(): void {
@@ -107,19 +240,111 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   }
 
   private closeRevokedSocket(socket: WebSocket): void {
+    this.clearBulkOnDisconnect(socket)
     try { socket.send(JSON.stringify({ type: 'SESSION_REVOKED' } satisfies DiarySocketEvent)) } catch { /* already closed */ }
     try { socket.close(4401, 'Session revoked') } catch { /* already closed */ }
   }
 
-  async webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): Promise<void> {
+  private clearBulkOnDisconnect(ws: WebSocket): void {
+    if (typeof this.ctx.getWebSockets !== 'function') return
+    const attachment = readWsAttachment(ws)
+    if (!attachment.bulkKind) return
+    writeWsAttachment(ws, { ...attachment, bulkKind: null })
+    const payload = serializePublicSyncEvent({ type: 'BULK_OPERATION_FINISHED', kind: attachment.bulkKind, count: 0 })
+    for (const other of this.ctx.getWebSockets()) {
+      if (other !== ws) {
+        try { other.send(payload) } catch { /* already closed */ }
+      }
+    }
+  }
+
+  private broadcastToOthers(sender: WebSocket, payload: string): void {
+    if (typeof this.ctx.getWebSockets !== 'function') return
+    for (const other of this.ctx.getWebSockets()) {
+      if (other !== sender) {
+        try { other.send(payload) } catch { /* already closed */ }
+      }
+    }
+  }
+
+  private broadcastConnectedSessions(exclude?: WebSocket): void {
+    if (typeof this.ctx.getWebSockets !== 'function') return
+    const sockets = this.ctx.getWebSockets().filter(s => s !== exclude && s.readyState === WebSocket.OPEN)
+    if (!sockets.length) return
+    const handles = new Set<string>()
+    for (const socket of sockets) {
+      const tag = this.ctx.getTags(socket)[0]
+      if (tag) handles.add(tag)
+    }
+    const count = handles.size > 0 ? handles.size : sockets.length
+    const payload = JSON.stringify({ type: 'CONNECTED_SESSIONS', count } satisfies DiarySocketEvent)
+    for (const socket of sockets) {
+      try { socket.send(payload) } catch { /* already closed */ }
+    }
+  }
+
+  private broadcastEditingPresence(exclude?: WebSocket): void {
+    if (typeof this.ctx.getWebSockets !== 'function') return
+    const sockets = this.ctx.getWebSockets().filter(s => s !== exclude && s.readyState === WebSocket.OPEN)
+    if (!sockets.length) return
+    const attachments = sockets.map(socket => ({ socket, date: readWsAttachment(socket).editingDate ?? null }))
+    for (const { socket: target } of attachments) {
+      const dates = new Set<string>()
+      for (const { socket: other, date } of attachments) {
+        if (other !== target && date) dates.add(date)
+      }
+      const payload = JSON.stringify({ type: 'EDITING_PRESENCE', dates: [...dates].sort() } satisfies DiarySocketEvent)
+      try { target.send(payload) } catch { /* already closed */ }
+    }
+  }
+
+  private broadcastSocketState(exclude?: WebSocket): void {
+    this.broadcastConnectedSessions(exclude)
+    this.broadcastEditingPresence(exclude)
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     // Heartbeat 'ping' is handled without waking the DO via setWebSocketAutoResponse.
+    if (typeof message !== 'string') return
+    const parsed = parseClientMessage(message)
+    if (!parsed) return
+    const attachment = readWsAttachment(ws)
+    switch (parsed.type) {
+      case 'EDITING_STATE': {
+        if (attachment.editingDate === parsed.date) return
+        writeWsAttachment(ws, { ...attachment, editingDate: parsed.date })
+        this.broadcastEditingPresence()
+        break
+      }
+      case 'BULK_STATE': {
+        const nextBulkKind = parsed.state === 'started' ? parsed.kind : null
+        writeWsAttachment(ws, { ...attachment, bulkKind: nextBulkKind })
+        const event: DiarySyncChange = parsed.state === 'started'
+          ? { type: 'BULK_OPERATION_STARTED', kind: parsed.kind }
+          : { type: 'BULK_OPERATION_FINISHED', kind: parsed.kind, count: parsed.count ?? 0 }
+        this.broadcastToOthers(ws, serializePublicSyncEvent(event))
+        break
+      }
+      case 'SHARE_APPENDED': {
+        this.broadcastToOthers(ws, serializePublicSyncEvent({ type: 'DIARY_UPDATED', date: parsed.date, source: 'share' }))
+        break
+      }
+      case 'FOLDER_SHARING_REPORT': {
+        this.broadcastToOthers(ws, serializePublicSyncEvent({ type: 'FOLDER_SHARING_UPDATED', sharing: parsed.sharing }))
+        break
+      }
+    }
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    this.clearBulkOnDisconnect(ws)
+    this.broadcastSocketState(ws)
     try { ws.close(code, reason) } catch { /* already closed */ }
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
+    this.clearBulkOnDisconnect(ws)
+    this.broadcastSocketState(ws)
     try { ws.close(1011, 'WebSocket error') } catch { /* already closed */ }
   }
 
@@ -269,6 +494,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       invalidateFolderScopedS3Cache(session)
       await this.writeMetadata('folder', input, input.folderId)
       await saveSession(input.sessionId, session, this.env)
+      this.queueSyncEvent({ type: 'FOLDER_CHANGED' }, input.sessionId)
       return input.folderId
     }).catch(error => {
       // Custom Error properties do not survive every service/DO RPC boundary.
@@ -400,6 +626,8 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       const client = pair[0]
       const server = pair[1]
       this.ctx.acceptWebSocket(server, [sessionHandle])
+      writeWsAttachment(server, { editingDate: null, bulkKind: null })
+      this.broadcastSocketState()
       return new Response(null, { status: 101, webSocket: client })
     }
     if (request.url !== DIARY_UPLOAD_URL || request.method !== 'POST') return new Response(null, { status: 404 })

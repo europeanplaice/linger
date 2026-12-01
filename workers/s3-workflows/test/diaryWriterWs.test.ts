@@ -108,10 +108,10 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     wsA.accept()
     wsB.accept()
 
-    const receivedA: string[] = []
-    const receivedB: string[] = []
-    wsA.addEventListener('message', e => { if (typeof e.data === 'string') receivedA.push(e.data) })
-    wsB.addEventListener('message', e => { if (typeof e.data === 'string') receivedB.push(e.data) })
+    const receivedA: Array<Record<string, unknown>> = []
+    const receivedB: Array<Record<string, unknown>> = []
+    wsA.addEventListener('message', e => { if (typeof e.data === 'string') receivedA.push(JSON.parse(e.data)) })
+    wsB.addEventListener('message', e => { if (typeof e.data === 'string') receivedB.push(JSON.parse(e.data)) })
 
     // Event originating from session-a should only reach session-b
     await service.notifySyncEvent({
@@ -124,10 +124,10 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     })
 
     await vi.waitFor(() => {
-      expect(receivedB).toHaveLength(1)
+      expect(receivedB.some(m => m.type === 'DIARY_UPDATED')).toBe(true)
     })
-    expect(receivedA).toHaveLength(0)
-    expect(JSON.parse(receivedB[0])).toEqual({
+    expect(receivedA.filter(m => m.type === 'DIARY_UPDATED')).toHaveLength(0)
+    expect(receivedB.find(m => m.type === 'DIARY_UPDATED')).toEqual({
       type: 'DIARY_UPDATED',
       date: '2026-11-29',
       version: 'v2',
@@ -157,8 +157,8 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       } as never)
       expect(save.status).toBe(200)
       await Promise.all(pending)
-      await vi.waitFor(() => expect(receivedB.slice(1).map(message => JSON.parse(message))).toEqual([{ type: 'MILESTONES_UPDATED' }]))
-      expect(receivedA).toHaveLength(0)
+      await vi.waitFor(() => expect(receivedB.some(m => m.type === 'MILESTONES_UPDATED')).toBe(true))
+      expect(receivedA.filter(m => m.type === 'MILESTONES_UPDATED')).toHaveLength(0)
 
       const refreshed = await loadMilestones({
         env: pagesEnv,
@@ -177,13 +177,92 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     await revokeD1Session('session-b', workflowEnv)
     await stub.notifySyncEvent({ type: 'MILESTONES_UPDATED' })
     expect(await closedB).toBe(4401)
-    expect(receivedB.slice(2).map(message => JSON.parse(message))).toEqual([{ type: 'SESSION_REVOKED' }])
-    await vi.waitFor(() => expect(receivedA.map(message => JSON.parse(message))).toEqual([{ type: 'MILESTONES_UPDATED' }]))
+    expect(receivedB.some(m => m.type === 'SESSION_REVOKED')).toBe(true)
+    await vi.waitFor(() => expect(receivedA.some(m => m.type === 'MILESTONES_UPDATED')).toBe(true))
     const closedA = new Promise<number>(resolve => {
       wsA.addEventListener('close', e => resolve(e.code))
     })
     stub.revokeAllSockets()
     expect(await closedA).toBe(4401)
-    expect(receivedA.slice(1).map(message => JSON.parse(message))).toEqual([{ type: 'SESSION_REVOKED' }])
+    expect(receivedA.some(m => m.type === 'SESSION_REVOKED')).toBe(true)
+  })
+
+  it('handles editing presence, bulk state, share/folder events, backfill sanitization, and revokeOtherSockets', async () => {
+    const workflowEnv = env as unknown as WorkflowEnv
+    const key = vaultKey()
+    await createTestSession('session-p1', testSession('account-ws-3', { vault_key: key, google_sub: 'sub-ws-3' }), workflowEnv)
+    await createTestSession('session-p2', testSession('account-ws-3', { vault_key: key, google_sub: 'sub-ws-3' }), workflowEnv)
+    const service = makeService(workflowEnv)
+    const stub = workflowEnv.DIARY_WRITER.getByName('account-ws-3')
+
+    const ticket1 = await service.issueWsTicket({
+      sessionId: 'session-p1',
+      accountKey: 'account-ws-3',
+      vaultKey: key,
+      accessToken: 'token-1',
+      expiresAt: Date.now() + 60_000,
+    })
+    const ticket2 = await service.issueWsTicket({
+      sessionId: 'session-p2',
+      accountKey: 'account-ws-3',
+      vaultKey: key,
+      accessToken: 'token-2',
+      expiresAt: Date.now() + 60_000,
+    })
+
+    const res1 = await stub.fetch(await internalUpgrade(ticket1, 'session-p1'))
+    const res2 = await stub.fetch(await internalUpgrade(ticket2, 'session-p2'))
+    const ws1 = res1.webSocket!
+    const ws2 = res2.webSocket!
+    const msg1: Array<Record<string, unknown>> = []
+    const msg2: Array<Record<string, unknown>> = []
+    ws1.addEventListener('message', e => { if (typeof e.data === 'string') msg1.push(JSON.parse(e.data)) })
+    ws2.addEventListener('message', e => { if (typeof e.data === 'string') msg2.push(JSON.parse(e.data)) })
+    ws1.accept()
+    ws2.accept()
+
+    await vi.waitFor(() => {
+      expect(msg2.some(m => m.type === 'CONNECTED_SESSIONS' && m.count === 2)).toBe(true)
+    })
+
+    // Editing presence from ws1 reaches ws2, not ws1
+    ws1.send(JSON.stringify({ type: 'EDITING_STATE', date: '2026-12-01' }))
+    await vi.waitFor(() => {
+      expect(msg2.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('2026-12-01'))).toBe(true)
+    })
+    expect(msg1.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('2026-12-01'))).toBe(false)
+
+    // Bulk state, share appended, and folder sharing report
+    ws1.send(JSON.stringify({ type: 'BULK_STATE', kind: 'import', state: 'started' }))
+    ws1.send(JSON.stringify({ type: 'SHARE_APPENDED', date: '2026-12-01' }))
+    ws1.send(JSON.stringify({ type: 'FOLDER_SHARING_REPORT', sharing: 'shared' }))
+    await vi.waitFor(() => {
+      expect(msg2.some(m => m.type === 'BULK_OPERATION_STARTED' && m.kind === 'import')).toBe(true)
+      expect(msg2.some(m => m.type === 'DIARY_UPDATED' && m.date === '2026-12-01' && m.source === 'share')).toBe(true)
+      expect(msg2.some(m => m.type === 'FOLDER_SHARING_UPDATED' && m.sharing === 'shared')).toBe(true)
+    })
+
+    // S3_BACKFILL_PROGRESS strips internal fields like remaining
+    await stub.notifySyncEvent({
+      type: 'S3_BACKFILL_PROGRESS',
+      progress: { total: 10, done: 3, failed: ['2026-11-01'], remaining: ['2026-11-02'] } as never,
+      lastSyncError: null,
+      lastSyncErrorAt: null,
+    })
+    await vi.waitFor(() => {
+      const ev = msg2.find(m => m.type === 'S3_BACKFILL_PROGRESS')
+      expect(ev).toBeDefined()
+      expect(ev!.progress).toEqual({ total: 10, done: 3, failed: ['2026-11-01'] })
+      expect('remaining' in (ev!.progress as Record<string, unknown>)).toBe(false)
+    })
+
+    // revokeOtherSockets closes ws1 (and auto-finishes its active bulk op on ws2) while keeping ws2 open
+    const closed1 = new Promise<number>(resolve => ws1.addEventListener('close', e => resolve(e.code)))
+    stub.revokeOtherSockets(await sessionStorageId('session-p2'))
+    expect(await closed1).toBe(4401)
+    await vi.waitFor(() => {
+      expect(msg2.some(m => m.type === 'BULK_OPERATION_FINISHED' && m.kind === 'import' && m.count === 0)).toBe(true)
+    })
+    ws2.close(1000)
   })
 })

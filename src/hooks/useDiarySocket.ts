@@ -1,24 +1,89 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../api/driveEntries'
-import type { DiarySocketEvent } from '../types'
+import type { BackfillProgress, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent } from '../types'
 import { useLatestRef } from './useEvent'
 
 const HEARTBEAT_INTERVAL_MS = 45_000
 const BASE_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 30_000
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+function isValidBackfillProgress(value: unknown): value is BackfillProgress {
+  if (!value || typeof value !== 'object') return false
+  const v = value as Record<string, unknown>
+  return typeof v.total === 'number' && typeof v.done === 'number'
+    && Array.isArray(v.failed) && v.failed.every(item => typeof item === 'string')
+    && (v.finishedAt === undefined || typeof v.finishedAt === 'string')
+    && (v.updatedAt === undefined || typeof v.updatedAt === 'string')
+}
+
+function isValidSharing(value: unknown): value is DiaryFolderSharing {
+  return value === 'private' || value === 'shared' || value === 'unknown'
+}
 
 function isDiarySocketEvent(value: unknown): value is DiarySocketEvent {
   if (!value || typeof value !== 'object' || !('type' in value)) return false
-  if (value.type === 'MILESTONES_UPDATED' || value.type === 'SESSION_REVOKED') return true
-  return (value.type === 'DIARY_UPDATED' || value.type === 'DIARY_REMOVED' || value.type === 'S3_STATUS_UPDATED')
-    && 'date' in value && typeof value.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.date)
+  const v = value as Record<string, unknown>
+  switch (v.type) {
+    case 'MILESTONES_UPDATED':
+    case 'SESSION_REVOKED':
+    case 'S3_SETTINGS_UPDATED':
+    case 'FOLDER_CHANGED':
+      return true
+    case 'DIARY_UPDATED':
+      return typeof v.date === 'string' && DATE_RE.test(v.date)
+        && (v.version === undefined || typeof v.version === 'string')
+        && (v.source === undefined || v.source === 'share')
+    case 'DIARY_REMOVED':
+    case 'S3_STATUS_UPDATED':
+      return typeof v.date === 'string' && DATE_RE.test(v.date)
+    case 'S3_BACKFILL_PROGRESS':
+      return (v.progress === null || isValidBackfillProgress(v.progress))
+        && (v.lastSyncError === undefined || v.lastSyncError === null || typeof v.lastSyncError === 'string')
+        && (v.lastSyncErrorAt === undefined || v.lastSyncErrorAt === null || typeof v.lastSyncErrorAt === 'string')
+    case 'PASSKEYS_UPDATED':
+      return v.action === 'added' || v.action === 'renamed' || v.action === 'deleted'
+    case 'FOLDER_SHARING_UPDATED':
+      return isValidSharing(v.sharing)
+    case 'BULK_OPERATION_STARTED':
+      return v.kind === 'import' || v.kind === 'migrate'
+    case 'BULK_OPERATION_FINISHED':
+      return (v.kind === 'import' || v.kind === 'migrate') && typeof v.count === 'number' && Number.isFinite(v.count)
+    case 'EDITING_PRESENCE':
+      return Array.isArray(v.dates) && v.dates.every(d => typeof d === 'string' && DATE_RE.test(d))
+    case 'CONNECTED_SESSIONS':
+      return typeof v.count === 'number' && Number.isFinite(v.count) && v.count >= 0
+    default:
+      return false
+  }
 }
 
-export function useDiarySocket(account: string | null, onEvent: (event: DiarySocketEvent) => void, onOpen: () => void): void {
+export interface UseDiarySocketResult {
+  connected: boolean
+  send: (message: DiarySocketClientMessage) => void
+}
+
+export function useDiarySocket(account: string | null, onEvent: (event: DiarySocketEvent) => void, onOpen: () => void): UseDiarySocketResult {
   const callbacks = useLatestRef({ onEvent, onOpen })
+  const [connected, setConnected] = useState(false)
+  const wsRef = useRef<WebSocket | null>(null)
+
+  const send = useCallback((message: DiarySocketClientMessage) => {
+    const socket = wsRef.current
+    if (!socket || socket.readyState !== WebSocket.OPEN) return
+    try {
+      socket.send(JSON.stringify(message))
+    } catch {
+      // Ignore transient send errors while closing
+    }
+  }, [])
 
   useEffect(() => {
-    if (!account || typeof WebSocket === 'undefined') return
+    if (!account || typeof WebSocket === 'undefined') {
+      setConnected(false)
+      wsRef.current = null
+      return
+    }
 
     let disposed = false
     let revoked = false
@@ -52,6 +117,7 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
     const revoke = () => {
       if (disposed || revoked) return
       revoked = true
+      setConnected(false)
       clearTimers()
       callbacks.current.onEvent({ type: 'SESSION_REVOKED' })
     }
@@ -81,6 +147,7 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
         socketUrl.searchParams.set('connection', data.connectionId)
         const socket = new WebSocket(socketUrl)
         ws = socket
+        wsRef.current = socket
 
         socket.addEventListener('open', () => {
           if (disposed || revoked || ws !== socket) {
@@ -89,6 +156,7 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
           }
           attempt = 0
           clearTimers()
+          setConnected(true)
           heartbeatTimer = setInterval(() => {
             if (socket.readyState === WebSocket.OPEN && document.visibilityState === 'visible') {
               socket.send('ping')
@@ -113,6 +181,8 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
         socket.addEventListener('close', (closeEvent) => {
           if (ws !== socket) return
           ws = null
+          if (wsRef.current === socket) wsRef.current = null
+          setConnected(false)
           clearTimers()
           if (closeEvent.code === 4401) revoke()
           else scheduleReconnect()
@@ -140,6 +210,7 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
 
     return () => {
       disposed = true
+      setConnected(false)
       window.removeEventListener('online', handleOnline)
       ticketController?.abort()
       clearTimers()
@@ -147,6 +218,9 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
         ws.close(1000)
         ws = null
       }
+      wsRef.current = null
     }
   }, [account, callbacks])
+
+  return { connected, send }
 }

@@ -183,12 +183,12 @@ it('rechecks the active folder while the diary stays open', async () => {
       initialProps: { userId: 'account-a' as string | null },
     })
     await act(async () => {})
-    expect(result.current).toBe('private')
+    expect(result.current.sharing).toBe('private')
     await act(() => vi.advanceTimersByTimeAsync(60_000))
-    expect(result.current).toBe('shared')
+    expect(result.current.sharing).toBe('shared')
     const signal = vi.mocked(foldersApi.getCurrentDiaryFolderSharing).mock.calls[0][0]
     rerender({ userId: null })
-    expect(result.current).toBeNull()
+    expect(result.current.sharing).toBeNull()
     expect(signal.aborted).toBe(true)
     unmount()
   } finally {

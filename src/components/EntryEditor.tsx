@@ -100,7 +100,9 @@ interface Props {
   onGoBack?: () => void
   pendingSharedText?: string | null | false
   folderSharing?: DiaryFolderSharing | null
+  editingElsewhere?: boolean
   onConsumeSharedText?: () => void
+  onShareAppended?: (date: string) => void
 }
 
 function DiscardIcon() {
@@ -237,7 +239,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, onConsumeSharedText }: Props) {
+export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended }: Props) {
   const { t, locale, language } = useI18n()
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
@@ -405,6 +407,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // Latest-value mirrors so debounce timers, listeners, and async save flows can
   // read current props/state without being torn down on every change.
   const onSaveRef = useLatestRef(onSave)
+  const onShareAppendedRef = useLatestRef(onShareAppended)
+  const shareAppendedDateRef = useRef<string | null>(null)
   const getContentRef = useLatestRef(getContent)
   const startupCachedContentRef = useLatestRef(startupCachedContent)
   const onStartupEntryLoadedRef = useLatestRef(onStartupEntryLoaded)
@@ -772,6 +776,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     if (loading || loadFailed || !pendingSharedText) return
     const previous = textRef.current.trimEnd()
     setText(previous ? `${previous}\n\n${pendingSharedText}` : pendingSharedText)
+    shareAppendedDateRef.current = currentDateRef.current
     onConsumeSharedText?.()
   }
 
@@ -966,6 +971,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         const saved = await onSaveRef.current(date, currentText, currentBaseVersion, undefined, currentBaseContent, {
           ...options, baseFileId: currentFileId, mergeOnConflict: true,
         })
+        if (shareAppendedDateRef.current === date) {
+          shareAppendedDateRef.current = null
+          onShareAppendedRef.current?.(date)
+        }
         if (dateGenerationRef.current !== dateGeneration) return true
         const newVersion = saved.meta.version ?? null
         const savedContent = saved.entry.content
@@ -1202,6 +1211,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       const saved = await onSaveRef.current(date, currentText, targetVersion, false, targetBaseContent, {
         baseFileId: conflictRemote?.meta.id ?? null,
       })
+      if (shareAppendedDateRef.current === date) {
+        shareAppendedDateRef.current = null
+        onShareAppendedRef.current?.(date)
+      }
       const newVersion = saved.meta.version ?? null
       setSavedTextValue(currentText)
       setBaseVersionValue(newVersion)
@@ -2046,6 +2059,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       {(folderSharing === 'shared' || folderSharing === 'unknown') && (
         <div className="restored-banner" role="status">
           {folderSharing === 'shared' ? t.app.diaryFolderShared : t.app.diaryFolderSharingUnknown}
+        </div>
+      )}
+      {editingElsewhere && (
+        <div className="restored-banner" role="status">
+          {t.app.editingElsewhere}
         </div>
       )}
       {pendingSharedText != null && (

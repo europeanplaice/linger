@@ -18,11 +18,18 @@ afterEach(() => {
 function trackSockets() {
   const sockets: TestSocket[] = []
   class TestSocket extends EventTarget {
+    static OPEN = 1
+    readyState = 1
+    sent: string[] = []
     constructor(readonly url: URL) {
       super()
       sockets.push(this)
     }
+    send(data: string) {
+      this.sent.push(data)
+    }
     close(code: number) {
+      this.readyState = 3
       this.dispatchEvent(new CloseEvent('close', { code }))
     }
   }
@@ -83,4 +90,38 @@ it('retries a rejected ticket after credentials recover while the browser stays 
   act(() => sockets[1].dispatchEvent(new Event('open')))
   expect(onOpen).toHaveBeenCalledTimes(2)
   expect(onEvent).not.toHaveBeenCalled()
+})
+
+it('tracks connected state, sends client messages, and dispatches new socket events', async () => {
+  vi.mocked(apiFetch).mockResolvedValueOnce({ data: { connectionId: 'conn-1' }, status: 200, accessToken: null })
+  const sockets = trackSockets()
+  const onOpen = vi.fn()
+  const onEvent = vi.fn()
+  const { result } = renderHook(() => useDiarySocket('account', onEvent, onOpen))
+  expect(result.current.connected).toBe(false)
+  await act(async () => {})
+
+  act(() => sockets[0].dispatchEvent(new Event('open')))
+  expect(result.current.connected).toBe(true)
+
+  act(() => result.current.send({ type: 'EDITING_STATE', date: '2026-12-01' }))
+  expect(sockets[0].sent).toEqual([JSON.stringify({ type: 'EDITING_STATE', date: '2026-12-01' })])
+
+  const events = [
+    { type: 'EDITING_PRESENCE', dates: ['2026-12-01'] },
+    { type: 'CONNECTED_SESSIONS', count: 2 },
+    { type: 'S3_BACKFILL_PROGRESS', progress: { total: 5, done: 2, failed: [] }, lastSyncError: null, lastSyncErrorAt: null },
+    { type: 'PASSKEYS_UPDATED', action: 'added' },
+    { type: 'FOLDER_CHANGED' },
+    { type: 'BULK_OPERATION_STARTED', kind: 'import' },
+    { type: 'BULK_OPERATION_FINISHED', kind: 'import', count: 3 },
+  ]
+  for (const event of events) {
+    act(() => sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) })))
+  }
+  expect(onEvent).toHaveBeenCalledTimes(events.length)
+  for (const event of events) expect(onEvent).toHaveBeenCalledWith(event)
+
+  act(() => sockets[0].close(1006))
+  expect(result.current.connected).toBe(false)
 })

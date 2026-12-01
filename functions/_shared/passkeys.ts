@@ -507,7 +507,11 @@ export async function addOptions(request: Request, env: Env): Promise<Response> 
   } catch { return jsonResponse({ error: 'Passkey setup failed' }, 500) }
 }
 
-export async function addVerify(request: Request, env: Env): Promise<Response> {
+export async function addVerify(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
   const rejected = sameOrigin(request, env)
   if (rejected) return rejected
   if (!hasAuthDb(env)) return jsonResponse({ error: 'Passkeys unavailable' }, 503)
@@ -552,6 +556,14 @@ export async function addVerify(request: Request, env: Env): Promise<Response> {
         transportList((body.response as RegistrationResponseJSON).response.transports), challenge.prf_salt, body.wrappedMasterKey, Date.now(),
         await sessionStorageId(browserSessionId!), userId, Date.now()).run()
     if (!inserted.success || inserted.meta.changes !== 1) throw new Error('Passkey session ended')
+    if (env.DIARY_WRITER) {
+      const handle = await sessionStorageId(browserSessionId!)
+      const notify = env.DIARY_WRITER.getByName(userId)
+        .notifySyncEvent({ type: 'PASSKEYS_UPDATED', action: 'added' }, handle)
+        .catch(() => { console.warn('Diary socket passkey add notification failed') })
+      if (waitUntil) waitUntil(notify)
+      else await notify
+    }
     return withClearedChallengeCookie(jsonResponse({ ok: true, userId }), env)
   } catch { return withClearedChallengeCookie(jsonResponse({ error: 'Passkey setup failed' }, 400), env) }
 }
@@ -584,7 +596,11 @@ export async function listCredentials(request: Request, env: Env): Promise<Respo
   })
 }
 
-export async function renameCredential(request: Request, env: Env): Promise<Response> {
+export async function renameCredential(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
   const rejected = sameOrigin(request, env)
   if (rejected) return rejected
   if (!hasAuthDb(env)) return jsonResponse({ error: 'Passkeys unavailable' }, 503)
@@ -599,6 +615,7 @@ export async function renameCredential(request: Request, env: Env): Promise<Resp
   const envelope = await sealVaultValue(request.headers.get('X-Linger-Vault-Key')!, session.userId, `passkey-name:${body.credentialId}`, { name: body.name.trim() })
   // Rename changes display metadata only, and still requires a live unlocked
   // session at commit time. It cannot modify keys or authorize another account.
+  const handle = await sessionStorageId(sessionId!)
   const updated = await env.AUTH_DB.prepare(`UPDATE passkey_credentials SET name_envelope = ?
     WHERE credential_id = ? AND user_id = ? AND EXISTS (
       SELECT 1 FROM auth_sessions s WHERE s.id = ? AND s.user_id = ? AND s.revoked = 0 AND s.expires_at > ?
@@ -606,8 +623,16 @@ export async function renameCredential(request: Request, env: Env): Promise<Resp
           SELECT 1 FROM passkey_credentials c WHERE c.credential_id = s.credential_id AND c.user_id = s.user_id
         ))
     ) RETURNING credential_id`)
-    .bind(envelope, body.credentialId, session.userId, await sessionStorageId(sessionId!), session.userId, Date.now()).first()
-  return updated ? jsonResponse({ ok: true }) : jsonResponse({ error: 'Credential or session unavailable' }, 409)
+    .bind(envelope, body.credentialId, session.userId, handle, session.userId, Date.now()).first()
+  if (!updated) return jsonResponse({ error: 'Credential or session unavailable' }, 409)
+  if (env.DIARY_WRITER) {
+    const notify = env.DIARY_WRITER.getByName(session.userId)
+      .notifySyncEvent({ type: 'PASSKEYS_UPDATED', action: 'renamed' }, handle)
+      .catch(() => { console.warn('Diary socket passkey rename notification failed') })
+    if (waitUntil) waitUntil(notify)
+    else await notify
+  }
+  return jsonResponse({ ok: true })
 }
 
 export async function deleteCredential(
@@ -662,15 +687,45 @@ export async function deleteCredential(
     const handles = (revokedSessions?.results ?? [])
       .map(row => row.id)
       .filter((id): id is string => typeof id === 'string' && id.length > 0)
-    if (handles.length > 0) {
-      const writer = env.DIARY_WRITER.getByName(session.userId)
-      const notify = Promise.allSettled(handles.map(handle => writer.revokeSocketSession(handle)))
-        .catch(() => { console.warn('Diary socket credential deletion notification failed') })
-      if (waitUntil) waitUntil(notify)
-      else await notify
-    }
+    const writer = env.DIARY_WRITER.getByName(session.userId)
+    const sourceHandle = await sessionStorageId(sessionId!)
+    const notify = Promise.allSettled([
+      ...handles.map(handle => writer.revokeSocketSession(handle)),
+      writer.notifySyncEvent({ type: 'PASSKEYS_UPDATED', action: 'deleted' }, sourceHandle),
+    ]).catch(() => { console.warn('Diary socket credential deletion notification failed') })
+    if (waitUntil) waitUntil(notify)
+    else await notify
   }
   return jsonResponse({ ok: true })
+}
+
+export async function revokeOtherSessions(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
+  const rejected = sameOrigin(request, env)
+  if (rejected) return rejected
+  if (!hasAuthDb(env)) return jsonResponse({ error: 'Passkeys unavailable' }, 503)
+  const sessionId = parseSessionId(request)
+  const session = sessionId ? await getPasskeySessionInfo(sessionId, env) : null
+  if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
+  if (request.headers.get('X-Linger-Vault-User') !== session.userId || !await validateUnlockedProfile(request, env, session.userId)) {
+    return jsonResponse({ error: 'Vault unlock required' }, 401)
+  }
+  const currentHandle = await sessionStorageId(sessionId!)
+  const result = await env.AUTH_DB.prepare(
+    'UPDATE auth_sessions SET user_id = NULL, credential_id = NULL, revoked = 1, data = NULL WHERE user_id = ? AND id != ? AND revoked = 0 RETURNING id',
+  ).bind(session.userId, currentHandle).all<{ id?: unknown }>()
+  const revoked = (result.results ?? []).length
+  if (env.DIARY_WRITER) {
+    const notify = env.DIARY_WRITER.getByName(session.userId)
+      .revokeOtherSockets(currentHandle)
+      .catch(() => { console.warn('Diary socket revoke-others notification failed') })
+    if (waitUntil) waitUntil(notify)
+    else await notify
+  }
+  return jsonResponse({ ok: true, revoked })
 }
 
 function fromBase64url(input: string): Uint8Array {

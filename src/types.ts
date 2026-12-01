@@ -28,12 +28,29 @@ export interface LoadedDiaryEntry {
 }
 
 export type DiarySyncChange =
-  | { type: 'DIARY_UPDATED'; date: string; version?: string }
+  | { type: 'DIARY_UPDATED'; date: string; version?: string; source?: 'share' }
   | { type: 'DIARY_REMOVED'; date: string }
   | { type: 'MILESTONES_UPDATED' }
   | { type: 'S3_STATUS_UPDATED'; date: string }
+  | { type: 'S3_SETTINGS_UPDATED' }
+  | { type: 'S3_BACKFILL_PROGRESS'; progress: BackfillProgress | null; lastSyncError?: string | null; lastSyncErrorAt?: string | null }
+  | { type: 'PASSKEYS_UPDATED'; action: 'added' | 'renamed' | 'deleted' }
+  | { type: 'FOLDER_CHANGED' }
+  | { type: 'FOLDER_SHARING_UPDATED'; sharing: DiaryFolderSharing }
+  | { type: 'BULK_OPERATION_STARTED'; kind: 'import' | 'migrate' }
+  | { type: 'BULK_OPERATION_FINISHED'; kind: 'import' | 'migrate'; count: number }
 
-export type DiarySocketEvent = DiarySyncChange | { type: 'SESSION_REVOKED' }
+export type DiarySocketEvent =
+  | DiarySyncChange
+  | { type: 'SESSION_REVOKED' }
+  | { type: 'EDITING_PRESENCE'; dates: string[] }
+  | { type: 'CONNECTED_SESSIONS'; count: number }
+
+export type DiarySocketClientMessage =
+  | { type: 'EDITING_STATE'; date: string | null }
+  | { type: 'BULK_STATE'; kind: 'import' | 'migrate'; state: 'started' | 'finished'; count?: number }
+  | { type: 'SHARE_APPENDED'; date: string }
+  | { type: 'FOLDER_SHARING_REPORT'; sharing: DiaryFolderSharing }
 
 export type StorageMode = 'drive' | 'local'
 

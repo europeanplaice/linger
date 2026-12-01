@@ -294,3 +294,7 @@ export async function deletePasskey(userId: string, credentialId: string, signal
   await verifyExistingPasskey(userId, { managementAction: 'delete' }, signal)
   await post<{ ok: true }>('credentials/delete', { credentialId }, userId, signal)
 }
+
+export async function revokeOtherSessions(userId: string, signal?: AbortSignal): Promise<{ ok: boolean; revoked: number }> {
+  return post<{ ok: boolean; revoked: number }>('sessions/revoke-others', {}, userId, signal)
+}

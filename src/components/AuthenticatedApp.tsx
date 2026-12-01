@@ -259,9 +259,27 @@ export function AuthenticatedApp({
   }, [sidebarOpen])
 
   const isSignedIn = status === 'signedIn'
-  const s3Backfill = useS3Backfill(isSignedIn, handleExpired, tokenExpired)
+  const [socketConnected, setSocketConnected] = useState(false)
+  const [editingPresenceDates, setEditingPresenceDates] = useState<string[]>([])
+  const [connectedSessionsCount, setConnectedSessionsCount] = useState(1)
+  const [passkeyRefreshSignal, setPasskeyRefreshSignal] = useState(0)
+  const [remoteBulkOperation, setRemoteBulkOperation] = useState<'import' | 'migrate' | null>(null)
+  const remoteBulkOperationRef = useRef<'import' | 'migrate' | null>(null)
+  const [socketToast, setSocketToast] = useState<{ message: string; actionLabel?: string; onAction?: () => void } | null>(null)
+  const sendSocketRef = useRef<(msg: import('../types').DiarySocketClientMessage) => void>(() => {})
+  const selectDateRef = useRef<(d: string) => void>(() => {})
+
+  const s3Backfill = useS3Backfill(isSignedIn, handleExpired, tokenExpired, socketConnected)
   const [initialLoadComplete, setInitialLoadComplete] = useState(false)
-  const folderSharing = useDiaryFolderSharing(isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null)
+  const folderSharing = useDiaryFolderSharing(
+    isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null,
+    {
+      socketConnected,
+      onSharingDetected: useCallback((sharing) => {
+        sendSocketRef.current({ type: 'FOLDER_SHARING_REPORT', sharing })
+      }, []),
+    },
+  )
   const loadingSeenRef = useRef(false)
 
   const diary = useDiary(status, email, handleExpired, useCallback((dates: string[]) => {
@@ -280,8 +298,20 @@ export function AuthenticatedApp({
     }
   }, [diary.refreshEntries, refreshMilestones]))
 
-  useDiarySocket(isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null, useCallback((event) => {
+  const socket = useDiarySocket(isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null, useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
+      if (event.type === 'DIARY_UPDATED' && event.source === 'share') {
+        const sharedDate = event.date
+        setSocketToast({
+          message: t.app.shareAppendedToast(sharedDate),
+          actionLabel: t.app.shareAppendedOpen,
+          onAction: () => {
+            selectDateRef.current(sharedDate)
+            setSocketToast(null)
+          },
+        })
+      }
+      if (remoteBulkOperationRef.current) return
       diary.refreshSocketEntries(event.date)
         .then(() => {
           if (selectedDateRef.current === event.date) setEntryRefreshSignal(v => v + 1)
@@ -293,15 +323,67 @@ export function AuthenticatedApp({
       if (selectedDateRef.current === event.date) {
         setEntryRefreshSignal(v => v + 1)
       }
+    } else if (event.type === 'S3_BACKFILL_PROGRESS') {
+      s3Backfill.applySocketProgress(event.progress, event.lastSyncError, event.lastSyncErrorAt)
+    } else if (event.type === 'S3_SETTINGS_UPDATED') {
+      s3Backfill.refreshSettings()
+    } else if (event.type === 'PASSKEYS_UPDATED') {
+      setPasskeyRefreshSignal(v => v + 1)
+      if (event.action === 'added') setSocketToast({ message: t.app.passkeyAddedToast })
+      else if (event.action === 'deleted') setSocketToast({ message: t.app.passkeyDeletedToast })
+    } else if (event.type === 'FOLDER_CHANGED') {
+      setSocketToast({ message: t.app.folderChangedToast })
+      void diary.refreshEntries().then(() => setEntryRefreshSignal(v => v + 1)).catch(() => {})
+      void refreshMilestones()
+      s3Backfill.refreshSettings()
+      folderSharing.recheck()
+    } else if (event.type === 'FOLDER_SHARING_UPDATED') {
+      folderSharing.applyRemoteSharing(event.sharing)
+    } else if (event.type === 'BULK_OPERATION_STARTED') {
+      remoteBulkOperationRef.current = event.kind
+      setRemoteBulkOperation(event.kind)
+    } else if (event.type === 'BULK_OPERATION_FINISHED') {
+      remoteBulkOperationRef.current = null
+      setRemoteBulkOperation(null)
+      diary.refreshSocketEntries()
+        .then(() => setEntryRefreshSignal(v => v + 1))
+        .catch(() => {})
+    } else if (event.type === 'EDITING_PRESENCE') {
+      setEditingPresenceDates(event.dates)
+    } else if (event.type === 'CONNECTED_SESSIONS') {
+      setConnectedSessionsCount(event.count)
     } else if (event.type === 'SESSION_REVOKED') {
       handleExpired()
     }
-  }, [diary.refreshSocketEntries, refreshMilestones, handleExpired]), useCallback(() => {
+  }, [diary.refreshSocketEntries, diary.refreshEntries, refreshMilestones, handleExpired, s3Backfill.applySocketProgress, s3Backfill.refreshSettings, folderSharing.applyRemoteSharing, folderSharing.recheck, t.app]), useCallback(() => {
     diary.refreshSocketEntries()
       .then(() => setEntryRefreshSignal(v => v + 1))
       .catch(() => {})
     void refreshMilestones()
   }, [diary.refreshSocketEntries, refreshMilestones]))
+
+  sendSocketRef.current = socket.send
+
+  useEffect(() => {
+    setSocketConnected(socket.connected)
+    if (!socket.connected) {
+      setEditingPresenceDates([])
+      setConnectedSessionsCount(1)
+      remoteBulkOperationRef.current = null
+      setRemoteBulkOperation(null)
+    }
+  }, [socket.connected])
+
+  useEffect(() => {
+    if (!socket.connected) return
+    socket.send({ type: 'EDITING_STATE', date: editorDirty ? selectedDate : null })
+  }, [socket.connected, socket.send, editorDirty, selectedDate])
+
+  useEffect(() => {
+    if (!socketToast) return
+    const timer = setTimeout(() => setSocketToast(null), 6_000)
+    return () => clearTimeout(timer)
+  }, [socketToast])
 
   useEffect(() => {
     if (!isSignedIn) {
@@ -470,6 +552,7 @@ export function AuthenticatedApp({
     }
     doNavigateToDate(d)
   }, [doNavigateToDate])
+  selectDateRef.current = selectDate
 
   const handleSelectRelated = useCallback((targetDate: string) => {
     if (targetDate !== selectedDateRef.current && editorDirtyRef.current) {
@@ -791,6 +874,20 @@ export function AuthenticatedApp({
           <button className="update-banner-dismiss" onClick={dismissUpdate} aria-label="Dismiss">✕</button>
         </div>
       )}
+      {!updatePending && remoteBulkOperation && (
+        <div className="update-banner" role="status">
+          <span>{remoteBulkOperation === 'import' ? t.app.remoteImporting : t.app.remoteMigrating}</span>
+        </div>
+      )}
+      {!updatePending && !remoteBulkOperation && socketToast && (
+        <div className="update-banner" role="status">
+          <span>{socketToast.message}</span>
+          {socketToast.actionLabel && socketToast.onAction && (
+            <button className="update-banner-action" type="button" onClick={socketToast.onAction}>{socketToast.actionLabel}</button>
+          )}
+          <button className="update-banner-dismiss" type="button" onClick={() => setSocketToast(null)} aria-label="Dismiss">✕</button>
+        </div>
+      )}
       <div
         className={`sidebar-overlay ${sidebarOpen ? 'open' : ''}`}
         onClick={closeSidebar}
@@ -894,13 +991,23 @@ export function AuthenticatedApp({
               onHolidayCountryChange={setHolidayCountry}
               dates={diary.dates}
               onExport={diary.exportAll}
-              onImport={diary.importAll}
+              onImport={async (entries, onProgress) => {
+                socket.send({ type: 'BULK_STATE', kind: 'import', state: 'started' })
+                let importedCount = 0
+                try {
+                  const result = await diary.importAll(entries, onProgress)
+                  importedCount = result.imported.length
+                  return result
+                } finally {
+                  socket.send({ type: 'BULK_STATE', kind: 'import', state: 'finished', count: importedCount })
+                }
+              }}
               onClose={() => setSettingsOpen(false)}
               onSignOut={handleSignOut}
               folderRecoveryDisabled={editorDirty || tokenExpired || vaultBusy || diary.loading}
               beforeDiaryFolderSelect={beforeDiaryFolderSelect}
               onDiaryFolderSelected={handleDiaryFolderSelected}
-              passkeyControls={<PasskeySettings key={vaultUserId} phase={vaultPhase} userId={vaultUserId} busy={vaultBusy} error={vaultError} onAdd={addPasskey} />}
+              passkeyControls={<PasskeySettings key={vaultUserId} phase={vaultPhase} userId={vaultUserId} busy={vaultBusy} error={vaultError} onAdd={addPasskey} refreshSignal={passkeyRefreshSignal} connectedSessionsCount={connectedSessionsCount} />}
               email={email ?? undefined}
               googleSub={googleSub ?? undefined}
               googleClientId={googleClientId ?? undefined}
@@ -982,8 +1089,10 @@ export function AuthenticatedApp({
           backDate={previousDate ?? undefined}
           onGoBack={handleGoBack}
           pendingSharedText={pendingSharedText}
-          folderSharing={folderSharing}
+          folderSharing={folderSharing.sharing}
+          editingElsewhere={editingPresenceDates.includes(selectedDate)}
           onConsumeSharedText={handleConsumeSharedText}
+          onShareAppended={(date) => socket.send({ type: 'SHARE_APPENDED', date })}
         />
       </main>
     </div>

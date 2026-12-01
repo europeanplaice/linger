@@ -11,7 +11,7 @@ const webauthn = vi.hoisted(() => ({
 
 vi.mock('@simplewebauthn/server', () => webauthn)
 
-import { addOptions, addVerify, deleteCredential, listCredentials, loginOptions, loginVerify, registrationOptions, registrationVerify, renameCredential } from '../../functions/_shared/passkeys'
+import { addOptions, addVerify, deleteCredential, listCredentials, loginOptions, loginVerify, registrationOptions, registrationVerify, renameCredential, revokeOtherSessions } from '../../functions/_shared/passkeys'
 import { createPasskeySession, sessionStorageId } from '../../functions/_shared/authStore'
 import { onRequestPost as enableDeviceUnlock } from '../../functions/auth/passkey/device-unlock'
 
@@ -605,7 +605,8 @@ describe('passkey handlers', () => {
     await grant(db, sessionId, 'delete')
 
     const revokeSocketSession = vi.fn().mockResolvedValue(undefined)
-    const getByName = vi.fn().mockReturnValue({ revokeSocketSession })
+    const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
+    const getByName = vi.fn().mockReturnValue({ revokeSocketSession, notifySyncEvent })
     const res = await deleteCredential(
       request('/auth/passkey/credentials/delete', { credentialId: otherCredentialId }, headers),
       { ...env, DIARY_WRITER: { getByName } as never },
@@ -613,6 +614,10 @@ describe('passkey handlers', () => {
     expect(res.status).toBe(200)
     expect(getByName).toHaveBeenCalledWith(userId)
     expect(revokeSocketSession).toHaveBeenCalledWith(await sessionStorageId('other-cred-session'))
+    expect(notifySyncEvent).toHaveBeenCalledWith(
+      { type: 'PASSKEYS_UPDATED', action: 'deleted' },
+      await sessionStorageId(sessionId),
+    )
     db.close()
   })
 
@@ -667,6 +672,30 @@ describe('passkey handlers', () => {
       // Authenticated management-verification login/options bypasses the unauthenticated IP cap.
       const authenticated = await loginOptions(request('/auth/passkey/login/options', undefined, { ...headers, 'CF-Connecting-IP': ip }), env)
       expect(authenticated.status).toBe(200)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('revokes all other sessions for the user and notifies DIARY_WRITER', async () => {
+    const { env, db, headers, userId, sessionId } = await createPasskeyTestEnv()
+    try {
+      await createPasskeySession('other-session-1', userId, env)
+      await createPasskeySession('other-session-2', userId, env)
+      const revokeOtherSockets = vi.fn().mockResolvedValue(undefined)
+      const getByName = vi.fn().mockReturnValue({ revokeOtherSockets })
+
+      const res = await revokeOtherSessions(
+        request('/auth/passkey/sessions/revoke-others', {}, headers),
+        { ...env, DIARY_WRITER: { getByName } as never },
+      )
+      expect(res.status).toBe(200)
+      expect(await res.json()).toEqual({ ok: true, revoked: 2 })
+      expect(getByName).toHaveBeenCalledWith(userId)
+      expect(revokeOtherSockets).toHaveBeenCalledWith(await sessionStorageId(sessionId))
+
+      const active = db.prepare('SELECT id FROM auth_sessions WHERE user_id = ? AND revoked = 0').all(userId) as Array<{ id: string }>
+      expect(active).toEqual([{ id: await sessionStorageId(sessionId) }])
     } finally {
       db.close()
     }

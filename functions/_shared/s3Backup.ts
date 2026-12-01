@@ -7,6 +7,32 @@ import {
   writeBackfillProgress, type S3SettingsRecord,
 } from './s3Settings'
 import type { S3BackupOperation } from './s3Workflow'
+import type { DiarySyncChange } from '../../src/types'
+
+async function emitDiaryEvent(env: Env, userId: string | undefined, event: DiarySyncChange, sourceSessionId?: string): Promise<void> {
+  if (!userId || !env.DIARY_WRITER) return
+  try {
+    await env.DIARY_WRITER.getByName(userId).notifySyncEvent(event, sourceSessionId)
+  } catch {
+    // Best-effort notification; never fail the backup operation.
+  }
+}
+
+function backfillProgressEvent(record: S3SettingsRecord): DiarySyncChange {
+  const bp = record.status.backfillProgress
+  return {
+    type: 'S3_BACKFILL_PROGRESS',
+    progress: bp ? {
+      total: bp.total,
+      done: bp.done,
+      failed: [...bp.failed],
+      ...(bp.finishedAt ? { finishedAt: bp.finishedAt } : {}),
+      ...(bp.updatedAt ? { updatedAt: bp.updatedAt } : {}),
+    } : null,
+    lastSyncError: record.status.lastSyncError ?? null,
+    lastSyncErrorAt: record.status.lastSyncErrorAt ?? null,
+  }
+}
 
 async function beginBackfill(token: string, sessionId: string, session: SessionData, env: Env, record: S3SettingsRecord, dates?: string[]): Promise<void> {
   const scope = dates ?? (await listEntries(token, sessionId, session, env))
@@ -46,6 +72,8 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     session.s3_settings_file_id = meta.id
     await saveSession(sessionId, session, env)
     // Preserve failures and an unfinished run on a plain settings save.
+    await emitDiaryEvent(env, session.user_id, { type: 'S3_SETTINGS_UPDATED' }, sessionId)
+    if (needsBackfill) await emitDiaryEvent(env, session.user_id, backfillProgressEvent(nextRecord))
     return jsonResponse(meta)
   }
   if (!record) {
@@ -59,6 +87,7 @@ export async function executeS3Backup(token: string, sessionId: string, session:
   if (operation.kind === 'reconcile') {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(operation.date)) return jsonResponse({ error: 'Invalid date' }, 400)
     const result = await resyncSingleEntry(token, sessionId, session, env, record, operation.date)
+    await emitDiaryEvent(env, session.user_id, { type: 'S3_STATUS_UPDATED', date: operation.date })
     return jsonResponse(result, result.ok ? 200 : 502)
   }
   const progress = record.status.backfillProgress
@@ -73,6 +102,7 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     } else {
       await backfillAllEntries(token, sessionId, session, env, record, progress.remaining, 'Backfill', 20)
     }
+    await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
     return jsonResponse({ ok: true, remaining: record.status.backfillProgress?.remaining?.length ?? 0 })
   }
   if (isBackfillRunActive(progress)) return jsonResponse({ error: 'A backfill is already running' }, 409)
@@ -80,8 +110,10 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     const failed = progress?.failed ?? []
     if (!failed.length) return jsonResponse({ error: 'No failed entries to retry' }, 400)
     await beginBackfill(token, sessionId, session, env, record, failed)
+    await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
     return jsonResponse({ ok: true, retrying: failed.length })
   }
   await beginBackfill(token, sessionId, session, env, record, operation.dates)
+  await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
   return jsonResponse({ ok: true })
 }

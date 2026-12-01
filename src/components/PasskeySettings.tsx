@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { KeyRound, Plus } from 'lucide-react'
-import { deletePasskey, listPasskeys, renamePasskey } from '../api/passkeys'
+import { deletePasskey, listPasskeys, renamePasskey, revokeOtherSessions } from '../api/passkeys'
 import { retirePreviousAccounts } from '../api/auth'
 import type { PasskeyCredentialSummary } from '../api/passkeys'
 import { useI18n } from '../i18n'
@@ -11,7 +11,7 @@ import type { DeviceSessionStatus } from '../lib/tabSession'
 import { subscribeVaultHandoff } from '../lib/vaultHandoff'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
 
-export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId: string | null; busy: boolean; error: string | null; onAdd: () => Promise<void>; phase?: PasskeyPhase | null }) {
+export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSignal = 0, connectedSessionsCount = 1 }: { userId: string | null; busy: boolean; error: string | null; onAdd: () => Promise<void>; phase?: PasskeyPhase | null; refreshSignal?: number; connectedSessionsCount?: number }) {
   const { t, language } = useI18n()
   const [credentials, setCredentials] = useState<PasskeyCredentialSummary[]>([])
   const [currentCredentialId, setCurrentCredentialId] = useState<string | null>(null)
@@ -33,6 +33,8 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId:
   const [recovering, setRecovering] = useState(false)
   const [recoveryResult, setRecoveryResult] = useState<number | null>(null)
   const [recoveryError, setRecoveryError] = useState<string | null>(null)
+  const [revokingOthers, setRevokingOthers] = useState(false)
+  const [revokeOthersError, setRevokeOthersError] = useState(false)
   const dialog = useRef<HTMLDialogElement>(null)
   const renameDialog = useRef<HTMLDialogElement>(null)
   const signInChoiceButton = useRef<HTMLButtonElement>(null)
@@ -99,7 +101,22 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId:
     const controller = new AbortController()
     void refresh(controller.signal)
     return () => controller.abort()
-  }, [refresh])
+  }, [refresh, refreshSignal])
+
+  const lockOtherDevices = async () => {
+    if (!userId || revokingOthers) return
+    setRevokingOthers(true)
+    setStatus(null)
+    setRevokeOthersError(false)
+    try {
+      const result = await revokeOtherSessions(userId)
+      setStatus(t.login.passkeyRevokedOthers(result.revoked))
+    } catch {
+      setRevokeOthersError(true)
+    } finally {
+      setRevokingOthers(false)
+    }
+  }
 
   useEffect(() => {
     if (selected) dialog.current?.showModal()
@@ -217,6 +234,13 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase }: { userId:
     }} />}
     {error && <p role={error === 'cancelled' ? 'status' : 'alert'}>{authFeedback(error, t.login)}</p>}
     {status && <p role="status">{status}</p>}
+    {userId && connectedSessionsCount > 1 && <div className="passkey-sessions-control">
+      <p role="status">{t.login.passkeyConnectedSessions(connectedSessionsCount)}</p>
+      <button className="passkey-device-btn" type="button" disabled={busy || revokingOthers} onClick={() => { void lockOtherDevices() }}>
+        {revokingOthers ? t.login.passkeyRevokingOthers : t.login.passkeyRevokeOthers}
+      </button>
+      {revokeOthersError && <p role="alert">{t.login.passkeyRevokeOthersError}</p>}
+    </div>}
     {userId && <details className="passkey-recovery-settings" onToggle={event => { if (!event.currentTarget.open) setRecoveryConfirmed(false) }}>
       <summary>{t.login.passkeyRecoveryRetire}</summary>
       <p>{t.login.passkeyRecoveryRetireHelp}</p>

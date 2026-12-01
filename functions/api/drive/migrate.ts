@@ -2,6 +2,25 @@ import type { Env, Data } from '../../_shared/session'
 import { jsonResponse } from '../../_shared/session'
 import { migrateMdToTxt } from '../../_shared/drive'
 import { forwardS3Backup } from '../../_shared/s3BackupRequest'
+import type { DiarySyncChange } from '../../../src/types'
+
+async function notifyMigrationEvent(context: EventContext<Env, string, Data>, event: DiarySyncChange): Promise<void> {
+  const { accessToken, sessionId, session } = context.data
+  if (!session?.user_id || !context.env.S3_WORKFLOW_SERVICE) return
+  try {
+    await context.env.S3_WORKFLOW_SERVICE.notifySyncEvent({
+      sessionId,
+      accountKey: session.user_id,
+      vaultKey: session.vault_key,
+      accessToken,
+      expiresAt: session.expires_at ?? 0,
+      idToken: context.data.idToken,
+      event,
+    })
+  } catch {
+    // Best-effort notification
+  }
+}
 
 // One-time migration endpoint: renames legacy `.md` diary files to `.txt`.
 // Idempotent and safe to call repeatedly; returns the number of files renamed.
@@ -9,12 +28,24 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   const { accessToken, sessionId, session } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  let migratedDates: string[]
+  const startNotify = notifyMigrationEvent(context, { type: 'BULK_OPERATION_STARTED', kind: 'migrate' })
+  if (typeof context.waitUntil === 'function') context.waitUntil(startNotify)
+  else await startNotify
+
+  let migratedDates: string[] = []
   try {
     migratedDates = await migrateMdToTxt(accessToken, sessionId, session, context.env)
   } catch {
     console.error('migrate.ts: Failed to migrate entries')
     return jsonResponse({ error: 'Internal error' }, 500)
+  } finally {
+    const finishNotify = notifyMigrationEvent(context, {
+      type: 'BULK_OPERATION_FINISHED',
+      kind: 'migrate',
+      count: migratedDates.length,
+    })
+    if (typeof context.waitUntil === 'function') context.waitUntil(finishNotify)
+    else await finishNotify
   }
 
   // The rename bumps each file's Drive version (see migrateMdToTxt), which strands
