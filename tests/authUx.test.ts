@@ -85,6 +85,7 @@ test('requires a passkey again after registration and reload', async ({ page }) 
     export async function listPasskeys() { return { credentials: [], currentCredentialId: null }; }
     export async function renamePasskey() {}
     export async function deletePasskey() {}
+    export async function revokeOtherSessions() { return { ok: true, revoked: 0 }; }
     export async function verifyDeviceUnlock() {}
   ` }))
   await mockGoogleSetup(page)
@@ -123,6 +124,7 @@ test('opts in to skip passkey on this browser and restores after reload', async 
     export async function listPasskeys() { return { credentials: [], currentCredentialId: null }; }
     export async function renamePasskey() {}
     export async function deletePasskey() {}
+    export async function revokeOtherSessions() { return { ok: true, revoked: 0 }; }
     export async function verifyDeviceUnlock() {}
   ` }))
   await page.route('/auth/passkey/device-unlock', route => {
