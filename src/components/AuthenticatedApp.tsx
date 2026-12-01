@@ -1140,6 +1140,7 @@ export function AuthenticatedApp({
           backDate={previousDate ?? undefined}
           onGoBack={handleGoBack}
           pendingSharedText={pendingSharedText}
+          s3BackupEnabled={s3Backfill.backupEnabled}
           folderSharing={folderSharing.sharing}
           editingElsewhere={editingPresenceDates.includes(selectedDate)}
           onConsumeSharedText={handleConsumeSharedText}

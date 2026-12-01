@@ -71,6 +71,7 @@ async function renderEditor(
     diaryListLoaded?: boolean
     milestones?: import('../src/types').Milestone[]
     enableMilestoneAdd?: boolean
+    s3BackupEnabled?: boolean | null
   } = {},
 ) {
   const date = opts.date ?? '2026-05-01'
@@ -79,10 +80,10 @@ async function renderEditor(
   const getContentReject = opts.getContentReject
   const deleteReject = opts.deleteReject
   await page.evaluate(
-    ({ date, initialContent, version, saveReject, getContentReject, deleteReject, pendingNavDate, token, autoSave, knownDates, diaryListLoaded, milestones, enableMilestoneAdd, relatedDates }) => {
-      window.editorHarness.render({ date, initialContent, version, saveReject, getContentReject, deleteReject, pendingNavDate, token, autoSave, knownDates, diaryListLoaded, milestones, enableMilestoneAdd, relatedDates })
+    ({ date, initialContent, version, saveReject, getContentReject, deleteReject, pendingNavDate, token, autoSave, knownDates, diaryListLoaded, milestones, enableMilestoneAdd, relatedDates, s3BackupEnabled }) => {
+      window.editorHarness.render({ date, initialContent, version, saveReject, getContentReject, deleteReject, pendingNavDate, token, autoSave, knownDates, diaryListLoaded, milestones, enableMilestoneAdd, relatedDates, s3BackupEnabled })
     },
-    { date, initialContent, version, saveReject: opts.saveReject, getContentReject, deleteReject, pendingNavDate: opts.pendingNavDate, token: opts.token, autoSave: opts.autoSave, knownDates: opts.knownDates, diaryListLoaded: opts.diaryListLoaded, milestones: opts.milestones, enableMilestoneAdd: opts.enableMilestoneAdd, relatedDates: opts.relatedDates },
+    { date, initialContent, version, saveReject: opts.saveReject, getContentReject, deleteReject, pendingNavDate: opts.pendingNavDate, token: opts.token, autoSave: opts.autoSave, knownDates: opts.knownDates, diaryListLoaded: opts.diaryListLoaded, milestones: opts.milestones, enableMilestoneAdd: opts.enableMilestoneAdd, relatedDates: opts.relatedDates, s3BackupEnabled: opts.s3BackupEnabled },
   )
   // Wait for textarea to be visible (loading done)
   await page.waitForSelector('textarea.editor-textarea')
@@ -2104,7 +2105,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
       await statusReady
       await route.fulfill({ json: { status: 'synced' } })
     })
-    await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1' })
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', s3BackupEnabled: true })
 
     const drive = page.getByTitle('Saved to Google Drive')
     await expect(drive).toBeVisible()
@@ -2133,7 +2134,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     const drive = page.getByTitle('Saved to Google Drive')
     const textarea = page.locator('textarea.editor-textarea')
     await expect(drive).toBeVisible()
-    await expect(page.getByTitle('Checking AWS backup status…')).toBeVisible()
+    await expect(page.locator('.editor-meta-s3-slot')).toHaveCount(0)
     await expect.poll(() => page.locator('.editor-meta-drive-slot').evaluate(el => getComputedStyle(el).transform)).toBe('none')
     await expect.poll(() => textarea.evaluate(el => getComputedStyle(el).transform)).toBe('none')
 

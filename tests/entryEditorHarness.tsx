@@ -65,6 +65,7 @@ let lastRenderDiaryListLoaded: boolean | undefined
 let lastRenderMilestones: Milestone[] = []
 let lastRenderEnableMilestoneAdd = false
 let lastRenderRelatedDates: string[] | undefined
+let lastRenderS3BackupEnabled: boolean | null | undefined
 type MilestoneAddCall = { label: string; date: string; emoji?: string; recurring?: boolean }
 let milestoneAddCalls: MilestoneAddCall[] = []
 
@@ -126,12 +127,13 @@ function doRender() {
         milestones={lastRenderMilestones}
         enableMilestoneAdd={lastRenderEnableMilestoneAdd}
         relatedDates={lastRenderRelatedDates}
+        s3BackupEnabled={lastRenderS3BackupEnabled}
       />
     </I18nProvider>
   )
 }
 
-function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPendingNavDate, token, refreshSignal, knownDates, diaryListLoaded, milestones, enableMilestoneAdd, relatedDates }: {
+function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPendingNavDate, token, refreshSignal, knownDates, diaryListLoaded, milestones, enableMilestoneAdd, relatedDates, s3BackupEnabled }: {
   date: string
   autoSave: boolean
   getContentDelayMs: number
@@ -143,6 +145,7 @@ function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPending
   enableMilestoneAdd: boolean
   milestones: Milestone[]
   relatedDates?: string[]
+  s3BackupEnabled?: boolean | null
 }) {
   const [pendingNavDate, setPendingNavDate] = useState<string | null>(initialPendingNavDate)
   appSetPendingNavDate = setPendingNavDate
@@ -234,6 +237,7 @@ function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPending
         milestoneAddCalls.push({ label, date, emoji, recurring })
       } : undefined}
       relatedDates={relatedDates}
+      s3BackupEnabled={s3BackupEnabled}
       onCheckRemoteFreshness={async () => currentFreshnessChanged === true}
     />
   )
@@ -258,6 +262,7 @@ window.editorHarness = {
     milestones?: Milestone[]
     enableMilestoneAdd?: boolean
     relatedDates?: string[]
+    s3BackupEnabled?: boolean | null
   }) => {
     saveCalls = []
     fullSaveCalls = []
@@ -297,6 +302,7 @@ window.editorHarness = {
     lastRenderMilestones = opts.milestones ?? []
     lastRenderEnableMilestoneAdd = opts.enableMilestoneAdd ?? false
     lastRenderRelatedDates = opts.relatedDates
+    lastRenderS3BackupEnabled = opts.s3BackupEnabled
     currentRefreshSignal = 0
     currentReauthSaveResult = null
     contentByDate.clear()

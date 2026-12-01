@@ -115,6 +115,7 @@ interface Props {
   backDate?: string
   onGoBack?: () => void
   pendingSharedText?: string | null | false
+  s3BackupEnabled?: boolean | null
   folderSharing?: DiaryFolderSharing | null
   editingElsewhere?: boolean
   onConsumeSharedText?: () => void
@@ -255,7 +256,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended }: Props) {
+export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended }: Props) {
   const { t, locale, language } = useI18n()
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
@@ -321,13 +322,16 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const [showMilestoneModal, setShowMilestoneModal] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   // AWS S3 backup status for the currently open entry, polled after a save; null
-  // means "not checked yet" or "S3 backup isn't enabled" (s3DisabledRef short-circuits
+  // means "not checked yet" or "S3 backup isn't enabled" (s3AvailabilityRef short-circuits
   // further checks once we learn that, to avoid a status request on every save).
   // A 'disabled' result from the poll is folded into null below (pollS3Status), so
   // this state itself never actually holds 'disabled' — narrow the type to match.
   const [s3Status, setS3Status] = useState<Exclude<S3EntrySyncStatus, 'disabled'> | null>(null)
   const [s3PollDirection, setS3PollDirection] = useState<'read' | 'write'>('read')
-  const s3DisabledRef = useRef(false)
+  const s3BackupEnabledRef = useLatestRef(s3BackupEnabled)
+  const s3AvailabilityRef = useRef<'unknown' | 'enabled' | 'disabled'>(
+    s3BackupEnabled === true ? 'enabled' : s3BackupEnabled === false ? 'disabled' : 'unknown',
+  )
   const s3PollTokenRef = useRef(0)
   // `${date}|${version}` of the last save-scoped poll that already triggered an
   // automatic re-mirror attempt (see pollS3Status) — guards against retrying the
@@ -528,7 +532,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // or a since-abandoned date) clobbering a newer one — see the
   // s3PollTokenRef bump on date change below.
   const pollS3Status = useCallback((forDate: string, version: string | null, since = '', opts: { retry?: boolean; staleDetect?: boolean } = {}) => {
-    if (s3DisabledRef.current || !version) return
+    if (s3AvailabilityRef.current === 'disabled' || s3BackupEnabledRef.current === false || !version) return
     const retry = opts.retry ?? true
     // Off for a since-less re-poll that follows a retry attempt (auto or manual) —
     // those look identical to a plain open-poll (no `since`) but an 'unconfirmed'
@@ -538,8 +542,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const staleDetect = opts.staleDetect ?? true
     const token = ++s3PollTokenRef.current
     setS3PollDirection(since || !staleDetect ? 'write' : 'read')
-    // Show the check immediately; a disabled response removes the badge.
-    setS3Status('pending')
+    // Only show the checking badge eagerly once S3 is confirmed enabled; while
+    // availability is still unknown, wait for the first non-'disabled' response so
+    // users without S3 configured never see a brief AWS icon flash.
+    if (s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
+      setS3Status('pending')
+    }
     // True once any attempt in this polling run got a real reply from the server
     // (even 'pending') rather than a synthesized one from the .catch below — see
     // the exhausted branch's unconfirmed/unverified split.
@@ -559,9 +567,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       }
       if (s3PollTokenRef.current !== token) return
       if (result.status === 'disabled') {
-        s3DisabledRef.current = true
+        s3AvailabilityRef.current = 'disabled'
         setS3Status(null)
         return
+      }
+      if (gotRealAnswer) {
+        s3AvailabilityRef.current = 'enabled'
       }
 
       // A since-less check (a plain open) getting a real, immediate 'unconfirmed'
@@ -617,7 +628,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         }
       }
 
-      setS3Status(effectiveStatus)
+      if (effectiveStatus === 'unverified' && s3AvailabilityRef.current !== 'enabled' && s3BackupEnabledRef.current === null) {
+        return
+      }
+      if (effectiveStatus !== 'pending' || s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
+        setS3Status(effectiveStatus)
+      }
       if (!retry) return
       // 'backfilling' means a server-side process is actively working toward this
       // date but may take much longer than a single save's mirror — keep checking
@@ -819,6 +835,21 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const dateGenerationRef = useRef(0)
   if (currentDateRef.current !== date) dateGenerationRef.current += 1
   currentDateRef.current = date
+
+  useEffect(() => {
+    if (s3BackupEnabled === false) {
+      s3AvailabilityRef.current = 'disabled'
+      s3PollTokenRef.current += 1
+      setS3Status(null)
+      setS3Retrying(false)
+    } else if (s3BackupEnabled === true) {
+      const wasDisabled = s3AvailabilityRef.current === 'disabled'
+      s3AvailabilityRef.current = 'enabled'
+      if (wasDisabled && baseVersionRef.current) {
+        pollS3Status(currentDateRef.current, baseVersionRef.current)
+      }
+    }
+  }, [s3BackupEnabled, pollS3Status])
 
   // Manual retry for the 'unconfirmed'/'failed' terminal states — nothing
   // server-side is going to attempt this date on its own, so re-mirror it on
