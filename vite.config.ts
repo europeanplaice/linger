@@ -51,6 +51,16 @@ export default defineConfig({
     __DEPLOY_COMMIT_URL__: JSON.stringify(process.env.DEPLOY_COMMIT_URL ?? ''),
     __DEPLOY_AUDIT_HISTORY_URL__: JSON.stringify(process.env.DEPLOY_AUDIT_HISTORY_URL ?? ''),
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        // Retire stylesheet URLs that previously allowed immutable HTML fallbacks.
+        assetFileNames: asset => asset.names.some(name => name.endsWith('.css'))
+          ? 'assets/[name]-style-[hash][extname]'
+          : 'assets/[name]-[hash][extname]',
+      },
+    },
+  },
   server: {
     proxy: {
       '/api': 'http://localhost:8788',

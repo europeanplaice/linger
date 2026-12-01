@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { checkDeployment } from './check-deployment.mjs'
 
@@ -93,4 +96,87 @@ test('bounds retries when the deployment stays unavailable', async t => {
   const fetch = mockFetch(t, () => { throw new Error('Network unavailable') })
   await assert.rejects(checkDeployment(origin, { ...options, attempts: 2 }), /Deployment checks failed/)
   assert.equal(fetch.mock.callCount(), 8)
+})
+
+const publicCss = '/assets/index-this-build.css'
+const publicJs = '/assets/index-this-build.js'
+const assetProbe = '/assets/linger-deployment-check-missing.css'
+const publicHtml = `<!doctype html><title>Linger</title>
+  <script type="module" src="${publicJs}"></script>
+  <link rel="stylesheet" crossorigin href="${publicCss}">
+  <link rel="stylesheet" href="https://fonts.example/fonts.css">`
+const assetBodies = {
+  [publicCss]: 'body { color: #234 }',
+  [publicJs]: 'export const loaded = true',
+}
+
+async function mockPublicDeployment(t, override = () => undefined) {
+  const distDirectory = await mkdtemp(join(tmpdir(), 'linger-domain-check-'))
+  t.after(() => rm(distDirectory, { recursive: true, force: true }))
+  await mkdir(join(distDirectory, 'assets'))
+  await writeFile(join(distDirectory, 'index.html'), publicHtml)
+  for (const [path, body] of Object.entries(assetBodies)) {
+    await writeFile(join(distDirectory, path), body)
+  }
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(init.redirect, 'manual')
+    assert.equal(url.origin, origin)
+    const path = url.pathname
+    if (path === '/' || path.startsWith('/assets/')) {
+      assert.equal(url.search, '')
+      assert.equal(init.cache, 'default')
+      const response = override(path)
+      if (response) return response
+      if (path === '/') return new Response(publicHtml, { headers: { 'Content-Type': 'text/html' } })
+      if (path === assetProbe) return new Response('File not found', { status: 404 })
+      assert.ok(Object.hasOwn(assetBodies, path))
+      return new Response(assetBodies[path], {
+        headers: { 'Content-Type': path.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript' },
+      })
+    }
+    return healthyResponse(path)
+  })
+  return { fetch, check: () => checkDeployment(origin, { ...options, distDirectory }) }
+}
+
+test('checks the custom domain entry assets and a missing asset with ordinary requests', async t => {
+  const { fetch, check } = await mockPublicDeployment(t)
+  await check()
+  assert.equal(fetch.mock.callCount(), 7)
+})
+
+test('rejects an older app shell on the custom domain', async t => {
+  const { check } = await mockPublicDeployment(t, path => path === '/' ?
+    new Response(publicHtml.replaceAll('this-build', 'previous-build'), { headers: { 'Content-Type': 'text/html' } }) :
+    undefined)
+  await assert.rejects(check(), /Deployment checks failed/)
+})
+
+test('rejects a cached HTML fallback at the current CSS URL', async t => {
+  const { check } = await mockPublicDeployment(t, path => path === publicCss ? new Response(publicHtml, {
+    headers: { 'Content-Type': 'text/html', 'CF-Cache-Status': 'HIT' },
+  }) : undefined)
+  await assert.rejects(check(), /Deployment checks failed/)
+})
+
+test('rejects different asset bytes with the correct MIME type', async t => {
+  const { check } = await mockPublicDeployment(t, path => path === publicJs ? new Response('export {}', {
+    headers: { 'Content-Type': 'application/javascript' },
+  }) : undefined)
+  await assert.rejects(check(), /Deployment checks failed/)
+})
+
+test('rejects a missing asset that resolves to app HTML', async t => {
+  const { check } = await mockPublicDeployment(t, path => path === assetProbe ? new Response(publicHtml, {
+    headers: { 'Content-Type': 'text/html' },
+  }) : undefined)
+  await assert.rejects(check(), /Deployment checks failed/)
+})
+
+test('rejects a long-lived cache response for a missing asset', async t => {
+  const { check } = await mockPublicDeployment(t, path => path === assetProbe ? new Response('File not found', {
+    status: 404,
+    headers: { 'Cache-Control': 'public, max-age=31536000, immutable' },
+  }) : undefined)
+  await assert.rejects(check(), /Deployment checks failed/)
 })
