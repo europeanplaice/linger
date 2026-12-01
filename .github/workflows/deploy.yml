@@ -179,6 +179,10 @@ jobs:
           DEPLOYMENT_URL: ${{ steps.production-pages-deploy.outputs.deployment-url }}
         run: node scripts/check-deployment.mjs "$DEPLOYMENT_URL"
 
+      - name: Verify production custom domain
+        timeout-minutes: 3
+        run: node scripts/check-deployment.mjs https://linger.europeanplaice.com dist
+
   deploy-staging:
     needs: [checks, e2e-test]
     if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
@@ -251,3 +255,7 @@ jobs:
         env:
           DEPLOYMENT_URL: ${{ steps.staging-pages-deploy.outputs.deployment-url }}
         run: node scripts/check-deployment.mjs "$DEPLOYMENT_URL"
+
+      - name: Verify staging custom domain
+        timeout-minutes: 3
+        run: node scripts/check-deployment.mjs https://staging.linger.europeanplaice.com dist
