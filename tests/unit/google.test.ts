@@ -87,8 +87,13 @@ describe('Google ID token verification with real RSA signatures', () => {
     await expect(verifyGoogleIdToken(await token(claims), clientId, 'login-nonce')).rejects.toThrow('nonce mismatch')
   })
 
-  it('accepts an audience array containing the expected client', async () => {
-    await expect(verifyGoogleIdToken(await token({ aud: ['other-client', clientId] }), clientId)).resolves.toMatchObject({ sub: 'account-a' })
+  it('accepts an audience array containing the expected client when azp matches', async () => {
+    await expect(verifyGoogleIdToken(await token({ aud: ['other-client', clientId], azp: clientId }), clientId)).resolves.toMatchObject({ sub: 'account-a' })
+  })
+
+  it('rejects a multi-element audience array without a matching azp', async () => {
+    await expect(verifyGoogleIdToken(await token({ aud: ['other-client', clientId] }), clientId)).rejects.toThrow('issuer or audience invalid')
+    await expect(verifyGoogleIdToken(await token({ aud: ['other-client', clientId], azp: 'other-client' }), clientId)).rejects.toThrow('issuer or audience invalid')
   })
 
   it.each(['', 'a.b', '!.!.!', 'e30.e30.e30'])('rejects malformed tokens %j', async (jwt) => {
@@ -120,8 +125,10 @@ describe('Google ID token verification with real RSA signatures', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('rejects a kid absent even after refreshing keys', async () => {
-    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing' }), clientId)).rejects.toThrow('key not found')
+  it('rejects a kid absent even after refreshing keys and honors the 60s cooldown', async () => {
+    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-1' }), clientId)).rejects.toThrow('key not found')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-2' }), clientId)).rejects.toThrow('key not found')
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 

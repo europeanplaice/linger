@@ -2,6 +2,7 @@ import type { Env, Data } from '../../_shared/session'
 import { jsonResponse, getValidIdToken } from '../../_shared/session'
 import { assumeRoleWithWebIdentity, putObject, deleteObject, S3Error, describeError } from '../../_shared/s3'
 import { S3_ROLE_ARN_RE, S3_BUCKET_RE, S3_REGION_RE } from '../../_shared/s3Settings'
+import { readBoundedJson } from '../../_shared/requestBody'
 
 // Writes and immediately deletes a small marker object — proves the role trust
 // policy and bucket permissions actually work end to end, not just that the
@@ -13,12 +14,13 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   const { sessionId, session } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  let body: unknown
-  try {
-    body = await context.request.json()
-  } catch {
-    return jsonResponse({ ok: false, error: 'Invalid JSON' })
+  const parsed = await readBoundedJson(context.request, 8 * 1024)
+  if (!parsed.ok) {
+    return parsed.reason === 'too_large'
+      ? jsonResponse({ ok: false, error: 'Request too large' }, 413)
+      : jsonResponse({ ok: false, error: 'Invalid JSON' })
   }
+  const body = parsed.value
 
   const b = (body ?? {}) as Record<string, unknown>
   const roleArn = typeof b.roleArn === 'string' ? b.roleArn : ''

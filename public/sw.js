@@ -165,6 +165,13 @@ self.addEventListener('fetch', event => {
     const legacyShare = request.method === 'GET' && NAVIGATION_CACHE_KEYS.get(url.origin + url.pathname) === APP_SHELL_URL
       && SHARE_FIELDS.some(name => url.searchParams.has(name))
     if (sharePost || legacyShare) {
+      if (legacyShare) {
+        const site = request.headers?.get('Sec-Fetch-Site')
+        if (site === 'cross-site' || site === 'same-site') {
+          event.respondWith(Promise.resolve(shareError('This share request was blocked.', 403)))
+          return
+        }
+      }
       const share = stageShare(sharePost ? readShareForm(request) : url.searchParams)
       event.respondWith(share.then(result => result.response))
       event.waitUntil(share.then(result => result.consumed))

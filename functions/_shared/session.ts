@@ -6,8 +6,11 @@ import { createD1Session, isD1SessionRevoked, legacyAuthEnabled, readD1Session, 
 export const SESSION_TTL = 60 * 60 * 24 * 30 // 30 days
 
 const COOKIE_NAME = 'linger_session'
+const HOST_COOKIE_NAME = '__Host-linger_session'
 const OAUTH_STATE_COOKIE_NAME = 'linger_oauth_state'
+const HOST_OAUTH_STATE_COOKIE_NAME = '__Host-linger_oauth_state'
 const OAUTH_PKCE_COOKIE_NAME = 'linger_oauth_pkce'
+const SECURE_OAUTH_PKCE_COOKIE_NAME = '__Secure-linger_oauth_pkce'
 export const OAUTH_STATE_TTL = 300
 
 export interface Env {
@@ -32,6 +35,7 @@ export interface Env {
       ensureFolder(input: { sessionId: string; accountKey: string; accessToken: string; expiresAt: number; idToken?: string; vaultKey?: string }): Promise<string>
       selectFolder(input: DiaryFolderSelection): Promise<string>
       revokeSocketSession(sessionHandle: string): Promise<void>
+      revokeAllSockets(): Promise<void>
     }
   }
 }
@@ -82,19 +86,23 @@ export function validateRequestAccount(request: Request, session: SessionData): 
   return jsonResponse({ error: 'Account changed', code: 'account_changed' }, 401, { 'X-Linger-Account-Changed': '1' })
 }
 
-export function parseSessionId(request: Request): string | null {
-  const header = request.headers.get('Cookie') ?? ''
-  for (const part of header.split(';')) {
-    const trimmed = part.trim()
-    const eq = trimmed.indexOf('=')
-    if (eq === -1) continue
-    const name = trimmed.slice(0, eq)
-    const value = trimmed.slice(eq + 1)
-    if (name === COOKIE_NAME && value) {
-      try { return decodeURIComponent(value) } catch { return null }
+function findCookieValue(header: string, names: string[]): string | null {
+  for (const target of names) {
+    for (const part of header.split(';')) {
+      const trimmed = part.trim()
+      const eq = trimmed.indexOf('=')
+      if (eq === -1 || trimmed.slice(0, eq) !== target) continue
+      const value = trimmed.slice(eq + 1)
+      if (!value) continue
+      try { return decodeURIComponent(value) || null } catch { return null }
     }
   }
   return null
+}
+
+export function parseSessionId(request: Request): string | null {
+  const header = request.headers.get('Cookie') ?? ''
+  return findCookieValue(header, [HOST_COOKIE_NAME, COOKIE_NAME])
 }
 
 export async function getSession(sessionId: string, env: Env, vaultKey?: string): Promise<SessionData | null> {
@@ -144,10 +152,17 @@ export async function getValidIdToken(sessionId: string, session: SessionData, e
 
 export function makeSessionCookie(sessionId: string, maxAge: number, secure = true): string {
   const secureFlag = secure ? '; Secure' : ''
-  return `${COOKIE_NAME}=${encodeURIComponent(sessionId)}; HttpOnly${secureFlag}; SameSite=Strict; Path=/; Max-Age=${maxAge}`
+  const name = secure ? HOST_COOKIE_NAME : COOKIE_NAME
+  return `${name}=${encodeURIComponent(sessionId)}; HttpOnly${secureFlag}; SameSite=Strict; Path=/; Max-Age=${maxAge}`
 }
 
 export function clearSessionCookie(secure = true): string {
+  const secureFlag = secure ? '; Secure' : ''
+  const name = secure ? HOST_COOKIE_NAME : COOKIE_NAME
+  return `${name}=; HttpOnly${secureFlag}; SameSite=Strict; Path=/; Max-Age=0`
+}
+
+export function clearLegacySessionCookie(secure = true): string {
   const secureFlag = secure ? '; Secure' : ''
   return `${COOKIE_NAME}=; HttpOnly${secureFlag}; SameSite=Strict; Path=/; Max-Age=0`
 }
@@ -160,46 +175,42 @@ function oauthCookieName(base: string, state?: string): string {
 
 export function makeOAuthStateCookie(state: string, secure = true): string {
   const secureFlag = secure ? '; Secure' : ''
-  return `${oauthCookieName(OAUTH_STATE_COOKIE_NAME, state)}=${encodeURIComponent(state)}; HttpOnly${secureFlag}; SameSite=Lax; Path=/; Max-Age=${OAUTH_STATE_TTL}`
+  const base = secure ? HOST_OAUTH_STATE_COOKIE_NAME : OAUTH_STATE_COOKIE_NAME
+  return `${oauthCookieName(base, state)}=${encodeURIComponent(state)}; HttpOnly${secureFlag}; SameSite=Lax; Path=/; Max-Age=${OAUTH_STATE_TTL}`
 }
 
 export function clearOAuthStateCookie(secure = true, state?: string): string {
   const secureFlag = secure ? '; Secure' : ''
-  return `${oauthCookieName(OAUTH_STATE_COOKIE_NAME, state)}=; HttpOnly${secureFlag}; SameSite=Lax; Path=/; Max-Age=0`
+  const base = secure ? HOST_OAUTH_STATE_COOKIE_NAME : OAUTH_STATE_COOKIE_NAME
+  return `${oauthCookieName(base, state)}=; HttpOnly${secureFlag}; SameSite=Lax; Path=/; Max-Age=0`
 }
 
 export function makeOAuthPkceCookie(verifier: string, secure = true, state?: string): string {
   const secureFlag = secure ? '; Secure' : ''
-  return `${oauthCookieName(OAUTH_PKCE_COOKIE_NAME, state)}=${encodeURIComponent(verifier)}; HttpOnly${secureFlag}; SameSite=Lax; Path=/auth/callback; Max-Age=${OAUTH_STATE_TTL}`
+  const base = secure ? SECURE_OAUTH_PKCE_COOKIE_NAME : OAUTH_PKCE_COOKIE_NAME
+  return `${oauthCookieName(base, state)}=${encodeURIComponent(verifier)}; HttpOnly${secureFlag}; SameSite=Lax; Path=/auth/callback; Max-Age=${OAUTH_STATE_TTL}`
 }
 
 export function clearOAuthPkceCookie(secure = true, state?: string): string {
   const secureFlag = secure ? '; Secure' : ''
-  return `${oauthCookieName(OAUTH_PKCE_COOKIE_NAME, state)}=; HttpOnly${secureFlag}; SameSite=Lax; Path=/auth/callback; Max-Age=0`
+  const base = secure ? SECURE_OAUTH_PKCE_COOKIE_NAME : OAUTH_PKCE_COOKIE_NAME
+  return `${oauthCookieName(base, state)}=; HttpOnly${secureFlag}; SameSite=Lax; Path=/auth/callback; Max-Age=0`
 }
 
 export function parseOAuthPkceCookie(request: Request, state?: string): string | null {
-  const name = oauthCookieName(OAUTH_PKCE_COOKIE_NAME, state)
   const header = request.headers.get('Cookie') ?? ''
-  for (const part of header.split(';')) {
-    const trimmed = part.trim()
-    const eq = trimmed.indexOf('=')
-    if (eq === -1 || trimmed.slice(0, eq) !== name) continue
-    try { return decodeURIComponent(trimmed.slice(eq + 1)) || null } catch { return null }
-  }
-  return null
+  return findCookieValue(header, [
+    oauthCookieName(SECURE_OAUTH_PKCE_COOKIE_NAME, state),
+    oauthCookieName(OAUTH_PKCE_COOKIE_NAME, state),
+  ])
 }
 
 export function parseOAuthStateCookie(request: Request, state?: string): string | null {
-  const name = oauthCookieName(OAUTH_STATE_COOKIE_NAME, state)
   const header = request.headers.get('Cookie') ?? ''
-  for (const part of header.split(';')) {
-    const trimmed = part.trim()
-    const eq = trimmed.indexOf('=')
-    if (eq === -1 || trimmed.slice(0, eq) !== name) continue
-    try { return decodeURIComponent(trimmed.slice(eq + 1)) || null } catch { return null }
-  }
-  return null
+  return findCookieValue(header, [
+    oauthCookieName(HOST_OAUTH_STATE_COOKIE_NAME, state),
+    oauthCookieName(OAUTH_STATE_COOKIE_NAME, state),
+  ])
 }
 
 function normalizeEmail(email: string): string {

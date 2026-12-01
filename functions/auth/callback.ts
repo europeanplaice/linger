@@ -145,6 +145,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         grant_type: 'authorization_code',
         code_verifier: codeVerifier,
       }).toString(),
+      signal: AbortSignal.timeout(10_000),
     })
   } catch {
     return consumedStateError({ error: 'Authentication failed. Please try again.' }, 500, secure, cookieState)

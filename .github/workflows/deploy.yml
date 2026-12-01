@@ -115,6 +115,7 @@ jobs:
   deploy:
     needs: [checks, e2e-test]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment: production
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -181,6 +182,7 @@ jobs:
   deploy-staging:
     needs: [checks, e2e-test]
     if: github.event_name == 'push' && github.ref == 'refs/heads/staging'
+    environment: staging
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

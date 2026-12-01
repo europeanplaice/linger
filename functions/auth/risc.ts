@@ -64,6 +64,29 @@ function base64UrlDecodeToString(input: string): string {
 }
 
 const JWKS_CACHE_TTL_SEC = 3600
+const JWKS_FORCE_REFRESH_COOLDOWN_MS = 60_000
+const JWKS_COOLDOWN_KEY = `${GOOGLE_RISC_JWKS_URL}#force-refresh-cooldown`
+
+async function shouldAllowForceRefresh(cache: Cache): Promise<boolean> {
+  try {
+    const cached = await cache.match(new Request(JWKS_COOLDOWN_KEY))
+    if (cached) {
+      const data = await cached.json() as { forceRefreshedAt?: unknown } | null
+      if (typeof data?.forceRefreshedAt === 'number' && Date.now() - data.forceRefreshedAt < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+        return false
+      }
+    }
+  } catch { /* Proceed if cooldown cache read fails. */ }
+  try {
+    await cache.put(
+      new Request(JWKS_COOLDOWN_KEY),
+      new Response(JSON.stringify({ forceRefreshedAt: Date.now() }), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' },
+      }),
+    )
+  } catch { /* Ignore cooldown cache write failure. */ }
+  return true
+}
 
 async function fetchJwks(forceRefresh = false): Promise<JwkKey[]> {
   const cacheKey = new Request(GOOGLE_RISC_JWKS_URL)
@@ -75,6 +98,8 @@ async function fetchJwks(forceRefresh = false): Promise<JwkKey[]> {
       const json = await cached.json() as { keys: JwkKey[] }
       return json.keys
     }
+  } else if (!await shouldAllowForceRefresh(cache)) {
+    throw new Error('JWKS force refresh cooldown active')
   }
 
   const resp = await fetch(GOOGLE_RISC_JWKS_URL, {
@@ -114,9 +139,13 @@ async function verifyJwt(token: string, clientId: string): Promise<SetClaims> {
   let keys = await fetchJwks()
   let jwk = keys.find(k => k.kid === header.kid)
   if (!jwk) {
-    // kid not in cache — Google may have rotated keys, force refresh once
-    keys = await fetchJwks(true)
-    jwk = keys.find(k => k.kid === header.kid)
+    // kid not in cache — Google may have rotated keys, force refresh once (rate-limited by cooldown)
+    try {
+      keys = await fetchJwks(true)
+      jwk = keys.find(k => k.kid === header.kid)
+    } catch {
+      jwk = undefined
+    }
   }
   if (!jwk) throw new Error('No matching JWK for kid')
 
@@ -198,7 +227,8 @@ function extractSub(payload: SetEventPayload): string | null {
   return typeof sub === 'string' ? sub.trim() || null : null
 }
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = async (context) => {
+  const { request, env } = context
   const body = await readBoundedText(request, MAX_SET_BODY_BYTES)
   if (body === null) return jsonResponse({ error: 'Request too large' }, 413)
   if (!body) return jsonResponse({ error: 'Empty request body' }, 400)
@@ -228,7 +258,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!subjects.length) return jsonResponse({ ok: true, handled, revoked: 0 }, 202)
   try {
     const expiresAt = (claims.iat + MAX_SET_AGE_SEC + 60) * 1000
-    if (!await applyRiscEvent(claims.jti, expiresAt, subjects, env)) {
+    const waitUntil = typeof context.waitUntil === 'function' ? (p: Promise<unknown>) => context.waitUntil(p) : undefined
+    if (!await applyRiscEvent(claims.jti, expiresAt, subjects, env, waitUntil)) {
       return jsonResponse({ ok: true, handled: 0, revoked: 0, duplicate: true }, 202)
     }
     return jsonResponse({ ok: true, handled, revoked: subjects.length }, 202)

@@ -33,4 +33,9 @@ describe('public/_headers CSP', () => {
     expect(privacyHtml).not.toContain('does not load Cloudflare Web Analytics')
     expect(homeHtml).toContain('aggregate analytics')
   })
+
+  it('sets Cross-Origin-Resource-Policy: same-origin', () => {
+    const headersText = readFileSync('public/_headers', 'utf8')
+    expect(headersText).toMatch(/^\s*Cross-Origin-Resource-Policy:\s*same-origin\s*$/m)
+  })
 })

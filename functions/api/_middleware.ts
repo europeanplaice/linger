@@ -5,6 +5,7 @@ import {
   saveSession,
   makeSessionCookie,
   clearSessionCookie,
+  clearLegacySessionCookie,
   isSessionRevoked,
   SessionRevokedError,
   SESSION_TTL,
@@ -83,9 +84,13 @@ export const onRequest: PagesFunction<Env, string, Data> = async (context) => {
 
   const response = await context.next()
   const secure = !context.env.SESSION_DOMAIN.startsWith('http://')
-  const revokedResponse = () => jsonResponse({ error: 'Session revoked' }, 401, {
-    'Set-Cookie': clearSessionCookie(secure),
-  })
+  const revokedResponse = () => {
+    const res = jsonResponse({ error: 'Session revoked' }, 401, {
+      'Set-Cookie': clearSessionCookie(secure),
+    })
+    if (secure) res.headers.append('Set-Cookie', clearLegacySessionCookie(true))
+    return res
+  }
   if (await isSessionRevoked(sessionId, context.env)) return revokedResponse()
 
   if (!session.renewed_at || Date.now() - session.renewed_at > RENEW_INTERVAL) {

@@ -179,6 +179,11 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     expect(await closedB).toBe(4401)
     expect(receivedB.slice(2).map(message => JSON.parse(message))).toEqual([{ type: 'SESSION_REVOKED' }])
     await vi.waitFor(() => expect(receivedA.map(message => JSON.parse(message))).toEqual([{ type: 'MILESTONES_UPDATED' }]))
-    wsA.close(1000)
+    const closedA = new Promise<number>(resolve => {
+      wsA.addEventListener('close', e => resolve(e.code))
+    })
+    stub.revokeAllSockets()
+    expect(await closedA).toBe(4401)
+    expect(receivedA.slice(1).map(message => JSON.parse(message))).toEqual([{ type: 'SESSION_REVOKED' }])
   })
 })

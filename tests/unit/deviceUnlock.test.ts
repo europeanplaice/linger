@@ -60,6 +60,7 @@ describe('device unlock handler', () => {
       const issued = await Promise.all([issue(7), issue(7)])
       expect(issued.map(response => response.status).sort()).toEqual([200, 401])
       const success = issued.find(response => response.ok)!
+      expect(success.headers.get('Set-Cookie')).toContain(`__Secure-${DEVICE_UNLOCK_COOKIE}=`)
       expect(success.headers.get('Set-Cookie')).toContain('HttpOnly; Secure; SameSite=Strict')
       expect(success.headers.get('Set-Cookie')).toContain(`Path=${DEVICE_UNLOCK_PATH}; Max-Age=604800`)
       expect(success.headers.get('Cache-Control')).toBe('no-store')
@@ -152,6 +153,21 @@ describe('device unlock handler', () => {
         expect.stringContaining('linger_session='),
         expect.stringContaining(`${DEVICE_UNLOCK_COOKIE}=; HttpOnly`),
       ]))
+    } finally { db.close() }
+  })
+
+  it('rejects oversized JSON bodies with 413', async () => {
+    const { env, db, headers } = await fixture()
+    try {
+      const response = await onRequestPost({
+        env,
+        request: new Request('https://example.com' + DEVICE_UNLOCK_PATH, {
+          method: 'POST',
+          headers: { ...headers, Origin: 'https://example.com', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ days: 7, id: crypto.randomUUID(), pad: 'x'.repeat(5000) }),
+        }),
+      } as never)
+      expect(response.status).toBe(413)
     } finally { db.close() }
   })
 })

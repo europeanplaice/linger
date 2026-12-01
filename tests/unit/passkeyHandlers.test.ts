@@ -592,6 +592,30 @@ describe('passkey handlers', () => {
     db.close()
   })
 
+  it('notifies DIARY_WRITER to revoke WebSockets for sessions bound to a deleted credential', async () => {
+    const { env, db, headers, userId, sessionId } = await createPasskeyTestEnv()
+    const otherCredentialId = 'other-cred-ws'
+    const now = Date.now()
+    db.prepare(`INSERT INTO passkey_credentials (credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key, created_at)
+      VALUES (?, ?, ?, 1, '[]', ?, ?, ?)`).run(credentialId, userId, new Uint8Array([1]), prfSalt, wrappedMasterKey, now)
+    db.prepare(`INSERT INTO passkey_credentials (credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key, created_at)
+      VALUES (?, ?, ?, 1, '[]', ?, ?, ?)`).run(otherCredentialId, userId, new Uint8Array([2]), prfSalt, wrappedMasterKey, now + 1)
+    db.prepare('UPDATE auth_sessions SET credential_id = ? WHERE id = ?').run(credentialId, await sessionStorageId(sessionId))
+    await createPasskeySession('other-cred-session', userId, env, otherCredentialId)
+    await grant(db, sessionId, 'delete')
+
+    const revokeSocketSession = vi.fn().mockResolvedValue(undefined)
+    const getByName = vi.fn().mockReturnValue({ revokeSocketSession })
+    const res = await deleteCredential(
+      request('/auth/passkey/credentials/delete', { credentialId: otherCredentialId }, headers),
+      { ...env, DIARY_WRITER: { getByName } as never },
+    )
+    expect(res.status).toBe(200)
+    expect(getByName).toHaveBeenCalledWith(userId)
+    expect(revokeSocketSession).toHaveBeenCalledWith(await sessionStorageId('other-cred-session'))
+    db.close()
+  })
+
   it('requires same origin, matching unlocked user, and a vault key for credential management', async () => {
     const { env, db, headers, userId } = await createPasskeyTestEnv()
     const addCredential = () => db.prepare(`INSERT INTO passkey_credentials (credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key, created_at)

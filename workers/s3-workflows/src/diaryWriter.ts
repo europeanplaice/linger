@@ -102,6 +102,10 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     for (const socket of this.ctx.getWebSockets(sessionHandle)) this.closeRevokedSocket(socket)
   }
 
+  revokeAllSockets(): void {
+    for (const socket of this.ctx.getWebSockets()) this.closeRevokedSocket(socket)
+  }
+
   private closeRevokedSocket(socket: WebSocket): void {
     try { socket.send(JSON.stringify({ type: 'SESSION_REVOKED' } satisfies DiarySocketEvent)) } catch { /* already closed */ }
     try { socket.close(4401, 'Session revoked') } catch { /* already closed */ }

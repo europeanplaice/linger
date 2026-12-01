@@ -37,6 +37,21 @@ describe('encrypted Google refresh credential', () => {
     } finally { db.close() }
   })
 
+  it('rejects oversized JSON bodies with 413', async () => {
+    const { env, db, headers } = await createPasskeyTestEnv({ google_sub: 'google-user' })
+    try {
+      const response = await onRequestPost({
+        env,
+        request: new Request('https://example.com/auth/refresh', {
+          method: 'POST',
+          headers: { ...headers, Origin: 'https://example.com' },
+          body: JSON.stringify({ refreshToken: 'x'.repeat(17_000) }),
+        }),
+      } as never)
+      expect(response.status).toBe(413)
+    } finally { db.close() }
+  })
+
   it('returns 409 instead of overwriting a newer credential when an older refresh finishes last', async () => {
     const { env, db, headers, key, userId } = await createPasskeyTestEnv({ google_sub: 'google-user' })
     const entered = deferred<void>()

@@ -348,6 +348,21 @@ describe('service worker (public/sw.js) fetch handling', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('rejects cross-site and same-site legacy GET share navigations', async () => {
+    const fetchSpy = vi.fn();
+    h.setFetch(fetchSpy);
+    for (const site of ['cross-site', 'same-site']) {
+      const response = await h.dispatchFetch({
+        url: APP_URL + '?text=third-party+share',
+        mode: 'navigate',
+        method: 'GET',
+        headers: new Headers({ 'Sec-Fetch-Site': site }),
+      });
+      expect(response?.status).toBe(403);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('rejects cross-site form submissions and oversized shares locally', async () => {
     const url = APP_URL + 'share-target';
     const handle = (body: string, headers?: HeadersInit) => {

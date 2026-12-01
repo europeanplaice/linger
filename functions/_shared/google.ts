@@ -1,6 +1,9 @@
 const GOOGLE_ISSUER = 'https://accounts.google.com'
 const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs'
 const JWKS_CACHE_TTL_SEC = 3600
+const JWKS_FORCE_REFRESH_COOLDOWN_MS = 60_000
+const JWKS_COOLDOWN_KEY = `${GOOGLE_JWKS_URL}#force-refresh-cooldown`
+const GOOGLE_FETCH_TIMEOUT_MS = 10_000
 const ACCESS_TOKEN_CACHE_NAME = 'google-access-token-info'
 const ACCESS_TOKEN_CACHE_TTL_SEC = 30
 const ID_TOKEN_CACHE_NAME = 'google-id-token-claims'
@@ -16,6 +19,7 @@ interface GoogleJwk {
 export interface GoogleIdTokenClaims {
   iss: string
   aud: string | string[]
+  azp?: string
   sub: string
   email?: string
   email_verified?: boolean
@@ -124,6 +128,27 @@ function decodeJson<T>(input: string): T {
   return JSON.parse(new TextDecoder().decode(base64UrlToBytes(input))) as T
 }
 
+async function shouldAllowForceRefresh(cache: Cache): Promise<boolean> {
+  try {
+    const cached = await cache.match(new Request(JWKS_COOLDOWN_KEY))
+    if (cached) {
+      const data = await cached.json() as { forceRefreshedAt?: unknown } | null
+      if (typeof data?.forceRefreshedAt === 'number' && Date.now() - data.forceRefreshedAt < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+        return false
+      }
+    }
+  } catch { /* Proceed if cooldown cache read fails. */ }
+  try {
+    await cache.put(
+      new Request(JWKS_COOLDOWN_KEY),
+      new Response(JSON.stringify({ forceRefreshedAt: Date.now() }), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' },
+      }),
+    )
+  } catch { /* Ignore cooldown cache write failure. */ }
+  return true
+}
+
 async function fetchJwks(forceRefresh = false): Promise<GoogleJwk[]> {
   try {
     const request = new Request(GOOGLE_JWKS_URL)
@@ -131,9 +156,11 @@ async function fetchJwks(forceRefresh = false): Promise<GoogleJwk[]> {
     if (!forceRefresh) {
       const cached = await cache.match(request)
       if (cached) return (await cached.json() as { keys: GoogleJwk[] }).keys
+    } else if (!await shouldAllowForceRefresh(cache)) {
+      throw new GoogleIdTokenValidationError('Google JWKS force refresh cooldown active', false)
     }
 
-    const response = await fetch(GOOGLE_JWKS_URL)
+    const response = await fetch(GOOGLE_JWKS_URL, { signal: AbortSignal.timeout(GOOGLE_FETCH_TIMEOUT_MS) })
     if (!response.ok) throw new GoogleIdTokenValidationError(`Google JWKS fetch failed: ${response.status}`, response.status === 429 || response.status >= 500)
     const body = await response.json() as { keys: GoogleJwk[] }
     try {
@@ -193,8 +220,13 @@ export async function verifyGoogleIdToken(token: string, clientId: string, expec
   let keys = await fetchJwks()
   let jwk = keys.find(key => key.kid === header.kid)
   if (!jwk) {
-    keys = await fetchJwks(true)
-    jwk = keys.find(key => key.kid === header.kid)
+    try {
+      keys = await fetchJwks(true)
+      jwk = keys.find(key => key.kid === header.kid)
+    } catch (error) {
+      if (error instanceof GoogleIdTokenValidationError && error.transient) throw error
+      jwk = undefined
+    }
   }
   if (!jwk) throw new Error('Google ID token key not found')
 
@@ -214,7 +246,9 @@ export async function verifyGoogleIdToken(token: string, clientId: string, expec
   if (!valid) throw new Error('Google ID token signature invalid')
 
   const now = Math.floor(Date.now() / 1000)
-  const audienceValid = Array.isArray(claims.aud) ? claims.aud.includes(clientId) : claims.aud === clientId
+  const audienceValid = Array.isArray(claims.aud)
+    ? claims.aud.includes(clientId) && (claims.aud.length === 1 || claims.azp === clientId)
+    : claims.aud === clientId
   if (claims.iss !== GOOGLE_ISSUER || !audienceValid) throw new Error('Google ID token issuer or audience invalid')
   if (!claims.sub || typeof claims.exp !== 'number' || claims.exp <= now) throw new Error('Google ID token expired or missing sub')
   if (claims.iat !== undefined && (typeof claims.iat !== 'number' || claims.iat > now + 60)) throw new Error('Google ID token issued in the future')

@@ -3,6 +3,7 @@ import { getSession, jsonResponse, parseSessionId, validateMutationOrigin } from
 import { openVaultValue, sealVaultValue } from '../_shared/vaultCrypto'
 import { verifyGoogleAccessToken, verifyGoogleIdToken } from '../_shared/google'
 import { sessionStorageId } from '../_shared/authStore'
+import { readBoundedJson } from '../_shared/requestBody'
 
 interface StoredRefresh { token: string }
 
@@ -17,9 +18,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!session?.user_id || session.user_id !== request.headers.get('X-Linger-Vault-User') || !session.google_sub) {
     return jsonResponse({ error: 'Linked account required' }, 401)
   }
-  let body: { refreshToken?: unknown }
-  try { body = await request.json() as typeof body } catch { return jsonResponse({ error: 'Invalid request' }, 400) }
-  if (!body || typeof body !== 'object') return jsonResponse({ error: 'Invalid request' }, 400)
+  const parsed = await readBoundedJson(request, 16 * 1024)
+  if (!parsed.ok) {
+    return jsonResponse(
+      { error: parsed.reason === 'too_large' ? 'Request too large' : 'Invalid request' },
+      parsed.reason === 'too_large' ? 413 : 400,
+    )
+  }
+  const body = parsed.value as { refreshToken?: unknown }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return jsonResponse({ error: 'Invalid request' }, 400)
   const supplied = body.refreshToken
   if (supplied !== undefined && (typeof supplied !== 'string' || !supplied || supplied.length > 4096)) return jsonResponse({ error: 'Invalid credential' }, 400)
   let token: string

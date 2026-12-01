@@ -15,6 +15,7 @@ import { isDeviceUnlockDuration } from './deviceUnlock'
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
 const CHALLENGE_COOKIE = 'linger_passkey_state'
+const SECURE_CHALLENGE_COOKIE = '__Secure-linger_passkey_state'
 const MAX_BODY_BYTES = 128 * 1024
 // This is a public, versioned PRF input shared by the app. It lets login evaluate
 // PRF before the discoverable credential reveals which user's wrapper to fetch.
@@ -91,17 +92,24 @@ function relyingParty(request: Request, env: Env): { origin: string; rpID: strin
 function secureCookie(env: Env): boolean { return !env.SESSION_DOMAIN.startsWith('http://') }
 
 function parseCookie(request: Request): string | null {
-  for (const part of (request.headers.get('Cookie') ?? '').split(';')) {
-    const trimmed = part.trim()
-    const equals = trimmed.indexOf('=')
-    if (equals < 0 || trimmed.slice(0, equals) !== CHALLENGE_COOKIE) continue
-    try { return decodeURIComponent(trimmed.slice(equals + 1)) || null } catch { return null }
+  const header = request.headers.get('Cookie') ?? ''
+  for (const target of [SECURE_CHALLENGE_COOKIE, CHALLENGE_COOKIE]) {
+    for (const part of header.split(';')) {
+      const trimmed = part.trim()
+      const equals = trimmed.indexOf('=')
+      if (equals < 0 || trimmed.slice(0, equals) !== target) continue
+      const raw = trimmed.slice(equals + 1)
+      if (!raw) continue
+      try { return decodeURIComponent(raw) || null } catch { return null }
+    }
   }
   return null
 }
 
 function challengeCookie(value: string, env: Env): string {
-  return `${CHALLENGE_COOKIE}=${encodeURIComponent(value)}; HttpOnly; SameSite=Strict; Path=/auth/passkey; Max-Age=300${secureCookie(env) ? '; Secure' : ''}`
+  const secure = secureCookie(env)
+  const name = secure ? SECURE_CHALLENGE_COOKIE : CHALLENGE_COOKIE
+  return `${name}=${encodeURIComponent(value)}; HttpOnly; SameSite=Strict; Path=/auth/passkey; Max-Age=300${secure ? '; Secure' : ''}`
 }
 
 function hasControlCharacters(value: string): boolean {
@@ -113,7 +121,9 @@ function hasControlCharacters(value: string): boolean {
 }
 
 function clearChallengeCookie(env: Env): string {
-  return `${CHALLENGE_COOKIE}=; HttpOnly; SameSite=Strict; Path=/auth/passkey; Max-Age=0${secureCookie(env) ? '; Secure' : ''}`
+  const secure = secureCookie(env)
+  const name = secure ? SECURE_CHALLENGE_COOKIE : CHALLENGE_COOKIE
+  return `${name}=; HttpOnly; SameSite=Strict; Path=/auth/passkey; Max-Age=0${secure ? '; Secure' : ''}`
 }
 
 function sameOrigin(request: Request, env: Env): Response | null {
@@ -600,7 +610,11 @@ export async function renameCredential(request: Request, env: Env): Promise<Resp
   return updated ? jsonResponse({ ok: true }) : jsonResponse({ error: 'Credential or session unavailable' }, 409)
 }
 
-export async function deleteCredential(request: Request, env: Env): Promise<Response> {
+export async function deleteCredential(
+  request: Request,
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<Response> {
   const rejected = sameOrigin(request, env)
   if (rejected) return rejected
   if (!hasAuthDb(env)) return jsonResponse({ error: 'Passkeys unavailable' }, 503)
@@ -632,14 +646,29 @@ export async function deleteCredential(request: Request, env: Env): Promise<Resp
   const revocation = env.AUTH_DB.prepare(`UPDATE auth_sessions SET user_id = NULL, credential_id = NULL, revoked = 1, data = NULL
     WHERE credential_id = ? AND user_id = ? AND NOT EXISTS (
       SELECT 1 FROM passkey_credentials c WHERE c.credential_id = ? AND c.user_id = ?
-    )`)
+    ) RETURNING id`)
     .bind(body.credentialId, session.userId, body.credentialId, session.userId)
-  const [deleted] = await env.AUTH_DB.batch([deletion, revocation]) as [{ results?: Array<{ credential_id: string }> }, unknown]
+  const [deleted, revokedSessions] = await env.AUTH_DB.batch([deletion, revocation]) as unknown as [
+    { results?: Array<{ credential_id: string }> },
+    { results?: Array<{ id?: unknown }> },
+  ]
   if (!deleted?.results?.length) {
     if (!await getPasskeySessionInfo(sessionId!, env)) return jsonResponse({ error: 'Unauthorized' }, 401)
     const existing = await env.AUTH_DB.prepare('SELECT credential_id FROM passkey_credentials WHERE credential_id = ? AND user_id = ?')
       .bind(body.credentialId, session.userId).first<{ credential_id: string }>()
     return existing ? jsonResponse({ error: 'Last credential cannot be deleted' }, 409) : jsonResponse({ error: 'Credential not found' }, 404)
+  }
+  if (env.DIARY_WRITER) {
+    const handles = (revokedSessions?.results ?? [])
+      .map(row => row.id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    if (handles.length > 0) {
+      const writer = env.DIARY_WRITER.getByName(session.userId)
+      const notify = Promise.allSettled(handles.map(handle => writer.revokeSocketSession(handle)))
+        .catch(() => { console.warn('Diary socket credential deletion notification failed') })
+      if (waitUntil) waitUntil(notify)
+      else await notify
+    }
   }
   return jsonResponse({ ok: true })
 }

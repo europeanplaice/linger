@@ -18,7 +18,10 @@ describe('jsonResponse', () => {
 
 describe('parseSessionId', () => {
   const request = (cookie?: string) => new Request('http://localhost', { headers: cookie ? { Cookie: cookie } : {} })
-  it('extracts the session cookie', () => expect(parseSessionId(request('linger_session=abc123; other=val'))).toBe('abc123'))
+  it('extracts the session cookie and prefers __Host- over legacy name', () => {
+    expect(parseSessionId(request('linger_session=abc123; other=val'))).toBe('abc123')
+    expect(parseSessionId(request('__Host-linger_session=host123; linger_session=legacy123'))).toBe('host123')
+  })
   it('returns null when the cookie is missing or empty', () => {
     expect(parseSessionId(request())).toBeNull()
     expect(parseSessionId(request('linger_session=; other=val'))).toBeNull()
@@ -94,20 +97,23 @@ describe('request-scoped Google credentials', () => {
 })
 
 describe('session cookies', () => {
-  it('creates a secure HttpOnly session cookie', () => {
+  it('creates a secure HttpOnly __Host- session cookie on HTTPS', () => {
     const cookie = makeSessionCookie('abc123', 3600, true)
-    expect(cookie).toContain('linger_session=abc123')
+    expect(cookie).toContain('__Host-linger_session=abc123')
     expect(cookie).toContain('HttpOnly')
     expect(cookie).toContain('Secure')
     expect(cookie).toContain('SameSite=Strict')
     expect(cookie).toContain('Path=/')
     expect(cookie).toContain('Max-Age=3600')
   })
-  it('encodes IDs and clears the cookie with Max-Age=0', () => {
-    expect(makeSessionCookie('a b', 3600)).toContain('linger_session=a%20b')
+  it('encodes IDs, uses plain name on HTTP, and clears the cookie with Max-Age=0', () => {
+    expect(makeSessionCookie('a b', 3600)).toContain('__Host-linger_session=a%20b')
+    expect(clearSessionCookie()).toContain('__Host-linger_session=;')
     expect(clearSessionCookie()).toContain('Max-Age=0')
     expect(clearSessionCookie(false)).not.toContain('Secure')
+    expect(clearSessionCookie(false)).toContain('linger_session=;')
     expect(makeSessionCookie('sid', 1, false)).not.toContain('Secure')
+    expect(makeSessionCookie('sid', 1, false)).toContain('linger_session=sid')
   })
 })
 

@@ -227,7 +227,24 @@ async function riscJtiHash(jti: string): Promise<string> {
   return `sha256:${toHex(await crypto.subtle.digest('SHA-256', encoder.encode(`linger-risc-jti/v1:${jti}`)))}`
 }
 
-export async function applyRiscEvent(jti: string, expiresAt: number, subjects: string[], env: Env): Promise<boolean> {
+function notifySocketRevocations(
+  promise: Promise<unknown>,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<void> {
+  if (waitUntil) {
+    waitUntil(promise)
+    return Promise.resolve()
+  }
+  return promise.then(() => undefined)
+}
+
+export async function applyRiscEvent(
+  jti: string,
+  expiresAt: number,
+  subjects: string[],
+  env: Env,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<boolean> {
   const db = env.AUTH_DB
   const pepper = configuredRiscPepper(env)
   if (!db || (subjects.length && !pepper)) throw new Error('Targeted revocation unavailable')
@@ -239,13 +256,30 @@ export async function applyRiscEvent(jti: string, expiresAt: number, subjects: s
   // D1 rolls back the entire batch on failure. An interrupted notification
   // leaves either all revocations and the receipt, or neither.
   const results = await db.batch([
+    ...hashes.map(subjectHash => db.prepare(target).bind(subjectHash, hash, now)),
     ...hashes.flatMap(subjectHash => accountRevocations(db, target, [subjectHash, hash, now])),
     db.prepare(`INSERT INTO risc_processed_events (jti_hash, expires_at, completed) VALUES (?, ?, 1)
       ON CONFLICT(jti_hash) DO UPDATE SET expires_at = excluded.expires_at, completed = 1
       WHERE risc_processed_events.expires_at <= ? OR risc_processed_events.completed = 0`)
       .bind(hash, expiresAt, now),
   ])
-  return results.at(-1)?.meta.changes === 1
+  const applied = results.at(-1)?.meta.changes === 1
+  if (applied && env.DIARY_WRITER && hashes.length > 0) {
+    const userIds = new Set<string>()
+    for (let i = 0; i < hashes.length; i++) {
+      const rows = (results[i] as { results?: Array<{ id?: unknown }> } | undefined)?.results ?? []
+      for (const row of rows) {
+        if (typeof row.id === 'string' && row.id) userIds.add(row.id)
+      }
+    }
+    if (userIds.size > 0) {
+      const notify = Promise.allSettled(
+        [...userIds].map(userId => env.DIARY_WRITER!.getByName(userId).revokeAllSockets()),
+      ).catch(() => { console.warn('Diary socket RISC revocation notification failed') })
+      await notifySocketRevocations(notify, waitUntil)
+    }
+  }
+  return applied
 }
 
 // The OAuth callback proves current control of the same Google account. The
@@ -266,7 +300,13 @@ export async function authorizePasskeyRecovery(sessionHandle: string, userId: st
   return !!row
 }
 
-export async function retirePreviousPasskeyAccounts(id: string, userId: string, googleSub: string, env: AuthEnv): Promise<number | null> {
+export async function retirePreviousPasskeyAccounts(
+  id: string,
+  userId: string,
+  googleSub: string,
+  env: AuthEnv,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<number | null> {
   const pepper = configuredRiscPepper(env)
   if (!pepper) throw new Error('Targeted recovery unavailable')
   const db = env.AUTH_DB
@@ -287,12 +327,27 @@ export async function retirePreviousPasskeyAccounts(id: string, userId: string, 
     AND created_at < (${activeGrant})`
   const args = [subjectHash, userId, ...grantArgs]
   const results = await db.batch([
+    db.prepare(target).bind(...args),
     ...accountRevocations(db, target, args),
     db.prepare(`DELETE FROM passkey_credentials WHERE user_id IN (${target})`).bind(...args),
     db.prepare(`DELETE FROM passkey_recovery_grants WHERE session_id = ? AND EXISTS (${activeGrant})`)
       .bind(sessionHandle, ...grantArgs),
   ])
-  return results.at(-1)?.meta.changes === 1 ? (results.at(-2)?.meta.changes ?? 0) : null
+  if (results.at(-1)?.meta.changes !== 1) return null
+  if (env.DIARY_WRITER) {
+    const retiredIds = new Set<string>()
+    const rows = (results[0] as { results?: Array<{ id?: unknown }> } | undefined)?.results ?? []
+    for (const row of rows) {
+      if (typeof row.id === 'string' && row.id) retiredIds.add(row.id)
+    }
+    if (retiredIds.size > 0) {
+      const notify = Promise.allSettled(
+        [...retiredIds].map(oldUserId => env.DIARY_WRITER!.getByName(oldUserId).revokeAllSockets()),
+      ).catch(() => { console.warn('Diary socket recovery revocation notification failed') })
+      await notifySocketRevocations(notify, waitUntil)
+    }
+  }
+  return results.at(-2)?.meta.changes ?? 0
 }
 
 export async function saveOAuthState(state: string, data: string, env: Env): Promise<void> {

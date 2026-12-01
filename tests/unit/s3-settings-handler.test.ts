@@ -22,4 +22,9 @@ describe('settings route', () => {
     ctx.request = new Request('https://example.com', { method: 'PUT', body: '{' })
     expect((await onRequestPut(ctx as any)).status).toBe(400)
   })
+  it('rejects oversized JSON bodies with 413', async () => {
+    const ctx = context({ ...config, pad: 'x'.repeat(9000) })
+    expect((await onRequestPut(ctx as any)).status).toBe(413)
+    expect(ctx.env.S3_WORKFLOW_SERVICE.backup).not.toHaveBeenCalled()
+  })
 })

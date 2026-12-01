@@ -42,20 +42,24 @@ export const DIARY_WS_SESSION_HEADER = 'X-Linger-Session-Handle'
 export const DIARY_WS_TICKET_HEADER = 'X-Linger-WebSocket-Ticket'
 export const DIARY_WS_TICKET_TTL_SECONDS = 30
 
-function wsTicketCookieName(connectionId: string): string {
-  return `linger_diary_ws_${connectionId}`
+function wsTicketCookieName(connectionId: string, secure = false): string {
+  return `${secure ? '__Secure-' : ''}linger_diary_ws_${connectionId}`
 }
 
 export function makeWsTicketCookie(connectionId: string, ticket: string, secure: boolean): string {
-  return `${wsTicketCookieName(connectionId)}=${ticket}; HttpOnly${secure ? '; Secure' : ''}; SameSite=Strict; Path=/ws/diary; Max-Age=${DIARY_WS_TICKET_TTL_SECONDS}`
+  return `${wsTicketCookieName(connectionId, secure)}=${ticket}; HttpOnly${secure ? '; Secure' : ''}; SameSite=Strict; Path=/ws/diary; Max-Age=${DIARY_WS_TICKET_TTL_SECONDS}`
 }
 
 export function readWsTicketCookie(request: Request, connectionId: string): string | null {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(connectionId)) return null
-  const prefix = `${wsTicketCookieName(connectionId)}=`
-  const cookie = request.headers.get('Cookie')?.split(';').map(part => part.trim()).find(part => part.startsWith(prefix))
-  const ticket = cookie?.slice(prefix.length)
-  return ticket && /^[A-Za-z0-9_-]{32}$/.test(ticket) ? ticket : null
+  const parts = (request.headers.get('Cookie') ?? '').split(';').map(part => part.trim())
+  for (const name of [wsTicketCookieName(connectionId, true), wsTicketCookieName(connectionId, false)]) {
+    const prefix = `${name}=`
+    const cookie = parts.find(part => part.startsWith(prefix))
+    const ticket = cookie?.slice(prefix.length)
+    if (ticket && /^[A-Za-z0-9_-]{32}$/.test(ticket)) return ticket
+  }
+  return null
 }
 
 export function diaryUploadResponse(result: DiaryUploadResult): Response {

@@ -367,7 +367,38 @@ describe('onRequestPost (RISC webhook)', () => {
     // Should have fetched fresh JWKS (kid found after refresh → 202)
     expect(vi.mocked(fetch)).toHaveBeenCalledOnce()
     expect(response.status).toBe(202)
-    expect(cache.put).toHaveBeenCalledOnce()
+    expect(cache.put.mock.calls.some(([req]) => (req as Request).url === 'https://accounts.google.com/o/oauth2/risc/jwks')).toBe(true)
+  })
+
+  it('rate-limits JWKS force refreshes within the 60s cooldown window', async () => {
+    mockCrypto(true)
+    const entries = new Map<string, Response>()
+    entries.set(
+      'https://accounts.google.com/o/oauth2/risc/jwks',
+      new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'old-key', n: 'n', e: 'e' }] }), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('caches', {
+      open: vi.fn().mockResolvedValue({
+        match: vi.fn(async (req: Request) => entries.get(req.url)?.clone()),
+        put: vi.fn(async (req: Request, res: Response) => { entries.set(req.url, res.clone()) }),
+      }),
+    })
+    const fetchSpy = vi.fn().mockImplementation(() =>
+      Promise.resolve(new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'old-key', n: 'n', e: 'e' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })),
+    )
+    vi.stubGlobal('fetch', fetchSpy)
+
+    const jwt1 = makeJwt({ alg: 'RS256', kid: 'unknown-1', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
+    const jwt2 = makeJwt({ alg: 'RS256', kid: 'unknown-2', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
+
+    expect((await postRisc(jwt1, makeEnv())).status).toBe(400)
+    expect((await postRisc(jwt2, makeEnv())).status).toBe(400)
+    expect(fetchSpy).toHaveBeenCalledOnce()
   })
 
   it('accepts aud as an array containing the client ID', async () => {
@@ -600,5 +631,35 @@ describe('onRequestPost (RISC webhook) — real RSA signature verification', () 
     const response = await postRisc(jwt, makeEnv())
 
     expect(response.status).toBe(400)
+  })
+
+  it('notifies DIARY_WRITER to revoke all WebSockets when RISC revokes an account', async () => {
+    const { env, db, userId, key } = await createPasskeyTestEnv({ google_sub: 'sub-ws-risc' })
+    const revokeAllSockets = vi.fn().mockResolvedValue(undefined)
+    const getByName = vi.fn().mockReturnValue({ revokeAllSockets })
+    const envWithWriter = { ...env, RISC_INDEX_PEPPER: TEST_PEPPER, DIARY_WRITER: { getByName } }
+    try {
+      const { saveD1Session } = await import('../../functions/_shared/authStore')
+      // Ensure risc_subject_hash is indexed on passkey_users
+      const sessId = 'risc-ws-sess'
+      await createPasskeySession(sessId, userId, envWithWriter as never)
+      await saveD1Session(sessId, { user_id: userId, vault_key: key, google_sub: 'sub-ws-risc' }, envWithWriter as never)
+
+      mockCrypto(true)
+      mockJwks()
+      const jwt = makeJwt(VALID_HEADER, validPayload({
+        events: {
+          'https://schemas.openid.net/secevent/risc/event-type/sessions-revoked': {
+            subject: { subject_type: 'iss-sub', iss: 'https://accounts.google.com', sub: 'sub-ws-risc' },
+          },
+        },
+      }))
+      const response = await postRisc(jwt, envWithWriter as never)
+      expect(response.status).toBe(202)
+      expect(getByName).toHaveBeenCalledWith(userId)
+      expect(revokeAllSockets).toHaveBeenCalledOnce()
+    } finally {
+      db.close()
+    }
   })
 })

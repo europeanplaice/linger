@@ -1,7 +1,8 @@
 import { retirePreviousPasskeyAccounts } from '../../_shared/authStore'
 import { getSession, jsonResponse, parseSessionId, validateMutationOrigin, type Env } from '../../_shared/session'
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = async (context) => {
+  const { request, env } = context
   const rejected = validateMutationOrigin(request, env)
   if (rejected) return rejected
 
@@ -14,7 +15,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return jsonResponse({ error: 'Linked passkey session required' }, 401)
     }
 
-    const revokedPasskeys = await retirePreviousPasskeyAccounts(id, session.user_id, session.google_sub, { ...env, AUTH_DB: env.AUTH_DB })
+    const waitUntil = typeof context.waitUntil === 'function' ? (p: Promise<unknown>) => context.waitUntil(p) : undefined
+    const revokedPasskeys = await retirePreviousPasskeyAccounts(id, session.user_id, session.google_sub, { ...env, AUTH_DB: env.AUTH_DB }, waitUntil)
     return revokedPasskeys === null
       ? jsonResponse({ error: 'A fresh Google confirmation and a saved Google connection are required' }, 409)
       : jsonResponse({ revokedPasskeys })

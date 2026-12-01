@@ -1,6 +1,7 @@
 import { sessionStorageId } from '../../_shared/authStore'
 import {
   clearDeviceUnlockCookie,
+  clearLegacyDeviceUnlockCookie,
   isDeviceUnlockDuration,
   makeDeviceUnlockCookie,
   parseDeviceUnlockCookie,
@@ -14,6 +15,7 @@ import {
   validateMutationOrigin,
 } from '../../_shared/session'
 import { encodeVaultBytes } from '../../_shared/vaultCrypto'
+import { readBoundedJson } from '../../_shared/requestBody'
 
 const DAY_SECONDS = 24 * 60 * 60
 const DAY_MS = DAY_SECONDS * 1000
@@ -80,7 +82,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const headerUserId = request.headers.get('X-Linger-Vault-User')
   const key = request.headers.get('X-Linger-Vault-Key') ?? undefined
 
-  const body = await request.json().catch(() => null) as { days?: unknown; id?: unknown } | null
+  const parsed = await readBoundedJson(request, 4 * 1024)
+  if (!parsed.ok) {
+    return jsonResponse(
+      { error: parsed.reason === 'too_large' ? 'Request too large' : 'Invalid unlock request' },
+      parsed.reason === 'too_large' ? 413 : 400,
+    )
+  }
+  const body = (parsed.value && typeof parsed.value === 'object' && !Array.isArray(parsed.value) ? parsed.value : null) as { days?: unknown; id?: unknown } | null
   if (!isDeviceUnlockDuration(body?.days) || !validDeviceUnlockId(body.id)) return jsonResponse({ error: 'Invalid unlock request' }, 400)
   if (!sessionId || !headerUserId) return jsonResponse({ error: 'Unauthorized' }, 401)
   if (!env.AUTH_DB) return jsonResponse({ error: 'Temporarily unavailable' }, 503)
@@ -131,7 +140,16 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
       return jsonResponse({ error: 'Temporarily unavailable' }, 503)
     }
   }
-  return jsonResponse({ ok: true }, 200, hasMatchingCookie
-    ? { 'Set-Cookie': clearDeviceUnlockCookie(isSecureCookie(env)) }
-    : undefined)
+  if (hasMatchingCookie) {
+    const secure = isSecureCookie(env)
+    const headers = new Headers({
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    headers.append('Set-Cookie', clearDeviceUnlockCookie(secure))
+    if (secure) headers.append('Set-Cookie', clearLegacyDeviceUnlockCookie(true))
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers })
+  }
+  return jsonResponse({ ok: true })
 }

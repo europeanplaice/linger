@@ -3,6 +3,7 @@ import { jsonResponse, getValidIdToken } from '../../_shared/session'
 import { listObjectKeys, getObjectContent, S3Error, describeError } from '../../_shared/s3'
 import { listEntries, findEntryMeta, describeDriveError, DriveError } from '../../_shared/drive'
 import { loadS3SettingsRecord, getAssumedCredentials, entryKey, DIARY_FILENAME_RE } from '../../_shared/s3Settings'
+import { readBoundedJson } from '../../_shared/requestBody'
 
 // Restore-from-backup: the mirror is write-only everywhere else, so if an entry
 // disappears from Drive (deleted, trashed, or lost in a botched resync) there was
@@ -53,12 +54,13 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   const { accessToken, sessionId, session } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  let body: unknown
-  try {
-    body = await context.request.json()
-  } catch {
-    return jsonResponse({ ok: false, error: 'Invalid JSON' })
+  const parsed = await readBoundedJson(context.request, 4 * 1024)
+  if (!parsed.ok) {
+    return parsed.reason === 'too_large'
+      ? jsonResponse({ ok: false, error: 'Request too large' }, 413)
+      : jsonResponse({ ok: false, error: 'Invalid JSON' })
   }
+  const body = parsed.value
   const date = (body as Record<string, unknown> | null)?.date
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return jsonResponse({ ok: false, error: 'Invalid date' }, 400)

@@ -24,7 +24,7 @@ describe('WebSocket ticket and upgrade endpoints', () => {
     expect(res.status).toBe(200)
     const { connectionId } = await res.json() as { connectionId: string }
     expect(connectionId).toMatch(/^[0-9a-f-]{36}$/)
-    expect(res.headers.get('Set-Cookie')).toBe(`linger_diary_ws_${connectionId}=${ticket}; HttpOnly; Secure; SameSite=Strict; Path=/ws/diary; Max-Age=30`)
+    expect(res.headers.get('Set-Cookie')).toBe(`__Secure-linger_diary_ws_${connectionId}=${ticket}; HttpOnly; Secure; SameSite=Strict; Path=/ws/diary; Max-Age=30`)
     expect(issueWsTicket).toHaveBeenCalledWith({
       sessionId: 'sess-1',
       accountKey: 'user-1',
