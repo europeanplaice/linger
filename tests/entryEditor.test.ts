@@ -1296,10 +1296,13 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     await page.fill('textarea.editor-textarea', 'later edit')
     await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
 
+    const navStatus = page.getByRole('status').filter({ hasText: 'Saving changes before switching dates…' })
+    await expect(navStatus).toBeVisible()
     await expect(page.locator('.unsaved-nav-banner')).toHaveCount(0)
     expect(await page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([])
     await page.evaluate(() => window.editorHarness.unblockSave())
     await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await expect(navStatus).toHaveCount(0)
     expect(await page.evaluate(() => window.editorHarness.saveCalls())).toEqual([
       { date: '2026-05-01', content: 'first edit', baseVersion: '1' },
       { date: '2026-05-01', content: 'later edit', baseVersion: '2' },
@@ -1316,10 +1319,15 @@ test.describe('EntryEditor — unsaved navigation save', () => {
       autoSave: true,
     })
 
+    await page.evaluate(() => window.editorHarness.blockSave())
     await page.fill('textarea.editor-textarea', 'changed content')
     await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
 
-    // Auto-save hit a conflict, so navigation is held and the banner appears.
+    const navStatus = page.getByRole('status').filter({ hasText: 'Saving changes before switching dates…' })
+    await expect(navStatus).toBeVisible()
+    await page.evaluate(() => window.editorHarness.unblockSave())
+
+    await expect(navStatus).toHaveCount(0)
     await expect(page.locator('.unsaved-nav-banner')).toBeVisible()
     expect(await page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([])
   })

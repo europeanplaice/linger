@@ -300,6 +300,7 @@ export const en = {
     sharedTextReady: 'Text was shared with Linger.',
     sharedTextUnavailable: 'The shared text is unavailable. Share it again from the original app.',
     addSharedText: 'Add to this entry',
+    savingBeforeNavigation: 'Saving changes before switching dates…',
     unsavedLeave: 'Unsaved changes — save before leaving?',
     remoteUpdateTitle: 'A newer version is available.',
     remoteUpdateHint: 'This entry changed elsewhere. Load the latest version when you are ready. Save or resolve any edits first.',

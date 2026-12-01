@@ -137,6 +137,44 @@ test('mobile date selection confirms before leaving unsaved edits', async ({ pag
   await expect(editor).toHaveValue('')
 })
 
+test('mobile calendar shows why a date switch is waiting for auto-save', async ({ page }) => {
+  let releaseSave!: () => void
+  const saveGate = new Promise<void>(resolve => { releaseSave = resolve })
+  await page.route('/api/drive/upload/2026-05-01', async route => {
+    await saveGate
+    await route.fulfill({ json: { meta: { id: 'saved-entry', name: 'diary-2026-05-01.txt', version: '1' } } })
+  })
+
+  await page.goto(`${baseUrl}/#2026-05-01`)
+  const editor = page.locator('.editor-textarea')
+  await expect(editor).toBeVisible()
+  await page.evaluate(() => {
+    localStorage.setItem('linger_autosave', 'true')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'linger_autosave', newValue: 'true' }))
+  })
+
+  const navStatus = page.getByRole('status').filter({ hasText: 'Saving changes before switching dates…' })
+  try {
+    await editor.fill('unsaved draft')
+    await page.locator('.btn-menu').click()
+    await page.getByRole('button', { name: '2026-05-02', exact: true }).click()
+
+    await expect(page).toHaveURL(/#2026-05-01$/)
+    await expect(page.locator('.sidebar')).toHaveClass(/open/)
+    await expect(navStatus).toBeInViewport({ ratio: 1 })
+    expect(await navStatus.evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect()
+      return element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    })).toBe(true)
+  } finally {
+    releaseSave()
+  }
+
+  await expect(page).toHaveURL(/#2026-05-02$/)
+  await expect(navStatus).toHaveCount(0)
+  await expect(page.locator('.sidebar')).not.toHaveClass(/open/)
+})
+
 test('browser back protects unsaved edits and restores the current URL on cancel', async ({ page }) => {
   await page.goto(`${baseUrl}/#2026-05-01`)
   const editor = page.locator('.editor-textarea')

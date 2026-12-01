@@ -309,9 +309,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       setJustSaved(false)
     }, 950)
   }, [])
-  // True while auto-save is silently persisting before an auto-confirmed day switch;
-  // suppresses the "unsaved — leave?" banner so it doesn't flash in auto-save mode.
-  const [autoNavSaving, setAutoNavSaving] = useState(false)
+  const [failedAutoNavDate, setFailedAutoNavDate] = useState<string | null>(null)
   // Pauses automatic Drive saves after the user clicks "Keep local" on a conflict
   // so auto-save doesn't immediately re-send the stale baseVersion and re-open
   // the conflict panel. Cleared on the next explicit/manual save or resolution.
@@ -1105,21 +1103,20 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     else onCancelNavigation()
   }, [save, onPendingNavigate, onCancelNavigation, pendingNavDateRef])
 
-  // In auto-save mode a pending day switch shouldn't surface the "save before
-  // leaving?" banner — just persist the edits and navigate. While offline,
-  // flush the encrypted local recovery draft and navigate immediately (it will
-  // replay automatically on reconnect). If a Drive save fails (e.g. conflict)
-  // or auto-save is paused after keeping local edits, fall back to the banner.
+  const autoNavSaving = pendingNavDate !== null && autoSave && !autoSavePaused && failedAutoNavDate !== pendingNavDate
+
+  // Persist before switching dates. Offline, flush the encrypted local draft
+  // for replay on reconnect. A failed save falls back to the unsaved banner.
   useEffect(() => {
-    if (!pendingNavDate || !autoSave || autoSavePaused) { setAutoNavSaving(false); return }
+    setFailedAutoNavDate(null)
+    if (!pendingNavDate || !autoSave || autoSavePaused) return
     let active = true
-    setAutoNavSaving(true)
     void (async () => {
       if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
         const draftOk = await flushLocalDraft()
         if (!active) return
-        setAutoNavSaving(false)
         if (draftOk) onPendingNavigate()
+        else setFailedAutoNavDate(pendingNavDate)
         return
       }
       // A blur may already have started a save. Wait for it, and also persist
@@ -1130,8 +1127,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         if (!ok) break
       }
       if (!active) return
-      setAutoNavSaving(false)
       if (ok) onPendingNavigate()
+      else setFailedAutoNavDate(pendingNavDate)
     })()
     return () => { active = false }
   }, [pendingNavDate, autoSave, autoSavePaused, isOnline, flushLocalDraft, save, onPendingNavigate])
@@ -2015,7 +2012,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
               >
                 {savePhase === 'saving' ? (
-                  <span className="btn-saving-spinner editor-save-spinner" aria-hidden="true" />
+                  <span className="editor-save-spinner" aria-hidden="true" />
                 ) : (
                   <span className={`editor-save-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
                 )}
@@ -2157,10 +2154,18 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           </motion.div>
         )}
       </AnimatePresence>
+      <div className={autoNavSaving ? 'editor-nav-banner auto-nav-status' : 'sr-only'} role="status">
+        {autoNavSaving && (
+          <>
+            <span className="editor-save-spinner" aria-hidden="true" />
+            {t.entry.savingBeforeNavigation}
+          </>
+        )}
+      </div>
       <AnimatePresence>
         {pendingNavDate && !autoNavSaving && (
           <motion.div
-            className="unsaved-nav-banner"
+            className="editor-nav-banner unsaved-nav-banner"
             initial={{ opacity: 0, y: -6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -6, scale: 0.98 }}

@@ -4300,9 +4300,9 @@ dialog.milestone-form-dialog::backdrop {
 .editor-save-spinner {
   width: 0.68rem;
   height: 0.68rem;
-  border-width: 1.75px;
-  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  border: 1.75px solid color-mix(in srgb, var(--accent) 26%, transparent);
   border-top-color: var(--accent);
+  border-radius: 50%;
   flex-shrink: 0;
   animation: save-spinner 0.75s linear infinite, save-icon-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -5082,8 +5082,8 @@ dialog.milestone-form-dialog::backdrop {
 }
 .discard-undo-toast button:hover { background: var(--border); }
 
-/* ── Unsaved-changes navigation banner ── */
-.unsaved-nav-banner {
+/* ── Date navigation banners ── */
+.editor-nav-banner {
   align-items: center;
   background: var(--unsaved-bg);
   border: 1px solid var(--unsaved-border);
@@ -5095,6 +5095,13 @@ dialog.milestone-form-dialog::backdrop {
   justify-content: space-between;
   margin-bottom: 1rem;
   padding: 0.6rem 0.9rem;
+}
+.auto-nav-status {
+  background: var(--card-bg);
+  border-color: var(--border);
+  color: var(--text);
+  gap: 0.5rem;
+  justify-content: flex-start;
 }
 .unsaved-nav-actions {
   display: flex;
@@ -6038,8 +6045,8 @@ dialog.history-dialog::backdrop {
     flex-wrap: wrap;
   }
 
-  .unsaved-nav-banner {
-    bottom: calc(1rem + env(safe-area-inset-bottom));
+  .editor-nav-banner {
+    bottom: calc(1rem + max(env(safe-area-inset-bottom), var(--mobile-save-action-space)));
     box-shadow: 0 10px 28px var(--shadow-heavy);
     left: calc(1rem + env(safe-area-inset-left));
     margin: 0;
