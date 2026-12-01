@@ -1681,6 +1681,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     : ''
 
   const saveStatusVisible = saveStatusText !== '' && savePhase !== 'saved'
+  const statusTone = status === t.entry.failedToRefresh
+    || status === t.entry.deleteFailed
+    || status === t.entry.saveFailed
+    || status === t.session.saveStillDraft
+    || status === t.session.saveStillUnsaved ? 'error' : 'info'
   const saveAction: 'save' | 'save-now' | 'retry' | null =
     !isDirty || hasConflict || saving || loading || loadFailed || savePhase === 'offline'
       ? null
@@ -1990,14 +1995,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               exit={{ opacity: 0 }}
               transition={{ duration: 0.18 }}
             >
-              <span className="editor-meta-offline-dot" aria-hidden="true" />
+              <span className="editor-state-dot" aria-hidden="true" />
               {t.entry.offlineBadge}
             </motion.span>
           )}
         </AnimatePresence>
         {!loading && !loadFailed && (
           <span
-            className={`editor-save-status${!saveStatusVisible ? ' sr-only' : ` editor-save-status--${savePhase}`}${savePhase === 'error' && isOnline ? ' editor-save-status--error' : ''}`}
+            className={`editor-save-status${!saveStatusVisible ? ' sr-only' : ` editor-save-status--${savePhase}`}`}
             data-phase={savePhase}
             title={savePhase === 'offline' ? t.entry.offlineSavePending : undefined}
             role="status"
@@ -2014,7 +2019,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 {savePhase === 'saving' ? (
                   <span className="editor-save-spinner" aria-hidden="true" />
                 ) : (
-                  <span className={`editor-save-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
+                  <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
                 )}
                 {saveStatusText}
               </motion.span>
@@ -2089,26 +2094,26 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         </div>
       </div>
       {shareMsgVisible && (
-        <div className="editor-share-toast" role="status">{t.entry.copiedToClipboard}</div>
+        <div className="editor-share-toast editor-notice notice notice-info" role="status">{t.entry.copiedToClipboard}</div>
       )}
       {(folderSharing === 'shared' || folderSharing === 'unknown') && (
-        <div className="restored-banner" role="status">
+        <div className="editor-notice notice notice-warning" role="status">
           {folderSharing === 'shared' ? t.app.diaryFolderShared : t.app.diaryFolderSharingUnknown}
         </div>
       )}
       {editingElsewhere && (
-        <div className="restored-banner" role="status">
+        <div className="editor-notice notice notice-warning" role="status">
           {t.app.editingElsewhere}
         </div>
       )}
       {pendingSharedText != null && (
-        <div className="restored-banner shared-text-banner">
+        <div className={`editor-notice notice notice-row ${pendingSharedText === false ? 'notice-warning' : 'notice-info'}`}>
           <span role="status">{pendingSharedText === false ? t.entry.sharedTextUnavailable : t.entry.sharedTextReady}</span>
-          <div className="restored-banner-actions">
+          <div className="notice-actions">
             {pendingSharedText
-              ? <button type="button" onClick={addSharedText} disabled={loading || loadFailed}>{t.entry.addSharedText}</button>
+              ? <button className="notice-action" type="button" onClick={addSharedText} disabled={loading || loadFailed}>{t.entry.addSharedText}</button>
               : null}
-            <button type="button" onClick={onConsumeSharedText}>{pendingSharedText === false ? t.common.close : t.common.discard}</button>
+            <button className="notice-action" type="button" onClick={onConsumeSharedText}>{pendingSharedText === false ? t.common.close : t.common.discard}</button>
           </div>
         </div>
       )}
@@ -2120,7 +2125,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           !(savePhase === 'offline' && status === t.entry.offlineSavePending) &&
           !(savePhase === 'conflict' && status === t.entry.changedElsewhere) && (
           <motion.div
-            className="editor-status-line"
+            className={`editor-status-line editor-notice notice notice-${statusTone}`}
             role="status"
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
@@ -2134,7 +2139,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       <AnimatePresence>
         {(discardedText !== null || discardedConflict !== null) && (
           <motion.div
-            className="discard-undo-toast"
+            className="discard-undo-toast editor-notice notice notice-info notice-row"
             role="status"
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -2147,6 +2152,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 : t.entry.discardedUndo}
             </span>
             <button
+              className="notice-action"
               ref={discardedConflict !== null ? conflictUndoButtonRef : undefined}
               type="button"
               onClick={discardedConflict !== null ? handleUndoLoadRemote : handleUndoDiscard}
@@ -2154,7 +2160,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           </motion.div>
         )}
       </AnimatePresence>
-      <div className={autoNavSaving ? 'editor-nav-banner auto-nav-status' : 'sr-only'} role="status">
+      <div className={autoNavSaving ? 'editor-nav-banner auto-nav-status editor-notice notice notice-info' : 'sr-only'} role="status">
         {autoNavSaving && (
           <>
             <span className="editor-save-spinner" aria-hidden="true" />
@@ -2165,17 +2171,17 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       <AnimatePresence>
         {pendingNavDate && !autoNavSaving && (
           <motion.div
-            className="editor-nav-banner unsaved-nav-banner"
+            className="editor-nav-banner unsaved-nav-banner editor-notice notice notice-warning notice-row"
             initial={{ opacity: 0, y: -6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -6, scale: 0.98 }}
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           >
             <span>{t.entry.unsavedLeave}</span>
-            <div className="unsaved-nav-actions">
-              <button onClick={handleSaveAndNavigate} disabled={saving}>{t.common.save}</button>
-              <button onClick={onPendingNavigate}>{t.common.discard}</button>
-              <button onClick={onCancelNavigation}>{t.common.cancel}</button>
+            <div className="notice-actions">
+              <button className="notice-action" onClick={handleSaveAndNavigate} disabled={saving}>{t.common.save}</button>
+              <button className="notice-action" onClick={onPendingNavigate}>{t.common.discard}</button>
+              <button className="notice-action" onClick={onCancelNavigation}>{t.common.cancel}</button>
             </div>
           </motion.div>
         )}
@@ -2183,7 +2189,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       <AnimatePresence>
         {remoteUpdateAvailable && !hasConflict && (
           <motion.div
-            className="conflict-panel"
+            className="conflict-panel editor-notice notice notice-info notice-row"
             role="status"
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -2194,13 +2200,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               <strong>{t.entry.remoteUpdateTitle}</strong>
               <p>{text !== savedText ? t.entry.remoteUpdateHintDirty : t.entry.remoteUpdateHint}</p>
             </div>
-            <div className="conflict-actions">
+            <div className="notice-actions">
               {text !== savedText ? (
-                <button type="button" onClick={() => void loadFreshEntry('compare')} disabled={refreshing || saving}>
+                <button className="notice-action" type="button" onClick={() => void loadFreshEntry('compare')} disabled={refreshing || saving}>
                   {refreshing ? t.entry.refreshingEntry : t.entry.remoteUpdateCompare}
                 </button>
               ) : (
-                <button type="button" onClick={() => void loadFreshEntry()} disabled={refreshing || saving}>
+                <button className="notice-action" type="button" onClick={() => void loadFreshEntry()} disabled={refreshing || saving}>
                   {refreshing ? t.entry.refreshingEntry : t.entry.loadLatest}
                 </button>
               )}
@@ -2217,18 +2223,18 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
-          <div className="conflict-panel">
+          <div className="conflict-panel editor-notice notice notice-warning notice-row">
           <div>
             <strong>{t.entry.conflictTitle}</strong>
             <p>{conflictRemote ? t.entry.conflictRemote : t.entry.conflictDeleted}</p>
           </div>
-          <div className="conflict-actions">
-            <button type="button" onClick={event => loadRemote(event.detail === 0)}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
+          <div className="notice-actions">
+            <button className="notice-action" type="button" onClick={event => loadRemote(event.detail === 0)}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
             {conflictMerge && (
-              <button type="button" onClick={mergeRemote} disabled={saving}>{t.entry.mergeBoth}</button>
+              <button className="notice-action" type="button" onClick={mergeRemote} disabled={saving}>{t.entry.mergeBoth}</button>
             )}
-            <button type="button" onClick={keepLocal}>{t.entry.keepLocal}</button>
-            <button type="button" className="btn-delete" onClick={overwriteRemote} disabled={saving}>{t.entry.overwrite}</button>
+            <button className="notice-action" type="button" onClick={keepLocal}>{t.entry.keepLocal}</button>
+            <button className="notice-action btn-delete" type="button" onClick={overwriteRemote} disabled={saving}>{t.entry.overwrite}</button>
           </div>
         </div>
         <details className="conflict-comparison" open>
@@ -2339,11 +2345,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.18, ease: 'easeInOut' }}
               >
-                <strong>{t.entry.failedToLoad}</strong>
-                <p>{draftKeyMismatch ? t.entry.draftKeyMismatch : draftReadFailed ? t.entry.draftReadFailed : t.entry.failedToLoadHint}</p>
-                <button onClick={() => loadFreshEntry()} disabled={refreshing}>
-                  {refreshing ? t.entry.refreshingEntry : t.entry.refreshEntry}
-                </button>
+                <div className="notice notice-error">
+                  <strong>{t.entry.failedToLoad}</strong>
+                  <p>{draftKeyMismatch ? t.entry.draftKeyMismatch : draftReadFailed ? t.entry.draftReadFailed : t.entry.failedToLoadHint}</p>
+                  <button className="notice-action" onClick={() => loadFreshEntry()} disabled={refreshing}>
+                    {refreshing ? t.entry.refreshingEntry : t.entry.refreshEntry}
+                  </button>
+                </div>
               </motion.div>
             ) : (
               <motion.textarea
@@ -2388,7 +2396,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       </AnimatePresence>
       </div>
       <div className="editor-footer" ref={footerRef}>
-      {draftWriteFailed && <p role="alert">{t.entry.draftWriteFailed}</p>}
+      {draftWriteFailed && <p className="editor-notice notice notice-error" role="alert">{t.entry.draftWriteFailed}</p>}
       {!loading && !loadFailed && !isNewEmptyEntry && (
         <div className="editor-footer-meta">
           <div className="editor-charcount" aria-hidden="true">

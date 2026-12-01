@@ -885,24 +885,28 @@ export function AuthenticatedApp({
           pendingSave={!!diary.pendingSaveDate} signingIn={signingIn} authError={authError} />}
       </AnimatePresence>
       {updatePending && (
-        <div className="update-banner" role="status">
+        <div className="update-banner notice notice-info" role="status">
           <span>{t.app.updateAvailable}</span>
-          <button className="update-banner-action" onClick={applyUpdate} disabled={editorDirty}>{t.app.updateNow}</button>
-          <button className="update-banner-dismiss" onClick={dismissUpdate} aria-label="Dismiss">✕</button>
+          <div className="notice-actions">
+            <button className="notice-action" onClick={applyUpdate} disabled={editorDirty}>{t.app.updateNow}</button>
+            <button className="update-banner-dismiss" onClick={dismissUpdate} aria-label={t.common.close}>✕</button>
+          </div>
         </div>
       )}
       {!updatePending && remoteBulkOperation && (
-        <div className="update-banner" role="status">
+        <div className="update-banner notice notice-info" role="status">
           <span>{remoteBulkOperation === 'import' ? t.app.remoteImporting : t.app.remoteMigrating}</span>
         </div>
       )}
       {!updatePending && !remoteBulkOperation && socketToast && (
-        <div className="update-banner" role="status">
+        <div className="update-banner notice notice-info" role="status">
           <span>{socketToast.message}</span>
-          {socketToast.actionLabel && socketToast.onAction && (
-            <button className="update-banner-action" type="button" onClick={socketToast.onAction}>{socketToast.actionLabel}</button>
-          )}
-          <button className="update-banner-dismiss" type="button" onClick={() => setSocketToast(null)} aria-label="Dismiss">✕</button>
+          <div className="notice-actions">
+            {socketToast.actionLabel && socketToast.onAction && (
+              <button className="notice-action" type="button" onClick={socketToast.onAction}>{socketToast.actionLabel}</button>
+            )}
+            <button className="update-banner-dismiss" type="button" onClick={() => setSocketToast(null)} aria-label={t.common.close}>✕</button>
+          </div>
         </div>
       )}
       <div
@@ -923,27 +927,49 @@ export function AuthenticatedApp({
         <SearchBar ref={searchBarRef} onSearch={handleSearch} onSelect={selectDate} entriesLoading={diary.loading} />
         <CalendarView dates={datesSet} conflictedDates={conflictedDatesSet} selectedDate={selectedDate} onSelect={selectDate} onPrefetch={prefetchEntry} onMonthChange={prefetchMonth} holidayCountry={holidayCountry} milestones={milestones} />
         {diary.conflictedDates.length > 0 && (
-          <div className="sidebar-status conflict" role="status">
+          <div className="sidebar-status notice notice-warning" role="status">
             <span>{t.app.conflictedDraftsNotice(diary.conflictedDates.length)}</span>
-            <div className="sidebar-conflict-dates">
+            <div className="sidebar-conflict-dates notice-actions">
               {diary.conflictedDates.map(d => (
-                <button key={d} type="button" className="sidebar-conflict-date-btn" onClick={() => selectDate(d)}>
+                <button key={d} type="button" className="notice-action" onClick={() => selectDate(d)}>
                   {d}
                 </button>
               ))}
             </div>
           </div>
         )}
-        {diary.error && <div className="sidebar-status error">{t.app.loadError}</div>}
-        {diary.queueError && <div className="sidebar-status error" role="alert">{t.app.queueStorageError}</div>}
-        {milestonesError && <div className="sidebar-status error" role="alert">{t.app.milestonesStorageError}</div>}
-        {milestonesSyncError && <div className="sidebar-status error" role="status">{t.app.milestonesSyncError}</div>}
-        {legacyRecoveryError && <div className="sidebar-status error" role="alert">{t.app.legacyRecoveryError}</div>}
-        {legacyCache && <div className="sidebar-status" role="status">{t.app.legacyCache} <button type="button" onClick={() => { void recoverOldCache() }}>{t.app.recoverLegacyData}</button></div>}
-        {legacyMirror && <div className="sidebar-status" role="status">{t.app.legacyMirror} <button type="button" onClick={() => { void recoverLegacyMirror() }}>{t.app.recoverLegacyData}</button></div>}
-        {legacyQueue && <div className="sidebar-status" role="status">{t.app.legacyQueue} <button type="button" onClick={() => { void recoverLegacyQueue() }}>{t.app.recoverLegacyData}</button></div>}
-        {legacyMilestones && <div className="sidebar-status" role="status">{t.app.legacyMilestones} {!milestonesRecoveryReady && t.app.milestonesRecoveryNeedsDrive} <button type="button" disabled={!milestonesRecoveryReady} onClick={recoverLegacyMilestones}>{t.app.recoverMilestones}</button></div>}
-        {diary.deletionCancelled && <div className="sidebar-status error" role="status">{t.app.deletionCancelled}</div>}
+        {diary.error && <div className="sidebar-status error notice notice-error">{t.app.loadError}</div>}
+        {diary.queueError && <div className="sidebar-status notice notice-error" role="alert">{t.app.queueStorageError}</div>}
+        {milestonesError && <div className="sidebar-status notice notice-error" role="alert">{t.app.milestonesStorageError}</div>}
+        {milestonesSyncError && <div className="sidebar-status notice notice-error" role="status">{t.app.milestonesSyncError}</div>}
+        {legacyRecoveryError && <div className="sidebar-status notice notice-error" role="alert">{t.app.legacyRecoveryError}</div>}
+        {legacyCache && (
+          <div className="sidebar-status notice notice-info notice-row" role="status">
+            <span>{t.app.legacyCache}</span>
+            <button className="notice-action" type="button" onClick={() => { void recoverOldCache() }}>{t.app.recoverLegacyData}</button>
+          </div>
+        )}
+        {legacyMirror && (
+          <div className="sidebar-status notice notice-info notice-row" role="status">
+            <span>{t.app.legacyMirror}</span>
+            <button className="notice-action" type="button" onClick={() => { void recoverLegacyMirror() }}>{t.app.recoverLegacyData}</button>
+          </div>
+        )}
+        {legacyQueue && (
+          <div className="sidebar-status notice notice-info notice-row" role="status">
+            <span>{t.app.legacyQueue}</span>
+            <button className="notice-action" type="button" onClick={() => { void recoverLegacyQueue() }}>{t.app.recoverLegacyData}</button>
+          </div>
+        )}
+        {legacyMilestones && (
+          <div className="sidebar-status notice notice-info notice-row" role="status">
+            <span>{t.app.legacyMilestones} {!milestonesRecoveryReady && t.app.milestonesRecoveryNeedsDrive}</span>
+            <button className="notice-action" type="button" disabled={!milestonesRecoveryReady} onClick={recoverLegacyMilestones}>
+              {t.app.recoverMilestones}
+            </button>
+          </div>
+        )}
+        {diary.deletionCancelled && <div className="sidebar-status notice notice-warning" role="status">{t.app.deletionCancelled}</div>}
         {!diary.loading && !diary.error && (initialLoadComplete && diary.dates.length === 0 || forceEmptyState) && (
           <p className="sidebar-empty-hint">{t.app.noEntriesHint}</p>
         )}

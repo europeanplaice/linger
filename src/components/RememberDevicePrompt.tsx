@@ -29,7 +29,7 @@ export function RememberDevicePrompt({ onClose, retryDays, onSaved }: { onClose:
   return <aside className="passkey-remember-prompt" aria-labelledby={titleId}>
     <h2 id={titleId}>{t.login.passkeyRememberPrompt}</h2>
     <RememberDeviceChoice value={days} onChange={setDays} disabled={saving} />
-    {saveError && <p role="alert">{saveError === 'cancelled' ? t.login.passkeyRememberCancelled : t.login.passkeyRememberSaveError}</p>}
+    {saveError && <p className={`notice ${saveError === 'cancelled' ? 'notice-warning' : 'notice-error'}`} role="alert">{saveError === 'cancelled' ? t.login.passkeyRememberCancelled : t.login.passkeyRememberSaveError}</p>}
     <div className="passkey-gate-actions">
       <button className="settings-copy-btn" type="button" disabled={saving || !days} onClick={() => { void save() }}>
         {saving ? t.common.savingEllipsis : t.login.passkeyRememberConfirm}

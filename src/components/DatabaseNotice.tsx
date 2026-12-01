@@ -6,10 +6,10 @@ export function DatabaseNotice() {
   const notice = useSyncExternalStore(subscribeDatabaseNotice, getDatabaseNotice, () => null)
   const { t } = useI18n()
   if (!notice) return null
-  return <div className="database-notice" role="alert">
+  return <div className="database-notice notice notice-warning" role="alert">
     {notice === 'confirm-upgrade' ? <>
       <span>{t.app.databaseUpgradeConfirm}</span>{' '}
-      <button type="button" onClick={confirmLegacyUpgrade}>{t.app.databaseUpgradeContinue}</button>
+      <button className="notice-action" type="button" onClick={confirmLegacyUpgrade}>{t.app.databaseUpgradeContinue}</button>
     </> : notice === 'blocked' ? t.app.databaseUpgradeBlocked : t.app.databaseVersionChanged}
   </div>
 }

@@ -120,7 +120,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
               </>}
             </>}
           </>}
-          {error && !(options && error === 'cancelled') && <p className={`session-expired-msg${error === 'cancelled' ? ' neutral' : ''}`} role={error === 'cancelled' ? 'status' : 'alert'}>{authFeedback(error, t.login)}</p>}
+          {error && !(options && error === 'cancelled') && <p className={`session-expired-msg notice${error === 'cancelled' ? '' : ' notice-error'}`} role={error === 'cancelled' ? 'status' : 'alert'}>{authFeedback(error, t.login)}</p>}
           <p className="passkey-progress" role="status">{busy ? progress : ''}</p>
           {!staticPreview && (!setup || setupEmail) && (
             <div className="passkey-gate-turnstile">

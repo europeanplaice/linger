@@ -47,8 +47,8 @@ export function SessionExpiredModal({ onReconnect, onUseAnotherAccount, accountS
       <h2 id="session-expired-title" className="session-expired-modal-msg">{t.session.connectionTitle}</h2>
       <p role="status" className="session-expired-modal-msg">{googleConnection === 'unavailable' ? t.login.googleUnavailable : googleConnection === 'restoring' ? t.login.googleRestoring : t.session.expired}</p>
       {email && <p className="login-account">{t.login.googleAccount}<br /><strong>{email}</strong></p>}
-      {authError === 'sign_in_failed' && <p className="session-expired-modal-error" role="alert">{t.session.reLoginFailed}</p>}
-      {authError === 'account_mismatch' && <p className="session-expired-modal-error" role="alert">{t.session.accountMismatch}</p>}
+      {authError === 'sign_in_failed' && <p className="session-expired-modal-error notice notice-error" role="alert">{t.session.reLoginFailed}</p>}
+      {authError === 'account_mismatch' && <p className="session-expired-modal-error notice notice-error" role="alert">{t.session.accountMismatch}</p>}
       {authError && authError !== 'sign_in_failed' && authError !== 'account_mismatch' && <p role={authError === 'cancelled' ? 'status' : 'alert'}>{authFeedback(authError, t.login)}</p>}
       {pendingSave && <p id="session-pending-save" className="session-expired-modal-msg">{t.session.retrySaveAfterReconnect}</p>}
       <button className="btn-reauth" type="button" onClick={onReconnect} disabled={reconnecting} aria-describedby={pendingSave ? 'session-pending-save' : undefined}>

@@ -272,7 +272,7 @@ export function DiaryFolderSettings({ disabled = false, beforeSelect, onSelected
       </button>}
       <button className="settings-copy-btn" type="button" disabled={disabled || loading || saving} onClick={() => void refresh()}>{copy.refresh}</button>
     </div>
-    {error && <p className="settings-section-description" role="alert">{error}</p>}
+    {error && <p className="settings-folder-error notice notice-error" role="alert">{error}</p>}
     {status && <p className="settings-section-description" role="status">{status}</p>}
   </section>
 }
