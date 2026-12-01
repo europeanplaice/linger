@@ -7,11 +7,12 @@ import { AUTH_EVENT_KEY, setActiveAccount, getAccountSnapshot } from '../../src/
 import { restoreTabSession } from '../../src/lib/tabSession'
 import { deferred } from '../helpers/deferred'
 
-const mocks = vi.hoisted(() => ({ userId: null as string | null, register: vi.fn(), login: vi.fn() }))
+const mocks = vi.hoisted(() => ({ userId: null as string | null, vaultRevision: 0, register: vi.fn(), login: vi.fn() }))
 vi.mock('../../src/api/passkeys', () => ({ registerPasskey: mocks.register, loginWithPasskey: mocks.login, addPasskey: vi.fn() }))
 vi.mock('../../src/lib/passkeyVault', () => ({
   getVaultUserId: () => mocks.userId,
-  clearVaultKey: () => { mocks.userId = null },
+  getVaultRevision: () => mocks.vaultRevision,
+  clearVaultKey: () => { mocks.userId = null; mocks.vaultRevision++ },
   setVaultKeyHeader: (headers: Headers) => { headers.set('X-Linger-Vault-User', mocks.userId ?? '') },
 }))
 vi.mock('../../src/lib/tabSession', () => ({ clearTabSession: vi.fn().mockResolvedValue(undefined), enableTabSession: vi.fn().mockResolvedValue(0), restoreTabSession: vi.fn().mockResolvedValue('missing'), saveTabSession: vi.fn() }))
@@ -31,11 +32,16 @@ beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
   mocks.userId = null
+  mocks.vaultRevision = 0
   clearPendingGoogleCredential()
   clearOAuthCredentials()
   setActiveAccount(null)
   refresh.mockReset().mockImplementation(renewed)
-  const unlock = async () => { mocks.userId = 'vault-user'; return { userId: mocks.userId } }
+  const unlock = async () => {
+    mocks.vaultRevision++
+    mocks.userId = 'vault-user'
+    return { userId: mocks.userId }
+  }
   mocks.register.mockImplementation(unlock)
   mocks.login.mockImplementation(unlock)
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -344,6 +350,17 @@ describe('Google credential recovery', () => {
       await vi.advanceTimersByTimeAsync(120_000)
     })
     expect(refresh).toHaveBeenCalledTimes(calls)
+  })
+
+  it('locks the vault on reconnect when the Passkey session was revoked', async () => {
+    const { result } = await mount()
+    await act(async () => result.current.unlockPasskey())
+    expect(result.current.status).toBe('signedIn')
+    refresh.mockImplementation(() => new Response('{}', { status: 401, headers: { 'X-Linger-Session-Revoked': '1' } }))
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(result.current.status).toBe('signedOut')
+    expect(result.current.vaultStatus).toBe('locked')
+    expect(mocks.userId).toBeNull()
   })
 
   it('does not retry or retain a pending save after logout', async () => {

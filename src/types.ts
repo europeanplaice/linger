@@ -27,6 +27,11 @@ export interface LoadedDiaryEntry {
   meta: DriveFileMeta
 }
 
+export interface BulkOperation {
+  operationId: string
+  kind: 'import' | 'migrate'
+}
+
 export type DiarySyncChange =
   | { type: 'DIARY_UPDATED'; date: string; version?: string; source?: 'share' }
   | { type: 'DIARY_REMOVED'; date: string }
@@ -37,18 +42,19 @@ export type DiarySyncChange =
   | { type: 'PASSKEYS_UPDATED'; action: 'added' | 'renamed' | 'deleted' }
   | { type: 'FOLDER_CHANGED' }
   | { type: 'FOLDER_SHARING_UPDATED'; sharing: DiaryFolderSharing }
-  | { type: 'BULK_OPERATION_STARTED'; kind: 'import' | 'migrate' }
-  | { type: 'BULK_OPERATION_FINISHED'; kind: 'import' | 'migrate'; count: number }
+  | ({ type: 'BULK_OPERATION_STARTED' } & BulkOperation)
+  | ({ type: 'BULK_OPERATION_FINISHED'; count: number } & BulkOperation)
 
 export type DiarySocketEvent =
   | DiarySyncChange
   | { type: 'SESSION_REVOKED' }
   | { type: 'EDITING_PRESENCE'; dates: string[] }
   | { type: 'CONNECTED_SESSIONS'; count: number }
+  | { type: 'BULK_OPERATIONS_ACTIVE'; operations: BulkOperation[] }
 
 export type DiarySocketClientMessage =
   | { type: 'EDITING_STATE'; date: string | null }
-  | { type: 'BULK_STATE'; kind: 'import' | 'migrate'; state: 'started' | 'finished'; count?: number }
+  | { type: 'BULK_STATE'; operationId: string; kind: 'import'; state: 'started' | 'finished'; count?: number }
   | { type: 'SHARE_APPENDED'; date: string }
   | { type: 'FOLDER_SHARING_REPORT'; sharing: DiaryFolderSharing }
 

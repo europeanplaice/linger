@@ -118,7 +118,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatu
     if (init?.signal?.aborted) throw new DOMException('Request cancelled', 'AbortError')
     const res = await fetch(url, { ...requestInit, credentials: 'include', cache: 'no-store' })
     account.assertCurrent()
-    if (res.headers.get('X-Linger-Account-Changed') === '1') {
+    if (res.headers.get('X-Linger-Account-Changed') === '1' || res.headers.get('X-Linger-Session-Revoked') === '1') {
       invalidateAccount()
       // This account was replaced, so do not open the expired-session modal or
       // retain a pending save that could be retried after signing another user in.
@@ -165,7 +165,7 @@ async function apiFetchNoContent(url: string, init?: RequestInit): Promise<void>
     if (init?.signal?.aborted) throw new DOMException('Request cancelled', 'AbortError')
     const res = await fetch(url, { ...requestInit, credentials: 'include', cache: 'no-store' })
     account.assertCurrent()
-    if (res.headers.get('X-Linger-Account-Changed') === '1') {
+    if (res.headers.get('X-Linger-Account-Changed') === '1' || res.headers.get('X-Linger-Session-Revoked') === '1') {
       invalidateAccount()
       throw new DOMException('Account changed', 'AbortError')
     }
@@ -192,8 +192,10 @@ async function apiFetchNoContent(url: string, init?: RequestInit): Promise<void>
   }
 }
 
-export async function listEntries(signal?: AbortSignal, trackChanges = true): Promise<DriveFileMeta[]> {
-  const headers = trackChanges ? undefined : { 'X-Linger-Changes-Baseline': 'skip' }
+export async function listEntries(signal?: AbortSignal, trackChanges = true, currentFolder = false): Promise<DriveFileMeta[]> {
+  const headers = new Headers()
+  if (!trackChanges) headers.set('X-Linger-Changes-Baseline', 'skip')
+  if (currentFolder) headers.set('X-Linger-Current-Folder', '1')
   const { data } = await apiFetch<{ files: DriveFileMeta[] }>(`${BASE}/entries`, { signal, headers })
   return data?.files ?? []
 }

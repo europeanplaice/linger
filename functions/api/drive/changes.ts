@@ -24,7 +24,13 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
         session.changes_start_page_token = result.newStartPageToken
         await saveSession(sessionId, { ...session, changes_start_page_token: result.newStartPageToken }, context.env)
       }
-      return jsonResponse(result)
+      const folderId = session.folder_id
+      const changes = folderId ? result.changes.map(change =>
+        change.removed || change.file?.trashed || !change.file?.parents?.includes(folderId)
+          ? { fileId: change.fileId, removed: true }
+          : change,
+      ) : result.changes
+      return jsonResponse({ ...result, changes })
     } catch (e) {
       // A stale/invalid page token returns 400 or 404. Reset by fetching a
       // fresh token and return empty changes; the client will full-refresh next.

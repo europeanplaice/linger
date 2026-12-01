@@ -1,4 +1,4 @@
-import type { S3Settings, S3EntryStatusResult } from '../types'
+import type { BackfillProgress, S3Settings, S3EntryStatusResult } from '../types'
 import { apiFetch, TokenExpiredError } from './driveEntries'
 
 export { TokenExpiredError }
@@ -52,8 +52,11 @@ export async function retryS3Backfill(): Promise<void> {
   await apiFetch('/api/s3/backfill-retry', { method: 'POST', headers: { 'X-Request-ID': crypto.randomUUID() } })
 }
 
-export async function continueS3Backfill(): Promise<void> {
-  await apiFetch('/api/s3/backfill-continue', { method: 'POST' })
+export async function continueS3Backfill(progress: BackfillProgress): Promise<void> {
+  const query = progress.updatedAt
+    ? '?' + new URLSearchParams({ done: String(progress.done), updatedAt: progress.updatedAt })
+    : ''
+  await apiFetch('/api/s3/backfill-continue' + query, { method: 'POST' })
 }
 
 // Re-mirrors every entry against S3, not just previously-failed ones — catches

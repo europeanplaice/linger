@@ -9,6 +9,9 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
   try {
+    // An explicit settings load also recovers when a live invalidation was missed.
+    session.s3_settings_negative_cache_at = undefined
+    session.s3_status_negative_cache_at = undefined
     const settings = await getS3Settings(accessToken, sessionId, session, context.env)
     return jsonResponse(settings)
   } catch {

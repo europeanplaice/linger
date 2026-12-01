@@ -1,6 +1,6 @@
-import { accountRequest } from '../lib/accountSession'
+import { accountRequest, invalidateAccount } from '../lib/accountSession'
 import { clearOAuthCredentials, getAccessToken, getIdToken, setOAuthCredentials } from '../lib/oauthCredentials'
-import { clearVaultKey, getVaultUserId, setVaultKeyHeader } from '../lib/passkeyVault'
+import { clearVaultKey, getVaultRevision, getVaultUserId, setVaultKeyHeader } from '../lib/passkeyVault'
 import { AuthFlowError } from '../lib/authFeedback'
 import { rememberPasskeyRegistration } from '../lib/passkeyRegistrationHistory'
 
@@ -183,6 +183,7 @@ export async function retirePreviousAccounts(): Promise<number> {
 
 export async function refreshGoogleCredentials(storePending = false): Promise<boolean> {
   const generation = signInGeneration
+  const vaultRevision = getVaultRevision()
   const userId = getVaultUserId()
   if (!userId) return false
   const headers = new Headers({ 'Content-Type': 'application/json' })
@@ -201,6 +202,11 @@ export async function refreshGoogleCredentials(storePending = false): Promise<bo
     body: JSON.stringify(pending ? { refreshToken: pending.token } : {}),
   })
   if (!response.ok) {
+    if (response.headers.get('X-Linger-Session-Revoked') === '1'
+      && generation === signInGeneration && vaultRevision === getVaultRevision()) {
+      invalidateAccount()
+      return false
+    }
     // Network errors, throttling, conflicts, and server failures are retryable.
     if (response.status === 408 || response.status === 409 || response.status === 429 || response.status >= 500) {
       throw new Error('Google authorization temporarily unavailable')

@@ -715,17 +715,26 @@ export async function revokeOtherSessions(
   }
   const currentHandle = await sessionStorageId(sessionId!)
   const result = await env.AUTH_DB.prepare(
-    'UPDATE auth_sessions SET user_id = NULL, credential_id = NULL, revoked = 1, data = NULL WHERE user_id = ? AND id != ? AND revoked = 0 RETURNING id',
-  ).bind(session.userId, currentHandle).all<{ id?: unknown }>()
-  const revoked = (result.results ?? []).length
-  if (env.DIARY_WRITER) {
+    `UPDATE auth_sessions SET user_id = NULL, credential_id = NULL, revoked = 1, data = NULL
+    WHERE user_id = ? AND id != ? AND revoked = 0 AND EXISTS (
+      SELECT 1 FROM auth_sessions s WHERE s.id = ? AND s.user_id = ? AND s.revoked = 0 AND s.expires_at > ?
+        AND (s.credential_id IS NULL OR EXISTS (
+          SELECT 1 FROM passkey_credentials c WHERE c.credential_id = s.credential_id AND c.user_id = s.user_id
+        ))
+    ) RETURNING id`,
+  ).bind(session.userId, currentHandle, currentHandle, session.userId, Date.now()).all<{ id: string }>()
+  const handles = result.results.map(row => row.id)
+  if (!handles.length && !await getPasskeySessionInfo(sessionId!, env)) {
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  }
+  if (handles.length && env.DIARY_WRITER) {
     const notify = env.DIARY_WRITER.getByName(session.userId)
-      .revokeOtherSockets(currentHandle)
+      .revokeSocketSessions(handles)
       .catch(() => { console.warn('Diary socket revoke-others notification failed') })
     if (waitUntil) waitUntil(notify)
     else await notify
   }
-  return jsonResponse({ ok: true, revoked })
+  return jsonResponse({ ok: true, revoked: handles.length })
 }
 
 function fromBase64url(input: string): Uint8Array {

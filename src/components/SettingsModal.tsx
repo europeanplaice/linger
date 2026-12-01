@@ -9,6 +9,7 @@ import { DiaryFolderSettings } from './DiaryFolderSettings'
 import { MilestoneFormModal } from './MilestoneFormModal'
 import { shareApp } from '../utils/share'
 import { usePwaInstall } from '../hooks/usePwaInstall'
+import { useLatestRef } from '../hooks/useEvent'
 import { folderNameForHostname } from '../utils/folderName'
 import { useI18n } from '../i18n'
 import type { ThemeMode } from '../hooks/useTheme'
@@ -29,6 +30,12 @@ import {
 
 type SettingsCategoryId = 'writing' | 'milestones' | 'account' | 'data' | 'about'
 type SettingsSubviewId = 'drive' | 's3'
+type S3Config = Pick<S3Settings, 'enabled' | 'roleArn' | 'bucket' | 'region'>
+const EMPTY_S3_CONFIG: S3Config = { enabled: false, roleArn: '', bucket: '', region: '' }
+
+function sameS3Target(a: Omit<S3Config, 'enabled'>, b: Omit<S3Config, 'enabled'>): boolean {
+  return a.roleArn === b.roleArn && a.bucket === b.bucket && a.region === b.region
+}
 
 const SETTINGS_CATEGORIES: {
   id: SettingsCategoryId
@@ -156,13 +163,14 @@ interface SettingsModalProps {
   s3LastSyncError: string | null
   s3LastSyncErrorAt: string | null
   s3BackfillActive: boolean
+  s3SettingsRevision?: number
   onS3StartBackfill: () => void
   // Called after an entry is recreated in Drive from the S3 backup, so the
   // calendar/list refreshes and the restored entry becomes visible.
   onEntryRestored?: () => void
 }
 
-export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontToggle, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, onS3StartBackfill, onEntryRestored }: SettingsModalProps) {
+export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontToggle, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored }: SettingsModalProps) {
   const { t, locale, language, setLanguage } = useI18n()
   const reducedMotion = useReducedMotion()
   const [pendingDelete, setPendingDelete] = useState<Milestone | null>(null)
@@ -256,6 +264,12 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   // is a first-time enable (the only time the backfill precheck below needs to run).
   const [s3InitiallyEnabled, setS3InitiallyEnabled] = useState(false)
   const [s3LoadState, setS3LoadState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [loadedS3Revision, setLoadedS3Revision] = useState(-1)
+  const [remoteS3Config, setRemoteS3Config] = useState<S3Config | null>(null)
+  const s3ConfigBaseline = useRef(EMPTY_S3_CONFIG)
+  const s3Target = useLatestRef({ roleArn: s3RoleArn, bucket: s3Bucket, region: s3Region })
+  const s3SettingsStale = loadedS3Revision !== s3SettingsRevision || remoteS3Config !== null
+  const s3SettingsStaleRef = useLatestRef(s3SettingsStale)
   const [s3Prechecking, setS3Prechecking] = useState(false)
   const [s3OverwriteConfirmOpen, setS3OverwriteConfirmOpen] = useState(false)
   const [s3Collisions, setS3Collisions] = useState<string[]>([])
@@ -288,28 +302,47 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
     }
   }, [activeCategory, mobileAtRoot, subview, s3LoadState])
 
+  const applyS3Config = useCallback((config: S3Config) => {
+    s3ConfigBaseline.current = config
+    setS3Enabled(config.enabled)
+    setS3InitiallyEnabled(config.enabled)
+    setS3RoleArn(config.roleArn)
+    setS3Bucket(config.bucket)
+    setS3Region(config.region)
+    setS3SaveState('idle')
+    setS3TestState('idle')
+    setS3TestError(null)
+    setS3TestCollisions(null)
+    setRemoteS3Config(null)
+    if (config.enabled && !s3SetupTouched.current) setS3SetupOpen(false)
+  }, [])
+
   useEffect(() => {
-    if (s3LoadState !== 'loading') return
+    if (s3SaveState === 'saving' || (s3LoadState !== 'loading' && loadedS3Revision === s3SettingsRevision)) return
     let cancelled = false
     loadS3Settings().then(settings => {
       if (cancelled) return
+      const config = settings ?? EMPTY_S3_CONFIG
+      setLoadedS3Revision(s3SettingsRevision)
       setS3LoadState('ready')
-      if (!settings) return
-      setS3Enabled(settings.enabled)
-      setS3InitiallyEnabled(settings.enabled)
-      setS3RoleArn(settings.roleArn)
-      setS3Bucket(settings.bucket)
-      setS3Region(settings.region)
-      // Once S3 is configured the long setup walkthrough is a distraction — collapse
-      // it unless the user has already opened/closed it manually this session.
-      if (settings.enabled && !s3SetupTouched.current) setS3SetupOpen(false)
+      const baseline = s3ConfigBaseline.current
+      const changed = config.enabled !== baseline.enabled || !sameS3Target(config, baseline)
+      if (!changed) {
+        setRemoteS3Config(null)
+      } else if (!sameS3Target(s3Target.current, baseline)) {
+        setRemoteS3Config(config)
+        setS3OverwriteConfirmOpen(false)
+      } else {
+        applyS3Config(config)
+      }
     }).catch(e => {
       if (cancelled) return
       console.error('Failed to load S3 settings:', e)
+      setLoadedS3Revision(s3SettingsRevision)
       setS3LoadState('error')
     })
     return () => { cancelled = true }
-  }, [s3LoadState])
+  }, [applyS3Config, loadedS3Revision, s3LoadState, s3SaveState, s3SettingsRevision, s3Target])
 
   useEffect(() => {
     const dialog = s3OverwriteDialogRef.current
@@ -389,11 +422,13 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   }, [])
 
   const handleS3Save = useCallback(async (nextEnabled: boolean) => {
+    if (s3SettingsStaleRef.current) return
     setS3SaveState('saving')
     setS3TestState('idle')
     try {
       const settings: S3Settings = { enabled: nextEnabled, roleArn: s3RoleArn.trim(), bucket: s3Bucket.trim(), region: s3Region.trim() }
       await saveS3Settings(settings)
+      s3ConfigBaseline.current = settings
       setS3Enabled(nextEnabled)
       setS3SaveState('saved')
       setS3InitiallyEnabled(nextEnabled)
@@ -405,7 +440,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
       console.error('Failed to save S3 settings:', e)
       setS3SaveState('error')
     }
-  }, [s3RoleArn, s3Bucket, s3Region, onS3StartBackfill])
+  }, [s3RoleArn, s3Bucket, s3Region, s3SettingsStaleRef, onS3StartBackfill])
 
   const handleS3RetryBackfill = useCallback(async () => {
     setS3Retrying(true)
@@ -443,10 +478,12 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   // s3InitiallyEnabled is already true) skips this, since a fresh backfill isn't
   // triggered again.
   const handleS3SaveClick = useCallback(async (nextEnabled: boolean) => {
+    if (s3SettingsStaleRef.current) return
     if (nextEnabled && !s3InitiallyEnabled) {
       setS3Prechecking(true)
       try {
         const result = await precheckS3Settings({ roleArn: s3RoleArn.trim(), bucket: s3Bucket.trim(), region: s3Region.trim() })
+        if (s3SettingsStaleRef.current) return
         if (result.ok && result.collisions && result.collisions.length > 0) {
           setS3Collisions(result.collisions)
           setS3OverwriteConfirmOpen(true)
@@ -462,7 +499,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
       }
     }
     await handleS3Save(nextEnabled)
-  }, [s3InitiallyEnabled, s3RoleArn, s3Bucket, s3Region, handleS3Save])
+  }, [s3InitiallyEnabled, s3RoleArn, s3Bucket, s3Region, s3SettingsStaleRef, handleS3Save])
 
   const handleS3Test = useCallback(async () => {
     const missing: string[] = []
@@ -512,7 +549,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   // file, but it shares the same role-assumption call path, so it's folded into the
   // same flag too — gate all four behind one shared flag rather than each button only
   // guarding its own state.
-  const s3SyncBusy = s3SaveState === 'saving' || s3Prechecking || s3Resyncing || s3Retrying || s3BackfillActive || s3TestState === 'testing'
+  const s3SyncBusy = s3SettingsStale || s3SaveState === 'saving' || s3Prechecking || s3Resyncing || s3Retrying || s3BackfillActive || s3TestState === 'testing'
 
   // Names which of the operations folded into s3SyncBusy is the one actually running, so a
   // disabled button's tooltip can say what it's waiting on instead of just "something else is
@@ -1196,6 +1233,14 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               </div>
             ) : (
               <>
+                {remoteS3Config && (
+                  <div className="settings-s3-actions-block">
+                    <p role="status">{t.settings.s3SettingsChangedRemotely}</p>
+                    <button type="button" className="settings-action-btn settings-action-btn--secondary" onClick={() => applyS3Config(remoteS3Config)}>
+                      {t.settings.s3SettingsUseLatest}
+                    </button>
+                  </div>
+                )}
                 <div className="settings-section-title-row">
                   <span className={`settings-s3-status-badge${s3InitiallyEnabled ? ' active' : ''}`}>
                     {s3InitiallyEnabled ? t.settings.s3StatusActive : t.settings.s3StatusInactive}

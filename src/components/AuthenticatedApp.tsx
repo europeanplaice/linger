@@ -5,7 +5,7 @@ import { useDiary, type DiarySaveOptions } from '../hooks/useDiary'
 import { useDiaryFolderSharing } from '../hooks/useDiaryFolderSharing'
 import { clearCache, hasLegacyCache, recoverLegacyCache } from '../lib/secureCache'
 import { getAllDrafts, getDraft } from '../lib/draftStorage'
-import { announceAccount, getAccountSnapshot } from '../lib/accountSession'
+import { announceAccount, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
 import { SyncQueueManager } from '../lib/syncQueue'
 import type { useTheme } from '../hooks/useTheme'
@@ -16,6 +16,7 @@ import { useHolidayCountry } from '../hooks/useHolidayCountry'
 import { useOnline } from '../hooks/useOnline'
 import { useTabSync } from '../hooks/useTabSync'
 import { useDiarySocket } from '../hooks/useDiarySocket'
+import { useLatestRef } from '../hooks/useEvent'
 import { useS3Backfill } from '../hooks/useS3Backfill'
 import { Keyboard } from 'lucide-react'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
@@ -38,7 +39,7 @@ import { receiveSharedText } from '../utils/share'
 import { TokenExpiredError, migrateExtensions } from '../api/driveEntries'
 import { hasPendingMilestones, useMilestones } from '../hooks/useMilestones'
 import { useTfIdfSearch } from '../hooks/useTfIdfSearch'
-import type { LoadedDiaryEntry } from '../types'
+import type { BulkOperation, DiarySocketClientMessage, LoadedDiaryEntry } from '../types'
 import { useI18n } from '../i18n'
 
 const MOBILE_MEDIA_QUERY = '(max-width: 640px)'
@@ -158,7 +159,8 @@ export function AuthenticatedApp({
     try { await new SyncQueueManager(email ?? undefined).recoverLegacy(); setLegacyQueue(false); setLegacyRecoveryError(false); window.dispatchEvent(new Event('online')) }
     catch { setLegacyRecoveryError(true) }
   }, [email])
-  const tfIdf = useTfIdfSearch(status === 'signedIn' ? email : null)
+  const [folderRevision, setFolderRevision] = useState(0)
+  const tfIdf = useTfIdfSearch(status === 'signedIn' ? email : null, folderRevision)
   const isOnline = useOnline()
   const previewParams = new URLSearchParams(window.location.search).getAll('preview')
   const forceEmptyState = previewParams.includes('empty-state')
@@ -260,13 +262,15 @@ export function AuthenticatedApp({
 
   const isSignedIn = status === 'signedIn'
   const [socketConnected, setSocketConnected] = useState(false)
+  const socketConnectedRef = useLatestRef(socketConnected)
   const [editingPresenceDates, setEditingPresenceDates] = useState<string[]>([])
-  const [connectedSessionsCount, setConnectedSessionsCount] = useState(1)
+  const [connectedSessionsCount, setConnectedSessionsCount] = useState<number | null>(null)
   const [passkeyRefreshSignal, setPasskeyRefreshSignal] = useState(0)
   const [remoteBulkOperation, setRemoteBulkOperation] = useState<'import' | 'migrate' | null>(null)
-  const remoteBulkOperationRef = useRef<'import' | 'migrate' | null>(null)
+  const remoteBulkOperations = useRef(new Map<string, BulkOperation['kind']>())
+  const localImport = useRef<{ operationId: string; account: ReturnType<typeof getAccountSnapshot> } | null>(null)
   const [socketToast, setSocketToast] = useState<{ message: string; actionLabel?: string; onAction?: () => void } | null>(null)
-  const sendSocketRef = useRef<(msg: import('../types').DiarySocketClientMessage) => void>(() => {})
+  const sendSocketRef = useRef<(msg: DiarySocketClientMessage) => void>(() => {})
   const selectDateRef = useRef<(d: string) => void>(() => {})
 
   const s3Backfill = useS3Backfill(isSignedIn, handleExpired, tokenExpired, socketConnected)
@@ -290,6 +294,7 @@ export function AuthenticatedApp({
 
   useTabSync(useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
+      if (remoteBulkOperations.current.size) return
       diary.refreshEntries()
         .then(() => setEntryRefreshSignal(v => v + 1))
         .catch(() => {})
@@ -297,6 +302,12 @@ export function AuthenticatedApp({
       void refreshMilestones('tab')
     }
   }, [diary.refreshEntries, refreshMilestones]))
+
+  const refreshDiary = useCallback(() => {
+    void diary.refreshSocketEntries()
+      .then(() => setEntryRefreshSignal(v => v + 1))
+      .catch(() => {})
+  }, [diary.refreshSocketEntries])
 
   const socket = useDiarySocket(isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null, useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
@@ -311,7 +322,7 @@ export function AuthenticatedApp({
           },
         })
       }
-      if (remoteBulkOperationRef.current) return
+      if (remoteBulkOperations.current.size) return
       diary.refreshSocketEntries(event.date)
         .then(() => {
           if (selectedDateRef.current === event.date) setEntryRefreshSignal(v => v + 1)
@@ -320,7 +331,7 @@ export function AuthenticatedApp({
     } else if (event.type === 'MILESTONES_UPDATED') {
       void refreshMilestones()
     } else if (event.type === 'S3_STATUS_UPDATED') {
-      if (selectedDateRef.current === event.date) {
+      if (!remoteBulkOperations.current.size && selectedDateRef.current === event.date) {
         setEntryRefreshSignal(v => v + 1)
       }
     } else if (event.type === 'S3_BACKFILL_PROGRESS') {
@@ -333,34 +344,43 @@ export function AuthenticatedApp({
       else if (event.action === 'deleted') setSocketToast({ message: t.app.passkeyDeletedToast })
     } else if (event.type === 'FOLDER_CHANGED') {
       setSocketToast({ message: t.app.folderChangedToast })
-      void diary.refreshEntries().then(() => setEntryRefreshSignal(v => v + 1)).catch(() => {})
+      void diary.refreshSocketEntries(undefined, true).then(() => {
+        setFolderRevision(v => v + 1)
+        setEntryRefreshSignal(v => v + 1)
+      }).catch(() => {})
       void refreshMilestones()
       s3Backfill.refreshSettings()
       folderSharing.recheck()
     } else if (event.type === 'FOLDER_SHARING_UPDATED') {
       folderSharing.applyRemoteSharing(event.sharing)
+    } else if (event.type === 'BULK_OPERATIONS_ACTIVE') {
+      remoteBulkOperations.current = new Map(event.operations.map(({ operationId, kind }) => [operationId, kind]))
+      setRemoteBulkOperation(event.operations[0]?.kind ?? null)
+      if (!event.operations.length) refreshDiary()
     } else if (event.type === 'BULK_OPERATION_STARTED') {
-      remoteBulkOperationRef.current = event.kind
+      remoteBulkOperations.current.set(event.operationId, event.kind)
       setRemoteBulkOperation(event.kind)
     } else if (event.type === 'BULK_OPERATION_FINISHED') {
-      remoteBulkOperationRef.current = null
-      setRemoteBulkOperation(null)
-      diary.refreshSocketEntries()
-        .then(() => setEntryRefreshSignal(v => v + 1))
-        .catch(() => {})
+      if (!remoteBulkOperations.current.delete(event.operationId)) return
+      const remaining = remoteBulkOperations.current.values().next().value ?? null
+      setRemoteBulkOperation(remaining)
+      if (!remaining) refreshDiary()
     } else if (event.type === 'EDITING_PRESENCE') {
       setEditingPresenceDates(event.dates)
     } else if (event.type === 'CONNECTED_SESSIONS') {
       setConnectedSessionsCount(event.count)
     } else if (event.type === 'SESSION_REVOKED') {
-      handleExpired()
+      invalidateAccount()
     }
-  }, [diary.refreshSocketEntries, diary.refreshEntries, refreshMilestones, handleExpired, s3Backfill.applySocketProgress, s3Backfill.refreshSettings, folderSharing.applyRemoteSharing, folderSharing.recheck, t.app]), useCallback(() => {
-    diary.refreshSocketEntries()
-      .then(() => setEntryRefreshSignal(v => v + 1))
-      .catch(() => {})
+  }, [diary.refreshSocketEntries, refreshDiary, refreshMilestones, s3Backfill.applySocketProgress, s3Backfill.refreshSettings, folderSharing.applyRemoteSharing, folderSharing.recheck, t.app]), useCallback(() => {
+    const interruptedImport = localImport.current
+    if (interruptedImport && interruptedImport.account === getAccountSnapshot()) {
+      sendSocketRef.current({ type: 'BULK_STATE', operationId: interruptedImport.operationId, kind: 'import', state: 'started' })
+    }
+    setPasskeyRefreshSignal(v => v + 1)
+    s3Backfill.refreshSettings()
     void refreshMilestones()
-  }, [diary.refreshSocketEntries, refreshMilestones]))
+  }, [refreshMilestones, s3Backfill.refreshSettings]))
 
   sendSocketRef.current = socket.send
 
@@ -368,8 +388,8 @@ export function AuthenticatedApp({
     setSocketConnected(socket.connected)
     if (!socket.connected) {
       setEditingPresenceDates([])
-      setConnectedSessionsCount(1)
-      remoteBulkOperationRef.current = null
+      setConnectedSessionsCount(null)
+      remoteBulkOperations.current.clear()
       setRemoteBulkOperation(null)
     }
   }, [socket.connected])
@@ -380,10 +400,10 @@ export function AuthenticatedApp({
   }, [socket.connected, socket.send, editorDirty, selectedDate])
 
   useEffect(() => {
-    if (!socketToast) return
+    if (!socketToast || remoteBulkOperation || updatePending) return
     const timer = setTimeout(() => setSocketToast(null), 6_000)
     return () => clearTimeout(timer)
-  }, [socketToast])
+  }, [socketToast, remoteBulkOperation, updatePending])
 
   useEffect(() => {
     if (!isSignedIn) {
@@ -439,11 +459,7 @@ export function AuthenticatedApp({
     migrateExtensions()
       .then(({ migrated, s3Resyncing }) => {
         localStorage.setItem('linger_ext_migrated', 'true')
-        if (migrated > 0) {
-          diary.refreshEntries()
-            .then(() => setEntryRefreshSignal(v => v + 1))
-            .catch(() => {})
-        }
+        if (migrated > 0 && !socketConnectedRef.current) refreshDiary()
         // The rename bumped Drive's version on each migrated file, so the server
         // kicked off a re-mirror of them to S3 (see migrate.ts) — start the backfill
         // polling loop so a re-mirror spanning more than one chunk actually runs to
@@ -452,7 +468,7 @@ export function AuthenticatedApp({
         if (s3Resyncing) s3Backfill.startBackfill()
       })
       .catch(() => { migrationAttemptedRef.current = false })
-  }, [isSignedIn, initialLoadComplete, diary.hasLegacyMdFiles, diary.refreshEntries, s3Backfill.startBackfill])
+  }, [isSignedIn, initialLoadComplete, diary.hasLegacyMdFiles, socketConnectedRef, refreshDiary, s3Backfill.startBackfill])
 
   useEffect(() => {
     if (recollectionOpen) return
@@ -827,6 +843,7 @@ export function AuthenticatedApp({
 
     let cancelled = false
     const refreshFromDrive = () => {
+      if (remoteBulkOperations.current.size) return
       if (document.visibilityState === 'hidden') return
       if (typeof navigator !== 'undefined' && !navigator.onLine) return
 
@@ -992,14 +1009,21 @@ export function AuthenticatedApp({
               dates={diary.dates}
               onExport={diary.exportAll}
               onImport={async (entries, onProgress) => {
-                socket.send({ type: 'BULK_STATE', kind: 'import', state: 'started' })
+                const account = getAccountSnapshot()
+                if (localImport.current?.account === account) throw new Error('Import already running')
+                const operationId = crypto.randomUUID()
+                localImport.current = { operationId, account }
+                socket.send({ type: 'BULK_STATE', operationId, kind: 'import', state: 'started' })
                 let importedCount = 0
                 try {
                   const result = await diary.importAll(entries, onProgress)
                   importedCount = result.imported.length
                   return result
                 } finally {
-                  socket.send({ type: 'BULK_STATE', kind: 'import', state: 'finished', count: importedCount })
+                  if (localImport.current?.operationId === operationId) localImport.current = null
+                  if (getAccountSnapshot() === account) {
+                    socket.send({ type: 'BULK_STATE', operationId, kind: 'import', state: 'finished', count: importedCount })
+                  }
                 }
               }}
               onClose={() => setSettingsOpen(false)}
@@ -1020,6 +1044,7 @@ export function AuthenticatedApp({
               s3LastSyncError={s3Backfill.lastSyncError}
               s3LastSyncErrorAt={s3Backfill.lastSyncErrorAt}
               s3BackfillActive={s3Backfill.backfillActive}
+              s3SettingsRevision={s3Backfill.settingsRevision}
               onS3StartBackfill={s3Backfill.startBackfill}
               onEntryRestored={() => { void diary.refreshEntries() }}
             />

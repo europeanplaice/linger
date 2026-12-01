@@ -555,6 +555,17 @@ describe('useDiary HTTP and storage integration', () => {
     expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Linger-Changes-Baseline')).toBe('skip')
   })
 
+  it('rebuilds the stored list from the selected folder after a folder change', async () => {
+    const { result } = await start([meta()])
+    const newDate = '2026-05-03'
+    files = [meta(newDate)]
+    await act(async () => { await result.current.refreshSocketEntries(undefined, true) })
+
+    expect(result.current.dates).toEqual([newDate])
+    expect((await getAllCached()).map(entry => entry.date)).toEqual([newDate])
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Linger-Current-Folder')).toBe('1')
+  })
+
   it.each(['same', 'updated', 'removed'] as const)('reconciles %s cached content and reports evictions', async kind => {
     const { result, onEvicted } = await start([meta(), meta('2026-05-02')])
     read.mockResolvedValueOnce(json(entry()))

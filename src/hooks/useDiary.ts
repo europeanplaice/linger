@@ -29,6 +29,7 @@ interface DiaryScope {
   controller: AbortController
   initialLoad?: Promise<void>
   socketRefresh: Promise<void>
+  folderRevision: number
   authStatus: AuthStatus
   email: string | null
   googleSub: string | null
@@ -60,7 +61,7 @@ export interface DiaryState {
   remove: (date: string, target?: { fileId: string; baseVersion: string }) => Promise<void>
   search: (query: string) => Promise<SearchResult>
   refreshEntries: () => Promise<void>
-  refreshSocketEntries: (date?: string) => Promise<void>
+  refreshSocketEntries: (date?: string, currentFolder?: boolean) => Promise<void>
   prefetch: (dates: string[], concurrency?: number) => Promise<void>
   pendingSaveDate: string | null
   retryPendingSave: () => Promise<LoadedDiaryEntry | null>
@@ -219,7 +220,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   useEffect(() => {
     let releaseCache!: () => void
     const cacheReady = new Promise<void>(resolve => { releaseCache = resolve })
-    const scope: DiaryScope = { active: true, ready: false, cacheReady, releaseCache, controller: new AbortController(), socketRefresh: Promise.resolve(), authStatus, email, googleSub }
+    const scope: DiaryScope = { active: true, ready: false, cacheReady, releaseCache, controller: new AbortController(), socketRefresh: Promise.resolve(), folderRevision: 0, authStatus, email, googleSub }
     scopeRef.current = scope
     cacheRef.current = new Map()
     setCache(new Map())
@@ -261,12 +262,15 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     setCache(next)
   }, [getScope])
 
-  const loadEntryList = useCallback(async (syncPersistentCache: boolean, trackChanges = true): Promise<Map<string, EntryCache>> => {
+  const loadEntryList = useCallback(async (syncPersistentCache: boolean, trackChanges = true, currentFolder = false): Promise<Map<string, EntryCache>> => {
     const scope = getScope()
     if (!scope) return new Map()
+    const folderRevision = scope.folderRevision
     const before = cacheRef.current
-    const files = await listEntries(scope.controller.signal, trackChanges)
-    if (!scope.active) return new Map()
+    const files = currentFolder
+      ? await listEntries(scope.controller.signal, trackChanges, true)
+      : await listEntries(scope.controller.signal, trackChanges)
+    if (!scope.active || scope.folderRevision !== folderRevision) return new Map()
 
     // Compute new state and IDB diff using the current cache snapshot
     const prev = cacheRef.current
@@ -324,7 +328,8 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       // Background IDB sync — non-blocking, batched in one transaction.
       const owner = scope.email ?? undefined
       const ownedUpserts = toUpsert.map(e => ({ ...e, owner }))
-      syncCachedBatch(ownedUpserts, toDelete).catch(() => {})
+      const syncing = syncCachedBatch(ownedUpserts, toDelete).catch(() => {})
+      if (currentFolder) await syncing
     }
 
     return next
@@ -349,6 +354,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!isSignedIn || !scope) return null
     await scope.cacheReady
     if (!scope.active) return null
+    const folderRevision = scope.folderRevision
 
     const cached = cacheRef.current.get(date)
     // Content is already in memory (verified by listEntries version check or saved this session)
@@ -365,12 +371,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
 
     const doFetch = async (): Promise<LoadedDiaryEntry | null> => {
-      if (!scope.active) return null
+      if (!scope.active || scope.folderRevision !== folderRevision) return null
       try {
         let current = cacheRef.current.get(date)
         const signal = scope.controller.signal
         let loaded = await getEntryByDate(date, undefined, current?.meta.id, signal)
-        if (!scope.active) return null
+        if (!scope.active || scope.folderRevision !== folderRevision) return null
         if (options.forceNetwork && loaded === null && current?.meta.id) {
           const afterLookup = cacheRef.current.get(date)
           // A missing file ID can mean the entry was replaced. A list refresh
@@ -380,7 +386,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
             loaded = await getEntryByDate(date, undefined, undefined, signal)
           }
         }
-        if (!scope.active) return null
+        if (!scope.active || scope.folderRevision !== folderRevision) return null
         const latest = cacheRef.current.get(date)
         // A read started before a completed deletion must not recreate it.
         if (current && !latest) return null
@@ -417,7 +423,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         if (email !== null) putCached({ owner: email, date, meta, content, snippet: content.content.slice(0, 500) }).catch(() => {})
         return { entry: content, meta }
       } catch (e) {
-        if (!scope.active) return null
+        if (!scope.active || scope.folderRevision !== folderRevision) return null
         if (e instanceof TokenExpiredError) { onExpiredRef.current(); throw e }
         throw e
       }
@@ -551,9 +557,10 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const refreshEntries = useCallback(async (): Promise<void> => {
     const scope = getScope()
     if (!isSignedIn || !scope) return
+    const folderRevision = scope.folderRevision
     try {
       const { changes } = await getChanges(scope.controller.signal)
-      if (!scope.active) return
+      if (!scope.active || scope.folderRevision !== folderRevision) return
       if (changes.length === 0) {
         // First-time token initialisation — the full list already ran on sign-in.
         return
@@ -622,14 +629,19 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
   }, [isSignedIn, email, updateCache, getScope])
 
-  const refreshSocketEntries = useCallback((date?: string): Promise<void> => {
+  const refreshSocketEntries = useCallback((date?: string, currentFolder = false): Promise<void> => {
     const scope = getScope()
     if (!isSignedIn || !scope) return Promise.resolve()
+    if (currentFolder) {
+      scope.folderRevision++
+      inflightRef.current.clear()
+    }
+    const folderRevision = scope.folderRevision
     const refresh = scope.socketRefresh.then(async () => {
       await scope.initialLoad
-      if (!scope.active) return
+      if (!scope.active || scope.folderRevision !== folderRevision) return
       if (!date) {
-        await loadEntryList(scope.email !== null, false)
+        await loadEntryList(scope.email !== null, currentFolder, currentFolder)
         if (scope.active) {
           scope.ready = true
           setFreshListLoaded(true)
@@ -640,7 +652,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
 
       const before = cacheRef.current.get(date)
       const meta = await checkEntryMetadata(date, undefined, undefined, scope.controller.signal, true)
-      if (!scope.active || meta === 'not-modified') return
+      if (!scope.active || scope.folderRevision !== folderRevision || meta === 'not-modified') return
       const latest = cacheRef.current.get(date)
       // Preserve a save or deletion that completed while this read was pending.
       if (latest !== before && (!latest || !meta || latest.meta.id !== meta.id
@@ -1091,9 +1103,14 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     const imported: string[] = []
     const skipped: string[] = []
     const failed: string[] = []
+    let interrupted: TokenExpiredError | DOMException | null = null
 
     await mapWithConcurrency(entries, 4, async ({ date, content }) => {
-      if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
+      if (interrupted) return
+      if (!scope.active) {
+        interrupted = new DOMException('Diary session changed', 'AbortError')
+        return
+      }
       try {
         if (cacheRef.current.has(date)) {
           skipped.push(date)
@@ -1102,9 +1119,11 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           imported.push(date)
         }
       } catch (e) {
-        if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
-        if (e instanceof TokenExpiredError) throw e
-        if (e instanceof EntryConflictError) {
+        if (!scope.active) {
+          interrupted = new DOMException('Diary session changed', 'AbortError')
+        } else if (e instanceof TokenExpiredError) {
+          interrupted = e
+        } else if (e instanceof EntryConflictError) {
           skipped.push(date)
         } else {
           failed.push(date)
@@ -1115,6 +1134,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       }
     })
 
+    if (interrupted) throw interrupted
     return { imported, skipped, failed }
   }, [isSignedIn, save, getScope])
 

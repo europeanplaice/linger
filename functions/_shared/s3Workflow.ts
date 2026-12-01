@@ -91,7 +91,7 @@ export type S3BackupOperation =
   | { kind: 'settings'; config: S3Config }
   | { kind: 'start'; dates?: string[] }
   | { kind: 'retry' }
-  | { kind: 'continue' }
+  | { kind: 'continue'; checkpoint?: { done: number; updatedAt: string } }
   | { kind: 'reconcile'; date: string }
 
 export type S3BackupRequest = S3WorkflowAuth & { operation: S3BackupOperation }

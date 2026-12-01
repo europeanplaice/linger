@@ -55,6 +55,15 @@ describe('coordinated backup operations', () => {
     expect(status().backfillProgress).toBeUndefined()
     expect(await (await run({ kind: 'continue' })).json()).toEqual({ ok: true, done: true })
   })
+  it('skips a continuation from an earlier checkpoint', async () => {
+    await run({ kind: 'start' })
+    const progress = status().backfillProgress!
+    const checkpoint = { done: progress.done, updatedAt: progress.updatedAt! }
+    expect((await run({ kind: 'continue', checkpoint: { ...checkpoint, done: 1 } })).ok).toBe(true)
+    expect(s3.putObjectIfNewer).not.toHaveBeenCalled()
+    await run({ kind: 'continue', checkpoint })
+    expect(s3.putObjectIfNewer).toHaveBeenCalledTimes(3)
+  })
   it('preserves the exact scope of a migration across continuations', async () => {
     await run({ kind: 'start', dates: [dates[2]] })
     await run({ kind: 'continue' })

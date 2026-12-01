@@ -439,6 +439,8 @@ export const ja: Dictionary = {
     s3StatusActive: '有効（自動バックアップ中）',
     s3StatusInactive: '未設定 / 停止中',
     s3SettingsLoading: 'S3バックアップ設定を読み込み中…',
+    s3SettingsChangedRemotely: '別の端末でS3設定が変更されました。保存する前に最新の設定を読み込んでください。',
+    s3SettingsUseLatest: '最新の設定を読み込む',
     s3SettingsLoadError: 'S3バックアップ設定を読み込めませんでした。',
     s3SettingsRetry: 'バックアップ設定を再読み込み',
     s3GoogleAccountId: 'あなたのGoogleアカウントID',

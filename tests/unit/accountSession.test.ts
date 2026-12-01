@@ -27,8 +27,15 @@ it('stops a scheduled API retry when the tab account changes', async () => {
   expect(fetchMock).toHaveBeenCalledOnce()
 })
 
-it.each(['GET', 'DELETE'])('invalidates local authentication when the server rejects %s account binding', async method => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 401, headers: { 'X-Linger-Account-Changed': '1' } })))
+it.each([
+  ['GET', 'X-Linger-Account-Changed'],
+  ['DELETE', 'X-Linger-Account-Changed'],
+  ['GET', 'X-Linger-Session-Revoked'],
+  ['DELETE', 'X-Linger-Session-Revoked'],
+])('invalidates local authentication for %s with %s', async (method, header) => {
+  const headers = new Headers()
+  headers.set(header, '1')
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 401, headers })))
   const invalidated = vi.fn()
   const unsubscribe = subscribeAccountChanges(vi.fn(), invalidated)
   try {

@@ -37,7 +37,7 @@ function deferred<T>() {
 
 function renderSettings() {
   const noop = () => {}
-  const view = render(
+  const settings = (revision = 0) => (
     <I18nProvider initialLanguage="en">
       <SettingsModal
         autoSave={false}
@@ -61,13 +61,15 @@ function renderSettings() {
         s3LastSyncError={null}
         s3LastSyncErrorAt={null}
         s3BackfillActive={false}
+        s3SettingsRevision={revision}
         onS3StartBackfill={noop}
       />
-    </I18nProvider>,
+    </I18nProvider>
   )
+  const view = render(settings())
   fireEvent.click(screen.getByRole('button', { name: /Data & storage/ }))
   fireEvent.click(screen.getByRole('button', { name: /S3 backup/ }))
-  return view
+  return { refresh: (revision: number) => view.rerender(settings(revision)) }
 }
 
 beforeEach(() => {
@@ -76,6 +78,24 @@ beforeEach(() => {
 })
 
 describe('SettingsModal S3 backup busy-gating', () => {
+  it('refreshes a clean form and protects edits when another device changes the target', async () => {
+    const { refresh } = renderSettings()
+    const bucket = await screen.findByDisplayValue('my-bucket') as HTMLInputElement
+    vi.mocked(s3Api.loadS3Settings).mockResolvedValue({ ...enabledSettings, bucket: 'remote-bucket' })
+    refresh(1)
+    await waitFor(() => expect(bucket.value).toBe('remote-bucket'))
+
+    fireEvent.change(bucket, { target: { value: 'my-unsaved-bucket' } })
+    vi.mocked(s3Api.loadS3Settings).mockResolvedValue({ ...enabledSettings, bucket: 'new-remote-bucket' })
+    refresh(2)
+    const reloadButton = await screen.findByRole('button', { name: 'Load latest settings' })
+    expect(bucket.value).toBe('my-unsaved-bucket')
+    expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(reloadButton)
+    expect(bucket.value).toBe('new-remote-bucket')
+    expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('disables Test, Save, and Resync while Test is in flight, and re-enables them once it resolves', async () => {
     const testCall = deferred<s3Api.S3TestResult>()
     vi.mocked(s3Api.testS3Settings).mockReturnValue(testCall.promise)

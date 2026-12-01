@@ -18,6 +18,7 @@ export interface UseS3BackfillResult {
   startBackfill: () => void
   applySocketProgress: (progress: BackfillProgress | null, lastSyncError?: string | null, lastSyncErrorAt?: string | null) => void
   refreshSettings: () => void
+  settingsRevision: number
 }
 
 // Drives S3 backfill progress from the open page. Each bounded chunk receives the
@@ -32,32 +33,48 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
   // write the first backfillProgress record — keeps polling started even though
   // backfillProgress is still null at that point. Cleared once any poll response arrives.
   const [expectingBackfill, setExpectingBackfill] = useState(false)
-  const [reloadToken, setReloadToken] = useState(0)
+  const [settingsRevision, setSettingsRevision] = useState(0)
   const chunkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const settingsReadRevision = useRef(0)
+  const lastProgress = useRef<BackfillProgress | null>(null)
+  const continuation = useRef<Promise<void> | null>(null)
+
+  const readSettings = useCallback(async (isCancelled: () => boolean) => {
+    const revision = ++settingsReadRevision.current
+    const settings = await loadS3Settings()
+    if (isCancelled() || revision !== settingsReadRevision.current) return undefined
+    lastProgress.current = settings?.backfillProgress ?? null
+    setBackupEnabled(settings?.enabled ?? false)
+    setLastSyncError(settings?.lastSyncError ?? null)
+    setLastSyncErrorAt(settings?.lastSyncErrorAt ?? null)
+    setBackfillProgress(lastProgress.current)
+    return settings
+  }, [])
+
+  const advance = useCallback(async (progress: BackfillProgress) => {
+    if (continuation.current) return
+    const pending = continueS3Backfill(progress)
+    continuation.current = pending
+    try { await pending } finally { continuation.current = null }
+  }, [])
 
   useEffect(() => {
     if (!isSignedIn || tokenExpired) return
     let cancelled = false
-    loadS3Settings().then(settings => {
-      if (cancelled || !settings) return
-      setBackupEnabled(settings.enabled)
-      setLastSyncError(settings.lastSyncError ?? null)
-      setLastSyncErrorAt(settings.lastSyncErrorAt ?? null)
-      setBackfillProgress(settings.backfillProgress ?? null)
-    }).catch(e => {
+    void readSettings(() => cancelled).catch(e => {
+      if (cancelled) return
       if (e instanceof TokenExpiredError) onTokenExpired?.()
       else console.error('Failed to load S3 backfill state:', e)
     })
     return () => { cancelled = true }
-  }, [isSignedIn, tokenExpired, reloadToken, onTokenExpired])
+  }, [isSignedIn, tokenExpired, settingsRevision, onTokenExpired, readSettings])
 
   const startBackfill = useCallback(() => {
-    setBackfillProgress(null)
     setExpectingBackfill(true)
   }, [])
 
   const refreshSettings = useCallback(() => {
-    setReloadToken(v => v + 1)
+    setSettingsRevision(v => v + 1)
   }, [])
 
   const applySocketProgress = useCallback((
@@ -65,33 +82,39 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
     syncError?: string | null,
     syncErrorAt?: string | null,
   ) => {
+    if (!isSignedIn || tokenExpired) return
+    const previous = lastProgress.current
+    lastProgress.current = progress
+    settingsReadRevision.current++
     setBackfillProgress(progress)
     if (syncError !== undefined) setLastSyncError(syncError)
     if (syncErrorAt !== undefined) setLastSyncErrorAt(syncErrorAt)
-    if (progress) {
-      setBackupEnabled(true)
-      setExpectingBackfill(false)
-    }
-    if (chunkTimerRef.current) {
+    if (progress) setBackupEnabled(true)
+    setExpectingBackfill(false)
+    const advanced = progress && (
+      !previous || Boolean(previous.finishedAt) || progress.done > previous.done
+      || (progress.done < previous.done && (progress.updatedAt ?? '') > (previous.updatedAt ?? ''))
+    )
+    if (chunkTimerRef.current && (!progress || progress.finishedAt || advanced)) {
       clearTimeout(chunkTimerRef.current)
       chunkTimerRef.current = null
     }
-    if (isSignedIn && !tokenExpired && progress && !progress.finishedAt) {
+    if (advanced && progress && !progress.finishedAt) {
       chunkTimerRef.current = setTimeout(() => {
         chunkTimerRef.current = null
-        void continueS3Backfill().catch(e => {
+        void advance(progress).catch(e => {
           if (e instanceof TokenExpiredError) onTokenExpired?.()
         })
       }, CHUNK_CONTINUE_DELAY_MS)
     }
-  }, [isSignedIn, tokenExpired, onTokenExpired])
+  }, [isSignedIn, tokenExpired, onTokenExpired, advance])
 
   useEffect(() => () => {
     if (chunkTimerRef.current) {
       clearTimeout(chunkTimerRef.current)
       chunkTimerRef.current = null
     }
-  }, [])
+  }, [isSignedIn, tokenExpired])
 
   const backfillActive = isSignedIn && !tokenExpired && (expectingBackfill || (backupEnabled && backfillProgress !== null && !backfillProgress.finishedAt))
   useEffect(() => {
@@ -102,15 +125,11 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
       if (polling) return
       polling = true
       try {
-        const settings = await loadS3Settings()
-        if (cancelled) return
-        setBackupEnabled(settings?.enabled ?? false)
-        setLastSyncError(settings?.lastSyncError ?? null)
-        setLastSyncErrorAt(settings?.lastSyncErrorAt ?? null)
-        setBackfillProgress(settings?.backfillProgress ?? null)
+        const settings = await readSettings(() => cancelled)
+        if (settings === undefined) return
         setExpectingBackfill(false)
         if (settings?.enabled && settings.backfillProgress && !settings.backfillProgress.finishedAt) {
-          await continueS3Backfill()
+          await advance(settings.backfillProgress)
         }
       } catch (e) {
         if (!cancelled && e instanceof TokenExpiredError) onTokenExpired?.()
@@ -119,10 +138,10 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
         polling = false
       }
     }
-    poll()
+    if (!chunkTimerRef.current) void poll()
     const id = setInterval(poll, socketConnected ? BACKFILL_POLL_CONNECTED_MS : BACKFILL_POLL_DISCONNECTED_MS)
     return () => { cancelled = true; clearInterval(id) }
-  }, [backfillActive, onTokenExpired, socketConnected])
+  }, [backfillActive, onTokenExpired, socketConnected, advance, readSettings])
 
   return {
     backfillProgress,
@@ -132,5 +151,6 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
     startBackfill,
     applySocketProgress,
     refreshSettings,
+    settingsRevision,
   }
 }

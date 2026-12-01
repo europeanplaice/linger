@@ -37,7 +37,7 @@ export interface Env {
       selectFolder(input: DiaryFolderSelection): Promise<string>
       notifySyncEvent(event: DiarySyncChange, sourceSessionId?: string): Promise<void>
       revokeSocketSession(sessionHandle: string): Promise<void>
-      revokeOtherSockets(keepSessionHandle: string): Promise<void>
+      revokeSocketSessions(sessionHandles: string[]): Promise<void>
       revokeAllSockets(): Promise<void>
     }
   }

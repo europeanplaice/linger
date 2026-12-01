@@ -7,12 +7,13 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
   try {
+    const folderOptions = context.request.headers.get('X-Linger-Current-Folder') === '1' ? { allowCached: false } : undefined
     if (context.request.headers.get('X-Linger-Changes-Baseline') === 'skip') {
-      const files = await listEntries(accessToken, sessionId, session, context.env)
+      const files = await listEntries(accessToken, sessionId, session, context.env, folderOptions)
       return jsonResponse({ files })
     }
     const [files, startPageToken] = await Promise.all([
-      listEntries(accessToken, sessionId, session, context.env),
+      listEntries(accessToken, sessionId, session, context.env, folderOptions),
       getStartPageToken(accessToken).catch(() => null),
     ])
 

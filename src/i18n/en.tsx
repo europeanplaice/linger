@@ -451,6 +451,8 @@ export const en = {
     s3StatusActive: 'Active (auto-backup on)',
     s3StatusInactive: 'Not enabled',
     s3SettingsLoading: 'Loading S3 backup settings…',
+    s3SettingsChangedRemotely: 'S3 settings changed on another device. Load the latest settings before saving.',
+    s3SettingsUseLatest: 'Load latest settings',
     s3SettingsLoadError: 'Could not load S3 backup settings.',
     s3SettingsRetry: 'Reload backup settings',
     s3GoogleAccountId: 'Your Google account ID',

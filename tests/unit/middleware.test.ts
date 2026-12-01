@@ -1,5 +1,6 @@
 import { createPasskeyTestEnv } from '../helpers/passkeyAuth'
 import { getSession } from '../../functions/_shared/session'
+import { revokeD1Session } from '../../functions/_shared/authStore'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { onRequest } from '../../functions/api/_middleware'
 
@@ -66,6 +67,16 @@ describe('API auth middleware', () => {
     const ctx = await makeContext({ env: { AUTH_DB: undefined } })
     expect((await onRequest(ctx as any)).status).toBe(401)
     expect(ctx.next).not.toHaveBeenCalled()
+  })
+
+  it('reports a revoked Passkey session before trying to renew Google credentials', async () => {
+    const ctx = await makeContext()
+    await revokeD1Session('sid123', ctx.env)
+    const response = await onRequest(ctx as any)
+    expect(response.status).toBe(401)
+    expect(response.headers.get('X-Linger-Session-Revoked')).toBe('1')
+    expect(ctx.next).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('requires a request-scoped bearer token and does not call the handler without one', async () => {

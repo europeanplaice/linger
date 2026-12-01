@@ -182,12 +182,12 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     const closedA = new Promise<number>(resolve => {
       wsA.addEventListener('close', e => resolve(e.code))
     })
-    stub.revokeAllSockets()
+    await stub.revokeAllSockets()
     expect(await closedA).toBe(4401)
     expect(receivedA.some(m => m.type === 'SESSION_REVOKED')).toBe(true)
   })
 
-  it('handles editing presence, bulk state, share/folder events, backfill sanitization, and revokeOtherSockets', async () => {
+  it('syncs socket state and preserves overlapping bulk operations across a new connection', async () => {
     const workflowEnv = env as unknown as WorkflowEnv
     const key = vaultKey()
     await createTestSession('session-p1', testSession('account-ws-3', { vault_key: key, google_sub: 'sub-ws-3' }), workflowEnv)
@@ -233,11 +233,12 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     expect(msg1.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('2026-12-01'))).toBe(false)
 
     // Bulk state, share appended, and folder sharing report
-    ws1.send(JSON.stringify({ type: 'BULK_STATE', kind: 'import', state: 'started' }))
+    const importId = crypto.randomUUID()
+    ws1.send(JSON.stringify({ type: 'BULK_STATE', operationId: importId, kind: 'import', state: 'started' }))
     ws1.send(JSON.stringify({ type: 'SHARE_APPENDED', date: '2026-12-01' }))
     ws1.send(JSON.stringify({ type: 'FOLDER_SHARING_REPORT', sharing: 'shared' }))
     await vi.waitFor(() => {
-      expect(msg2.some(m => m.type === 'BULK_OPERATION_STARTED' && m.kind === 'import')).toBe(true)
+      expect(msg2).toContainEqual({ type: 'BULK_OPERATION_STARTED', operationId: importId, kind: 'import' })
       expect(msg2.some(m => m.type === 'DIARY_UPDATED' && m.date === '2026-12-01' && m.source === 'share')).toBe(true)
       expect(msg2.some(m => m.type === 'FOLDER_SHARING_UPDATED' && m.sharing === 'shared')).toBe(true)
     })
@@ -256,13 +257,30 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       expect('remaining' in (ev!.progress as Record<string, unknown>)).toBe(false)
     })
 
-    // revokeOtherSockets closes ws1 (and auto-finishes its active bulk op on ws2) while keeping ws2 open
+    const migrationId = crypto.randomUUID()
+    await stub.notifySyncEvent({ type: 'BULK_OPERATION_STARTED', operationId: migrationId, kind: 'migrate' })
+    const lateTicket = await stub.issueWsTicket(await sessionStorageId('session-p2'))
+    const late = (await stub.fetch(await internalUpgrade(lateTicket, 'session-p2'))).webSocket!
+    const lateMessages: unknown[] = []
+    late.addEventListener('message', e => { if (typeof e.data === 'string') lateMessages.push(JSON.parse(e.data)) })
+    late.accept()
+    await vi.waitFor(() => expect(lateMessages).toContainEqual({
+      type: 'BULK_OPERATIONS_ACTIVE',
+      operations: [{ operationId: importId, kind: 'import' }, { operationId: migrationId, kind: 'migrate' }],
+    }))
+
     const closed1 = new Promise<number>(resolve => ws1.addEventListener('close', e => resolve(e.code)))
-    stub.revokeOtherSockets(await sessionStorageId('session-p2'))
+    await stub.revokeSocketSessions([await sessionStorageId('session-p1')])
     expect(await closed1).toBe(4401)
     await vi.waitFor(() => {
-      expect(msg2.some(m => m.type === 'BULK_OPERATION_FINISHED' && m.kind === 'import' && m.count === 0)).toBe(true)
+      expect(msg2).toContainEqual({ type: 'BULK_OPERATION_FINISHED', operationId: importId, kind: 'import', count: 0 })
+      expect(lateMessages).toContainEqual({ type: 'BULK_OPERATION_FINISHED', operationId: importId, kind: 'import', count: 0 })
     })
+    await stub.notifySyncEvent({ type: 'BULK_OPERATION_FINISHED', operationId: migrationId, kind: 'migrate', count: 3 })
+    await vi.waitFor(() => expect(msg2).toContainEqual({
+      type: 'BULK_OPERATION_FINISHED', operationId: migrationId, kind: 'migrate', count: 3,
+    }))
+    late.close(1000)
     ws2.close(1000)
   })
 })

@@ -107,14 +107,16 @@ it('tracks connected state, sends client messages, and dispatches new socket eve
   act(() => result.current.send({ type: 'EDITING_STATE', date: '2026-12-01' }))
   expect(sockets[0].sent).toEqual([JSON.stringify({ type: 'EDITING_STATE', date: '2026-12-01' })])
 
+  const operationId = crypto.randomUUID()
   const events = [
     { type: 'EDITING_PRESENCE', dates: ['2026-12-01'] },
     { type: 'CONNECTED_SESSIONS', count: 2 },
     { type: 'S3_BACKFILL_PROGRESS', progress: { total: 5, done: 2, failed: [] }, lastSyncError: null, lastSyncErrorAt: null },
     { type: 'PASSKEYS_UPDATED', action: 'added' },
     { type: 'FOLDER_CHANGED' },
-    { type: 'BULK_OPERATION_STARTED', kind: 'import' },
-    { type: 'BULK_OPERATION_FINISHED', kind: 'import', count: 3 },
+    { type: 'BULK_OPERATIONS_ACTIVE', operations: [{ operationId, kind: 'import' }] },
+    { type: 'BULK_OPERATION_STARTED', operationId, kind: 'import' },
+    { type: 'BULK_OPERATION_FINISHED', operationId, kind: 'import', count: 3 },
   ]
   for (const event of events) {
     act(() => sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) })))

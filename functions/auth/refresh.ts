@@ -1,5 +1,5 @@
 import type { Env } from '../_shared/session'
-import { getSession, jsonResponse, parseSessionId, validateMutationOrigin } from '../_shared/session'
+import { getSession, isSessionRevoked, jsonResponse, parseSessionId, validateMutationOrigin } from '../_shared/session'
 import { openVaultValue, sealVaultValue } from '../_shared/vaultCrypto'
 import { verifyGoogleAccessToken, verifyGoogleIdToken } from '../_shared/google'
 import { sessionStorageId } from '../_shared/authStore'
@@ -13,9 +13,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (originError) return originError
   const id = parseSessionId(request)
   const key = request.headers.get('X-Linger-Vault-Key') ?? undefined
+  const vaultUser = request.headers.get('X-Linger-Vault-User')
+  const revoked = () => jsonResponse({ error: 'Session revoked' }, 401, {
+    'Cache-Control': 'no-store', 'X-Linger-Session-Revoked': '1',
+  })
+  if (!id && vaultUser) return revoked()
   if (!id || !key || !env.AUTH_DB) return jsonResponse({ error: 'Vault unlock required' }, 401)
   const session = await getSession(id, env, key)
-  if (!session?.user_id || session.user_id !== request.headers.get('X-Linger-Vault-User') || !session.google_sub) {
+  if (!session && await isSessionRevoked(id, env)) return revoked()
+  if (!session?.user_id || session.user_id !== vaultUser || !session.google_sub) {
     return jsonResponse({ error: 'Linked account required' }, 401)
   }
   const parsed = await readBoundedJson(request, 16 * 1024)
@@ -60,6 +66,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (claims.sub !== session.google_sub) return jsonResponse({ error: 'Google account mismatch' }, 401)
     if (accessCheck.status === 'rejected') throw accessCheck.reason
     const active = await getSession(id, env, key)
+    if (!active && await isSessionRevoked(id, env)) return revoked()
     if (!active || active.user_id !== session.user_id || active.google_sub !== session.google_sub) return jsonResponse({ error: 'Session expired' }, 401)
     const nextToken = typeof result.refresh_token === 'string' && result.refresh_token ? result.refresh_token : token
     if (typeof supplied === 'string' || nextToken !== token) {

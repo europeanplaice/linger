@@ -682,8 +682,8 @@ describe('passkey handlers', () => {
     try {
       await createPasskeySession('other-session-1', userId, env)
       await createPasskeySession('other-session-2', userId, env)
-      const revokeOtherSockets = vi.fn().mockResolvedValue(undefined)
-      const getByName = vi.fn().mockReturnValue({ revokeOtherSockets })
+      const revokeSocketSessions = vi.fn().mockResolvedValue(undefined)
+      const getByName = vi.fn().mockReturnValue({ revokeSocketSessions })
 
       const res = await revokeOtherSessions(
         request('/auth/passkey/sessions/revoke-others', {}, headers),
@@ -692,7 +692,11 @@ describe('passkey handlers', () => {
       expect(res.status).toBe(200)
       expect(await res.json()).toEqual({ ok: true, revoked: 2 })
       expect(getByName).toHaveBeenCalledWith(userId)
-      expect(revokeOtherSockets).toHaveBeenCalledWith(await sessionStorageId(sessionId))
+      expect(revokeSocketSessions).toHaveBeenCalledWith(expect.arrayContaining([
+        await sessionStorageId('other-session-1'),
+        await sessionStorageId('other-session-2'),
+      ]))
+      expect(revokeSocketSessions.mock.calls[0][0]).toHaveLength(2)
 
       const active = db.prepare('SELECT id FROM auth_sessions WHERE user_id = ? AND revoked = 0').all(userId) as Array<{ id: string }>
       expect(active).toEqual([{ id: await sessionStorageId(sessionId) }])

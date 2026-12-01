@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { useAuth } from '../../src/hooks/useAuth'
-import { AUTH_EVENT_KEY, getAccountSnapshot, setActiveAccount } from '../../src/lib/accountSession'
+import { AUTH_EVENT_KEY, getAccountSnapshot, invalidateAccount, setActiveAccount } from '../../src/lib/accountSession'
 import { clearOAuthCredentials, getAccessToken, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { webcrypto } from 'node:crypto'
 import { rememberPasskeyRegistration } from '../../src/lib/passkeyRegistrationHistory'
@@ -44,6 +44,25 @@ beforeEach(() => {
 })
 
 describe('useAuth', () => {
+  it('closes the unlocked app when the account session is invalidated', async () => {
+    const { result } = renderHook(() => useAuth())
+    await waitFor(() => expect(result.current.status).toBe('signedOut'))
+    mockCheckSession.mockResolvedValueOnce({ signedIn: true, email: 'user@example.com', googleSub: 'google-sub-123', userId: 'vault-user' })
+    vi.mocked(loginWithPasskey).mockImplementationOnce(async () => {
+      unlockVaultWithKey('vault-user', new Uint8Array(32).fill(7))
+      return { userId: 'vault-user' }
+    })
+    await act(async () => { await result.current.unlockPasskey() })
+    expect(result.current.status).toBe('signedIn')
+
+    act(() => invalidateAccount())
+
+    expect(result.current.status).toBe('signedOut')
+    expect(result.current.vaultStatus).toBe('locked')
+    expect(getVaultUserId()).toBeNull()
+    expect(getAccessToken()).toBeNull()
+  })
+
   it.each([false, true])('ignores a late startup session response after passkey sign-in (previously signed in: %s)', async previouslySignedIn => {
     const startup = deferred<{ signedIn: boolean; email: string | null; googleSub?: string }>()
     mockCheckSession.mockReturnValueOnce(startup.promise)

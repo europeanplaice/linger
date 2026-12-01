@@ -2,7 +2,7 @@ import { DurableObject } from 'cloudflare:workers'
 import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
 import { DIARY_UPLOAD_URL, DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_TICKET_TTL_SECONDS, DIARY_WS_URL, diaryUploadResponse } from '../../../functions/_shared/diaryWriter'
 import { activePasskeySessionHandles, durableSessionHandle } from '../../../functions/_shared/authStore'
-import type { BackfillProgress, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent, DiarySyncChange } from '../../../src/types'
+import type { BackfillProgress, BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent, DiarySyncChange } from '../../../src/types'
 import { removeDiaryEntry, saveDiaryEntry } from '../../../functions/_shared/entryMutation'
 import { mirrorCurrentEntry, mirrorEntryDelete, mirrorEntrySave } from '../../../functions/_shared/s3Settings'
 import { beginEntryUpload, cancelEntryUpload, DriveConflictError, DriveError, ensureFolder, entryUploadStatus, findEntryMeta, generateFileIds, getDiaryFileMeta, getEntryContent, getEntryMeta, inspectDriveFolder, listDriveFolders, saveEntry } from '../../../functions/_shared/drive'
@@ -23,10 +23,18 @@ const WS_TICKET_PREFIX = 'ws-ticket:'
 const WS_TICKET_TTL_MS = DIARY_WS_TICKET_TTL_SECONDS * 1_000
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const MAX_WS_CLIENT_MESSAGE_BYTES = 512
+const BULK_ID_RE = /^[0-9a-f-]{36}$/
+const MIGRATION_PREFIX = 'bulk:migration:'
+const MIGRATION_TTL_MS = 30 * 60_000
 
 interface WsAttachment {
   editingDate?: string | null
-  bulkKind?: 'import' | 'migrate' | null
+  importId?: string | null
+}
+
+interface DiaryConnection {
+  socket: WebSocket
+  handle: string
 }
 
 function readWsAttachment(ws: WebSocket): WsAttachment {
@@ -35,8 +43,8 @@ function readWsAttachment(ws: WebSocket): WsAttachment {
     if (!raw || typeof raw !== 'object') return {}
     const record = raw as Record<string, unknown>
     const editingDate = typeof record.editingDate === 'string' && DATE_RE.test(record.editingDate) ? record.editingDate : null
-    const bulkKind = record.bulkKind === 'import' || record.bulkKind === 'migrate' ? record.bulkKind : null
-    return { editingDate, bulkKind }
+    const importId = typeof record.importId === 'string' && BULK_ID_RE.test(record.importId) ? record.importId : null
+    return { editingDate, importId }
   } catch {
     return {}
   }
@@ -89,9 +97,9 @@ function serializePublicSyncEvent(event: DiarySyncChange): string {
     case 'FOLDER_SHARING_UPDATED':
       return JSON.stringify({ type: 'FOLDER_SHARING_UPDATED', sharing: event.sharing })
     case 'BULK_OPERATION_STARTED':
-      return JSON.stringify({ type: 'BULK_OPERATION_STARTED', kind: event.kind })
+      return JSON.stringify({ type: 'BULK_OPERATION_STARTED', operationId: event.operationId, kind: event.kind })
     case 'BULK_OPERATION_FINISHED':
-      return JSON.stringify({ type: 'BULK_OPERATION_FINISHED', kind: event.kind, count: event.count })
+      return JSON.stringify({ type: 'BULK_OPERATION_FINISHED', operationId: event.operationId, kind: event.kind, count: event.count })
   }
 }
 
@@ -116,9 +124,10 @@ function parseClientMessage(raw: string): DiarySocketClientMessage | null {
     return null
   }
   if (msg.type === 'BULK_STATE') {
-    if ((msg.kind === 'import' || msg.kind === 'migrate') && (msg.state === 'started' || msg.state === 'finished')) {
+    if (msg.kind === 'import' && typeof msg.operationId === 'string' && BULK_ID_RE.test(msg.operationId)
+      && (msg.state === 'started' || msg.state === 'finished')) {
       const count = typeof msg.count === 'number' && Number.isFinite(msg.count) ? Math.max(0, Math.floor(msg.count)) : undefined
-      return { type: 'BULK_STATE', kind: msg.kind, state: msg.state, ...(count !== undefined ? { count } : {}) }
+      return { type: 'BULK_STATE', operationId: msg.operationId, kind: msg.kind, state: msg.state, ...(count !== undefined ? { count } : {}) }
     }
     return null
   }
@@ -164,6 +173,7 @@ const uploadBusy = {
 // transaction or blockConcurrencyWhile across remote Drive requests.
 export class DiaryWriter extends DurableObject<WorkflowEnv> {
   private tail: Promise<unknown> = Promise.resolve()
+  private socketTail: Promise<unknown> = Promise.resolve()
   private queued = 0
 
   constructor(ctx: DurableObjectState, env: WorkflowEnv) {
@@ -190,23 +200,23 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   }
 
   async notifySyncEvent(event: DiarySyncChange, sourceSessionId?: string): Promise<void> {
-    if (typeof this.ctx.getWebSockets !== 'function') return
-    const sockets = this.ctx.getWebSockets().map(socket => ({ socket, handle: this.ctx.getTags(socket)[0] }))
-    if (!sockets.length) return
-    const sourceHandle = sourceSessionId ? await durableSessionHandle(sourceSessionId, this.env) : undefined
-    const active = await activePasskeySessionHandles(sockets.map(({ handle }) => handle).filter(Boolean), this.env)
-    // Copy only public fields so RPC metadata cannot enter the payload.
-    const payload = serializePublicSyncEvent(event)
-    let revokedAny = false
-    for (const { socket, handle } of sockets) {
-      if (!active.has(handle)) {
-        this.closeRevokedSocket(socket)
-        revokedAny = true
-      } else if (handle !== sourceHandle) {
-        try { socket.send(payload) } catch { /* already closed */ }
+    await this.serializeSocketEvent(async () => {
+      if ((event.type === 'BULK_OPERATION_STARTED' || event.type === 'BULK_OPERATION_FINISHED') && event.kind === 'migrate') {
+        const key = MIGRATION_PREFIX + event.operationId
+        if (event.type === 'BULK_OPERATION_STARTED') {
+          const alreadyActive = await this.ctx.storage.get<number>(key) !== undefined
+          const expiresAt = Date.now() + MIGRATION_TTL_MS
+          await this.ctx.storage.put(key, expiresAt)
+          if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(expiresAt)
+          if (alreadyActive) return
+        } else if (!await this.ctx.storage.delete(key)) {
+          return
+        }
       }
-    }
-    if (revokedAny) this.broadcastSocketState()
+      const sockets = await this.authorizedSockets()
+      const sourceHandle = sourceSessionId ? await durableSessionHandle(sourceSessionId, this.env) : undefined
+      this.sendTo(sockets.filter(({ handle }) => handle !== sourceHandle), serializePublicSyncEvent(event))
+    })
   }
 
   private queueSyncEvent(event: DiarySyncChange, sourceSessionId?: string): void {
@@ -215,92 +225,115 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     }))
   }
 
-  revokeSocketSession(sessionHandle: string): void {
-    const targets = this.ctx.getWebSockets(sessionHandle)
-    if (!targets.length) return
-    for (const socket of targets) this.closeRevokedSocket(socket)
-    this.broadcastSocketState()
+  private serializeSocketEvent<T>(event: () => Promise<T>): Promise<T> {
+    const result = this.socketTail.then(event)
+    this.socketTail = result.catch(() => {})
+    return result
   }
 
-  revokeOtherSockets(keepSessionHandle: string): void {
-    if (typeof this.ctx.getWebSockets !== 'function') return
-    let closedAny = false
-    for (const socket of this.ctx.getWebSockets()) {
-      const handle = this.ctx.getTags(socket)[0]
-      if (handle !== keepSessionHandle) {
-        this.closeRevokedSocket(socket)
-        closedAny = true
-      }
-    }
-    if (closedAny) this.broadcastSocketState()
+  revokeSocketSession(sessionHandle: string): Promise<void> {
+    return this.revokeSocketSessions([sessionHandle])
   }
 
-  revokeAllSockets(): void {
-    for (const socket of this.ctx.getWebSockets()) this.closeRevokedSocket(socket)
+  revokeSocketSessions(sessionHandles: string[]): Promise<void> {
+    const handles = new Set(sessionHandles)
+    return this.serializeSocketEvent(async () => {
+      const targets = this.ctx.getWebSockets().filter(socket => handles.has(this.ctx.getTags(socket)[0]))
+      if (!targets.length) return
+      const finishedImports = targets.map(socket => this.closeRevokedSocket(socket))
+      const sockets = await this.authorizedSockets()
+      this.broadcastFinishedImports(sockets, finishedImports)
+      this.broadcastSocketState(sockets)
+    })
   }
 
-  private closeRevokedSocket(socket: WebSocket): void {
-    this.clearBulkOnDisconnect(socket)
+  revokeAllSockets(): Promise<void> {
+    return this.serializeSocketEvent(async () => {
+      for (const socket of this.ctx.getWebSockets()) this.closeRevokedSocket(socket)
+    })
+  }
+
+  private closeRevokedSocket(socket: WebSocket): string | null {
+    const importId = this.clearSocketImport(socket)
     try { socket.send(JSON.stringify({ type: 'SESSION_REVOKED' } satisfies DiarySocketEvent)) } catch { /* already closed */ }
     try { socket.close(4401, 'Session revoked') } catch { /* already closed */ }
+    return importId
   }
 
-  private clearBulkOnDisconnect(ws: WebSocket): void {
-    if (typeof this.ctx.getWebSockets !== 'function') return
+  private clearSocketImport(ws: WebSocket): string | null {
     const attachment = readWsAttachment(ws)
-    if (!attachment.bulkKind) return
-    writeWsAttachment(ws, { ...attachment, bulkKind: null })
-    const payload = serializePublicSyncEvent({ type: 'BULK_OPERATION_FINISHED', kind: attachment.bulkKind, count: 0 })
-    for (const other of this.ctx.getWebSockets()) {
-      if (other !== ws) {
-        try { other.send(payload) } catch { /* already closed */ }
-      }
+    if (!attachment.importId) return null
+    writeWsAttachment(ws, { ...attachment, importId: null })
+    return attachment.importId
+  }
+
+  private broadcastFinishedImports(sockets: DiaryConnection[], ids: (string | null)[]): void {
+    for (const operationId of ids) {
+      if (!operationId) continue
+      this.sendTo(sockets, serializePublicSyncEvent({ type: 'BULK_OPERATION_FINISHED', kind: 'import', operationId, count: 0 }))
     }
   }
 
-  private broadcastToOthers(sender: WebSocket, payload: string): void {
-    if (typeof this.ctx.getWebSockets !== 'function') return
-    for (const other of this.ctx.getWebSockets()) {
-      if (other !== sender) {
-        try { other.send(payload) } catch { /* already closed */ }
-      }
-    }
-  }
-
-  private broadcastConnectedSessions(exclude?: WebSocket): void {
-    if (typeof this.ctx.getWebSockets !== 'function') return
-    const sockets = this.ctx.getWebSockets().filter(s => s !== exclude && s.readyState === WebSocket.OPEN)
-    if (!sockets.length) return
-    const handles = new Set<string>()
-    for (const socket of sockets) {
-      const tag = this.ctx.getTags(socket)[0]
-      if (tag) handles.add(tag)
-    }
-    const count = handles.size > 0 ? handles.size : sockets.length
-    const payload = JSON.stringify({ type: 'CONNECTED_SESSIONS', count } satisfies DiarySocketEvent)
-    for (const socket of sockets) {
+  private sendTo(sockets: DiaryConnection[], payload: string): void {
+    for (const { socket } of sockets) {
       try { socket.send(payload) } catch { /* already closed */ }
     }
   }
 
-  private broadcastEditingPresence(exclude?: WebSocket): void {
-    if (typeof this.ctx.getWebSockets !== 'function') return
-    const sockets = this.ctx.getWebSockets().filter(s => s !== exclude && s.readyState === WebSocket.OPEN)
-    if (!sockets.length) return
-    const attachments = sockets.map(socket => ({ socket, date: readWsAttachment(socket).editingDate ?? null }))
-    for (const { socket: target } of attachments) {
+  private async authorizedSockets(exclude?: WebSocket): Promise<DiaryConnection[]> {
+    if (typeof this.ctx.getWebSockets !== 'function') return []
+    const sockets = this.ctx.getWebSockets()
+      .filter(socket => socket !== exclude && socket.readyState === WebSocket.OPEN)
+      .map(socket => ({ socket, handle: this.ctx.getTags(socket)[0] }))
+    const active = await activePasskeySessionHandles([...new Set(sockets.map(({ handle }) => handle).filter(Boolean))], this.env)
+    const authorized: DiaryConnection[] = []
+    const finishedImports: (string | null)[] = []
+    for (const connection of sockets) {
+      if (!active.has(connection.handle)) finishedImports.push(this.closeRevokedSocket(connection.socket))
+      else if (connection.socket.readyState === WebSocket.OPEN) authorized.push(connection)
+    }
+    if (finishedImports.length) {
+      this.broadcastFinishedImports(authorized, finishedImports)
+      this.broadcastSocketState(authorized)
+    }
+    return authorized
+  }
+
+  private broadcastEditingPresence(sockets: DiaryConnection[]): void {
+    const attachments = sockets.map(({ socket }) => ({ socket, date: readWsAttachment(socket).editingDate ?? null }))
+    for (const target of sockets) {
       const dates = new Set<string>()
       for (const { socket: other, date } of attachments) {
-        if (other !== target && date) dates.add(date)
+        if (other !== target.socket && date) dates.add(date)
       }
       const payload = JSON.stringify({ type: 'EDITING_PRESENCE', dates: [...dates].sort() } satisfies DiarySocketEvent)
-      try { target.send(payload) } catch { /* already closed */ }
+      this.sendTo([target], payload)
     }
   }
 
-  private broadcastSocketState(exclude?: WebSocket): void {
-    this.broadcastConnectedSessions(exclude)
-    this.broadcastEditingPresence(exclude)
+  private broadcastSocketState(sockets: DiaryConnection[]): void {
+    const count = new Set(sockets.map(({ handle }) => handle)).size
+    this.sendTo(sockets, JSON.stringify({ type: 'CONNECTED_SESSIONS', count } satisfies DiarySocketEvent))
+    this.broadcastEditingPresence(sockets)
+  }
+
+  async alarm(): Promise<void> {
+    await this.serializeSocketEvent(async () => {
+      const migrations = await this.ctx.storage.list<number>({ prefix: MIGRATION_PREFIX })
+      const now = Date.now()
+      const sockets = await this.authorizedSockets()
+      let next = Infinity
+      for (const [key, expiresAt] of migrations) {
+        if (expiresAt > now) {
+          next = Math.min(next, expiresAt)
+          continue
+        }
+        await this.ctx.storage.delete(key)
+        const operationId = key.slice(MIGRATION_PREFIX.length)
+        this.sendTo(sockets, serializePublicSyncEvent({ type: 'BULK_OPERATION_FINISHED', kind: 'migrate', operationId, count: 0 }))
+      }
+      if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next)
+    })
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -308,44 +341,60 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     if (typeof message !== 'string') return
     const parsed = parseClientMessage(message)
     if (!parsed) return
-    const attachment = readWsAttachment(ws)
-    switch (parsed.type) {
-      case 'EDITING_STATE': {
-        if (attachment.editingDate === parsed.date) return
-        writeWsAttachment(ws, { ...attachment, editingDate: parsed.date })
-        this.broadcastEditingPresence()
-        break
+    await this.serializeSocketEvent(async () => {
+      const sockets = await this.authorizedSockets()
+      if (!sockets.some(({ socket }) => socket === ws)) return
+      const others = sockets.filter(({ socket }) => socket !== ws)
+      const attachment = readWsAttachment(ws)
+      switch (parsed.type) {
+        case 'EDITING_STATE': {
+          if (attachment.editingDate === parsed.date) return
+          writeWsAttachment(ws, { ...attachment, editingDate: parsed.date })
+          this.broadcastEditingPresence(sockets)
+          break
+        }
+        case 'BULK_STATE': {
+          const starting = parsed.state === 'started'
+          if (starting ? Boolean(attachment.importId) : attachment.importId !== parsed.operationId) return
+          writeWsAttachment(ws, { ...attachment, importId: starting ? parsed.operationId : null })
+          const event: DiarySyncChange = starting
+            ? { type: 'BULK_OPERATION_STARTED', kind: parsed.kind, operationId: parsed.operationId }
+            : { type: 'BULK_OPERATION_FINISHED', kind: parsed.kind, operationId: parsed.operationId, count: parsed.count ?? 0 }
+          this.sendTo(others, serializePublicSyncEvent(event))
+          break
+        }
+        case 'SHARE_APPENDED': {
+          this.sendTo(others, serializePublicSyncEvent({ type: 'DIARY_UPDATED', date: parsed.date, source: 'share' }))
+          break
+        }
+        case 'FOLDER_SHARING_REPORT': {
+          this.sendTo(others, serializePublicSyncEvent({ type: 'FOLDER_SHARING_UPDATED', sharing: parsed.sharing }))
+          break
+        }
       }
-      case 'BULK_STATE': {
-        const nextBulkKind = parsed.state === 'started' ? parsed.kind : null
-        writeWsAttachment(ws, { ...attachment, bulkKind: nextBulkKind })
-        const event: DiarySyncChange = parsed.state === 'started'
-          ? { type: 'BULK_OPERATION_STARTED', kind: parsed.kind }
-          : { type: 'BULK_OPERATION_FINISHED', kind: parsed.kind, count: parsed.count ?? 0 }
-        this.broadcastToOthers(ws, serializePublicSyncEvent(event))
-        break
-      }
-      case 'SHARE_APPENDED': {
-        this.broadcastToOthers(ws, serializePublicSyncEvent({ type: 'DIARY_UPDATED', date: parsed.date, source: 'share' }))
-        break
-      }
-      case 'FOLDER_SHARING_REPORT': {
-        this.broadcastToOthers(ws, serializePublicSyncEvent({ type: 'FOLDER_SHARING_UPDATED', sharing: parsed.sharing }))
-        break
-      }
-    }
+    })
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    this.clearBulkOnDisconnect(ws)
-    this.broadcastSocketState(ws)
-    try { ws.close(code, reason) } catch { /* already closed */ }
+    try {
+      if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) ws.close(code, reason)
+      else ws.close()
+    } catch { /* already closed */ }
+    await this.socketDisconnected(ws)
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    this.clearBulkOnDisconnect(ws)
-    this.broadcastSocketState(ws)
     try { ws.close(1011, 'WebSocket error') } catch { /* already closed */ }
+    await this.socketDisconnected(ws)
+  }
+
+  private socketDisconnected(ws: WebSocket): Promise<void> {
+    return this.serializeSocketEvent(async () => {
+      const importId = this.clearSocketImport(ws)
+      const sockets = await this.authorizedSockets(ws)
+      this.broadcastFinishedImports(sockets, [importId])
+      this.broadcastSocketState(sockets)
+    })
   }
 
   private async serialize<T>(operation: () => Promise<T>): Promise<T> {
@@ -618,17 +667,31 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       if (!record || record.sessionHandle !== sessionHandle || record.expiresAt <= Date.now()) {
         return new Response('Unauthorized', { status: 401 })
       }
-      const active = await activePasskeySessionHandles([sessionHandle], this.env)
-      if (!active.has(sessionHandle) || record.expiresAt <= Date.now()) {
-        return new Response('Unauthorized', { status: 401 })
-      }
-      const pair = new WebSocketPair()
-      const client = pair[0]
-      const server = pair[1]
-      this.ctx.acceptWebSocket(server, [sessionHandle])
-      writeWsAttachment(server, { editingDate: null, bulkKind: null })
-      this.broadcastSocketState()
-      return new Response(null, { status: 101, webSocket: client })
+      return this.serializeSocketEvent(async () => {
+        const active = await activePasskeySessionHandles([sessionHandle], this.env)
+        if (!active.has(sessionHandle) || record.expiresAt <= Date.now()) {
+          return new Response('Unauthorized', { status: 401 })
+        }
+        const migrations = await this.ctx.storage.list<number>({ prefix: MIGRATION_PREFIX })
+        const sockets = await this.authorizedSockets()
+        const pair = new WebSocketPair()
+        const client = pair[0]
+        const server = pair[1]
+        const connection = { socket: server, handle: sessionHandle }
+        this.ctx.acceptWebSocket(server, [sessionHandle])
+        writeWsAttachment(server, { editingDate: null, importId: null })
+        const operations: BulkOperation[] = []
+        for (const { socket } of sockets) {
+          const operationId = readWsAttachment(socket).importId
+          if (operationId) operations.push({ operationId, kind: 'import' })
+        }
+        for (const key of migrations.keys()) {
+          operations.push({ operationId: key.slice(MIGRATION_PREFIX.length), kind: 'migrate' })
+        }
+        this.sendTo([connection], JSON.stringify({ type: 'BULK_OPERATIONS_ACTIVE', operations } satisfies DiarySocketEvent))
+        this.broadcastSocketState([...sockets, connection])
+        return new Response(null, { status: 101, webSocket: client })
+      })
     }
     if (request.url !== DIARY_UPLOAD_URL || request.method !== 'POST') return new Response(null, { status: 404 })
     const input = await request.json<DiaryUploadInput>()

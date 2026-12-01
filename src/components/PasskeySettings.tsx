@@ -11,7 +11,7 @@ import type { DeviceSessionStatus } from '../lib/tabSession'
 import { subscribeVaultHandoff } from '../lib/vaultHandoff'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
 
-export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSignal = 0, connectedSessionsCount = 1 }: { userId: string | null; busy: boolean; error: string | null; onAdd: () => Promise<void>; phase?: PasskeyPhase | null; refreshSignal?: number; connectedSessionsCount?: number }) {
+export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSignal = 0, connectedSessionsCount = null }: { userId: string | null; busy: boolean; error: string | null; onAdd: () => Promise<void>; phase?: PasskeyPhase | null; refreshSignal?: number; connectedSessionsCount?: number | null }) {
   const { t, language } = useI18n()
   const [credentials, setCredentials] = useState<PasskeyCredentialSummary[]>([])
   const [currentCredentialId, setCurrentCredentialId] = useState<string | null>(null)
@@ -234,8 +234,8 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
     }} />}
     {error && <p role={error === 'cancelled' ? 'status' : 'alert'}>{authFeedback(error, t.login)}</p>}
     {status && <p role="status">{status}</p>}
-    {userId && connectedSessionsCount > 1 && <div className="passkey-sessions-control">
-      <p role="status">{t.login.passkeyConnectedSessions(connectedSessionsCount)}</p>
+    {userId && <div className="passkey-sessions-control">
+      {connectedSessionsCount !== null && <p role="status">{t.login.passkeyConnectedSessions(connectedSessionsCount)}</p>}
       <button className="passkey-device-btn" type="button" disabled={busy || revokingOthers} onClick={() => { void lockOtherDevices() }}>
         {revokingOthers ? t.login.passkeyRevokingOthers : t.login.passkeyRevokeOthers}
       </button>

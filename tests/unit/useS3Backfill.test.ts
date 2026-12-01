@@ -61,4 +61,30 @@ describe('useS3Backfill token expiry', () => {
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(continueS3Backfill).toHaveBeenCalledTimes(calls)
   })
+
+  it('uses the fallback poll when socket messages report the same checkpoint', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(loadS3Settings).mockResolvedValue(null)
+      vi.mocked(continueS3Backfill).mockResolvedValue(undefined)
+      const { result } = renderHook(() => useS3Backfill(true, undefined, false, true))
+      await act(async () => {})
+      const checkpoint = { total: 40, done: 20, failed: [], updatedAt: '2026-12-01T12:00:00.000Z' }
+      act(() => result.current.applySocketProgress(checkpoint))
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      expect(continueS3Backfill).toHaveBeenCalledExactlyOnceWith(checkpoint)
+
+      const stalled = { ...checkpoint, updatedAt: '2026-12-01T12:00:01.000Z' }
+      act(() => result.current.applySocketProgress(stalled, 'S3 temporarily unavailable'))
+      vi.mocked(loadS3Settings).mockResolvedValue({
+        enabled: true, roleArn: 'role', bucket: 'bucket', region: 'region', backfillProgress: stalled,
+      })
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_499) })
+      expect(continueS3Backfill).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(continueS3Backfill).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -5,22 +5,16 @@ import { forwardS3Backup } from '../../_shared/s3BackupRequest'
 import type { DiarySyncChange } from '../../../src/types'
 
 async function notifyMigrationEvent(context: EventContext<Env, string, Data>, event: DiarySyncChange): Promise<void> {
-  const { accessToken, sessionId, session } = context.data
-  if (!session?.user_id || !context.env.S3_WORKFLOW_SERVICE) return
+  const { session } = context.data
+  if (!session?.user_id || !context.env.DIARY_WRITER) return
   try {
-    await context.env.S3_WORKFLOW_SERVICE.notifySyncEvent({
-      sessionId,
-      accountKey: session.user_id,
-      vaultKey: session.vault_key,
-      accessToken,
-      expiresAt: session.expires_at ?? 0,
-      idToken: context.data.idToken,
-      event,
-    })
+    await context.env.DIARY_WRITER.getByName(session.user_id).notifySyncEvent(event)
   } catch {
     // Best-effort notification
   }
 }
+
+const MIGRATION_REFRESH_MS = 5 * 60_000
 
 // One-time migration endpoint: renames legacy `.md` diary files to `.txt`.
 // Idempotent and safe to call repeatedly; returns the number of files renamed.
@@ -28,13 +22,19 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   const { accessToken, sessionId, session } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  const startNotify = notifyMigrationEvent(context, { type: 'BULK_OPERATION_STARTED', kind: 'migrate' })
-  if (typeof context.waitUntil === 'function') context.waitUntil(startNotify)
-  else await startNotify
+  const operationId = crypto.randomUUID()
+  const markActive = () => notifyMigrationEvent(context, { type: 'BULK_OPERATION_STARTED', kind: 'migrate', operationId })
+  await markActive()
+  let refreshAt = Date.now() + MIGRATION_REFRESH_MS
 
   let migratedDates: string[] = []
   try {
-    migratedDates = await migrateMdToTxt(accessToken, sessionId, session, context.env)
+    migratedDates = await migrateMdToTxt(accessToken, sessionId, session, context.env, () => {
+      const now = Date.now()
+      if (now < refreshAt) return
+      refreshAt = now + MIGRATION_REFRESH_MS
+      return markActive()
+    })
   } catch {
     console.error('migrate.ts: Failed to migrate entries')
     return jsonResponse({ error: 'Internal error' }, 500)
@@ -42,6 +42,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
     const finishNotify = notifyMigrationEvent(context, {
       type: 'BULK_OPERATION_FINISHED',
       kind: 'migrate',
+      operationId,
       count: migratedDates.length,
     })
     if (typeof context.waitUntil === 'function') context.waitUntil(finishNotify)

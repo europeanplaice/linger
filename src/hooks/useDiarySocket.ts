@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../api/driveEntries'
-import type { BackfillProgress, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent } from '../types'
+import type { BackfillProgress, BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent } from '../types'
 import { useLatestRef } from './useEvent'
 
 const HEARTBEAT_INTERVAL_MS = 45_000
 const BASE_RECONNECT_MS = 1_000
 const MAX_RECONNECT_MS = 30_000
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const BULK_ID_RE = /^[0-9a-f-]{36}$/
+
+function isBulkOperation(value: unknown): value is BulkOperation {
+  if (!value || typeof value !== 'object') return false
+  const v = value as Record<string, unknown>
+  return typeof v.operationId === 'string' && BULK_ID_RE.test(v.operationId) && (v.kind === 'import' || v.kind === 'migrate')
+}
 
 function isValidBackfillProgress(value: unknown): value is BackfillProgress {
   if (!value || typeof value !== 'object') return false
@@ -46,9 +53,11 @@ function isDiarySocketEvent(value: unknown): value is DiarySocketEvent {
     case 'FOLDER_SHARING_UPDATED':
       return isValidSharing(v.sharing)
     case 'BULK_OPERATION_STARTED':
-      return v.kind === 'import' || v.kind === 'migrate'
+      return isBulkOperation(v)
     case 'BULK_OPERATION_FINISHED':
-      return (v.kind === 'import' || v.kind === 'migrate') && typeof v.count === 'number' && Number.isFinite(v.count)
+      return typeof v.count === 'number' && Number.isFinite(v.count) && isBulkOperation(v)
+    case 'BULK_OPERATIONS_ACTIVE':
+      return Array.isArray(v.operations) && v.operations.every(isBulkOperation)
     case 'EDITING_PRESENCE':
       return Array.isArray(v.dates) && v.dates.every(d => typeof d === 'string' && DATE_RE.test(d))
     case 'CONNECTED_SESSIONS':

@@ -58,7 +58,7 @@ function buildIndexInWorker(
   })
 }
 
-export function useTfIdfSearch(owner: string | null = null) {
+export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) {
   const [ready, setReady] = useState(false)
   const [indexVersion, setIndexVersion] = useState(0)
   const indexRef = useRef<TfIdfIndex | null>(null)
@@ -107,7 +107,7 @@ export function useTfIdfSearch(owner: string | null = null) {
       })
 
     return () => { cancelled = true; rebuildGenerationRef.current++ }
-  }, [owner])
+  }, [owner, folderRevision])
 
   const updateEntry = useCallback((date: string, content: string) => {
     overridesRef.current.set(date, content)

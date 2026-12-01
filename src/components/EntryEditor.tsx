@@ -63,6 +63,22 @@ export interface ReauthSaveFailure {
   draftRetained: boolean
 }
 
+interface PendingShareAppend {
+  date: string
+  text: string
+  previousOccurrences: number
+}
+
+function countOccurrences(content: string, text: string): number {
+  let count = 0
+  let position = content.indexOf(text)
+  while (position !== -1) {
+    count++
+    position = content.indexOf(text, position + text.length)
+  }
+  return count
+}
+
 interface Props {
   date: string
   getContent: (date: string, options?: { forceNetwork?: boolean }) => Promise<LoadedDiaryEntry | null>
@@ -268,6 +284,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const discardToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [discardedConflict, setDiscardedConflict] = useState<{
     text: string
+    sharedAppend: PendingShareAppend | undefined
     savedBaseContent: string | null
     baseVersion: string | null
     fileId: string | null
@@ -408,7 +425,20 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // read current props/state without being torn down on every change.
   const onSaveRef = useLatestRef(onSave)
   const onShareAppendedRef = useLatestRef(onShareAppended)
-  const shareAppendedDateRef = useRef<string | null>(null)
+  const shareAppends = useRef(new Map<string, PendingShareAppend>())
+  const reauthShareAppend = useRef<PendingShareAppend | undefined>(undefined)
+  const discardedShareAppend = useRef<PendingShareAppend | undefined>(undefined)
+  const captureShareAppend = useCallback((date: string, content: string) => {
+    const append = shareAppends.current.get(date)
+    if (append && countOccurrences(content, append.text) > append.previousOccurrences) return append
+    shareAppends.current.delete(date)
+    return undefined
+  }, [])
+  const notifySavedShare = useCallback((append: PendingShareAppend | undefined, saved: LoadedDiaryEntry) => {
+    if (!append || saved.entry.date !== append.date || countOccurrences(saved.entry.content, append.text) <= append.previousOccurrences) return
+    if (shareAppends.current.get(append.date) === append) shareAppends.current.delete(append.date)
+    onShareAppendedRef.current?.(append.date)
+  }, [onShareAppendedRef])
   const getContentRef = useLatestRef(getContent)
   const startupCachedContentRef = useLatestRef(startupCachedContent)
   const onStartupEntryLoadedRef = useLatestRef(onStartupEntryLoaded)
@@ -696,6 +726,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     s3PollTokenRef.current += 1 // invalidate any in-flight poll for the entry we're leaving
     s3AutoRetryKeyRef.current = null
     setDiscardedText(null)
+    discardedShareAppend.current = undefined
     clearConflictUndo()
     if (discardToastTimerRef.current) { clearTimeout(discardToastTimerRef.current); discardToastTimerRef.current = null }
     if (justSavedTimerRef.current) { clearTimeout(justSavedTimerRef.current); justSavedTimerRef.current = null }
@@ -776,7 +807,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     if (loading || loadFailed || !pendingSharedText) return
     const previous = textRef.current.trimEnd()
     setText(previous ? `${previous}\n\n${pendingSharedText}` : pendingSharedText)
-    shareAppendedDateRef.current = currentDateRef.current
+    shareAppends.current.set(date, { date, text: pendingSharedText, previousOccurrences: countOccurrences(previous, pendingSharedText) })
     onConsumeSharedText?.()
   }
 
@@ -903,6 +934,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   useEffect(() => {
     if (!reauthSaveResult || reauthSaveResult.entry.date !== date || displayedReauthResult.current === reauthSaveResult) return
     displayedReauthResult.current = reauthSaveResult
+    notifySavedShare(reauthShareAppend.current, reauthSaveResult)
+    reauthShareAppend.current = undefined
 
     const content = reauthSaveResult.entry.content
     const currentText = textRef.current
@@ -927,7 +960,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       setText(content)
       setStatus(t.session.saveRestored)
     }
-  }, [date, reauthSaveResult, t.session.saveRestored, setBaseVersionValue, setFileIdValue, setSavedTextValue, setText, resetS3ForVersion])
+  }, [date, reauthSaveResult, notifySavedShare, t.session.saveRestored, setBaseVersionValue, setFileIdValue, setSavedTextValue, setText, resetS3ForVersion])
 
   const displayedReauthFailure = useRef<ReauthSaveFailure | null>(null)
   useEffect(() => {
@@ -953,6 +986,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
     draftWriteGenRef.current += 1
     const currentText = textRef.current
+    const sharedAppend = captureShareAppend(date, currentText)
     const currentFileId = fileIdRef.current
     const currentBaseVersion = baseVersionRef.current
     const currentBaseContent = baseContentRef.current
@@ -971,10 +1005,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         const saved = await onSaveRef.current(date, currentText, currentBaseVersion, undefined, currentBaseContent, {
           ...options, baseFileId: currentFileId, mergeOnConflict: true,
         })
-        if (shareAppendedDateRef.current === date) {
-          shareAppendedDateRef.current = null
-          onShareAppendedRef.current?.(date)
-        }
+        notifySavedShare(sharedAppend, saved)
         if (dateGenerationRef.current !== dateGeneration) return true
         const newVersion = saved.meta.version ?? null
         const savedContent = saved.entry.content
@@ -1023,6 +1054,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         if (explicit) haptics.success()
         return true
       } catch (e) {
+        if (e instanceof TokenExpiredError) reauthShareAppend.current = sharedAppend
         if (dateGenerationRef.current !== dateGeneration) return false
         // Offline: the fetch never reached Drive. Keep the edits dirty and let the
         // reconnect effect retry rather than reporting a hard failure.
@@ -1053,7 +1085,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const pending = run().finally(() => { saveInFlightRef.current = null })
     saveInFlightRef.current = pending
     return pending
-  }, [date, draftOwner, savedStatus, t, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setSavedTextValue, setText, startSave, completeSave, pollS3Status, triggerJustSaved, persistLocalDraft])
+  }, [date, draftOwner, savedStatus, t, captureShareAppend, notifySavedShare, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setSavedTextValue, setText, startSave, completeSave, pollS3Status, triggerJustSaved, persistLocalDraft])
 
   const handleExplicitSave = useCallback(async () => {
     const ok = await save(true)
@@ -1110,6 +1142,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const discardedDraft = textRef.current
     const snapshot = {
       text: discardedDraft,
+      sharedAppend: shareAppends.current.get(date),
       savedBaseContent: baseContentRef.current,
       baseVersion: baseVersionRef.current,
       fileId: fileIdRef.current,
@@ -1119,6 +1152,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       pendingOfflineSave: pendingOfflineSaveRef.current,
       focusUndo,
     }
+    shareAppends.current.delete(date)
     setHasConflict(false)
     const remoteText = conflictRemote?.entry.content ?? ''
     setText(remoteText)
@@ -1144,6 +1178,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const snapshot = discardedConflict
     clearConflictUndo()
     setText(snapshot.text)
+    if (snapshot.sharedAppend) shareAppends.current.set(date, snapshot.sharedAppend)
     setSavedTextValue(snapshot.savedBaseContent)
     setBaseVersionValue(snapshot.baseVersion)
     setFileIdValue(snapshot.fileId)
@@ -1203,6 +1238,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setStatus('')
     try {
       const currentText = textRef.current
+      const sharedAppend = captureShareAppend(date, currentText)
       // Save against the remote version the user just reviewed instead of blind
       // force=true, so a newer edit arriving while the conflict panel was open
       // still surfaces as a conflict instead of being silently clobbered.
@@ -1211,10 +1247,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       const saved = await onSaveRef.current(date, currentText, targetVersion, false, targetBaseContent, {
         baseFileId: conflictRemote?.meta.id ?? null,
       })
-      if (shareAppendedDateRef.current === date) {
-        shareAppendedDateRef.current = null
-        onShareAppendedRef.current?.(date)
-      }
+      notifySavedShare(sharedAppend, saved)
       const newVersion = saved.meta.version ?? null
       setSavedTextValue(currentText)
       setBaseVersionValue(newVersion)
@@ -1397,6 +1430,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const handleDiscardClick = () => {
     const previous = text
+    discardedShareAppend.current = shareAppends.current.get(date)
+    shareAppends.current.delete(date)
     setText(savedTextRef.current)
     setAutoSavePausedValue(false)
     setStatus('')
@@ -1418,6 +1453,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const handleUndoDiscard = () => {
     if (discardedText !== null) {
       setText(discardedText)
+      if (discardedShareAppend.current) shareAppends.current.set(date, discardedShareAppend.current)
+      discardedShareAppend.current = undefined
       setDiscardedText(null)
       if (discardToastTimerRef.current) clearTimeout(discardToastTimerRef.current)
     }
@@ -1437,6 +1474,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       if (!target || target.date !== date) throw new Error('Reload the entry before deleting it')
       const { fileId, baseVersion } = target
       await onDelete(date, { fileId, baseVersion })
+      shareAppends.current.delete(date)
       setShowDeleteModal(false)
       setRemoteUpdateAvailable(false)
       applyLoadedEntry(null)

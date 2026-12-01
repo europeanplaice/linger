@@ -70,6 +70,11 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     if (needsBackfill) await beginBackfill(token, sessionId, session, env, nextRecord)
     const meta = await writeJsonFile(token, folderId, S3_SETTINGS_FILE_NAME, config, record?.configFileId)
     session.s3_settings_file_id = meta.id
+    session.s3_settings_negative_cache_at = undefined
+    if (nextRecord.statusFileId) {
+      session.s3_status_file_id = nextRecord.statusFileId
+      session.s3_status_negative_cache_at = undefined
+    }
     await saveSession(sessionId, session, env)
     // Preserve failures and an unfinished run on a plain settings save.
     await emitDiaryEvent(env, session.user_id, { type: 'S3_SETTINGS_UPDATED' }, sessionId)
@@ -93,6 +98,9 @@ export async function executeS3Backup(token: string, sessionId: string, session:
   const progress = record.status.backfillProgress
   if (operation.kind === 'continue') {
     if (!progress || progress.finishedAt) return jsonResponse({ ok: true, done: true })
+    if (operation.checkpoint && (progress.done !== operation.checkpoint.done || progress.updatedAt !== operation.checkpoint.updatedAt)) {
+      return jsonResponse({ ok: true })
+    }
     // Old progress without a resumable scope is unsafe. Rebuild from Drive rather
     // than declaring unseen entries complete.
     if (!progress.remaining) {

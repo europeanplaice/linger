@@ -299,7 +299,7 @@ async function withFolderFallback<T>(
   op: (folderId: string) => Promise<T>,
   folderOptions?: EnsureFolderOptions,
 ): Promise<T> {
-  const folderId = await ensureFolder(token, sessionId, session, env, { ...folderOptions, allowCached: true })
+  const folderId = await ensureFolder(token, sessionId, session, env, { ...folderOptions, allowCached: folderOptions?.allowCached ?? true })
   try {
     return await op(folderId)
   } catch (e) {
@@ -649,7 +649,13 @@ export async function cancelEntryUpload(url: string): Promise<void> {
 // any S3 mirror of these dates stamped with a now-stale version (see s3.ts's
 // isAtLeast), so callers must re-mirror them or their sync status gets stuck
 // reporting "pending" forever — see migrate.ts.
-export async function migrateMdToTxt(token: string, sessionId: string, session: SessionData, env: Env): Promise<string[]> {
+export async function migrateMdToTxt(
+  token: string,
+  sessionId: string,
+  session: SessionData,
+  env: Env,
+  onRenamed?: () => Promise<void> | undefined,
+): Promise<string[]> {
   const files = await listEntries(token, sessionId, session, env)
   const legacy = files
     .map(f => ({ file: f, date: f.name.match(/^diary-(\d{4}-\d{2}-\d{2})\.md$/)?.[1] }))
@@ -666,6 +672,8 @@ export async function migrateMdToTxt(token: string, sessionId: string, session: 
       }),
       r => r.json() as Promise<{ id: string }>,
     )
+    const notification = onRenamed?.()
+    if (notification) await notification
   }
   return legacy.map(e => e.date)
 }

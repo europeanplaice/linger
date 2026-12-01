@@ -28,10 +28,15 @@ export const onRequest: PagesFunction<Env, string, Data> = async (context) => {
   if (originError) return originError
 
   const sessionId = parseSessionId(context.request)
-  if (!sessionId) return jsonResponse({ error: 'Unauthorized' }, 401)
+  const vaultUser = context.request.headers.get('X-Linger-Vault-User')
+  const revokedHeaders = { 'Cache-Control': 'no-store', 'X-Linger-Session-Revoked': '1' }
+  if (!sessionId) return jsonResponse({ error: 'Unauthorized' }, 401, vaultUser ? revokedHeaders : undefined)
   const session = await getSession(sessionId, context.env, context.request.headers.get('X-Linger-Vault-Key') ?? undefined)
+  if (!session && context.env.AUTH_DB && await isSessionRevoked(sessionId, context.env)) {
+    return jsonResponse({ error: 'Session revoked' }, 401, revokedHeaders)
+  }
   if (!session || !session.google_sub) return jsonResponse({ error: 'Vault unlock required' }, 401)
-  if (session.user_id !== context.request.headers.get('X-Linger-Vault-User')) return jsonResponse({ error: 'Account changed' }, 401, { 'X-Linger-Account-Changed': '1' })
+  if (session.user_id !== vaultUser) return jsonResponse({ error: 'Account changed' }, 401, { 'X-Linger-Account-Changed': '1' })
   const accountError = validateRequestAccount(context.request, session)
   if (accountError) return accountError
 
@@ -86,6 +91,7 @@ export const onRequest: PagesFunction<Env, string, Data> = async (context) => {
   const secure = !context.env.SESSION_DOMAIN.startsWith('http://')
   const revokedResponse = () => {
     const res = jsonResponse({ error: 'Session revoked' }, 401, {
+      ...revokedHeaders,
       'Set-Cookie': clearSessionCookie(secure),
     })
     if (secure) res.headers.append('Set-Cookie', clearLegacySessionCookie(true))
