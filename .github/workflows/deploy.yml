@@ -179,7 +179,9 @@ jobs:
           DEPLOYMENT_URL: ${{ steps.production-pages-deploy.outputs.deployment-url }}
         run: node scripts/check-deployment.mjs "$DEPLOYMENT_URL"
 
+      # Keep the custom-domain probe opt-in while Bot Fight Mode challenges hosted runners.
       - name: Verify production custom domain
+        if: vars.VERIFY_CUSTOM_DOMAIN == 'true'
         timeout-minutes: 3
         run: node scripts/check-deployment.mjs https://linger.europeanplaice.com dist
 
@@ -257,5 +259,6 @@ jobs:
         run: node scripts/check-deployment.mjs "$DEPLOYMENT_URL"
 
       - name: Verify staging custom domain
+        if: vars.VERIFY_CUSTOM_DOMAIN == 'true'
         timeout-minutes: 3
         run: node scripts/check-deployment.mjs https://staging.linger.europeanplaice.com dist
