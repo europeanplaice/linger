@@ -107,6 +107,7 @@ interface Window {
       milestones?: import('../src/types').Milestone[]
       enableMilestoneAdd?: boolean
       relatedDates?: string[]
+      s3BackupEnabled?: boolean | null
     }) => void
     saveCalls: () => { date: string; content: string; baseVersion: string | null; force?: boolean }[]
     saveCallsWithBaseContent: () => {

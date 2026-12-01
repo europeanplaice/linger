@@ -98,4 +98,66 @@ describe('EntryEditor S3 status polling', () => {
     expect(screen.getByTitle('Not backed up yet — tap to retry').classList.contains('editor-meta-badge--unconfirmed')).toBe(true)
     expect(retryS3EntrySync).not.toHaveBeenCalled()
   })
+
+  it('does not flash the AWS badge before disabled resolves when s3BackupEnabled is null', async () => {
+    const pendingStatus = deferred<{ status: 'disabled' }>()
+    vi.mocked(getS3EntryStatus).mockReturnValueOnce(pendingStatus.promise)
+    const { container } = await act(async () => renderEditor({ s3BackupEnabled: null }))
+
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('.editor-meta-s3-slot')).toBeNull()
+
+    await act(async () => { pendingStatus.resolve({ status: 'disabled' }) })
+    expect(container.querySelector('.editor-meta-s3-slot')).toBeNull()
+  })
+
+  it('skips status polling and hides the AWS badge when s3BackupEnabled is false', async () => {
+    const { container } = await act(async () => renderEditor({ s3BackupEnabled: false }))
+
+    expect(getS3EntryStatus).not.toHaveBeenCalled()
+    expect(container.querySelector('.editor-meta-s3-slot')).toBeNull()
+  })
+
+  it('shows the checking AWS badge immediately while pending when s3BackupEnabled is true', async () => {
+    const pendingStatus = deferred<{ status: 'synced' }>()
+    vi.mocked(getS3EntryStatus).mockReturnValueOnce(pendingStatus.promise)
+    await act(async () => renderEditor({ s3BackupEnabled: true }))
+
+    expect(screen.getByTitle('Checking AWS backup status…')).toBeTruthy()
+    await act(async () => { pendingStatus.resolve({ status: 'synced' }) })
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+  })
+
+  it('shows the checking AWS badge immediately on subsequent navigation after S3 is confirmed enabled', async () => {
+    const secondStatus = deferred<{ status: 'synced' }>()
+    vi.mocked(getS3EntryStatus)
+      .mockResolvedValueOnce({ status: 'synced' })
+      .mockReturnValueOnce(secondStatus.promise)
+    const { rerender } = await act(async () => renderEditor())
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+
+    const nextDate = '2026-05-02'
+    await act(async () => {
+      rerender(
+        <I18nProvider initialLanguage="en">
+          <EntryEditor
+            date={nextDate}
+            getContent={async () => ({
+              entry: { date: nextDate, content: 'next content' },
+              meta: { id: 'file-2', name: `diary-${nextDate}.md`, version: '2' },
+            })}
+            onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+            autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+            pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+            reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+            onExpired={noop}
+          />
+        </I18nProvider>,
+      )
+    })
+
+    expect(screen.getByTitle('Checking AWS backup status…')).toBeTruthy()
+    await act(async () => { secondStatus.resolve({ status: 'synced' }) })
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+  })
 })

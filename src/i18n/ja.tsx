@@ -288,6 +288,7 @@ export const ja: Dictionary = {
     sharedTextReady: 'Linger にテキストが共有されました。',
     sharedTextUnavailable: '共有されたテキストを受け取れませんでした。元のアプリからもう一度共有してください。',
     addSharedText: 'この日記に追加',
+    savingBeforeNavigation: '変更を保存してから移動します…',
     unsavedLeave: '未保存の変更があります。移動前に保存しますか？',
     remoteUpdateTitle: '新しい更新があります。',
     remoteUpdateHint: '別の場所でこの日記が更新されました。準備ができたら最新の内容を読み込めます。編集中の場合は先に保存または競合を解決してください。',

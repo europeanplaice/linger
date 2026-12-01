@@ -194,7 +194,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       </button>
     </div>
     {loading && <p role="status">{t.login.passkeyLoading}</p>}
-    {listError && <p role="alert">{listError}</p>}
+    {listError && <p className="notice notice-error" role="alert">{listError}</p>}
     {!loading && !listError && credentials.length === 0 && <p>{t.login.passkeyEmpty}</p>}
     {!loading && !listError && credentials.length === 1 && <p>{t.login.passkeyBackupHint}</p>}
     {credentials.length > 0 && <ul className="passkey-credential-list" aria-label={t.login.passkeySavedTitle}>
@@ -222,7 +222,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
         {deviceSession.revocationPending ? t.login.passkeyForgetRetry : t.login.passkeyForgetDevice}
       </button>
     </>}
-    {(forgetError || deviceSession?.revocationPending) && <p role="alert">{forgetError ? t.login.passkeyForgetError : t.login.passkeyForgetPending}</p>}
+    {(forgetError || deviceSession?.revocationPending) && <p className={`notice ${forgetError ? 'notice-error' : 'notice-warning'}`} role="alert">{forgetError ? t.login.passkeyForgetError : t.login.passkeyForgetPending}</p>}
     <button ref={signInChoiceButton} className="passkey-device-btn" type="button" disabled={busy || !userId || forgetting} aria-expanded={choosingSignIn} onClick={() => setChoosingSignIn(value => !value)}>{t.login.passkeyRememberPrompt}</button>
     {choosingSignIn && <RememberDevicePrompt onSaved={() => {
       setForgetError(false)
@@ -239,7 +239,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       <button className="passkey-device-btn" type="button" disabled={busy || revokingOthers} onClick={() => { void lockOtherDevices() }}>
         {revokingOthers ? t.login.passkeyRevokingOthers : t.login.passkeyRevokeOthers}
       </button>
-      {revokeOthersError && <p role="alert">{t.login.passkeyRevokeOthersError}</p>}
+      {revokeOthersError && <p className="notice notice-error" role="alert">{t.login.passkeyRevokeOthersError}</p>}
     </div>}
     {userId && <details className="passkey-recovery-settings" onToggle={event => { if (!event.currentTarget.open) setRecoveryConfirmed(false) }}>
       <summary>{t.login.passkeyRecoveryRetire}</summary>
@@ -251,7 +251,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       <button className="settings-copy-btn" type="button" disabled={busy || recovering || !recoveryConfirmed} onClick={() => { void retirePrevious() }}>
         {recovering ? t.login.passkeyRecoveryRetiring : t.login.passkeyRecoveryRetireAction}
       </button>
-      {recoveryError && <p role="alert">{recoveryError}</p>}
+      {recoveryError && <p className="notice notice-error" role="alert">{recoveryError}</p>}
       {recoveryResult !== null && <p role="status">{recoveryResult > 0 ? t.login.passkeyRecoveryRetired : t.login.passkeyRecoveryNoMatches}</p>}
     </details>}
     </div>
@@ -259,7 +259,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       <h4 id="passkey-delete-title">{t.login.passkeyDeleteTitle}</h4>
       {selected && <p>{selected.name || `${t.login.passkeyShortId} ${selected.credentialId.slice(0, 8)}…`}</p>}
       <p>{t.login.passkeyDeleteWarning}</p>
-      {deleteError && <p role="alert">{deleteError}</p>}
+      {deleteError && <p className="notice notice-error" role="alert">{deleteError}</p>}
       <div className="passkey-gate-actions">
         <button className="settings-copy-btn" type="button" autoFocus disabled={deleting} onClick={() => { dialog.current?.close(); setSelected(null) }}>{t.common.close}</button>
         <button className="settings-copy-btn" type="button" disabled={deleting} onClick={() => { void confirmDelete() }}>{deleting ? t.login.passkeyWorking : t.login.passkeyDeleteConfirm}</button>
@@ -271,7 +271,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
         <label className="passkey-name-label" htmlFor="passkey-name">{t.login.passkeyName}</label>
         <input id="passkey-name" name="passkey-name" autoComplete="off" maxLength={80} required disabled={savingName} value={name} aria-describedby="passkey-name-help" onChange={event => setName(event.target.value)} />
         <p id="passkey-name-help">{t.login.passkeyNameHelp}</p>
-        {renameError && <p role="alert">{renameError}</p>}
+        {renameError && <p className="notice notice-error" role="alert">{renameError}</p>}
         <div className="passkey-gate-actions">
           <button className="settings-copy-btn" type="button" disabled={savingName} onClick={() => renameDialog.current?.close()}>{t.common.cancel}</button>
           <button className="settings-copy-btn" type="submit" disabled={savingName || !name.trim()}>{savingName ? t.common.savingEllipsis : t.common.save}</button>

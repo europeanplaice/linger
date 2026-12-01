@@ -8,6 +8,7 @@ const BACKFILL_POLL_DISCONNECTED_MS = 5_000
 const CHUNK_CONTINUE_DELAY_MS = 500
 
 export interface UseS3BackfillResult {
+  backupEnabled: boolean | null
   backfillProgress: BackfillProgress | null
   lastSyncError: string | null
   lastSyncErrorAt: string | null
@@ -28,7 +29,7 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
   const [backfillProgress, setBackfillProgress] = useState<BackfillProgress | null>(null)
   const [lastSyncError, setLastSyncError] = useState<string | null>(null)
   const [lastSyncErrorAt, setLastSyncErrorAt] = useState<string | null>(null)
-  const [backupEnabled, setBackupEnabled] = useState(false)
+  const [backupEnabled, setBackupEnabled] = useState<boolean | null>(null)
   // Set right after a backfill-starting action, before the server has had a chance to
   // write the first backfillProgress record — keeps polling started even though
   // backfillProgress is still null at that point. Cleared once any poll response arrives.
@@ -59,7 +60,11 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
   }, [])
 
   useEffect(() => {
-    if (!isSignedIn || tokenExpired) return
+    if (!isSignedIn) {
+      setBackupEnabled(null)
+      return
+    }
+    if (tokenExpired) return
     let cancelled = false
     void readSettings(() => cancelled).catch(e => {
       if (cancelled) return
@@ -116,7 +121,7 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
     }
   }, [isSignedIn, tokenExpired])
 
-  const backfillActive = isSignedIn && !tokenExpired && (expectingBackfill || (backupEnabled && backfillProgress !== null && !backfillProgress.finishedAt))
+  const backfillActive = isSignedIn && !tokenExpired && (expectingBackfill || (backupEnabled === true && backfillProgress !== null && !backfillProgress.finishedAt))
   useEffect(() => {
     if (!backfillActive) return
     let cancelled = false
@@ -144,6 +149,7 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
   }, [backfillActive, onTokenExpired, socketConnected, advance, readSettings])
 
   return {
+    backupEnabled,
     backfillProgress,
     lastSyncError,
     lastSyncErrorAt,

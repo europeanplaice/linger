@@ -234,7 +234,7 @@ export function MilestoneFormModal({ mode, milestone, initialDate, onSave, onClo
           </p>
         </div>
         {errors.length > 0 && (
-          <div className="settings-milestone-errors" role="alert">
+          <div className="settings-milestone-errors notice notice-error" role="alert">
             {errors.map((e, i) => <span key={i} className="settings-milestone-error">{e}</span>)}
           </div>
         )}

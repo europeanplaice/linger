@@ -47,5 +47,5 @@ export function Turnstile({ action, onToken, onFailure, resetKey, language }: { 
     return () => { active = false; if (widget.current && api) api.remove(widget.current); widget.current = null; callback.current('') }
   }, [action])
   useEffect(() => { if (resetKey && widget.current) window.turnstile?.reset(widget.current) }, [resetKey])
-  return <><div ref={element} />{failed && <p role="alert">{language === 'ja' ? '認証を読み込めませんでした。ページを再読み込みしてください。' : 'Verification could not load. Please reload the page.'}</p>}</>
+  return <><div ref={element} />{failed && <p className="notice notice-error" role="alert">{language === 'ja' ? '認証を読み込めませんでした。ページを再読み込みしてください。' : 'Verification could not load. Please reload the page.'}</p>}</>
 }

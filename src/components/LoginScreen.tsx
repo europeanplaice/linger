@@ -25,15 +25,15 @@ export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetr
     <>
         <AppIcon className="login-logo" fetchPriority="high" />
         <h1>{t.documentTitle}</h1>
-        {authError === 'sign_in_failed' && <p className="session-expired-msg" role="alert">{t.login.signInFailed}</p>}
-        {authError && authError !== 'sign_in_failed' && <p className="session-expired-msg" role={authError === 'cancelled' ? 'status' : 'alert'}>{authFeedback(authError, t.login)}</p>}
+        {authError === 'sign_in_failed' && <p className="session-expired-msg notice notice-error" role="alert">{t.login.signInFailed}</p>}
+        {authError && authError !== 'sign_in_failed' && <p className={`session-expired-msg notice ${authError === 'cancelled' ? '' : 'notice-error'}`} role={authError === 'cancelled' ? 'status' : 'alert'}>{authFeedback(authError, t.login)}</p>}
         <p>{t.login.privateDiary}</p>
         <p className="login-scope-note">{t.login.driveFileScope}</p>
         {email && <p className="login-account">{t.login.googleAccount}<br /><strong>{email}</strong></p>}
         {googleConnection === 'unavailable' && <p role="status">{t.login.googleUnavailable}</p>}
         {googleConnection === 'restoring' && <p role="status">{t.login.googleRestoring}</p>}
         {tokenExpired && (
-          <p className="session-expired-msg">
+          <p className="session-expired-msg notice notice-warning">
             {t.login.sessionExpiredShort}
             <button className="btn-retry" onClick={onRetry} type="button">
               {t.login.reauthenticate}

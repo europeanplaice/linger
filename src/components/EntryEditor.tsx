@@ -115,6 +115,7 @@ interface Props {
   backDate?: string
   onGoBack?: () => void
   pendingSharedText?: string | null | false
+  s3BackupEnabled?: boolean | null
   folderSharing?: DiaryFolderSharing | null
   editingElsewhere?: boolean
   onConsumeSharedText?: () => void
@@ -255,7 +256,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended }: Props) {
+export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended }: Props) {
   const { t, locale, language } = useI18n()
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
@@ -309,9 +310,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       setJustSaved(false)
     }, 950)
   }, [])
-  // True while auto-save is silently persisting before an auto-confirmed day switch;
-  // suppresses the "unsaved — leave?" banner so it doesn't flash in auto-save mode.
-  const [autoNavSaving, setAutoNavSaving] = useState(false)
+  const [failedAutoNavDate, setFailedAutoNavDate] = useState<string | null>(null)
   // Pauses automatic Drive saves after the user clicks "Keep local" on a conflict
   // so auto-save doesn't immediately re-send the stale baseVersion and re-open
   // the conflict panel. Cleared on the next explicit/manual save or resolution.
@@ -323,13 +322,16 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const [showMilestoneModal, setShowMilestoneModal] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
   // AWS S3 backup status for the currently open entry, polled after a save; null
-  // means "not checked yet" or "S3 backup isn't enabled" (s3DisabledRef short-circuits
+  // means "not checked yet" or "S3 backup isn't enabled" (s3AvailabilityRef short-circuits
   // further checks once we learn that, to avoid a status request on every save).
   // A 'disabled' result from the poll is folded into null below (pollS3Status), so
   // this state itself never actually holds 'disabled' — narrow the type to match.
   const [s3Status, setS3Status] = useState<Exclude<S3EntrySyncStatus, 'disabled'> | null>(null)
   const [s3PollDirection, setS3PollDirection] = useState<'read' | 'write'>('read')
-  const s3DisabledRef = useRef(false)
+  const s3BackupEnabledRef = useLatestRef(s3BackupEnabled)
+  const s3AvailabilityRef = useRef<'unknown' | 'enabled' | 'disabled'>(
+    s3BackupEnabled === true ? 'enabled' : s3BackupEnabled === false ? 'disabled' : 'unknown',
+  )
   const s3PollTokenRef = useRef(0)
   // `${date}|${version}` of the last save-scoped poll that already triggered an
   // automatic re-mirror attempt (see pollS3Status) — guards against retrying the
@@ -530,7 +532,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // or a since-abandoned date) clobbering a newer one — see the
   // s3PollTokenRef bump on date change below.
   const pollS3Status = useCallback((forDate: string, version: string | null, since = '', opts: { retry?: boolean; staleDetect?: boolean } = {}) => {
-    if (s3DisabledRef.current || !version) return
+    if (s3AvailabilityRef.current === 'disabled' || s3BackupEnabledRef.current === false || !version) return
     const retry = opts.retry ?? true
     // Off for a since-less re-poll that follows a retry attempt (auto or manual) —
     // those look identical to a plain open-poll (no `since`) but an 'unconfirmed'
@@ -540,8 +542,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const staleDetect = opts.staleDetect ?? true
     const token = ++s3PollTokenRef.current
     setS3PollDirection(since || !staleDetect ? 'write' : 'read')
-    // Show the check immediately; a disabled response removes the badge.
-    setS3Status('pending')
+    // Only show the checking badge eagerly once S3 is confirmed enabled; while
+    // availability is still unknown, wait for the first non-'disabled' response so
+    // users without S3 configured never see a brief AWS icon flash.
+    if (s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
+      setS3Status('pending')
+    }
     // True once any attempt in this polling run got a real reply from the server
     // (even 'pending') rather than a synthesized one from the .catch below — see
     // the exhausted branch's unconfirmed/unverified split.
@@ -561,9 +567,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       }
       if (s3PollTokenRef.current !== token) return
       if (result.status === 'disabled') {
-        s3DisabledRef.current = true
+        s3AvailabilityRef.current = 'disabled'
         setS3Status(null)
         return
+      }
+      if (gotRealAnswer) {
+        s3AvailabilityRef.current = 'enabled'
       }
 
       // A since-less check (a plain open) getting a real, immediate 'unconfirmed'
@@ -619,7 +628,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         }
       }
 
-      setS3Status(effectiveStatus)
+      if (effectiveStatus === 'unverified' && s3AvailabilityRef.current !== 'enabled' && s3BackupEnabledRef.current === null) {
+        return
+      }
+      if (effectiveStatus !== 'pending' || s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
+        setS3Status(effectiveStatus)
+      }
       if (!retry) return
       // 'backfilling' means a server-side process is actively working toward this
       // date but may take much longer than a single save's mirror — keep checking
@@ -821,6 +835,21 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const dateGenerationRef = useRef(0)
   if (currentDateRef.current !== date) dateGenerationRef.current += 1
   currentDateRef.current = date
+
+  useEffect(() => {
+    if (s3BackupEnabled === false) {
+      s3AvailabilityRef.current = 'disabled'
+      s3PollTokenRef.current += 1
+      setS3Status(null)
+      setS3Retrying(false)
+    } else if (s3BackupEnabled === true) {
+      const wasDisabled = s3AvailabilityRef.current === 'disabled'
+      s3AvailabilityRef.current = 'enabled'
+      if (wasDisabled && baseVersionRef.current) {
+        pollS3Status(currentDateRef.current, baseVersionRef.current)
+      }
+    }
+  }, [s3BackupEnabled, pollS3Status])
 
   // Manual retry for the 'unconfirmed'/'failed' terminal states — nothing
   // server-side is going to attempt this date on its own, so re-mirror it on
@@ -1105,21 +1134,20 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     else onCancelNavigation()
   }, [save, onPendingNavigate, onCancelNavigation, pendingNavDateRef])
 
-  // In auto-save mode a pending day switch shouldn't surface the "save before
-  // leaving?" banner — just persist the edits and navigate. While offline,
-  // flush the encrypted local recovery draft and navigate immediately (it will
-  // replay automatically on reconnect). If a Drive save fails (e.g. conflict)
-  // or auto-save is paused after keeping local edits, fall back to the banner.
+  const autoNavSaving = pendingNavDate !== null && autoSave && !autoSavePaused && failedAutoNavDate !== pendingNavDate
+
+  // Persist before switching dates. Offline, flush the encrypted local draft
+  // for replay on reconnect. A failed save falls back to the unsaved banner.
   useEffect(() => {
-    if (!pendingNavDate || !autoSave || autoSavePaused) { setAutoNavSaving(false); return }
+    setFailedAutoNavDate(null)
+    if (!pendingNavDate || !autoSave || autoSavePaused) return
     let active = true
-    setAutoNavSaving(true)
     void (async () => {
       if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
         const draftOk = await flushLocalDraft()
         if (!active) return
-        setAutoNavSaving(false)
         if (draftOk) onPendingNavigate()
+        else setFailedAutoNavDate(pendingNavDate)
         return
       }
       // A blur may already have started a save. Wait for it, and also persist
@@ -1130,8 +1158,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         if (!ok) break
       }
       if (!active) return
-      setAutoNavSaving(false)
       if (ok) onPendingNavigate()
+      else setFailedAutoNavDate(pendingNavDate)
     })()
     return () => { active = false }
   }, [pendingNavDate, autoSave, autoSavePaused, isOnline, flushLocalDraft, save, onPendingNavigate])
@@ -1684,6 +1712,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     : ''
 
   const saveStatusVisible = saveStatusText !== '' && savePhase !== 'saved'
+  const statusTone = status === t.entry.failedToRefresh
+    || status === t.entry.deleteFailed
+    || status === t.entry.saveFailed
+    || status === t.session.saveStillDraft
+    || status === t.session.saveStillUnsaved ? 'error' : 'info'
   const saveAction: 'save' | 'save-now' | 'retry' | null =
     !isDirty || hasConflict || saving || loading || loadFailed || savePhase === 'offline'
       ? null
@@ -1993,14 +2026,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               exit={{ opacity: 0 }}
               transition={{ duration: 0.18 }}
             >
-              <span className="editor-meta-offline-dot" aria-hidden="true" />
+              <span className="editor-state-dot" aria-hidden="true" />
               {t.entry.offlineBadge}
             </motion.span>
           )}
         </AnimatePresence>
         {!loading && !loadFailed && (
           <span
-            className={`editor-save-status${!saveStatusVisible ? ' sr-only' : ` editor-save-status--${savePhase}`}${savePhase === 'error' && isOnline ? ' editor-save-status--error' : ''}`}
+            className={`editor-save-status${!saveStatusVisible ? ' sr-only' : ` editor-save-status--${savePhase}`}`}
             data-phase={savePhase}
             title={savePhase === 'offline' ? t.entry.offlineSavePending : undefined}
             role="status"
@@ -2015,9 +2048,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
               >
                 {savePhase === 'saving' ? (
-                  <span className="btn-saving-spinner editor-save-spinner" aria-hidden="true" />
+                  <span className="editor-save-spinner" aria-hidden="true" />
                 ) : (
-                  <span className={`editor-save-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
+                  <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
                 )}
                 {saveStatusText}
               </motion.span>
@@ -2092,26 +2125,26 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         </div>
       </div>
       {shareMsgVisible && (
-        <div className="editor-share-toast" role="status">{t.entry.copiedToClipboard}</div>
+        <div className="editor-share-toast editor-notice notice notice-info" role="status">{t.entry.copiedToClipboard}</div>
       )}
       {(folderSharing === 'shared' || folderSharing === 'unknown') && (
-        <div className="restored-banner" role="status">
+        <div className="editor-notice notice notice-warning" role="status">
           {folderSharing === 'shared' ? t.app.diaryFolderShared : t.app.diaryFolderSharingUnknown}
         </div>
       )}
       {editingElsewhere && (
-        <div className="restored-banner" role="status">
+        <div className="editor-notice notice notice-warning" role="status">
           {t.app.editingElsewhere}
         </div>
       )}
       {pendingSharedText != null && (
-        <div className="restored-banner shared-text-banner">
+        <div className={`editor-notice notice notice-row ${pendingSharedText === false ? 'notice-warning' : 'notice-info'}`}>
           <span role="status">{pendingSharedText === false ? t.entry.sharedTextUnavailable : t.entry.sharedTextReady}</span>
-          <div className="restored-banner-actions">
+          <div className="notice-actions">
             {pendingSharedText
-              ? <button type="button" onClick={addSharedText} disabled={loading || loadFailed}>{t.entry.addSharedText}</button>
+              ? <button className="notice-action" type="button" onClick={addSharedText} disabled={loading || loadFailed}>{t.entry.addSharedText}</button>
               : null}
-            <button type="button" onClick={onConsumeSharedText}>{pendingSharedText === false ? t.common.close : t.common.discard}</button>
+            <button className="notice-action" type="button" onClick={onConsumeSharedText}>{pendingSharedText === false ? t.common.close : t.common.discard}</button>
           </div>
         </div>
       )}
@@ -2123,7 +2156,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           !(savePhase === 'offline' && status === t.entry.offlineSavePending) &&
           !(savePhase === 'conflict' && status === t.entry.changedElsewhere) && (
           <motion.div
-            className="editor-status-line"
+            className={`editor-status-line editor-notice notice notice-${statusTone}`}
             role="status"
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
@@ -2137,7 +2170,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       <AnimatePresence>
         {(discardedText !== null || discardedConflict !== null) && (
           <motion.div
-            className="discard-undo-toast"
+            className="discard-undo-toast editor-notice notice notice-info notice-row"
             role="status"
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -2150,6 +2183,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 : t.entry.discardedUndo}
             </span>
             <button
+              className="notice-action"
               ref={discardedConflict !== null ? conflictUndoButtonRef : undefined}
               type="button"
               onClick={discardedConflict !== null ? handleUndoLoadRemote : handleUndoDiscard}
@@ -2157,20 +2191,28 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           </motion.div>
         )}
       </AnimatePresence>
+      <div className={autoNavSaving ? 'editor-nav-banner auto-nav-status editor-notice notice notice-info' : 'sr-only'} role="status">
+        {autoNavSaving && (
+          <>
+            <span className="editor-save-spinner" aria-hidden="true" />
+            {t.entry.savingBeforeNavigation}
+          </>
+        )}
+      </div>
       <AnimatePresence>
         {pendingNavDate && !autoNavSaving && (
           <motion.div
-            className="unsaved-nav-banner"
+            className="editor-nav-banner unsaved-nav-banner editor-notice notice notice-warning notice-row"
             initial={{ opacity: 0, y: -6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -6, scale: 0.98 }}
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           >
             <span>{t.entry.unsavedLeave}</span>
-            <div className="unsaved-nav-actions">
-              <button onClick={handleSaveAndNavigate} disabled={saving}>{t.common.save}</button>
-              <button onClick={onPendingNavigate}>{t.common.discard}</button>
-              <button onClick={onCancelNavigation}>{t.common.cancel}</button>
+            <div className="notice-actions">
+              <button className="notice-action" onClick={handleSaveAndNavigate} disabled={saving}>{t.common.save}</button>
+              <button className="notice-action" onClick={onPendingNavigate}>{t.common.discard}</button>
+              <button className="notice-action" onClick={onCancelNavigation}>{t.common.cancel}</button>
             </div>
           </motion.div>
         )}
@@ -2178,7 +2220,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       <AnimatePresence>
         {remoteUpdateAvailable && !hasConflict && (
           <motion.div
-            className="conflict-panel"
+            className="conflict-panel editor-notice notice notice-info notice-row"
             role="status"
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -2189,13 +2231,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               <strong>{t.entry.remoteUpdateTitle}</strong>
               <p>{text !== savedText ? t.entry.remoteUpdateHintDirty : t.entry.remoteUpdateHint}</p>
             </div>
-            <div className="conflict-actions">
+            <div className="notice-actions">
               {text !== savedText ? (
-                <button type="button" onClick={() => void loadFreshEntry('compare')} disabled={refreshing || saving}>
+                <button className="notice-action" type="button" onClick={() => void loadFreshEntry('compare')} disabled={refreshing || saving}>
                   {refreshing ? t.entry.refreshingEntry : t.entry.remoteUpdateCompare}
                 </button>
               ) : (
-                <button type="button" onClick={() => void loadFreshEntry()} disabled={refreshing || saving}>
+                <button className="notice-action" type="button" onClick={() => void loadFreshEntry()} disabled={refreshing || saving}>
                   {refreshing ? t.entry.refreshingEntry : t.entry.loadLatest}
                 </button>
               )}
@@ -2212,18 +2254,18 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
-          <div className="conflict-panel">
+          <div className="conflict-panel editor-notice notice notice-warning notice-row">
           <div>
             <strong>{t.entry.conflictTitle}</strong>
             <p>{conflictRemote ? t.entry.conflictRemote : t.entry.conflictDeleted}</p>
           </div>
-          <div className="conflict-actions">
-            <button type="button" onClick={event => loadRemote(event.detail === 0)}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
+          <div className="notice-actions">
+            <button className="notice-action" type="button" onClick={event => loadRemote(event.detail === 0)}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
             {conflictMerge && (
-              <button type="button" onClick={mergeRemote} disabled={saving}>{t.entry.mergeBoth}</button>
+              <button className="notice-action" type="button" onClick={mergeRemote} disabled={saving}>{t.entry.mergeBoth}</button>
             )}
-            <button type="button" onClick={keepLocal}>{t.entry.keepLocal}</button>
-            <button type="button" className="btn-delete" onClick={overwriteRemote} disabled={saving}>{t.entry.overwrite}</button>
+            <button className="notice-action" type="button" onClick={keepLocal}>{t.entry.keepLocal}</button>
+            <button className="notice-action btn-delete" type="button" onClick={overwriteRemote} disabled={saving}>{t.entry.overwrite}</button>
           </div>
         </div>
         <details className="conflict-comparison" open>
@@ -2334,11 +2376,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.18, ease: 'easeInOut' }}
               >
-                <strong>{t.entry.failedToLoad}</strong>
-                <p>{draftKeyMismatch ? t.entry.draftKeyMismatch : draftReadFailed ? t.entry.draftReadFailed : t.entry.failedToLoadHint}</p>
-                <button onClick={() => loadFreshEntry()} disabled={refreshing}>
-                  {refreshing ? t.entry.refreshingEntry : t.entry.refreshEntry}
-                </button>
+                <div className="notice notice-error">
+                  <strong>{t.entry.failedToLoad}</strong>
+                  <p>{draftKeyMismatch ? t.entry.draftKeyMismatch : draftReadFailed ? t.entry.draftReadFailed : t.entry.failedToLoadHint}</p>
+                  <button className="notice-action" onClick={() => loadFreshEntry()} disabled={refreshing}>
+                    {refreshing ? t.entry.refreshingEntry : t.entry.refreshEntry}
+                  </button>
+                </div>
               </motion.div>
             ) : (
               <motion.textarea
@@ -2383,7 +2427,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       </AnimatePresence>
       </div>
       <div className="editor-footer" ref={footerRef}>
-      {draftWriteFailed && <p role="alert">{t.entry.draftWriteFailed}</p>}
+      {draftWriteFailed && <p className="editor-notice notice notice-error" role="alert">{t.entry.draftWriteFailed}</p>}
       {!loading && !loadFailed && !isNewEmptyEntry && (
         <div className="editor-footer-meta">
           <div className="editor-charcount" aria-hidden="true">
