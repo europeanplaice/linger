@@ -56,7 +56,7 @@ export default defineConfig({
       output: {
         // Retire stylesheet URLs that previously allowed immutable HTML fallbacks.
         assetFileNames: asset => asset.names.some(name => name.endsWith('.css'))
-          ? 'assets/[name]-style-[hash][extname]'
+          ? 'assets/stylesheet-[name]-[hash][extname]'
           : 'assets/[name]-[hash][extname]',
       },
     },

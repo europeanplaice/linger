@@ -21,10 +21,19 @@ function fetchResponse(origin, path, timeoutMs, cache = 'no-store') {
   })
 }
 
+function describeResponse(response) {
+  const details = [`HTTP ${response.status}`]
+  for (const name of ['content-type', 'cf-cache-status', 'cf-mitigated', 'cf-ray']) {
+    const value = response.headers.get(name)
+    if (value) details.push(`${name}=${value}`)
+  }
+  return details.join(', ')
+}
+
 async function checkResponse(origin, path, status, timeoutMs, cache) {
   const response = await fetchResponse(origin, path, timeoutMs, cache)
   const body = await response.text()
-  requireCondition(response.status === status, `${path}: expected HTTP ${status}, received ${response.status}`)
+  requireCondition(response.status === status, `${path}: expected HTTP ${status}, received ${describeResponse(response)}`)
   return { response, body }
 }
 
@@ -81,7 +90,7 @@ async function checkEntryAssets(origin, html, assets, timeoutMs) {
     const validMime = path.endsWith('.css')
       ? mime === 'text/css'
       : /^(application|text)\/(javascript|ecmascript)$/.test(mime ?? '')
-    const details = `HTTP ${response.status}, Content-Type: ${mime ?? 'missing'}, CF-Cache-Status: ${response.headers.get('cf-cache-status') ?? 'missing'}`
+    const details = describeResponse(response)
     requireCondition(response.status === 200 && validMime, `${path}: unexpected asset response (${details})`)
     requireCondition(servedBytes.equals(bytes), `${path}: response bytes differ from the build (${details})`)
   }))
