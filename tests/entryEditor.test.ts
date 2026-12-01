@@ -602,7 +602,7 @@ test.describe('EntryEditor — auto-save', () => {
     ])
   })
 
-  test('auto-save uses the same inline saving state without enabling the manual action', async ({ page }) => {
+  test('auto-save stays quiet while saving and shows the Drive badge when saved', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: true })
@@ -613,10 +613,12 @@ test.describe('EntryEditor — auto-save', () => {
     await page.clock.fastForward(2501)
 
     const save = page.locator('.editor-save-status')
-    await expect(save).toHaveText('Saving…')
     await expect(save).toHaveAttribute('data-phase', 'saving')
-    await expect(save.locator('.editor-save-spinner')).toBeVisible()
+    await expect(save).toHaveClass(/sr-only/)
+    await expect(save).toHaveText('')
+    await expect(save.locator('.editor-save-spinner')).toHaveCount(0)
     await expect(page.locator('.save-progress-bar')).toHaveCount(0)
+    await expect(page.getByLabel('Saved to Google Drive')).toHaveCount(0)
 
     await page.evaluate(() => window.editorHarness.unblockSave())
     await expect(save).toHaveText('Saved')

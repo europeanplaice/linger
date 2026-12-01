@@ -1675,7 +1675,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     : 'idle'
 
   const saveStatusText = savePhase === 'conflict' ? t.entry.changedElsewhere
-    : savePhase === 'saving' ? t.common.savingEllipsis
+    : savePhase === 'saving' && !autoSave ? t.common.savingEllipsis
     : savePhase === 'offline' ? t.entry.saveSyncPending
     : savePhase === 'error' ? t.entry.saveFailed
     : savePhase === 'paused' ? t.entry.autoSavePaused
