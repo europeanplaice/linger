@@ -40,7 +40,7 @@ test('a blocked Google popup preserves the unlocked passkey for retry', async ({
   await expect(page.getByRole('alert')).toHaveText('Allow popups for Linger, then try connecting Google again.')
   await expect(google).toBeVisible()
   await expect(google).toBeEnabled()
-  await expect(page.getByRole('heading', { name: 'Sign in to Linger' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toHaveCount(0)
 })
 
 test('history restoration requests unlock again after discarding memory keys', async ({ page }) => {
@@ -51,5 +51,5 @@ test('history restoration requests unlock again after discarding memory keys', a
     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
   })
-  await expect(page.getByRole('heading', { name: 'Sign in to Linger' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toBeVisible()
 })
