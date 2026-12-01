@@ -100,7 +100,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
     <section id="top" className="login-screen passkey-gate" aria-labelledby="passkey-gate-title">
       <div className="login-card passkey-gate-card">
         {!restoringSession && <AppIcon className="login-logo passkey-gate-logo" fetchPriority="high" />}
-        <h1 ref={title} tabIndex={-1} id="passkey-gate-title">{restoringSession ? t.login.savedSessionTitle : recovery ? t.login.passkeyRecoverySetupTitle : setup ? t.login.passkeySetupTitle : options ? t.login.passkeyOptionsTitle : t.login.passkeySignInTitle}</h1>
+        <h1 ref={title} tabIndex={-1} id="passkey-gate-title">{restoringSession ? t.login.savedSessionTitle : recovery ? t.login.passkeyRecoverySetupTitle : setup ? t.login.passkeySetupTitle : options ? t.login.passkeyOptionsTitle : t.documentTitle}</h1>
         {restoringSession ? <>
           <p role="status">{savedSessionConnection === 'restoring' ? t.login.savedSessionRestoring : t.login.savedSessionUnavailable}</p>
           <button className="btn-signin-google passkey-primary" type="button" onClick={onRetrySavedSession} disabled={savedSessionConnection === 'restoring'}>{t.login.googleRetry}</button>
@@ -110,7 +110,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
             <ol className="passkey-steps" aria-label={recovery ? t.login.passkeyRecoverySetupTitle : t.login.passkeySetupTitle}>
               {[t.login.passkeyStepGoogle, t.login.passkeyStepCreate, t.login.passkeyStepVerify].map((step, index) => <li key={step} aria-current={currentStep === index ? 'step' : undefined}>{step}</li>)}
             </ol>
-            {setupEmail ? <>
+            {setupEmail && <>
               <p className="login-account">{t.login.googleAccount}<br /><strong>{setupEmail}</strong></p>
               <p id="passkey-verify-help">{t.login.passkeyVerifyHelp}</p>
               {recovery && <>
@@ -118,7 +118,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
                 <p>{t.login.passkeyRecoveryNext}</p>
                 <label className="passkey-remember"><input type="checkbox" checked={recoveryConfirmed} disabled={busy} aria-describedby="passkey-recovery-help" onChange={event => setRecoveryConfirmed(event.target.checked)} /><span>{t.login.passkeyRecoveryConfirm}</span></label>
               </>}
-            </> : !recovery && <p className="passkey-setup-note" id="passkey-setup-note">{t.login.passkeySetupNote}</p>}
+            </>}
           </>}
           {error && !(options && error === 'cancelled') && <p className={`session-expired-msg${error === 'cancelled' ? ' neutral' : ''}`} role={error === 'cancelled' ? 'status' : 'alert'}>{authFeedback(error, t.login)}</p>}
           <p className="passkey-progress" role="status">{busy ? progress : ''}</p>
@@ -130,7 +130,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
           <div className="passkey-gate-actions passkey-gate-navigation">
             {setup ? <>
               <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || (!!setupEmail && verificationFailed) || (!!setupEmail && !token) || (recovery && !!setupEmail && !recoveryConfirmed)}
-                aria-describedby={setupEmail ? 'passkey-verify-help' : !recovery ? 'passkey-gate-description passkey-setup-note' : 'passkey-gate-description'}
+                aria-describedby={setupEmail ? 'passkey-verify-help' : 'passkey-gate-description'}
                 aria-busy={busy}
                 onClick={() => setupEmail ? (onSetup(0, recovery, token), setToken(''), pendingReset.current = true) : connectGoogle()}>
                 {setupEmail ? (recovery ? t.login.passkeyRecoveryCreate : t.login.passkeySetup) : t.login.passkeyConnectGoogle}
@@ -140,26 +140,19 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
                 {t.login.passkeyBackToSignIn}
               </button>
             </> : <>
-              <div className="passkey-action-group">
-                <span className="passkey-action-hint">{t.login.passkeyReturningHint}</span>
-                <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || verificationFailed}
-                  aria-describedby="passkey-gate-description"
-                  aria-busy={busy}
-                  onClick={() => unlock(!options)}>
-                  {t.login.passkeyUnlock}
-                </button>
-                <RememberDeviceChoice value={rememberDays} onChange={setRememberDays} disabled={staticPreview || busy} />
-              </div>
-              <div className="passkey-action-group">
-                <span className="passkey-action-hint">{t.login.passkeyNewUserHint}</span>
-                <button className={`passkey-secondary${!options ? ' passkey-get-started' : ''}`} type="button" disabled={staticPreview || busy} onClick={() => changeView('setup')}>
-                  {t.login.passkeyFirstTime}
-                </button>
-                {!options && <p className="passkey-action-note">{t.login.passkeyNewUserNote}</p>}
-              </div>
+              <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || verificationFailed}
+                aria-describedby="passkey-gate-description"
+                aria-busy={busy}
+                onClick={() => unlock(!options)}>
+                {t.login.passkeyUnlock}
+              </button>
+              <button className="passkey-secondary" type="button" disabled={staticPreview || busy} onClick={() => changeView('setup')}>
+                {t.login.passkeyFirstTime}
+              </button>
+              <RememberDeviceChoice value={rememberDays} onChange={setRememberDays} disabled={staticPreview || busy} />
             </>}
           </div>
-          {!setup && <>
+          {setup && !recovery && (
             <details className="passkey-recovery-help passkey-about-help">
               <summary>{t.login.passkeyAboutTitle}</summary>
               <h2>{t.login.passkeyAboutWhatTitle}</h2>
@@ -167,6 +160,8 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
               <h2>{t.login.passkeyAboutWhyTitle}</h2>
               <p>{t.login.passkeyAboutWhyBody}</p>
             </details>
+          )}
+          {!setup && (
             <details className="passkey-recovery-help">
               <summary>{t.login.passkeyRecoveryTitle}</summary>
               <h2>{t.login.passkeyOtherDeviceTitle}</h2>
@@ -176,7 +171,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
               <p>{t.login.passkeyRecoveryAccountHelp}</p>
               <button type="button" className="btn-use-another-account" disabled={staticPreview || busy} onClick={() => changeView('recovery')}>{t.login.passkeyRecoveryStart}</button>
             </details>
-          </>}
+          )}
           {error && !(options && error === 'cancelled') && onClearError && <button className="passkey-error-dismiss" type="button" onClick={() => { if (options) setView('options'); onClearError() }}>{t.common.close}</button>}
         </>}
         <p className="login-footer">

@@ -44,11 +44,9 @@ describe('authentication guidance', () => {
     const actions = gate()
     const remember = screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }) as HTMLInputElement
     expect(remember.checked).toBe(false)
-    expect(remember.getAttribute('aria-describedby')).toBeTruthy()
-    expect(screen.getByText(/Do not use on a shared device/)).toBeTruthy()
+    expect(remember.getAttribute('aria-describedby')).toBeNull()
+    expect(screen.queryByText(/Do not use on a shared device/)).toBeNull()
     expect(screen.queryByRole('radiogroup')).toBeNull()
-    expect(screen.getByText('Already have a passkey?')).toBeTruthy()
-    expect(screen.getByText('New to Linger? Connect Google & create a passkey')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Get started with a Google account' })).toBeTruthy()
     expect(screen.getByText('Having trouble with your passkey?')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
@@ -62,7 +60,10 @@ describe('authentication guidance', () => {
 
   it('lets returning users opt in to skip passkey for 1 or 7 days from the sign-in screen', () => {
     const oneDay = gate()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }))
+    const remember = screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }) as HTMLInputElement
+    fireEvent.click(remember)
+    expect(remember.getAttribute('aria-describedby')).toBeTruthy()
+    expect(screen.getByText(/Do not use on a shared device/)).toBeTruthy()
     expect(screen.getByRole('radiogroup', { name: 'How long to open automatically' })).toBeTruthy()
     expect((screen.getByRole('radio', { name: '1 day' }) as HTMLInputElement).checked).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
@@ -105,7 +106,7 @@ describe('authentication guidance', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Connect Google Drive' }))
     expect(actions.onBeginSetup).toHaveBeenCalledOnce()
     expect(actions.onBeginSetup).toHaveBeenCalledWith(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Already have a Linger passkey? Sign in' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to sign in' }))
     expect(actions.onCancelSetup).toHaveBeenCalledOnce()
   })
 
@@ -155,10 +156,10 @@ describe('authentication guidance', () => {
     expect(screen.getByRole('alert').textContent).not.toContain('This passkey')
   })
 
-  it('explains what a passkey is and why Linger uses it', () => {
+  it('explains what a passkey is and why Linger uses it during setup', () => {
     gate()
-    fireEvent.click(screen.getByText('What is a passkey? Why use one?'))
-    expect(screen.getByText('What is a passkey?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Get started with a Google account' }))
+    fireEvent.click(screen.getByText('What is a passkey?', { selector: 'summary' }))
     expect(screen.getByText('Why does Linger use a passkey?')).toBeTruthy()
   })
 

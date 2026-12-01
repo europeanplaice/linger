@@ -511,12 +511,12 @@ html.session-restoring .landing {
   line-height: 1.8;
 }
 .passkey-gate-card {
-  width: min(100%, 31rem);
+  width: min(100%, 24rem);
   padding: clamp(1rem, 3vw, 1.75rem) 0;
   box-sizing: border-box;
 }
 .passkey-gate-card p { line-height: 1.6; }
-.passkey-device-choice { display: flex; flex-direction: column; text-align: start; }
+.passkey-device-choice { display: flex; flex-direction: column; text-align: start; margin-top: 0.25rem; }
 .passkey-remember { display: inline-flex; align-items: center; gap: 0.55rem; align-self: flex-start; min-height: 44px; padding: 0.2rem 0; font-size: 0.85rem; color: var(--text-muted); cursor: pointer; text-align: start; }
 .passkey-remember:hover, .passkey-remember:has(input:checked) { color: var(--text); }
 .passkey-remember input { flex: none; width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); cursor: pointer; }
@@ -533,21 +533,43 @@ html.session-restoring .landing {
 .passkey-duration-option:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .passkey-duration-option:hover:not(.is-selected) { color: var(--text); background: var(--sidebar-bg); }
 .passkey-duration-option:has(input:disabled) { opacity: 0.65; cursor: default; }
-.passkey-remember-note { margin: 0 0 0.35rem; font-size: 0.78rem; line-height: 1.5; color: var(--text-muted); }
+.passkey-remember-note { margin: 0; font-size: 0.78rem; line-height: 1.5; color: var(--text-muted); }
 .passkey-gate-card .passkey-remember-help { text-align: left; font-size: .85rem; margin-bottom: 1rem; }
 .passkey-gate-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; }
-.passkey-gate-navigation { flex-direction: column; align-items: stretch; gap: 0.9rem; }
-.passkey-gate-turnstile { margin-block-end: 1rem; }
-.passkey-action-group { display: flex; flex-direction: column; align-items: stretch; gap: 0.35rem; }
-.passkey-action-hint { font-size: 0.8rem; color: var(--text-muted); text-align: start; }
-.passkey-action-note { margin: 0.15rem 0 0; font-size: 0.78rem; line-height: 1.5; color: var(--text-muted); text-align: start; }
-.passkey-primary { justify-content: center; height: auto; min-height: 44px; padding: 0.75rem 1rem; white-space: normal; font-family: inherit; }
-.passkey-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--text); font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; white-space: normal; transition: background 0.15s, border-color 0.15s; }
+.passkey-gate-navigation { flex-direction: column; align-items: stretch; gap: 0.65rem; }
+.passkey-gate-turnstile { margin-block-end: 0.75rem; }
+.passkey-primary {
+  justify-content: center;
+  height: auto;
+  min-height: 44px;
+  padding: 0.75rem 1rem;
+  white-space: normal;
+  font-family: inherit;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  box-shadow: none;
+}
+.passkey-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  box-shadow: none;
+}
+.passkey-primary:active:not(:disabled) {
+  background: var(--accent-hover);
+  box-shadow: none;
+}
+.passkey-primary:disabled,
+.passkey-primary:disabled:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: none;
+}
+.passkey-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; white-space: normal; transition: background 0.15s, border-color 0.15s; }
 .passkey-secondary:hover:not(:disabled) { background: var(--sidebar-bg); border-color: var(--text-muted); }
 .passkey-secondary:disabled { opacity: 0.65; cursor: default; }
-.passkey-get-started { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.passkey-get-started:hover:not(:disabled) { background: var(--sidebar-bg); border-color: var(--accent); }
-.passkey-gate-logo { width: 3.25rem; height: 3.25rem; margin-bottom: 0.75rem; }
+.passkey-gate-logo { width: 2.5rem; height: 2.5rem; margin-bottom: 1rem; }
 .landing-scroll-cue {
   display: inline-flex;
   align-items: center;
@@ -565,9 +587,9 @@ html.session-restoring .landing {
 }
 .passkey-gate-navigation .btn-use-another-account { margin: 0; min-height: 44px; padding: 0.5rem; }
 .passkey-setup-note { text-align: start; border-inline-start: 3px solid var(--border); padding-inline-start: 1rem; }
-.passkey-recovery-help { margin-top: 1.5rem; text-align: start; }
-.passkey-about-help + .passkey-recovery-help { margin-top: 0.25rem; }
-.passkey-recovery-help summary { cursor: pointer; min-height: 44px; padding-block: 0.65rem; }
+.passkey-recovery-help { margin-top: 0.75rem; text-align: start; }
+.passkey-recovery-help summary { cursor: pointer; min-height: 44px; padding-block: 0.65rem; font-size: var(--font-size-ui-sm); color: var(--text-muted); transition: color 0.15s; }
+.passkey-recovery-help summary:hover { color: var(--text); }
 .passkey-recovery-help .btn-use-another-account { min-height: 44px; margin: 0; padding-inline: 0; text-align: start; }
 .passkey-recovery-help input { width: 100%; }
 .passkey-recovery-help h2 { font-size: .95rem; margin-block: 1.25rem .5rem; }
