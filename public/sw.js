@@ -1,4 +1,5 @@
 const CACHE_NAME = '__CACHE_VERSION__'
+const DEPLOY_VERSION = '__DEPLOY_VERSION__'
 const PRECACHE_ASSETS = [] // __PRECACHE_ASSETS__
 
 function scopedUrl(path) {
@@ -61,6 +62,10 @@ self.addEventListener('install', event => {
 
 self.addEventListener('message', event => {
   if (event.data === 'SKIP_WAITING') self.skipWaiting()
+  if (event.data?.type === 'linger-get-version' && event.ports[0]) {
+    event.ports[0].postMessage({ deployVersion: DEPLOY_VERSION, cacheName: CACHE_NAME })
+    return
+  }
   if (event.data?.type !== 'linger-take-share' || !event.ports[0]) return
   const share = pendingShares.get(event.data.id)
   share?.finish()

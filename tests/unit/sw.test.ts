@@ -125,6 +125,13 @@ function createHarness() {
       }
       return reply.mock.calls[0]?.[0];
     },
+    getVersion() {
+      const reply = vi.fn();
+      for (const fn of listeners.get('message') ?? []) {
+        fn({ data: { type: 'linger-get-version' }, ports: [{ postMessage: reply }] });
+      }
+      return reply.mock.calls[0]?.[0];
+    },
     flush,
     CACHE_NAME: '__CACHE_VERSION__',
   };
@@ -379,5 +386,12 @@ describe('service worker (public/sw.js) fetch handling', () => {
   it('does not intercept cross-origin requests', async () => {
     const result = h.dispatchFetch({ url: 'https://fonts.example.com/x.js', method: 'GET' });
     expect(result).toBeUndefined();
+  });
+
+  it('replies to linger-get-version with deployVersion and cacheName', () => {
+    expect(h.getVersion()).toEqual({
+      deployVersion: '__DEPLOY_VERSION__',
+      cacheName: '__CACHE_VERSION__',
+    });
   });
 });

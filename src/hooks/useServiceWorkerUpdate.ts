@@ -8,6 +8,71 @@ export interface ServiceWorkerUpdateHandle {
   applyUpdate: () => void
 }
 
+interface WaitingVersionInfo {
+  deployVersion: string | null
+  cacheName: string | null
+}
+
+const DISMISSED_SW_VERSION_KEY = 'linger_dismissed_sw_version'
+const VERSION_QUERY_TIMEOUT_MS = 500
+
+function readDismissedVersion(): string | null {
+  try {
+    return sessionStorage.getItem(DISMISSED_SW_VERSION_KEY)
+  } catch {
+    return null
+  }
+}
+
+function writeDismissedVersion(version: string): void {
+  try {
+    sessionStorage.setItem(DISMISSED_SW_VERSION_KEY, version)
+  } catch {
+    /* Ignore storage failures in restricted contexts. */
+  }
+}
+
+function readWaitingVersion(worker: ServiceWorker): Promise<WaitingVersionInfo | null> {
+  if (typeof MessageChannel === 'undefined') return Promise.resolve(null)
+  return new Promise(resolve => {
+    const channel = new MessageChannel()
+    const timer = setTimeout(() => {
+      channel.port1.onmessage = null
+      resolve(null)
+    }, VERSION_QUERY_TIMEOUT_MS)
+
+    channel.port1.onmessage = event => {
+      clearTimeout(timer)
+      channel.port1.onmessage = null
+      const data = event.data as { deployVersion?: unknown; cacheName?: unknown } | null | undefined
+      resolve({
+        deployVersion: typeof data?.deployVersion === 'string' ? data.deployVersion : null,
+        cacheName: typeof data?.cacheName === 'string' ? data.cacheName : null,
+      })
+    }
+
+    try {
+      worker.postMessage({ type: 'linger-get-version' }, [channel.port2])
+    } catch {
+      clearTimeout(timer)
+      channel.port1.onmessage = null
+      resolve(null)
+    }
+  })
+}
+
+function isSameDeployVersion(waitingDeployVersion: string | null): boolean {
+  const current = typeof __DEPLOY_VERSION__ === 'string' ? __DEPLOY_VERSION__ : ''
+  return Boolean(
+    waitingDeployVersion
+    && current
+    && current !== 'dev'
+    && waitingDeployVersion !== 'dev'
+    && waitingDeployVersion !== '__DEPLOY_VERSION__'
+    && waitingDeployVersion === current,
+  )
+}
+
 export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = false): ServiceWorkerUpdateHandle {
   const regRef = useRef<ServiceWorkerRegistration | null>(null)
   // Reloading discards in-memory credentials as well as unsaved edits.
@@ -15,6 +80,7 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
   const editorDirtyRef = useLatestRef(editorDirty)
   const [updatePending, setUpdatePending] = useState(false)
   const applyUpdateRef = useRef<() => void>(() => {})
+  const waitingVersionKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!('serviceWorker' in navigator) || import.meta.env.DEV) return
@@ -26,6 +92,8 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
     let reloaded = false
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined
     let manualUpdate = false
+    let checkedWorker: ServiceWorker | null = null
+    let updateAvailable = false
     const listeners: (() => void)[] = []
 
     function canReload() {
@@ -43,7 +111,7 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
     }
 
     function maybeApply() {
-      if (!canReload() || reloaded) return
+      if (!updateAvailable || !canReload() || reloaded) return
       if (reloadReady) { finishActivation(); return }
       if (activating) return
       const waiting = regRef.current?.waiting
@@ -53,6 +121,25 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
       sw.addEventListener('controllerchange', finishActivation, { once: true })
       listeners.push(() => sw.removeEventListener('controllerchange', finishActivation))
       waiting.postMessage('SKIP_WAITING')
+    }
+
+    async function inspectWaiting(worker: ServiceWorker) {
+      if (cancelled || checkedWorker === worker) return
+      checkedWorker = worker
+      const info = await readWaitingVersion(worker)
+      if (cancelled || checkedWorker !== worker) return
+      if (isSameDeployVersion(info?.deployVersion ?? null)) {
+        updateAvailable = false
+        waitingVersionKeyRef.current = null
+        setUpdatePending(false)
+        return
+      }
+      updateAvailable = true
+      const versionKey = info?.cacheName || info?.deployVersion || null
+      waitingVersionKeyRef.current = versionKey
+      const dismissed = versionKey !== null && readDismissedVersion() === versionKey
+      setUpdatePending(!dismissed)
+      maybeApply()
     }
 
     applyUpdateRef.current = () => {
@@ -65,16 +152,14 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
       if (cancelled) return
       regRef.current = reg
       if (reg.waiting) {
-        setUpdatePending(true)
-        maybeApply()
+        void inspectWaiting(reg.waiting)
       }
       const onUpdateFound = () => {
         const installing = reg.installing
         if (!installing) return
         const onStateChange = () => {
           if (!cancelled && installing.state === 'installed' && sw.controller) {
-            setUpdatePending(true)
-            maybeApply()
+            void inspectWaiting(installing)
           }
         }
         installing.addEventListener('statechange', onStateChange)
@@ -97,6 +182,7 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
     return () => {
       cancelled = true
       regRef.current = null
+      waitingVersionKeyRef.current = null
       document.removeEventListener('visibilitychange', handleVisibility)
       listeners.forEach(remove => remove())
       applyUpdateRef.current = () => {}
@@ -107,7 +193,10 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
   return {
     triggerUpdateCheck: () => regRef.current?.update(),
     updatePending,
-    dismissUpdate: () => setUpdatePending(false),
+    dismissUpdate: () => {
+      if (waitingVersionKeyRef.current) writeDismissedVersion(waitingVersionKeyRef.current)
+      setUpdatePending(false)
+    },
     applyUpdate: () => applyUpdateRef.current(),
   }
 }

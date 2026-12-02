@@ -105,6 +105,7 @@ export default defineConfig({
         if (!existsSync(distDir)) mkdirSync(distDir)
         const content = readFileSync(src, 'utf-8')
           .replace('__CACHE_VERSION__', `linger-dev-${Date.now()}`)
+          .replace("'__DEPLOY_VERSION__'", () => JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'))
         writeFileSync(resolve(distDir, 'sw.js'), content)
       },
       configureServer(server) {
@@ -112,6 +113,7 @@ export default defineConfig({
           if (req.url !== '/sw.js') return next()
           const content = readFileSync(resolve(import.meta.dirname, 'public/sw.js'), 'utf-8')
             .replace('__CACHE_VERSION__', `linger-dev-${Date.now()}`)
+            .replace("'__DEPLOY_VERSION__'", () => JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'))
           res.setHeader('Content-Type', 'application/javascript')
           res.end(content)
         })
@@ -213,10 +215,9 @@ export default defineConfig({
           entryAssets.add(`./assets/${match[1]}`)
         }
         const precacheAssets = Array.from(entryAssets).sort((a, b) => a.localeCompare(b))
-        let content = readFileSync(swPath, 'utf-8').replace(
-          '[] // __PRECACHE_ASSETS__',
-          JSON.stringify(precacheAssets),
-        )
+        let content = readFileSync(swPath, 'utf-8')
+          .replace('[] // __PRECACHE_ASSETS__', JSON.stringify(precacheAssets))
+          .replace("'__DEPLOY_VERSION__'", () => JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'))
         writeFileSync(swPath, content)
         const version = hashDistFiles(distPath).slice(0, 16)
         content = content.replace('__CACHE_VERSION__', `linger-${version}`)
