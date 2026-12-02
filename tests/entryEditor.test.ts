@@ -1503,6 +1503,43 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     await page.evaluate(() => window.editorHarness.unblockSave())
     await expect(page.locator('.save-progress-bar')).toHaveCount(0)
   })
+
+  test('returning to a date with an in-flight background save does not show Updated from another device when refreshSignal was previously raised', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: true })
+    await page.evaluate(() => {
+      window.editorHarness.setRefreshSignal(1)
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '5')
+      window.editorHarness.blockSave()
+    })
+    await expect.poll(() => page.evaluate(() => window.editorHarness.getContentCalls().length)).toBe(2)
+    await expect(page.getByText('Updated from another device')).toHaveCount(0)
+
+    await page.fill('textarea.editor-textarea', 'first day edit')
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
+
+    // Return to 2026-05-01 while its save is still blocked and a refreshSignal update arrives while loading.
+    await page.evaluate(() => {
+      window.editorHarness.clearCalls()
+      window.editorHarness.setDate('2026-05-01')
+      window.editorHarness.setRefreshSignal(2)
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(0)
+    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([])
+
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-01', 'first day edit', '2')
+      window.editorHarness.unblockSave()
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('first day edit')
+    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([{ date: '2026-05-01' }])
+    await expect(page.getByText('Updated from another device')).toHaveCount(0)
+  })
 })
 
 test.describe('EntryEditor — Open in Drive', () => {

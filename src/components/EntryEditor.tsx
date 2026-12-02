@@ -518,6 +518,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setAutoSavePaused(value)
   }, [autoSavePausedRef])
 
+  const setLoadingValue = useCallback((value: boolean) => {
+    loadingRef.current = value
+    setLoading(value)
+  }, [loadingRef])
+
   useEffect(() => {
     if (!autoSave) setAutoSavePausedValue(false)
   }, [autoSave, setAutoSavePausedValue])
@@ -712,13 +717,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const finishLoading = () => {
       expiredEntryLoadRef.current = null
       if (fromStartupPreview) onStartupEntryLoadedRef.current?.()
-      setLoading(false)
+      setLoadingValue(false)
     }
     // If we already know this date has no entry (list is loaded and date absent),
     // skip the skeleton — show the empty editor immediately.
     // Even a date missing from Drive may have an encrypted local draft. Do not
     // let typing begin until its asynchronous lookup has completed.
-    setLoading(forceNetwork || !dateKnownAbsentRef.current || !!draftOwner || bgSavesByDateRef.current.has(date))
+    setLoadingValue(forceNetwork || !dateKnownAbsentRef.current || !!draftOwner || bgSavesByDateRef.current.has(date))
     setRefreshing(false)
     savingRef.current = false
     savingContentRef.current = null
@@ -777,7 +782,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       if (loadError instanceof TokenExpiredError) {
         expiredEntryLoadRef.current = { date, forceNetwork }
         // Keep the read-only preview on screen while Google credentials recover.
-        if (!forceNetwork) setLoading(false)
+        if (!forceNetwork) setLoadingValue(false)
         return
       }
       let draft: DraftEntry | undefined
@@ -827,7 +832,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       finishLoading()
     })()
     return () => { cancelled = true }
-  }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setSavedTextValue, setText, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
+  }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setLoadingValue, setSavedTextValue, setText, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
     if (loading || loadFailed || !pendingSharedText) return
@@ -1494,7 +1499,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       const draft = draftOwner && (mode !== 'compare' || entry?.entry.content === textRef.current)
         ? await getDraft(date, draftOwner)
         : undefined
-      if (dateGenerationRef.current !== capturedGeneration || savingRef.current || hasConflictRef.current) return
+      if (dateGenerationRef.current !== capturedGeneration || (silent && loadingRef.current) || savingRef.current || hasConflictRef.current) return
       if (savedTextRef.current !== capturedSavedText || baseVersionRef.current !== capturedVersion || fileIdRef.current !== capturedFileId) return
       if (mode !== 'compare' && textRef.current !== capturedText) return
       const remoteChanged = (entry?.entry.content ?? '') !== savedTextRef.current
@@ -1561,11 +1566,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
   }, [date, draftOwner, applyDraft, applyLoadedEntry, resetS3ForVersion, setHasConflict])
 
+  const loadFreshEntryRef = useLatestRef(loadFreshEntry)
   useEffect(() => {
     if (refreshSignal <= 0) return
     if (loadingRef.current || savingRef.current || refreshingRef.current || hasConflictRef.current) return
-    void loadFreshEntry('silent')
-  }, [refreshSignal, loadFreshEntry])
+    void loadFreshEntryRef.current('silent')
+  }, [refreshSignal, loadFreshEntryRef])
 
   const checkRemoteFreshness = useEvent(async () => {
     const check = onCheckRemoteFreshnessRef.current
