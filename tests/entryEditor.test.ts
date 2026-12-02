@@ -60,7 +60,7 @@ async function renderEditor(
     date?: string
     initialContent?: string
     version?: string | null
-    saveReject?: 'conflict' | 'error'
+    saveReject?: 'conflict' | 'error' | 'abort'
     getContentReject?: 'tokenExpired' | 'error'
     relatedDates?: string[]
     deleteReject?: 'error'
@@ -1415,6 +1415,93 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('first day edit')
     expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([{ date: '2026-05-01' }])
+  })
+
+  test('returning to a brand-new date waits for its in-flight background save and loads saved content', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-01',
+      initialContent: '',
+      version: null,
+      knownDates: ['2026-05-02'],
+      diaryListLoaded: true,
+      autoSave: true,
+    })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '5')
+      window.editorHarness.blockSave()
+    })
+
+    await page.fill('textarea.editor-textarea', 'brand new entry')
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
+
+    // Return to 2026-05-01 while knownDates has not been updated yet and save is still blocked.
+    await page.evaluate(() => {
+      window.editorHarness.clearCalls()
+      window.editorHarness.setDate('2026-05-01')
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(0)
+    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([])
+
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-01', 'brand new entry', '2')
+      window.editorHarness.unblockSave()
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('brand new entry')
+    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([{ date: '2026-05-01' }])
+  })
+
+  test('ignores AbortError during a background save instead of reporting an error alert', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-01',
+      initialContent: 'original',
+      version: '1',
+      saveReject: 'abort',
+      autoSave: true,
+    })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '5')
+      window.editorHarness.blockSave()
+    })
+
+    await page.fill('textarea.editor-textarea', 'changed content')
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+
+    await page.evaluate(() => window.editorHarness.unblockSave())
+    await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
+    expect(await page.evaluate(() => window.editorHarness.backgroundSaveErrors())).toEqual([])
+  })
+
+  test('explicit save completes the progress bar when navigating away while in flight', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: false })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '5')
+      window.editorHarness.blockSave()
+    })
+
+    await page.fill('textarea.editor-textarea', 'explicit edit')
+    await page.locator('button.btn-save').click()
+    await expect(page.locator('.save-progress-bar')).toBeVisible()
+
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
+    await page.locator('.unsaved-nav-banner').getByRole('button', { name: 'Discard' }).click()
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
+
+    await page.evaluate(() => window.editorHarness.unblockSave())
+    await expect(page.locator('.save-progress-bar')).toHaveCount(0)
   })
 })
 

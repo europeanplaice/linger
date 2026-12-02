@@ -358,10 +358,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     await scope.cacheReady
     if (!scope.active) return null
     if (!options.background && !options.skipSaveWait) {
-      const pendingSave = saveQueueRef.current.get(date)
-      if (pendingSave) {
+      let pendingSave = saveQueueRef.current.get(date)
+      while (pendingSave) {
         await pendingSave.catch(() => {})
         if (!scope.active) return null
+        const nextPendingSave = saveQueueRef.current.get(date)
+        pendingSave = nextPendingSave && nextPendingSave !== pendingSave ? nextPendingSave : undefined
       }
     }
     const folderRevision = scope.folderRevision
@@ -1079,7 +1081,6 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!pending) return null
     pendingSaveRef.current = null
     setPendingSaveDate(null)
-    setSavingCount(0)
     return save(pending.date, pending.content, pending.baseVersion, false, pending.baseContent, {
       baseFileId: pending.baseFileId, skipDraftCheckpoint: true, draftSavedAt: pending.draftSavedAt,
     })

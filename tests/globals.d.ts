@@ -94,7 +94,7 @@ interface Window {
       date?: string
       initialContent?: string
       version?: string | null
-      saveReject?: 'conflict' | 'error'
+      saveReject?: 'conflict' | 'error' | 'abort'
       getContentReject?: 'tokenExpired' | 'error'
       deleteReject?: 'error'
       autoSave?: boolean
@@ -120,7 +120,7 @@ interface Window {
     getContentCalls: () => { date: string }[]
     setRemoteEntry: (content: string, version: string | null) => void
     setSaveModifiedTime: (modifiedTime: string) => void
-    setSaveReject: (value: 'conflict' | 'error' | null) => void
+    setSaveReject: (value: 'conflict' | 'error' | 'abort' | null) => void
     setConflictRemote: (content: string | null, version: string | null) => void
     setFreshnessChanged: (changed: boolean | null) => void
     deleteCalls: () => { date: string }[]

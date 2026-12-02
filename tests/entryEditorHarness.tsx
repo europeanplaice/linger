@@ -42,7 +42,7 @@ let dirtyChanges: boolean[] = []
 let backgroundSaving = false
 let backgroundSaveErrors: { date: string; kind: 'conflict' | 'error' }[] = []
 
-let currentSaveReject: 'conflict' | 'error' | undefined
+let currentSaveReject: 'conflict' | 'error' | 'abort' | undefined
 let currentConflictRemoteContent: string | null = 'remote content'
 let currentConflictRemoteVersion: string | null = '99'
 let currentFreshnessChanged: boolean | null = null
@@ -95,6 +95,7 @@ async function attemptSave(d: string, content: string, baseVer: string | null, f
       meta: { id: 'file-1', name: `diary-${d}.json`, version: currentConflictRemoteVersion ?? undefined },
     })
   }
+  if (currentSaveReject === 'abort') throw new DOMException('Diary session changed', 'AbortError')
   if (currentSaveReject === 'error') throw new Error('Network error')
   currentRemoteContent = content
   currentRemoteVersion = '2'
@@ -252,7 +253,7 @@ window.editorHarness = {
     date?: string
     initialContent?: string
     version?: string | null
-    saveReject?: 'conflict' | 'error'
+    saveReject?: 'conflict' | 'error' | 'abort'
     getContentReject?: 'tokenExpired' | 'error'
     deleteReject?: 'error'
     deleteDelayMs?: number
@@ -326,7 +327,7 @@ window.editorHarness = {
   setSaveModifiedTime: (modifiedTime: string) => {
     currentSaveModifiedTime = modifiedTime
   },
-  setSaveReject: (value: 'conflict' | 'error' | null) => { currentSaveReject = value ?? undefined },
+  setSaveReject: (value: 'conflict' | 'error' | 'abort' | null) => { currentSaveReject = value ?? undefined },
   setConflictRemote: (content: string | null, version: string | null) => {
     currentConflictRemoteContent = content
     currentConflictRemoteVersion = version

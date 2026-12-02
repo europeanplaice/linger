@@ -622,4 +622,45 @@ describe('useDiary HTTP and storage integration', () => {
     expect(resolvedContent?.entry.content).toBe('updated in background')
     expect(resolvedContent?.meta.version).toBe('2')
   })
+
+  it('does not reset savingCount in retryPendingSave while another save is in flight', async () => {
+    const otherDate = '2026-05-02'
+    const { result } = await start([meta(date, '1'), meta(otherDate, '1')])
+
+    write.mockResolvedValueOnce(json({}, 401))
+    await act(async () => {
+      await expect(result.current.save(date, 'pending content', '1', false, 'hello')).rejects.toBeInstanceOf(TokenExpiredError)
+    })
+    expect(result.current.pendingSaveDate).toBe(date)
+    expect(result.current.savingCount).toBe(0)
+
+    const otherGate = deferred<Response>()
+    const retryGate = deferred<Response>()
+    write.mockReturnValueOnce(otherGate.promise).mockReturnValueOnce(retryGate.promise)
+
+    let otherPromise!: Promise<LoadedDiaryEntry>
+    act(() => {
+      otherPromise = result.current.save(otherDate, 'other edit', '1')
+    })
+    await waitFor(() => expect(result.current.savingCount).toBe(1))
+    await waitFor(() => expect(write).toHaveBeenCalledWith(otherDate, expect.anything()))
+
+    let retryPromise!: Promise<LoadedDiaryEntry | null>
+    act(() => {
+      retryPromise = result.current.retryPendingSave()
+    })
+    await waitFor(() => expect(result.current.savingCount).toBe(2))
+
+    await act(async () => {
+      otherGate.resolve(json(meta(otherDate, '2')))
+      await otherPromise
+    })
+    expect(result.current.savingCount).toBe(1)
+
+    await act(async () => {
+      retryGate.resolve(json(meta(date, '2')))
+      await retryPromise
+    })
+    expect(result.current.savingCount).toBe(0)
+  })
 })

@@ -232,6 +232,11 @@ export function AuthenticatedApp({
   }, [bgSaveAlert, selectedDate])
 
   useEffect(() => {
+    setBgSaveAlert(null)
+    setEditorBgSaving(false)
+  }, [googleSub, email])
+
+  useEffect(() => {
     if (startupPreview && selectedDate !== startupPreview.date) dismissStartupPreview()
   }, [startupPreview, selectedDate, dismissStartupPreview])
 
@@ -242,25 +247,6 @@ export function AuthenticatedApp({
   useEffect(() => {
     editorDirtyRef.current = editorDirty
   }, [editorDirty])
-
-  useEffect(() => {
-    if (!tokenExpired) {
-      setAccountSwitch('checking')
-      return
-    }
-    if (editorDirty) {
-      setAccountSwitch('blocked')
-      return
-    }
-    let cancelled = false
-    setAccountSwitch('checking')
-    getAllDrafts(email ?? undefined).then(drafts => {
-      if (!cancelled) setAccountSwitch(drafts.length === 0 ? 'available' : 'blocked')
-    }).catch(() => {
-      if (!cancelled) setAccountSwitch('unavailable')
-    })
-    return () => { cancelled = true }
-  }, [tokenExpired, email, editorDirty])
 
   useEffect(() => {
     sidebarOpenRef.current = sidebarOpen
@@ -300,6 +286,32 @@ export function AuthenticatedApp({
 
   const hasBackgroundSaves = diary.savingCount > 0 || editorBgSaving
   const hasBackgroundSavesRef = useLatestRef(hasBackgroundSaves)
+
+  useEffect(() => {
+    if (!isSignedIn) {
+      setEditorBgSaving(false)
+      if (!tokenExpired) setBgSaveAlert(null)
+    }
+  }, [isSignedIn, tokenExpired])
+
+  useEffect(() => {
+    if (!tokenExpired) {
+      setAccountSwitch('checking')
+      return
+    }
+    if (editorDirty || hasBackgroundSaves) {
+      setAccountSwitch('blocked')
+      return
+    }
+    let cancelled = false
+    setAccountSwitch('checking')
+    getAllDrafts(email ?? undefined).then(drafts => {
+      if (!cancelled) setAccountSwitch(drafts.length === 0 ? 'available' : 'blocked')
+    }).catch(() => {
+      if (!cancelled) setAccountSwitch('unavailable')
+    })
+    return () => { cancelled = true }
+  }, [tokenExpired, email, editorDirty, hasBackgroundSaves])
 
   useTabSync(useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
@@ -893,7 +905,18 @@ export function AuthenticatedApp({
           onUseAnotherAccount={handleUseAnotherAccount} accountSwitch={editorDirty || hasBackgroundSaves || diary.pendingSaveDate ? 'blocked' : accountSwitch}
           pendingSave={!!diary.pendingSaveDate} signingIn={signingIn} authError={authError} />}
       </AnimatePresence>
-      {updatePending && (
+      {bgSaveAlert && (
+        <div className={`update-banner notice ${bgSaveAlert.kind === 'conflict' ? 'notice-warning' : 'notice-error'}`} role="alert">
+          <span>{bgSaveAlert.kind === 'conflict' ? t.app.backgroundSaveConflict(bgSaveAlert.date) : t.app.backgroundSaveFailed(bgSaveAlert.date)}</span>
+          <div className="notice-actions">
+            <button className="notice-action" type="button" onClick={() => {
+              selectDate(bgSaveAlert.date)
+            }}>{t.app.backgroundSaveOpen}</button>
+            <button className="update-banner-dismiss" type="button" onClick={() => setBgSaveAlert(null)} aria-label={t.common.close}>✕</button>
+          </div>
+        </div>
+      )}
+      {!bgSaveAlert && updatePending && (
         <div className="update-banner notice notice-info" role="status">
           <span>{t.app.updateAvailable}</span>
           <div className="notice-actions">
@@ -902,12 +925,12 @@ export function AuthenticatedApp({
           </div>
         </div>
       )}
-      {!updatePending && remoteBulkOperation && (
+      {!bgSaveAlert && !updatePending && remoteBulkOperation && (
         <div className="update-banner notice notice-info" role="status">
           <span>{remoteBulkOperation === 'import' ? t.app.remoteImporting : t.app.remoteMigrating}</span>
         </div>
       )}
-      {!updatePending && !remoteBulkOperation && socketToast && (
+      {!bgSaveAlert && !updatePending && !remoteBulkOperation && socketToast && (
         <div className="update-banner notice notice-info" role="status">
           <span>{socketToast.message}</span>
           <div className="notice-actions">
@@ -915,19 +938,6 @@ export function AuthenticatedApp({
               <button className="notice-action" type="button" onClick={socketToast.onAction}>{socketToast.actionLabel}</button>
             )}
             <button className="update-banner-dismiss" type="button" onClick={() => setSocketToast(null)} aria-label={t.common.close}>✕</button>
-          </div>
-        </div>
-      )}
-      {!updatePending && !remoteBulkOperation && !socketToast && bgSaveAlert && (
-        <div className={`update-banner notice ${bgSaveAlert.kind === 'conflict' ? 'notice-warning' : 'notice-error'}`} role="alert">
-          <span>{bgSaveAlert.kind === 'conflict' ? t.app.backgroundSaveConflict(bgSaveAlert.date) : t.app.backgroundSaveFailed(bgSaveAlert.date)}</span>
-          <div className="notice-actions">
-            <button className="notice-action" type="button" onClick={() => {
-              const targetDate = bgSaveAlert.date
-              setBgSaveAlert(null)
-              selectDate(targetDate)
-            }}>{t.app.backgroundSaveOpen}</button>
-            <button className="update-banner-dismiss" type="button" onClick={() => setBgSaveAlert(null)} aria-label={t.common.close}>✕</button>
           </div>
         </div>
       )}
