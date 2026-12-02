@@ -1540,6 +1540,59 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([{ date: '2026-05-01' }])
     await expect(page.getByText('Updated from another device')).toHaveCount(0)
   })
+
+  test('does not transiently flash any navigation banner when navigating away during an active auto-save', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: true })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '5')
+      window.editorHarness.blockSave()
+    })
+
+    await page.fill('textarea.editor-textarea', 'first day edit')
+    await page.locator('textarea.editor-textarea').blur()
+    await expect(page.locator('.editor-save-status')).toHaveAttribute('data-phase', 'saving')
+
+    await page.evaluate(() => {
+      const seen: string[] = []
+      const recordMatches = () => {
+        if (document.querySelector('.editor-nav-banner')) seen.push('editor-nav-banner')
+        if (document.querySelector('.auto-nav-status')) seen.push('auto-nav-status')
+        if (document.querySelector('.unsaved-nav-banner')) seen.push('unsaved-nav-banner')
+        if (document.body.textContent?.includes('Saving changes before switching dates…')) {
+          seen.push('saving-before-navigation-text')
+        }
+      }
+      recordMatches()
+      const observer = new MutationObserver(() => recordMatches())
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class'],
+      })
+      ;(window as unknown as { __navBannerCheck?: { seen: string[]; observer: MutationObserver } }).__navBannerCheck = { seen, observer }
+      window.editorHarness.setPendingNavDate('2026-05-02')
+    })
+
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
+
+    const seenBanners = await page.evaluate(() => {
+      const state = (window as unknown as { __navBannerCheck?: { seen: string[]; observer: MutationObserver } }).__navBannerCheck
+      state?.observer.disconnect()
+      return state?.seen ?? []
+    })
+    expect(seenBanners).toEqual([])
+
+    await page.evaluate(() => window.editorHarness.unblockSave())
+    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toEqual([
+      { date: '2026-05-01', content: 'first day edit', baseVersion: '1' },
+    ])
+    await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
+  })
 })
 
 test.describe('EntryEditor — Open in Drive', () => {

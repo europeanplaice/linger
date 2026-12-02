@@ -1216,7 +1216,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     else onCancelNavigation()
   }, [save, onPendingNavigate, onCancelNavigation, pendingNavDateRef])
 
-  const autoNavSaving = pendingNavDate !== null && autoSave && !autoSavePaused && !hasConflict && !loadFailed && failedAutoNavDate !== pendingNavDate
+  const isOfflineForNav = !isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)
+  const autoNavHandled = pendingNavDate !== null && autoSave && !autoSavePaused && !hasConflict && !loadFailed && failedAutoNavDate !== pendingNavDate
+  const autoNavSaving = autoNavHandled && isOfflineForNav
 
   // Persist before switching dates offline; when online in auto-save mode,
   // snapshot & dispatch the save in the background and navigate immediately.
@@ -2374,7 +2376,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         )}
       </div>
       <AnimatePresence>
-        {pendingNavDate && !autoNavSaving && (
+        {pendingNavDate && !autoNavHandled && (
           <motion.div
             className="editor-nav-banner unsaved-nav-banner editor-notice notice notice-warning notice-row"
             initial={{ opacity: 0, y: -6, scale: 0.98 }}
