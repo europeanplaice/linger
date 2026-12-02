@@ -39,6 +39,7 @@ interface I18nContextValue {
   locale: string
   t: Dictionary
   setLanguage: (language: Language) => void
+  setTitleOverride: (title: string | null) => void
 }
 
 function readStoredLanguage(): Language {
@@ -72,6 +73,7 @@ const fallbackContext: I18nContextValue = {
   locale: 'en-US',
   t: en,
   setLanguage: () => {},
+  setTitleOverride: () => {},
 }
 
 const I18nContext = createContext<I18nContextValue>(fallbackContext)
@@ -89,6 +91,7 @@ export function I18nProvider({
     () => initialLanguage ?? readStoredLanguage(),
   )
   const [dictVersion, setDictVersion] = useState(0)
+  const [titleOverride, setTitleOverride] = useState<string | null>(null)
   const switchGenerationRef = useRef(0)
 
   useEffect(() => {
@@ -126,12 +129,13 @@ export function I18nProvider({
     locale: getLocale(language),
     t: getDictionary(language),
     setLanguage,
+    setTitleOverride,
   }), [language, setLanguage, dictVersion])
 
   useEffect(() => {
     document.documentElement.lang = language
-    document.title = getDictionary(language).documentTitle
-  }, [language, dictVersion])
+    document.title = titleOverride ?? getDictionary(language).documentTitle
+  }, [language, dictVersion, titleOverride])
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }

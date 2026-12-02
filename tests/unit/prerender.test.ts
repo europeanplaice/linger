@@ -9,10 +9,14 @@ test('renderLanding produces HTML with key marketing sections', () => {
   expect(html).toContain('drive.file')
 })
 
-test('renderLanding output is non-empty and contains the landing wrapper', () => {
+test('renderLanding output is non-empty and contains the landing wrapper and landmarks', () => {
   const html = renderLanding()
   expect(html.length).toBeGreaterThan(1000)
   expect(html).toContain('<div class="landing">')
+  expect(html).toContain('<main>')
+  expect(html).toContain('<footer class="landing-footer">')
+  expect(html).toContain('journaling')
+  expect(html).toContain('plain-text')
   expect(html).toContain('href="#screenshots"')
   expect(html).toContain('href="#about"')
   expect(html).toContain('href="#top"')

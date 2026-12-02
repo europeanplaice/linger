@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Linger",
   "short_name": "Linger",
-  "description": "A private diary app backed by your Google Drive.",
+  "description": "A private diary and daily journaling app backed by your own Google Drive.",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

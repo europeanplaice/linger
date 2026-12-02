@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { useI18n } from '../i18n'
 import { LoginScreen } from './LoginScreen'
 import { DeploymentVerification } from './DeploymentVerification'
@@ -26,71 +26,85 @@ interface Props {
 // page (it is rendered into the initial HTML by the build-time prerender). The
 // copy here is intentionally English — it is the canonical content for `/`.
 export function Landing({ passkeyGate, onLockVault, onSignIn, onUseAnotherAccount, onRetry, tokenExpired, authResolved, authError, onDismissAuthError, googleConnection, onRetryConnection, signingIn, email, rememberDevicePrompt }: Props) {
-  const { t } = useI18n()
+  const { t, setTitleOverride } = useI18n()
   const l = t.landing
+
+  useEffect(() => {
+    setTitleOverride(l.pageTitle)
+    document.querySelector('meta[name="description"]')?.setAttribute('content', l.metaDescription)
+    return () => {
+      setTitleOverride(null)
+    }
+  }, [l.pageTitle, l.metaDescription, setTitleOverride])
 
   return (
     <div className="landing">
-      {passkeyGate ?? <LoginScreen
-        onSignIn={onSignIn}
-        onLockVault={onLockVault}
-        onUseAnotherAccount={onUseAnotherAccount}
-        onRetry={onRetry}
-        tokenExpired={tokenExpired}
-        authResolved={authResolved}
-        authError={authError}
-        onDismissAuthError={onDismissAuthError}
-        googleConnection={googleConnection}
-        onRetryConnection={onRetryConnection}
-        signingIn={signingIn}
-        email={email}
-      />}
-      {rememberDevicePrompt}
+      <main>
+        {passkeyGate ?? <LoginScreen
+          as="section"
+          onSignIn={onSignIn}
+          onLockVault={onLockVault}
+          onUseAnotherAccount={onUseAnotherAccount}
+          onRetry={onRetry}
+          tokenExpired={tokenExpired}
+          authResolved={authResolved}
+          authError={authError}
+          onDismissAuthError={onDismissAuthError}
+          googleConnection={googleConnection}
+          onRetryConnection={onRetryConnection}
+          signingIn={signingIn}
+          email={email}
+        />}
+        {rememberDevicePrompt}
 
-      <div className="landing-content">
-        <section className="landing-shots" id="screenshots" aria-label={l.shotsAriaLabel}>
-          <figure>
-            <img
-              src="/screenshots/editor.png"
-              width={1280}
-              height={820}
-              loading="lazy"
-              alt="Linger diary editor showing a dated entry alongside a monthly calendar in the sidebar"
-            />
-            <figcaption>{l.shotEditorCaption}</figcaption>
-          </figure>
-          <figure>
-            <img
-              src="/screenshots/search.png"
-              width={1280}
-              height={820}
-              loading="lazy"
-              alt="Linger full-text search listing matching diary entries with highlighted keywords"
-            />
-            <figcaption>{l.shotSearchCaption}</figcaption>
-          </figure>
-          <div className="landing-shots-mobile">
+        <div className="landing-content">
+          <section className="landing-shots" id="screenshots" aria-label={l.shotsAriaLabel}>
             <figure>
               <img
-                src="/screenshots/mobile-editor.png"
-                width={390}
-                height={844}
+                src="/screenshots/editor.png"
+                width={1280}
+                height={820}
                 loading="lazy"
-                alt="Linger diary editor on a phone screen"
+                decoding="async"
+                alt={l.shotEditorAlt}
               />
+              <figcaption>{l.shotEditorCaption}</figcaption>
             </figure>
             <figure>
               <img
-                src="/screenshots/mobile-calendar.png"
-                width={390}
-                height={844}
+                src="/screenshots/search.png"
+                width={1280}
+                height={820}
                 loading="lazy"
-                alt="Linger calendar drawer open on a phone screen"
+                decoding="async"
+                alt={l.shotSearchAlt}
               />
+              <figcaption>{l.shotSearchCaption}</figcaption>
             </figure>
-          </div>
-          <p className="landing-shots-caption">{l.shotMobileCaption}</p>
-        </section>
+            <div className="landing-shots-mobile">
+              <figure>
+                <img
+                  src="/screenshots/mobile-editor.png"
+                  width={390}
+                  height={844}
+                  loading="lazy"
+                  decoding="async"
+                  alt={l.shotMobileEditorAlt}
+                />
+              </figure>
+              <figure>
+                <img
+                  src="/screenshots/mobile-calendar.png"
+                  width={390}
+                  height={844}
+                  loading="lazy"
+                  decoding="async"
+                  alt={l.shotMobileCalendarAlt}
+                />
+              </figure>
+            </div>
+            <p className="landing-shots-caption">{l.shotMobileCaption}</p>
+          </section>
 
         <section id="about">
           <h2>{l.whatIsTitle}</h2>
@@ -182,7 +196,10 @@ export function Landing({ passkeyGate, onLockVault, onSignIn, onUseAnotherAccoun
           <p>{l.ctaDescription}</p>
           <a className="landing-cta-btn" href="#top">{l.ctaButton}</a>
         </section>
+        </div>
+      </main>
 
+      <div className="landing-footer-container">
         <footer className="landing-footer">
           <DeploymentVerification />
           <a href="/privacy">{t.login.privacyPolicy}</a>

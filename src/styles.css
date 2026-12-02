@@ -492,7 +492,7 @@ html.session-restoring .landing {
 .landing-content {
   max-width: 660px;
   margin: 0 auto;
-  padding: 2rem 1.5rem 6rem;
+  padding: 2rem 1.5rem 0;
   line-height: 1.8;
 }
 .passkey-gate-card {
@@ -748,6 +748,11 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   text-align: left;
   font-size: 0.82rem !important;
   margin-top: 0.65rem;
+}
+.landing-footer-container {
+  max-width: 660px;
+  margin: 0 auto;
+  padding: 0 1.5rem 6rem;
 }
 .landing-footer {
   margin-top: 4rem;

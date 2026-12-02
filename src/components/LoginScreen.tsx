@@ -16,9 +16,10 @@ interface Props {
   onRetryConnection?: () => void
   signingIn?: boolean
   email?: string | null
+  as?: 'main' | 'section'
 }
 
-export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetry, tokenExpired, authResolved, authError, googleConnection, onRetryConnection, signingIn, email }: Props) {
+export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetry, tokenExpired, authResolved, authError, googleConnection, onRetryConnection, signingIn, email, as = 'main' }: Props) {
   const { t, language, setLanguage } = useI18n()
 
   const cardBody = (
@@ -93,11 +94,13 @@ export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetr
     </>
   )
 
+  const Container = as
+
   return (
-    <main id="top" className="login-screen" {...(authResolved ? { 'data-auth-resolved': '' } : {})}>
+    <Container id="top" className="login-screen" {...(authResolved ? { 'data-auth-resolved': '' } : {})}>
       {/* Plain (non-animated) card so the build-time prerendered HTML stays put
           when React mounts over it — no flash before hydration. */}
       <div className="login-card">{cardBody}</div>
-    </main>
+    </Container>
   )
 }
