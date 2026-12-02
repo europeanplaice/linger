@@ -5,7 +5,7 @@ import { TokenExpiredError } from '../../src/api/driveEntries'
 
 const { mockListRevisions, mockGetRevisionContent } = vi.hoisted(() => ({
   mockListRevisions: vi.fn<(fileId: string) => Promise<DriveRevisionMeta[]>>(),
-  mockGetRevisionContent: vi.fn<(fileId: string, revisionId: string) => Promise<DiaryEntry>>(),
+  mockGetRevisionContent: vi.fn<(fileId: string, revisionId: string, options?: { signal?: AbortSignal; priority?: RequestPriority }) => Promise<DiaryEntry>>(),
 }))
 
 vi.mock('../../src/api/driveRevisions', () => ({
@@ -113,6 +113,30 @@ describe('useRevisions', () => {
 
     expect(result.current.selectedId).toBe('rev-1')
     await waitFor(() => expect(result.current.previewContent).toBe('content-rev-1'))
+  })
+
+  it('requests selected preview with high priority and prefetched revisions with low priority', async () => {
+    mockListRevisions.mockResolvedValueOnce([
+      makeRevision('rev-3'),
+      makeRevision('rev-2'),
+      makeRevision('rev-1'),
+    ])
+    const resolvers: Array<{ id: string; resolve: (entry: DiaryEntry) => void }> = []
+    mockGetRevisionContent.mockImplementation((_, id) => new Promise(resolve => {
+      resolvers.push({ id, resolve })
+    }))
+
+    const { result } = renderHook(() => useRevisions(BASE_PARAMS))
+    await waitFor(() => {
+      const calls = mockGetRevisionContent.mock.calls
+      expect(calls.some(([, id, opts]) => id === 'rev-3' && opts?.priority === 'high')).toBe(true)
+      expect(calls.some(([, id, opts]) => id === 'rev-1' && opts?.priority === 'low')).toBe(true)
+    })
+
+    await act(async () => {
+      resolvers.forEach(({ id, resolve }) => resolve(makeEntry(id)))
+    })
+    await waitFor(() => expect(result.current.previewContent).toBe('content-rev-3'))
   })
 
   it('does not update state after unmount during list load (cancelled guard)', async () => {

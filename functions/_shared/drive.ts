@@ -416,7 +416,7 @@ export async function getChanges(token: string, pageToken: string): Promise<Chan
   let cursor = pageToken
   let newStartPageToken = pageToken
   for (;;) {
-    const url = `${BASE}/changes?pageToken=${encodeURIComponent(cursor)}&spaces=drive&restrictToMyDrive=true&includeRemoved=true&includeItemsFromAllDrives=false&fields=${fields}`
+    const url = `${BASE}/changes?pageToken=${encodeURIComponent(cursor)}&spaces=drive&restrictToMyDrive=true&includeRemoved=true&includeItemsFromAllDrives=false&pageSize=${FILES_PAGE_SIZE}&fields=${fields}`
     const res = await driveWithRetry(
       () => fetch(url, { headers: driveHeaders(token), signal: AbortSignal.timeout(DRIVE_FETCH_TIMEOUT_MS) }),
       r => r.json() as Promise<{ changes?: RawChange[]; nextPageToken?: string; newStartPageToken?: string }>,
@@ -708,7 +708,7 @@ export async function trashEntry(token: string, fileId: string): Promise<void> {
 export async function listRevisions(token: string, fileId: string): Promise<DriveRevisionMeta[]> {
   const fields = encodeURIComponent('revisions(id,modifiedTime,size)')
   const res = await driveWithRetry(
-    () => fetch(`${BASE}/files/${fileId}/revisions?fields=${fields}`, { headers: driveHeaders(token), signal: AbortSignal.timeout(DRIVE_FETCH_TIMEOUT_MS) }),
+    () => fetch(`${BASE}/files/${fileId}/revisions?fields=${fields}&pageSize=${FILES_PAGE_SIZE}`, { headers: driveHeaders(token), signal: AbortSignal.timeout(DRIVE_FETCH_TIMEOUT_MS) }),
     r => r.json() as Promise<{ revisions: DriveRevisionMeta[] }>,
   )
   return (res.revisions ?? []).slice().reverse()

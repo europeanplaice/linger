@@ -174,6 +174,21 @@ test.describe('driveEntries proxy API', () => {
     expect(contentSignal?.aborted).toBe(true)
   })
 
+  test('forwards request priority to metadata and Drive fetches', async () => {
+    setOAuthCredentials({ accessToken: 'test-access-token', idToken: 'test-id', expiresAt: Date.now() + 120_000 })
+    const meta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '3' }
+
+    fetchMock.mock(jsonResponse({ meta }), textResponse('high', 200))
+    await getEntryByDate('2026-04-29', undefined, 'entry-1', undefined, 'high')
+    expect((fetchMock.calls[0].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('high')
+    expect((fetchMock.calls[1].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('high')
+
+    fetchMock.mock(jsonResponse({ meta }), textResponse('low', 200))
+    await getEntryByDate('2026-04-29', undefined, undefined, undefined, 'low')
+    expect((fetchMock.calls[0].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('low')
+    expect((fetchMock.calls[1].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('low')
+  })
+
   test('sends only the diary text to Drive, then confirms with metadata', async () => {
     const meta: DriveFileMeta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '1' }
     fetchMock.mock(prepared(), textResponse('', 200), jsonResponse({ meta }))

@@ -23,7 +23,7 @@ async function prefetchContents(
       const id = ids[cursor++]
       if (cache.has(id)) continue
       try {
-        const content = await getRevisionContent(fileId, id)
+        const content = await getRevisionContent(fileId, id, { priority: 'low' })
         if (isCancelled()) return
         cache.set(id, content)
       } catch {
@@ -166,7 +166,7 @@ export function useRevisions({ fileId, date, baseVersion, text, savedText, isDir
     const loadContent = (id: string): Promise<DiaryEntry> => {
       const cached = cache.get(id)
       if (cached) return Promise.resolve(cached)
-      return getRevisionContent(fileId, id).then(c => { cache.set(id, c); return c })
+      return getRevisionContent(fileId, id, { priority: 'high' }).then(c => { cache.set(id, c); return c })
     }
 
     // Skip the loading state when content was prefetched — switching is instant.

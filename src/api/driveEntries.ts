@@ -219,7 +219,7 @@ interface DriveReadAuthorization {
   verifyRefreshedToken: () => Promise<string | null>
 }
 
-export async function readDriveEntry(fileId: string, date: string, auth: DriveReadAuthorization, signal?: AbortSignal, revisionId?: string): Promise<DiaryEntry | null> {
+export async function readDriveEntry(fileId: string, date: string, auth: DriveReadAuthorization, signal?: AbortSignal, revisionId?: string, priority?: RequestPriority): Promise<DiaryEntry | null> {
   const account = accountRequest({ signal })
   const file = `/drive/v3/files/${encodeURIComponent(fileId)}`
   const revision = revisionId === undefined ? '' : `/revisions/${encodeURIComponent(revisionId)}`
@@ -235,6 +235,7 @@ export async function readDriveEntry(fileId: string, date: string, auth: DriveRe
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
       credentials: 'omit', cache: 'no-store', redirect: 'error',
+      ...(priority ? { priority } : {}),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
     account.assertCurrent()
@@ -275,13 +276,13 @@ export async function checkEntryMetadata(date: string, cachedVersion?: string, f
   return data.meta
 }
 
-export async function getEntryByDate(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal): Promise<LoadedDiaryEntry | null | 'not-modified'> {
+export async function getEntryByDate(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal, priority?: RequestPriority): Promise<LoadedDiaryEntry | null | 'not-modified'> {
   const account = accountRequest({ signal })
   const headers: Record<string, string> = cachedVersion ? { 'If-None-Match': cachedVersion } : {}
   const params = `?metadata=1${fileId ? `&fileId=${encodeURIComponent(fileId)}` : ''}`
   const authorize = () => apiFetch<{ meta: DriveFileMeta }>(
     `${BASE}/entry/${encodeURIComponent(date)}${params}`,
-    { headers, signal },
+    { headers, signal, ...(priority ? { priority } : {}) },
   )
 
   const initialToken = fileId && !cachedVersion ? getAccessToken() : null
@@ -294,7 +295,7 @@ export async function getEntryByDate(date: string, cachedVersion?: string, fileI
     const contentPromise = readDriveEntry(fileId, date, {
       accessToken: initialToken,
       verifyRefreshedToken: async () => (await authorize()).accessToken,
-    }, contentSignal)
+    }, contentSignal, undefined, priority)
     // Prevent unhandled rejection if authorize() fails or returns 404/304 first.
     contentPromise.catch(() => {})
 
@@ -317,7 +318,7 @@ export async function getEntryByDate(date: string, cachedVersion?: string, fileI
     const entry = await readDriveEntry(data.meta.id, date, {
       accessToken,
       verifyRefreshedToken: async () => (await authorize()).accessToken,
-    }, signal)
+    }, signal, undefined, priority)
     return entry && { entry, meta: data.meta }
   }
 
@@ -328,7 +329,7 @@ export async function getEntryByDate(date: string, cachedVersion?: string, fileI
   const entry = await readDriveEntry(data.meta.id, date, {
     accessToken,
     verifyRefreshedToken: async () => (await authorize()).accessToken,
-  }, signal)
+  }, signal, undefined, priority)
   return entry && { entry, meta: data.meta }
 }
 

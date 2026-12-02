@@ -602,6 +602,7 @@ describe('listRevisions', () => {
     expect(result).toHaveLength(3)
     expect(result[0].id).toBe('3')
     expect(result[2].id).toBe('1')
+    expect(vi.mocked(fetch).mock.calls[0][0]).toContain('pageSize=1000')
   })
 
   it('returns empty array when there are no revisions', async () => {
@@ -764,6 +765,7 @@ describe('getChanges', () => {
     expect(urls[0]).toContain('pageToken=tok-start')
     expect(urls[0]).toContain('restrictToMyDrive=true')
     expect(urls[0]).toContain('includeItemsFromAllDrives=false')
+    expect(urls[0]).toContain('pageSize=1000')
   })
 
   it('paginates through nextPageToken and returns the final newStartPageToken', async () => {

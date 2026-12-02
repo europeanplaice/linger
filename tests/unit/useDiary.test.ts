@@ -139,7 +139,7 @@ describe('useDiary initial load parallelization', () => {
 
     // Both should have been called before either resolves
     expect(driveEntries.listEntries).toHaveBeenCalledOnce()
-    expect(driveEntries.getEntryByDate).toHaveBeenCalledWith(today, undefined, undefined, expect.any(AbortSignal))
+    expect(driveEntries.getEntryByDate).toHaveBeenCalledWith(today, undefined, undefined, expect.any(AbortSignal), 'high')
 
     // Resolve both
     await act(async () => {
@@ -168,7 +168,7 @@ describe('useDiary initial load parallelization', () => {
     expect(result.current.dates).toContain('2026-08-19')
 
     // A fast list can supply the file ID before the shared read starts.
-    expect(driveEntries.getEntryByDate).toHaveBeenCalledWith(today, undefined, todayMeta.id, expect.any(AbortSignal))
+    expect(driveEntries.getEntryByDate).toHaveBeenCalledWith(today, undefined, todayMeta.id, expect.any(AbortSignal), 'high')
   })
 
   it('does not re-fetch today via background prefetch (already pre-fetched)', async () => {
@@ -203,12 +203,15 @@ describe('useDiary initial load parallelization', () => {
       .filter(([date]) => date === today)
     expect(todayCalls).toHaveLength(1)
 
-    // Background prefetches for 19 and 18 should also have run
+    // Background prefetches for 19 and 18 should also have run with low priority
     await new Promise(r => setTimeout(r, 500))
     const allCalls = vi.mocked(driveEntries.getEntryByDate).mock.calls
     const dates = allCalls.map(([d]) => d)
     expect(dates).toContain('2026-08-19')
     expect(dates).toContain('2026-08-18')
+    expect(todayCalls[0]?.[4]).toBe('high')
+    const bgCalls = allCalls.filter(([d]) => d === '2026-08-19' || d === '2026-08-18')
+    expect(bgCalls.every(([, , , , priority]) => priority === 'low')).toBe(true)
   })
 
   it('hydrates from IDB first, then syncs with Drive', async () => {

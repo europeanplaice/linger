@@ -382,12 +382,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       if (inflight) return inflight
     }
 
-    const doFetch = async (): Promise<LoadedDiaryEntry | null> => {
+    const doFetch = async (priority: RequestPriority): Promise<LoadedDiaryEntry | null> => {
       if (!scope.active || scope.folderRevision !== folderRevision) return null
       try {
         let current = cacheRef.current.get(date)
         const signal = scope.controller.signal
-        let loaded = await getEntryByDate(date, undefined, current?.meta.id, signal)
+        let loaded = await getEntryByDate(date, undefined, current?.meta.id, signal, priority)
         if (!scope.active || scope.folderRevision !== folderRevision) return null
         if (options.forceNetwork && loaded === null && current?.meta.id) {
           const afterLookup = cacheRef.current.get(date)
@@ -395,7 +395,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           // can copy the cached content, while a save or read replaces it.
           if (afterLookup && (!afterLookup.content || afterLookup.content === current.content)) {
             current = afterLookup
-            loaded = await getEntryByDate(date, undefined, undefined, signal)
+            loaded = await getEntryByDate(date, undefined, undefined, signal, priority)
           }
         }
         if (!scope.active || scope.folderRevision !== folderRevision) return null
@@ -450,7 +450,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           if (queued !== -1) bgQueueRef.current.splice(queued, 1)
           if (foreground) fgActiveRef.current++
           else bgActiveRef.current++
-          doFetch().then(resolve, reject).finally(() => {
+          doFetch(foreground ? 'high' : 'low').then(resolve, reject).finally(() => {
             if (!scope.active) return
             if (foreground) fgActiveRef.current--
             else bgActiveRef.current--
@@ -462,7 +462,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       })
     } else {
       fgActiveRef.current++
-      fetchPromise = doFetch().finally(() => {
+      fetchPromise = doFetch('high').finally(() => {
         if (!scope.active) return
         fgActiveRef.current--
         pumpBgQueue()

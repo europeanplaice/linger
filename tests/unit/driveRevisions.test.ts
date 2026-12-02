@@ -1,12 +1,13 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { listRevisions, getRevisionContent } from '../../src/api/driveRevisions'
 import { TokenExpiredError, DriveHttpError } from '../../src/api/driveEntries'
+import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { FetchMock, jsonResponse, textResponse } from '../helpers/mockFetch'
 
 const fetchMock = new FetchMock()
 
 test.beforeEach(() => fetchMock.reset())
-test.afterEach(() => fetchMock.restore())
+test.afterEach(() => { fetchMock.restore(); vi.unstubAllGlobals(); clearOAuthCredentials() })
 
 test.describe('listRevisions', () => {
   test('returns revisions in the order the API provides', async () => {
@@ -91,5 +92,74 @@ test.describe('getRevisionContent', () => {
     const err = await getRevisionContent('file-1', 'bad-rev').catch(e => e)
     expect(err).toBeInstanceOf(DriveHttpError)
     expect((err as DriveHttpError).status).toBe(404)
+  })
+
+  test('downloads revision content in parallel with authorization and forwards priority', async () => {
+    fetchMock.mock()
+    setOAuthCredentials({ accessToken: 'test-access-token', idToken: 'test-id', expiresAt: Date.now() + 120_000 })
+    let resolveAuth!: (res: Response) => void
+    let resolveContent!: (res: Response) => void
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url) => {
+      if (url.startsWith('/api/drive/revisions/')) return new Promise<Response>(r => { resolveAuth = r })
+      return new Promise<Response>(r => { resolveContent = r })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const pending = getRevisionContent('file-1', 'rev-2', { priority: 'high' })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls[0][0]).toBe('/api/drive/revisions/file-1/rev-2?metadata=1')
+    expect((fetch.mock.calls[0][1] as (RequestInit & { priority?: RequestPriority }) | undefined)?.priority).toBe('high')
+    expect(fetch.mock.calls[1][0]).toBe('https://www.googleapis.com/drive/v3/files/file-1/revisions/rev-2?alt=media')
+    expect((fetch.mock.calls[1][1] as (RequestInit & { priority?: RequestPriority }) | undefined)?.priority).toBe('high')
+
+    resolveAuth(jsonResponse({ ok: true }) as unknown as Response)
+    resolveContent(textResponse('---\ndate: 2026-05-01\n---\nparallel rev', 200) as unknown as Response)
+    await expect(pending).resolves.toEqual({ date: '2026-05-01', content: 'parallel rev' })
+  })
+
+  test.each([404, 401])('aborts parallel revision download when authorization returns %i', async (status) => {
+    fetchMock.mock()
+    setOAuthCredentials({ accessToken: 'test-access-token', idToken: 'test-id', expiresAt: Date.now() + 120_000 })
+    let contentSignal: AbortSignal | undefined
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
+      if (url.startsWith('/api/drive/revisions/')) {
+        return Promise.resolve(jsonResponse({ error: 'failed' }, status) as unknown as Response)
+      }
+      contentSignal = init?.signal ?? undefined
+      return new Promise<Response>(() => {})
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(getRevisionContent('file-1', 'rev-1')).rejects.toBeInstanceOf(
+      status === 401 ? TokenExpiredError : DriveHttpError,
+    )
+    expect(contentSignal?.aborted).toBe(true)
+  })
+
+  test('aborts speculative download and re-fetches with verified token when token changes during authorization', async () => {
+    fetchMock.mock()
+    const credentials = (token: string) => ({ accessToken: token, idToken: `${token}-id`, expiresAt: Date.now() + 120_000 })
+    setOAuthCredentials(credentials('initial'))
+    let contentSignal: AbortSignal | undefined
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
+      .mockImplementationOnce(async () => {
+        setOAuthCredentials(credentials('verified'))
+        return textResponse('expired', 401) as unknown as Response
+      })
+      .mockImplementationOnce((_, init) => {
+        contentSignal = init?.signal ?? undefined
+        return new Promise<Response>(() => {})
+      })
+      .mockResolvedValueOnce(jsonResponse({ ok: true }) as unknown as Response)
+      .mockResolvedValueOnce(textResponse('verified rev', 200) as unknown as Response)
+    vi.stubGlobal('fetch', fetch)
+
+    const result = await getRevisionContent('file-1', 'rev-3', { priority: 'low' })
+
+    expect(result).toEqual({ date: '', content: 'verified rev' })
+    expect(contentSignal?.aborted).toBe(true)
+    expect(fetch).toHaveBeenCalledTimes(4)
+    expect(new Headers(fetch.mock.calls[3][1]?.headers).get('Authorization')).toBe('Bearer verified')
+    expect((fetch.mock.calls[3][1] as (RequestInit & { priority?: RequestPriority }) | undefined)?.priority).toBe('low')
   })
 })
