@@ -570,6 +570,43 @@ html.session-restoring .landing {
   text-decoration: underline;
 }
 .passkey-gate-navigation .btn-use-another-account { margin: 0; min-height: 44px; padding: 0.5rem; }
+.passkey-returning-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.5rem;
+  margin-top: 0.35rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border);
+  text-align: start;
+}
+.passkey-returning-hint {
+  font-size: var(--font-size-ui-sm);
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+.passkey-gate-navigation .passkey-returning-action {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  min-height: 44px;
+  padding: 0;
+  color: var(--text);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--text-muted);
+  text-underline-offset: 3px;
+  touch-action: manipulation;
+  transition: color 0.15s, text-decoration-color 0.15s;
+}
+.passkey-gate-navigation .passkey-returning-action:hover:not(:disabled) {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+.passkey-gate-navigation .passkey-returning-action:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
 .passkey-setup-note { text-align: start; border-inline-start: 3px solid var(--border); padding-inline-start: 1rem; }
 .passkey-recovery-help { margin-top: 0.75rem; text-align: start; }
 .passkey-recovery-help summary { cursor: pointer; min-height: 44px; padding-block: 0.65rem; font-size: var(--font-size-ui-sm); color: var(--text-muted); transition: color 0.15s; }

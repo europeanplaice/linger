@@ -8,6 +8,7 @@ import type { RememberDays } from '../lib/tabSession'
 import type { SavedSessionConnection } from '../hooks/useAuth'
 import { Turnstile } from './Turnstile'
 import { RememberDeviceChoice } from './RememberDeviceChoice'
+import { hasAnyRegisteredPasskey, PASSKEY_REGISTRATION_HISTORY_PREFIX } from '../lib/passkeyRegistrationHistory'
 
 interface Props {
   busy: boolean
@@ -28,6 +29,17 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   const { t, language, setLanguage } = useI18n()
   const title = useRef<HTMLHeadingElement>(null)
   const [view, setView] = useState<'welcome' | 'options' | 'setup' | 'recovery'>('welcome')
+  const [hasPasskeyHistory, setHasPasskeyHistory] = useState(hasAnyRegisteredPasskey)
+  useEffect(() => {
+    if (staticPreview || typeof window === 'undefined') return
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key.startsWith(PASSKEY_REGISTRATION_HISTORY_PREFIX)) {
+        setHasPasskeyHistory(hasAnyRegisteredPasskey())
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [staticPreview])
   const currentView = savedSessionConnection !== 'idle' ? 'saved-session' : error === 'already_registered' || (view === 'welcome' && error) ? 'options' : view
   const [recoveryConfirmed, setRecoveryConfirmed] = useState(false)
   const [rememberDays, setRememberDays] = useState<RememberDays>(0)
@@ -76,6 +88,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   const setup = currentView === 'setup' || currentView === 'recovery'
   const recovery = currentView === 'recovery'
   const options = currentView === 'options'
+  const preferPasskey = options || hasPasskeyHistory
   const restoringSession = currentView === 'saved-session'
   const unlock = (preferImmediate: boolean) => {
     if (busy) return
@@ -139,7 +152,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
               <button className="btn-use-another-account" type="button" disabled={staticPreview || busy} onClick={() => changeView('welcome')}>
                 {t.login.passkeyBackToSignIn}
               </button>
-            </> : <>
+            </> : preferPasskey ? <>
               <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || verificationFailed}
                 aria-describedby="passkey-gate-description"
                 aria-busy={busy}
@@ -150,6 +163,20 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
                 {t.login.passkeyFirstTime}
               </button>
               <RememberDeviceChoice value={rememberDays} onChange={setRememberDays} disabled={staticPreview || busy} />
+            </> : <>
+              <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy}
+                aria-describedby="passkey-gate-description"
+                onClick={() => changeView('setup')}>
+                {t.login.passkeyFirstTime}
+              </button>
+              <div className="passkey-returning-row">
+                <span className="passkey-returning-hint">{t.login.passkeyReturningHint}</span>
+                <button className="btn-use-another-account passkey-returning-action" type="button" disabled={staticPreview || busy || verificationFailed}
+                  aria-busy={busy}
+                  onClick={() => unlock(false)}>
+                  {t.login.passkeyUnlock}
+                </button>
+              </div>
             </>}
           </div>
           {setup && !recovery && (

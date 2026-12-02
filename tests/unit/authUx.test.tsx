@@ -21,7 +21,12 @@ vi.mock('../../src/components/Turnstile', async () => {
   } }
 })
 
-afterEach(() => { clearTabSession(); clearVaultKey(); vi.useRealTimers(); turnstile.automatic = true; turnstile.callback = undefined })
+afterEach(() => { localStorage.clear(); clearTabSession(); clearVaultKey(); vi.useRealTimers(); turnstile.automatic = true; turnstile.callback = undefined })
+
+const RETURNING_HISTORY_KEY = `linger_passkey_registered_v1:${'a'.repeat(64)}`
+function seedReturningBrowser() {
+  localStorage.setItem(RETURNING_HISTORY_KEY, '1')
+}
 
 function gate(props: Partial<Parameters<typeof PasskeyGate>[0]> = {}) {
   const actions = { onSetup: vi.fn(), onBeginSetup: vi.fn(), onCancelSetup: vi.fn(), onUnlock: vi.fn() }
@@ -40,25 +45,63 @@ describe('authentication guidance', () => {
     act(() => turnstile.callback?.('later-token'))
     await expect(pending).resolves.toBe('later-token')
   })
-  it('offers registration and passkey help without asking for a passkey first', () => {
+  it('prioritizes Google setup on fresh browsers while keeping passkey sign-in accessible', () => {
     const actions = gate()
+    const startButton = screen.getByRole('button', { name: 'Get started with a Google account' })
+    const passkeyButton = screen.getByRole('button', { name: 'Sign in with a passkey' })
+    expect(startButton.classList.contains('passkey-primary')).toBe(true)
+    expect(passkeyButton.classList.contains('passkey-returning-action')).toBe(true)
+    expect(Boolean(startButton.compareDocumentPosition(passkeyButton) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(screen.getByText('Already have a passkey?')).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: 'Open my diary automatically next time on this browser' })).toBeNull()
+    expect(screen.getByText('Having trouble with your passkey?')).toBeTruthy()
+
+    fireEvent.click(passkeyButton)
+    expect(actions.onUnlock).toHaveBeenCalledWith(0, false, 'test-token')
+    expect(actions.onBeginSetup).not.toHaveBeenCalled()
+    expect(actions.onSetup).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Sign in with a passkey' }).classList.contains('passkey-primary')).toBe(true)
+
+    actions.unmount()
+    const setupActions = gate()
+    fireEvent.click(screen.getByRole('button', { name: 'Get started with a Google account' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Google Drive' }))
+    expect(setupActions.onBeginSetup).toHaveBeenCalledWith(false)
+  })
+
+  it('prioritizes passkey sign-in on returning browsers without asking for a passkey first', () => {
+    seedReturningBrowser()
+    const actions = gate()
+    const passkeyButton = screen.getByRole('button', { name: 'Sign in with a passkey' })
+    const startButton = screen.getByRole('button', { name: 'Get started with a Google account' })
+    expect(passkeyButton.classList.contains('passkey-primary')).toBe(true)
+    expect(startButton.classList.contains('passkey-secondary')).toBe(true)
+    expect(Boolean(passkeyButton.compareDocumentPosition(startButton) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(screen.queryByText('Already have a passkey?')).toBeNull()
     const remember = screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }) as HTMLInputElement
     expect(remember.checked).toBe(false)
     expect(remember.getAttribute('aria-describedby')).toBeNull()
     expect(screen.queryByText(/Do not use on a shared device/)).toBeNull()
     expect(screen.queryByRole('radiogroup')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Get started with a Google account' })).toBeTruthy()
     expect(screen.getByText('Having trouble with your passkey?')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
+    fireEvent.click(passkeyButton)
     expect(actions.onUnlock).toHaveBeenCalledWith(0, true, 'test-token')
     expect(actions.onBeginSetup).not.toHaveBeenCalled()
     expect(actions.onSetup).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Get started with a Google account' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Connect Google Drive' }))
-    expect(actions.onBeginSetup).toHaveBeenCalledWith(false)
+  })
+
+  it('promotes passkey sign-in when registration history arrives from another tab', () => {
+    gate()
+    expect(screen.getByRole('button', { name: 'Get started with a Google account' }).classList.contains('passkey-primary')).toBe(true)
+    localStorage.setItem(RETURNING_HISTORY_KEY, '1')
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: RETURNING_HISTORY_KEY, newValue: '1' }))
+    })
+    expect(screen.getByRole('button', { name: 'Sign in with a passkey' }).classList.contains('passkey-primary')).toBe(true)
   })
 
   it('lets returning users opt in to skip passkey for 1 or 7 days from the sign-in screen', () => {
+    seedReturningBrowser()
     const oneDay = gate()
     const remember = screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }) as HTMLInputElement
     fireEvent.click(remember)
@@ -78,6 +121,7 @@ describe('authentication guidance', () => {
   })
 
   it('offers explicit alternatives after dismissal and retries with the full browser chooser', () => {
+    seedReturningBrowser()
     const actions = gate()
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
     const renderGate = (error: string | null, busy = false) => actions.rerender(
@@ -124,7 +168,9 @@ describe('authentication guidance', () => {
     const actions = gate({ error: 'already_registered' })
     expect(screen.getByRole('alert').textContent).toContain('already been used')
     expect(screen.queryByRole('button', { name: 'Create my first Linger passkey' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
+    const passkeyButton = screen.getByRole('button', { name: 'Sign in with a passkey' })
+    expect(passkeyButton.classList.contains('passkey-primary')).toBe(true)
+    fireEvent.click(passkeyButton)
     expect(actions.onUnlock).toHaveBeenCalledWith(0, false, 'test-token')
     expect(actions.onSetup).not.toHaveBeenCalled()
   })

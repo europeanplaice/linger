@@ -20,4 +20,7 @@ test('renderLanding output is non-empty and contains the landing wrapper and lan
   expect(html).toContain('href="#screenshots"')
   expect(html).toContain('href="#about"')
   expect(html).toContain('href="#top"')
+  expect(html).toContain('passkey-primary')
+  expect(html).toContain('Get started with a Google account')
+  expect(html).toContain('Already have a passkey?')
 })

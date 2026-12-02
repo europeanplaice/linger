@@ -7,7 +7,7 @@ The email label is visible to the browser and passkey provider. Existing passkey
 labels are updated where the provider supports WebAuthn's user-details signal.
 After successful registration or verified sign-in, this browser remembers a
 SHA-256 digest of the normalized email in localStorage to prevent accidental
-repeat registration. This hint contains no keys, tokens, or internal account IDs,
+repeat registration and prioritize passkey sign-in on returning browsers. This hint contains no keys, tokens, or internal account IDs,
 is never sent to the server, and remains after sign-out. It is not anonymization:
 someone with browser storage access can test a known email against the digest.
 Existing accounts acquire this hint on their next verified sign-in. Other browser

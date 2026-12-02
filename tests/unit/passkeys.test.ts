@@ -4,7 +4,7 @@ import { deletePasskey, listPasskeys, loginWithPasskey, registerPasskey } from '
 import { clearVaultKey, createWrappedMasterKey, serializeWrappedMasterKey } from '../../src/lib/passkeyVault'
 import * as vault from '../../src/lib/passkeyVault'
 import { deferred } from '../helpers/deferred'
-import { hasRegisteredPasskey, rememberPasskeyRegistration } from '../../src/lib/passkeyRegistrationHistory'
+import { hasAnyRegisteredPasskey, hasRegisteredPasskey, rememberPasskeyRegistration } from '../../src/lib/passkeyRegistrationHistory'
 
 const toBase64Url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
 
@@ -43,6 +43,20 @@ it('does not remember failed registration or fail sign-in when browser storage i
   await expect(rememberPasskeyRegistration('person@example.com')).resolves.toBeUndefined()
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Storage unavailable', 'SecurityError') })
   await expect(hasRegisteredPasskey('person@example.com')).resolves.toBe(false)
+})
+
+it('detects whether any passkey registration history exists in localStorage', async () => {
+  vi.stubGlobal('crypto', webcrypto)
+  expect(hasAnyRegisteredPasskey()).toBe(false)
+  localStorage.setItem('linger_language', 'en')
+  localStorage.setItem('linger_passkey_registered_v1:inactive', '0')
+  expect(hasAnyRegisteredPasskey()).toBe(false)
+
+  await rememberPasskeyRegistration('person@example.com')
+  expect(hasAnyRegisteredPasskey()).toBe(true)
+
+  vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Storage unavailable', 'SecurityError') })
+  expect(hasAnyRegisteredPasskey()).toBe(false)
 })
 
 async function cancellableLogin() {

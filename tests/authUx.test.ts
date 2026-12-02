@@ -22,13 +22,14 @@ test('shows registration and recovery before asking for a passkey', async ({ pag
   let registrations = 0
   await page.route('**/auth/passkey/register/**', route => { registrations++; return route.fulfill({ status: 500 }) })
   await page.goto(baseUrl)
-  await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Get started with a Google account' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Get started with a Google account' })).toHaveClass(/passkey-primary/)
+  await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toHaveClass(/passkey-returning-action/)
   await expect(page.getByText('Having trouble with your passkey?', { exact: true })).toBeVisible()
-  await expect(page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' })).not.toBeChecked()
-  await expect(page.getByRole('radiogroup')).toHaveCount(0)
+  await expect(page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Choose how to continue' })).toBeFocused()
+  await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toHaveClass(/passkey-primary/)
+  await expect(page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' })).not.toBeChecked()
   await expect(page.getByRole('button', { name: 'Get started with a Google account' })).toBeVisible()
   await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toBeEnabled()
@@ -60,7 +61,7 @@ test('mobile recovery keeps its title visible and confirms before account recrea
 test('new setup explains each step and defers persistence until after authentication', async ({ page }) => {
   await mockGoogleSetup(page)
   await page.goto(baseUrl)
-  await expect(page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' })).not.toBeChecked()
+  await expect(page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Get started with a Google account' }).click()
   await expect(page.getByRole('list', { name: 'Start using Linger' })).toBeVisible()
   await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()
@@ -76,7 +77,7 @@ test('requires a passkey again after registration and reload', async ({ page }) 
   await page.route('**/src/api/passkeys.ts*', route => route.fulfill({ contentType: 'application/javascript', body: `
     import { unlockVaultWithKey } from '/src/lib/passkeyVault.ts';
     function unlock() { unlockVaultWithKey('${userId}', new Uint8Array(32).fill(7)); return { userId: '${userId}' }; }
-    export async function registerPasskey() { sessionStorage.setItem('test-passkey-registered', 'true'); return unlock(); }
+    export async function registerPasskey() { sessionStorage.setItem('test-passkey-registered', 'true'); localStorage.setItem('linger_passkey_registered_v1:' + '0'.repeat(64), '1'); return unlock(); }
     export async function loginWithPasskey() {
       if (sessionStorage.getItem('test-passkey-registered')) return unlock();
       throw new DOMException('No passkey selected', 'NotAllowedError');
@@ -94,6 +95,7 @@ test('requires a passkey again after registration and reload', async ({ page }) 
   await page.route('/api/**', route => route.fulfill({ status: 404, body: '{}' }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
   await page.goto(baseUrl)
+  await expect(page.getByRole('button', { name: 'Get started with a Google account' })).toHaveClass(/passkey-primary/)
   await page.getByRole('button', { name: 'Get started with a Google account' }).click()
   await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()
   await page.getByRole('button', { name: 'Create my first Linger passkey', exact: true }).click()
@@ -101,7 +103,7 @@ test('requires a passkey again after registration and reload', async ({ page }) 
   await expect(page.getByRole('complementary', { name: 'Automatic diary unlock' })).toHaveCount(0)
   expect(await page.evaluate(() => localStorage.getItem('linger_device_session_v1'))).toBeNull()
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toHaveClass(/passkey-primary/)
   await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click()
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
   expect(await page.evaluate(() => localStorage.getItem('linger_device_session_v1'))).toBeNull()
@@ -114,6 +116,9 @@ test('opts in to skip passkey on this browser and restores after reload', async 
   let sessionChecks = 0
   let grantId: string | undefined
   await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => {
+    localStorage.setItem('linger_passkey_registered_v1:' + '0'.repeat(64), '1')
+  })
   await installMockOAuthCredentials(page, { seedOnModuleLoad: 0, seedVaultOnModuleLoad: 0 })
   await page.route('**/src/api/passkeys.ts*', route => route.fulfill({ contentType: 'application/javascript', body: `
     import { unlockVaultWithKey } from '/src/lib/passkeyVault.ts';
