@@ -220,10 +220,16 @@ export function AuthenticatedApp({
   const pendingShareRequest = useRef<Promise<string | null> | undefined>(undefined)
   const pendingShortcutSearchRef = useRef(false)
   const searchBarRef = useRef<SearchBarHandle>(null)
+  const [editorBgSaving, setEditorBgSaving] = useState(false)
+  const [bgSaveAlert, setBgSaveAlert] = useState<{ date: string; kind: 'conflict' | 'error' } | null>(null)
   const selectedDateRef = useRef(selectedDate)
   const editorDirtyRef = useRef(editorDirty)
   const sidebarOpenRef = useRef(sidebarOpen)
   const lastFocusRefreshRef = useRef(0)
+
+  useEffect(() => {
+    if (bgSaveAlert?.date === selectedDate) setBgSaveAlert(null)
+  }, [bgSaveAlert, selectedDate])
 
   useEffect(() => {
     if (startupPreview && selectedDate !== startupPreview.date) dismissStartupPreview()
@@ -291,6 +297,9 @@ export function AuthenticatedApp({
       setEntryRefreshSignal(v => v + 1)
     }
   }, []), selectedDate, googleSub)
+
+  const hasBackgroundSaves = diary.savingCount > 0 || editorBgSaving
+  const hasBackgroundSavesRef = useLatestRef(hasBackgroundSaves)
 
   useTabSync(useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
@@ -528,13 +537,13 @@ export function AuthenticatedApp({
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!editorDirtyRef.current) return
+      if (!editorDirtyRef.current && !hasBackgroundSavesRef.current) return
       event.preventDefault()
     }
 
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [])
+  }, [hasBackgroundSavesRef])
 
   useLayoutEffect(() => {
     if (!sidebarOpen || !isMobileLayout()) return
@@ -679,7 +688,7 @@ export function AuthenticatedApp({
   }, [signOut])
 
   const beforeDiaryFolderSelect = useCallback(async () => {
-    if (editorDirtyRef.current || tokenExpired) return false
+    if (editorDirtyRef.current || hasBackgroundSavesRef.current || tokenExpired) return false
     if (localStorage.getItem('linger_pending_sync_queue') !== null) return false
     try { await waitForMilestoneChanges() } catch { return false }
     const [drafts, pending, pendingMilestones] = await Promise.all([
@@ -687,8 +696,8 @@ export function AuthenticatedApp({
       new SyncQueueManager(email ?? undefined).getPending(),
       hasPendingMilestones(),
     ])
-    return !editorDirtyRef.current && !pendingMilestones && drafts.length === 0 && pending.length === 0
-  }, [email, tokenExpired, waitForMilestoneChanges])
+    return !editorDirtyRef.current && !hasBackgroundSavesRef.current && !pendingMilestones && drafts.length === 0 && pending.length === 0
+  }, [email, tokenExpired, waitForMilestoneChanges, hasBackgroundSavesRef])
 
   const handleDiaryFolderSelected = useCallback(async () => {
     await Promise.all([clearCache(), new LocalStorageAdapter().clearAll()])
@@ -801,11 +810,11 @@ export function AuthenticatedApp({
   }, [googleConnection, retryGoogleConnection, retryAfterExpired])
 
   const handleUseAnotherAccount = useCallback(() => {
-    if (accountSwitch !== 'available' || editorDirtyRef.current || diary.pendingSaveDate) return
+    if (accountSwitch !== 'available' || editorDirtyRef.current || hasBackgroundSavesRef.current || diary.pendingSaveDate) return
     // A different Google sub needs a clean sign-in flow so its cache and
     // session cannot overlap the expired editor's account.
     signOut()
-  }, [accountSwitch, diary.pendingSaveDate, signOut])
+  }, [accountSwitch, diary.pendingSaveDate, signOut, hasBackgroundSavesRef])
 
   useEffect(() => {
     if (!isSignedIn) {
@@ -881,14 +890,14 @@ export function AuthenticatedApp({
     <div className="app">
       <AnimatePresence>
         {tokenExpired && !expiryRecovering && <SessionExpiredModal email={email} googleConnection={googleConnection} onReconnect={handleReauth}
-          onUseAnotherAccount={handleUseAnotherAccount} accountSwitch={editorDirty || diary.pendingSaveDate ? 'blocked' : accountSwitch}
+          onUseAnotherAccount={handleUseAnotherAccount} accountSwitch={editorDirty || hasBackgroundSaves || diary.pendingSaveDate ? 'blocked' : accountSwitch}
           pendingSave={!!diary.pendingSaveDate} signingIn={signingIn} authError={authError} />}
       </AnimatePresence>
       {updatePending && (
         <div className="update-banner notice notice-info" role="status">
           <span>{t.app.updateAvailable}</span>
           <div className="notice-actions">
-            <button className="notice-action" onClick={applyUpdate} disabled={editorDirty}>{t.app.updateNow}</button>
+            <button className="notice-action" onClick={applyUpdate} disabled={editorDirty || hasBackgroundSaves}>{t.app.updateNow}</button>
             <button className="update-banner-dismiss" onClick={dismissUpdate} aria-label={t.common.close}>✕</button>
           </div>
         </div>
@@ -906,6 +915,19 @@ export function AuthenticatedApp({
               <button className="notice-action" type="button" onClick={socketToast.onAction}>{socketToast.actionLabel}</button>
             )}
             <button className="update-banner-dismiss" type="button" onClick={() => setSocketToast(null)} aria-label={t.common.close}>✕</button>
+          </div>
+        </div>
+      )}
+      {!updatePending && !remoteBulkOperation && !socketToast && bgSaveAlert && (
+        <div className={`update-banner notice ${bgSaveAlert.kind === 'conflict' ? 'notice-warning' : 'notice-error'}`} role="alert">
+          <span>{bgSaveAlert.kind === 'conflict' ? t.app.backgroundSaveConflict(bgSaveAlert.date) : t.app.backgroundSaveFailed(bgSaveAlert.date)}</span>
+          <div className="notice-actions">
+            <button className="notice-action" type="button" onClick={() => {
+              const targetDate = bgSaveAlert.date
+              setBgSaveAlert(null)
+              selectDate(targetDate)
+            }}>{t.app.backgroundSaveOpen}</button>
+            <button className="update-banner-dismiss" type="button" onClick={() => setBgSaveAlert(null)} aria-label={t.common.close}>✕</button>
           </div>
         </div>
       )}
@@ -1054,7 +1076,7 @@ export function AuthenticatedApp({
               }}
               onClose={() => setSettingsOpen(false)}
               onSignOut={handleSignOut}
-              folderRecoveryDisabled={editorDirty || tokenExpired || vaultBusy || diary.loading}
+              folderRecoveryDisabled={editorDirty || hasBackgroundSaves || tokenExpired || vaultBusy || diary.loading}
               beforeDiaryFolderSelect={beforeDiaryFolderSelect}
               onDiaryFolderSelected={handleDiaryFolderSelected}
               passkeyControls={<PasskeySettings key={vaultUserId} phase={vaultPhase} userId={vaultUserId} busy={vaultBusy} error={vaultError} onAdd={addPasskey} refreshSignal={passkeyRefreshSignal} connectedSessionsCount={connectedSessionsCount} />}
@@ -1145,6 +1167,8 @@ export function AuthenticatedApp({
           editingElsewhere={editingPresenceDates.includes(selectedDate)}
           onConsumeSharedText={handleConsumeSharedText}
           onShareAppended={(date) => socket.send({ type: 'SHARE_APPENDED', date })}
+          onBackgroundSavingChange={setEditorBgSaving}
+          onBackgroundSaveError={setBgSaveAlert}
         />
       </main>
     </div>

@@ -137,12 +137,17 @@ test('mobile date selection confirms before leaving unsaved edits', async ({ pag
   await expect(editor).toHaveValue('')
 })
 
-test('mobile calendar shows why a date switch is waiting for auto-save', async ({ page }) => {
+test('mobile calendar switches dates immediately while auto-save completes in the background', async ({ page }) => {
   let releaseSave!: () => void
+  let markSaveRequested!: () => void
   const saveGate = new Promise<void>(resolve => { releaseSave = resolve })
+  const saveRequested = new Promise<void>(resolve => { markSaveRequested = resolve })
+  let saveCompleted = false
   await page.route('/api/drive/upload/2026-05-01', async route => {
+    markSaveRequested()
     await saveGate
     await route.fulfill({ json: { meta: { id: 'saved-entry', name: 'diary-2026-05-01.txt', version: '1' } } })
+    saveCompleted = true
   })
 
   await page.goto(`${baseUrl}/#2026-05-01`)
@@ -159,20 +164,16 @@ test('mobile calendar shows why a date switch is waiting for auto-save', async (
     await page.locator('.btn-menu').click()
     await page.getByRole('button', { name: '2026-05-02', exact: true }).click()
 
-    await expect(page).toHaveURL(/#2026-05-01$/)
-    await expect(page.locator('.sidebar')).toHaveClass(/open/)
-    await expect(navStatus).toBeInViewport({ ratio: 1 })
-    expect(await navStatus.evaluate(element => {
-      const { x, y, width, height } = element.getBoundingClientRect()
-      return element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
-    })).toBe(true)
+    await expect(page).toHaveURL(/#2026-05-02$/)
+    await expect(page.locator('.sidebar')).not.toHaveClass(/open/)
+    await expect(navStatus).toHaveCount(0)
+    await expect(page.locator('.unsaved-nav-banner')).toHaveCount(0)
+    await saveRequested
   } finally {
     releaseSave()
   }
 
-  await expect(page).toHaveURL(/#2026-05-02$/)
-  await expect(navStatus).toHaveCount(0)
-  await expect(page.locator('.sidebar')).not.toHaveClass(/open/)
+  await expect.poll(() => saveCompleted).toBe(true)
 })
 
 test('browser back protects unsaved edits and restores the current URL on cancel', async ({ page }) => {

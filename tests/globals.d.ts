@@ -151,6 +151,8 @@ interface Window {
     unblockSave: () => void
     setOnline: (online: boolean) => void
     milestoneAddCalls: () => { label: string; date: string; emoji?: string; recurring?: boolean }[]
+    isBackgroundSaving: () => boolean
+    backgroundSaveErrors: () => { date: string; kind: 'conflict' | 'error' }[]
   }
   historyHarness: {
     list: (resp: { status: number; body: unknown; delayMs?: number }) => void

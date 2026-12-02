@@ -39,6 +39,8 @@ let prevDayCount = 0
 let nextDayCount = 0
 let selectedDateCalls: string[] = []
 let dirtyChanges: boolean[] = []
+let backgroundSaving = false
+let backgroundSaveErrors: { date: string; kind: 'conflict' | 'error' }[] = []
 
 let currentSaveReject: 'conflict' | 'error' | undefined
 let currentConflictRemoteContent: string | null = 'remote content'
@@ -239,6 +241,8 @@ function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPending
       relatedDates={relatedDates}
       s3BackupEnabled={s3BackupEnabled}
       onCheckRemoteFreshness={async () => currentFreshnessChanged === true}
+      onBackgroundSavingChange={(saving) => { backgroundSaving = saving }}
+      onBackgroundSaveError={(info) => { backgroundSaveErrors.push(info) }}
     />
   )
 }
@@ -305,6 +309,8 @@ window.editorHarness = {
     lastRenderS3BackupEnabled = opts.s3BackupEnabled
     currentRefreshSignal = 0
     currentReauthSaveResult = null
+    backgroundSaving = false
+    backgroundSaveErrors = []
     contentByDate.clear()
     getContentBlockedForDate = null
     getContentBlockResolvers = []
@@ -351,6 +357,7 @@ window.editorHarness = {
     menuClickCount = 0
     selectedDateCalls = []
     dirtyChanges = []
+    backgroundSaveErrors = []
   },
   windowOpenCalls: () => [...windowOpenCalls],
   EntryConflictError,
@@ -409,4 +416,6 @@ window.editorHarness = {
   },
   expiredCalls: () => expiredCount,
   milestoneAddCalls: () => [...milestoneAddCalls],
+  isBackgroundSaving: () => backgroundSaving,
+  backgroundSaveErrors: () => [...backgroundSaveErrors],
 }

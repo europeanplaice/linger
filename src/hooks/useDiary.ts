@@ -63,6 +63,7 @@ export interface DiaryState {
   refreshEntries: () => Promise<void>
   refreshSocketEntries: (date?: string, currentFolder?: boolean) => Promise<void>
   prefetch: (dates: string[], concurrency?: number) => Promise<void>
+  savingCount: number
   pendingSaveDate: string | null
   retryPendingSave: () => Promise<LoadedDiaryEntry | null>
   exportAll: (onProgress?: (done: number, total: number) => void) => Promise<{ date: string; content: string }[]>
@@ -207,6 +208,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const fgActiveRef = useRef(0)
   const pendingSaveRef = useRef<PendingSave | null>(null)
   const [pendingSaveDate, setPendingSaveDate] = useState<string | null>(null)
+  const [savingCount, setSavingCount] = useState(0)
   const replayingDraftsRef = useRef(false)
   const onExpiredRef = useLatestRef(onExpired)
   const onEvictedRef = useLatestRef(onEntriesEvicted)
@@ -231,6 +233,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     saveQueueRef.current.clear()
     pendingSaveRef.current = null
     setPendingSaveDate(null)
+    setSavingCount(0)
     replayingDraftsRef.current = false
     bgQueueRef.current.splice(0).forEach(task => task.cancel())
     bgActiveRef.current = 0
@@ -345,7 +348,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
   }, [])
 
-  const getContent = useCallback(async (date: string, options: { forceNetwork?: boolean; background?: boolean } = {}): Promise<LoadedDiaryEntry | null> => {
+  const getContent = useCallback(async (date: string, options: { forceNetwork?: boolean; background?: boolean; skipSaveWait?: boolean } = {}): Promise<LoadedDiaryEntry | null> => {
     // Child editor effects run before this hook's parent effects on sign-in.
     // Let the committed account scope initialize, then wait only for its local
     // cache, so a cached entry never flashes as empty or waits for Drive sync.
@@ -354,6 +357,13 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!isSignedIn || !scope) return null
     await scope.cacheReady
     if (!scope.active) return null
+    if (!options.background && !options.skipSaveWait) {
+      const pendingSave = saveQueueRef.current.get(date)
+      if (pendingSave) {
+        await pendingSave.catch(() => {})
+        if (!scope.active) return null
+      }
+    }
     const folderRevision = scope.folderRevision
 
     const cached = cacheRef.current.get(date)
@@ -697,6 +707,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       )
       : Promise.resolve({ ok: true as const })
     const prev = saveQueueRef.current.get(date) ?? Promise.resolve()
+    setSavingCount(c => c + 1)
     const run = prev.catch(() => {}).then(async (): Promise<LoadedDiaryEntry> => {
       if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
       let entry: DiaryEntry = { date, content }
@@ -716,7 +727,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         // Old drafts have no file identity. Confirm their base text before
         // associating them with a current file and using its version.
         if (options?.baseFileId === null && baseVersion !== null && !force) {
-          const remote = await getContent(date, { forceNetwork: true })
+          const remote = await getContent(date, { forceNetwork: true, skipSaveWait: true })
           if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
           if (!remote?.meta.version || remote.entry.content !== baseContent) throw new SaveConflictError(remote)
           fileId = remote.meta.id
@@ -792,6 +803,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         throw e
       } finally {
         if (saveQueueRef.current.get(date) === run) saveQueueRef.current.delete(date)
+        if (scope.active) setSavingCount(c => Math.max(0, c - 1))
       }
     })
     saveQueueRef.current.set(date, run)
@@ -859,7 +871,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         if (!scope.active) return
         if (draft.owner !== undefined && draft.owner !== scope.email) continue
         if (draft.conflicted) continue
-        if (draft.date === selectedDateRef.current) continue
+        if (draft.date === selectedDateRef.current || saveQueueRef.current.has(draft.date)) continue
         const latestDraft = await getDraft(draft.date, scope.email ?? undefined).catch(() => undefined)
         if (!scope.active) return
         if (!latestDraft || latestDraft.conflicted || latestDraft.content !== draft.content || latestDraft.savedAt !== draft.savedAt ||
@@ -913,20 +925,26 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!isSignedIn) return
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = () => {
+      if (!stopped && timer === undefined) timer = setTimeout(poll, DRAFT_RETRY_INTERVAL_MS)
+    }
     const poll = async () => {
+      timer = undefined
       if (stopped || (typeof navigator !== 'undefined' && !navigator.onLine)) return
       const drafts = await getAllDrafts(email ?? undefined).catch(() => [] as DraftEntry[])
       if (stopped) return
       if (!drafts.some(d => !d.conflicted)) return
       await replayDraftsRef.current().catch(() => {})
-      if (!stopped) timer = setTimeout(poll, DRAFT_RETRY_INTERVAL_MS)
+      schedule()
     }
-    timer = setTimeout(poll, DRAFT_RETRY_INTERVAL_MS)
+    schedule()
+    const unsubscribe = subscribeDraftChanges(schedule)
     return () => {
       stopped = true
-      if (timer) clearTimeout(timer)
+      if (timer !== undefined) clearTimeout(timer)
+      unsubscribe()
     }
-  }, [isSignedIn])
+  }, [isSignedIn, email])
 
   const remove = useCallback(async (date: string, target?: { fileId: string; baseVersion: string }): Promise<void> => {
     const scope = getScope()
@@ -1061,6 +1079,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!pending) return null
     pendingSaveRef.current = null
     setPendingSaveDate(null)
+    setSavingCount(0)
     return save(pending.date, pending.content, pending.baseVersion, false, pending.baseContent, {
       baseFileId: pending.baseFileId, skipDraftCheckpoint: true, draftSavedAt: pending.draftSavedAt,
     })
@@ -1237,5 +1256,5 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const dates = useMemo(() => getScope() ? Array.from(cache.keys()).sort((a, b) => b.localeCompare(a)) : [], [cache, getScope])
   const hasLegacyMdFiles = useMemo(() => Boolean(getScope()) && Array.from(cache.values()).some(e => /\.md$/.test(e.meta.name)), [cache, getScope])
 
-  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, pendingSaveDate, retryPendingSave, exportAll, importAll }
+  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
 }

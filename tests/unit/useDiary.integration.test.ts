@@ -589,4 +589,37 @@ describe('useDiary HTTP and storage integration', () => {
       expect(read).toHaveBeenCalledTimes(kind === 'updated' ? 1 : 0)
     }
   })
+
+  it('tracks savingCount and waits for an active save before getContent reads cache', async () => {
+    const { result } = await start([meta(date, '1')])
+    read.mockResolvedValueOnce(json(entry(date, '1', 'initial')))
+    await act(async () => { await result.current.getContent(date) })
+    expect(result.current.savingCount).toBe(0)
+
+    const gate = deferred<Response>()
+    write.mockReturnValueOnce(gate.promise)
+
+    let savePromise!: Promise<LoadedDiaryEntry>
+    act(() => {
+      savePromise = result.current.save(date, 'updated in background', '1')
+    })
+    await waitFor(() => expect(result.current.savingCount).toBe(1))
+
+    let resolvedContent: LoadedDiaryEntry | null | undefined
+    const getPromise = result.current.getContent(date).then(v => { resolvedContent = v; return v })
+    // Give microtasks a chance to run; getContent should still be waiting on save.
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(resolvedContent).toBeUndefined()
+
+    await act(async () => {
+      gate.resolve(json(meta(date, '2')))
+      await savePromise
+      await getPromise
+    })
+
+    expect(result.current.savingCount).toBe(0)
+    expect(resolvedContent?.entry.content).toBe('updated in background')
+    expect(resolvedContent?.meta.version).toBe('2')
+  })
 })

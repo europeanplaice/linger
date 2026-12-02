@@ -1288,7 +1288,7 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     expect(await page.evaluate(() => window.editorHarness.cancelNavigationCalls())).toEqual([])
   })
 
-  test('waits for an in-flight auto-save and saves later edits before navigating', async ({ page }) => {
+  test('navigates immediately in auto-save mode while completing in-flight and later edits in the background', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: true })
     await page.evaluate(() => window.editorHarness.blockSave())
@@ -1297,20 +1297,23 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     await page.fill('textarea.editor-textarea', 'later edit')
     await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
 
-    const navStatus = page.getByRole('status').filter({ hasText: 'Saving changes before switching dates…' })
-    await expect(navStatus).toBeVisible()
     await expect(page.locator('.unsaved-nav-banner')).toHaveCount(0)
-    expect(await page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([])
-    await page.evaluate(() => window.editorHarness.unblockSave())
+    await expect(page.getByRole('status').filter({ hasText: 'Saving changes before switching dates…' })).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
-    await expect(navStatus).toHaveCount(0)
-    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toEqual([
+    expect(await page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(true)
+
+    await page.evaluate(() => {
+      window.editorHarness.setDate('2026-05-02')
+      window.editorHarness.unblockSave()
+    })
+    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toEqual([
       { date: '2026-05-01', content: 'first edit', baseVersion: '1' },
       { date: '2026-05-01', content: 'later edit', baseVersion: '2' },
     ])
+    await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
   })
 
-  test('auto-save mode falls back to the banner when the save fails', async ({ page }) => {
+  test('auto-save mode navigates immediately and reports background conflict when the save fails', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, {
       date: '2026-05-01',
@@ -1324,13 +1327,94 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     await page.fill('textarea.editor-textarea', 'changed content')
     await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
 
-    const navStatus = page.getByRole('status').filter({ hasText: 'Saving changes before switching dates…' })
-    await expect(navStatus).toBeVisible()
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await expect(page.locator('.unsaved-nav-banner')).toHaveCount(0)
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
     await page.evaluate(() => window.editorHarness.unblockSave())
 
-    await expect(navStatus).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => window.editorHarness.backgroundSaveErrors())).toEqual([
+      { date: '2026-05-01', kind: 'conflict' },
+    ])
+    await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
+  })
+
+  test('auto-save mode still blocks navigation with the banner when a conflict is already open', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-01',
+      initialContent: 'saved content',
+      version: '1',
+      saveReject: 'conflict',
+      autoSave: true,
+    })
+
+    await page.fill('textarea.editor-textarea', 'changed content')
+    await page.locator('textarea.editor-textarea').blur()
+    await expect(page.locator('.conflict-comparison')).toBeVisible()
+
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
     await expect(page.locator('.unsaved-nav-banner')).toBeVisible()
     expect(await page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([])
+  })
+
+  test('editing and saving a new date works while a previous date saves in the background', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: true })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '5')
+      window.editorHarness.blockSave()
+    })
+
+    await page.fill('textarea.editor-textarea', 'first day edit')
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
+    await page.fill('textarea.editor-textarea', 'second day edit')
+    await page.locator('textarea.editor-textarea').blur()
+
+    await page.evaluate(() => window.editorHarness.unblockSave())
+    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toEqual([
+      { date: '2026-05-01', content: 'first day edit', baseVersion: '1' },
+      { date: '2026-05-02', content: 'second day edit', baseVersion: '5' },
+    ])
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day edit')
+    await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
+  })
+
+  test('returning to a date waits for its in-flight background save before loading', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: true })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '5')
+      window.editorHarness.blockSave()
+    })
+
+    await page.fill('textarea.editor-textarea', 'first day edit')
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
+
+    // Return to 2026-05-01 while its save is still blocked.
+    await page.evaluate(() => {
+      window.editorHarness.clearCalls()
+      window.editorHarness.setDate('2026-05-01')
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(0)
+    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([])
+
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-01', 'first day edit', '2')
+      window.editorHarness.unblockSave()
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('first day edit')
+    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([{ date: '2026-05-01' }])
   })
 })
 
