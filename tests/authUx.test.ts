@@ -7,6 +7,7 @@ import { installMockTurnstile } from './helpers/mockTurnstile'
 test.beforeEach(async ({ page }) => {
   await installMockTurnstile(page)
   await page.addInitScript(() => {
+    if (!navigator.credentials) return
     navigator.credentials.get = async () => { throw new DOMException('No passkey selected', 'NotAllowedError') }
   })
   await page.route('**/auth/passkey/login/options', route => route.fulfill({ json: {
