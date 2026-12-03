@@ -138,6 +138,7 @@ export const en = {
     privacyPolicy: 'Privacy Policy',
     termsOfService: 'Terms of Service',
     aboutLinger: 'About',
+    blog: 'Blog',
     scrollToDetails: 'Learn more',
     passkeyTitle: 'Protect your account with a passkey',
     passkeySignInTitle: 'Sign in to Linger',

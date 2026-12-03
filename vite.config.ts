@@ -78,19 +78,26 @@ export default defineConfig({
       },
     }),
     {
-      // Serve public/*.html at clean URLs to match Cloudflare Pages behavior.
-      // e.g. /home → public/home.html, /privacy → public/privacy.html
+      // Serve public/*.html and public/*/index.html at clean URLs to match Cloudflare Pages behavior.
+      // e.g. /home → public/home.html, /blog/ → public/blog/index.html
       name: 'clean-url-html',
       apply: 'serve',
       configureServer(server) {
+        const publicDir = resolve(import.meta.dirname, 'public')
         server.middlewares.use((req, res, next) => {
           const pathname = req.url?.split('?')[0] ?? ''
-          if (!pathname.startsWith('/') || pathname.includes('.')) return next()
-          const candidate = resolve(import.meta.dirname, `public${pathname}.html`)
-          if (existsSync(candidate)) {
-            res.setHeader('Content-Type', 'text/html; charset=utf-8')
-            res.end(readFileSync(candidate, 'utf-8'))
-            return
+          if (!pathname.startsWith('/') || pathname === '/' || pathname.includes('.')) return next()
+          const trimmed = pathname.replace(/\/+$/, '')
+          if (!trimmed) return next()
+          const rel = trimmed.slice(1)
+          const candidates = [resolve(publicDir, `${rel}.html`), resolve(publicDir, rel, 'index.html')]
+          for (const candidate of candidates) {
+            if (!candidate.startsWith(`${publicDir}/`)) continue
+            if (existsSync(candidate)) {
+              res.setHeader('Content-Type', 'text/html; charset=utf-8')
+              res.end(readFileSync(candidate, 'utf-8'))
+              return
+            }
           }
           next()
         })

@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#f8f6f1" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#191816" media="(prefers-color-scheme: dark)" />
+  <meta name="referrer" content="no-referrer" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <title>I Built Linger: A Private Journaling App That Stores Plain-Text Diary Files in Your Google Drive — Linger Blog</title>
+  <meta name="description" content="Why I built Linger, an open-source private daily diary web app that stores plain-text (.txt) files in your own Google Drive, with WebAuthn PRF passkeys, Durable Objects, and client-side search." />
+  <link rel="canonical" href="https://linger.europeanplaice.com/blog/plain-text-diary-in-google-drive" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Linger" />
+  <meta property="og:title" content="I Built Linger: A Private Journaling App That Stores Plain-Text Diary Files in Your Google Drive" />
+  <meta property="og:description" content="Why I built Linger, an open-source private daily diary web app that stores plain-text (.txt) files in your own Google Drive, with WebAuthn PRF passkeys, Durable Objects, and client-side search." />
+  <meta property="og:url" content="https://linger.europeanplaice.com/blog/plain-text-diary-in-google-drive" />
+  <meta property="og:image" content="https://linger.europeanplaice.com/screenshots/editor.png" />
+  <meta property="og:image:alt" content="Linger diary editor showing a dated entry alongside a monthly calendar in the sidebar" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="820" />
+  <meta property="article:published_time" content="2026-12-03" />
+  <meta property="article:author" content="europeanplaice" />
+  <meta property="article:tag" content="journaling" />
+  <meta property="article:tag" content="privacy" />
+  <meta property="article:tag" content="google-drive" />
+  <meta property="article:tag" content="open-source" />
+  <meta property="article:tag" content="webauthn" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="I Built Linger: A Private Journaling App That Stores Plain-Text Diary Files in Your Google Drive" />
+  <meta name="twitter:description" content="Why I built Linger, an open-source private daily diary web app that stores plain-text (.txt) files in your own Google Drive, with WebAuthn PRF passkeys, Durable Objects, and client-side search." />
+  <meta name="twitter:image" content="https://linger.europeanplaice.com/screenshots/editor.png" />
+  <meta name="twitter:image:alt" content="Linger diary editor showing a dated entry alongside a monthly calendar in the sidebar" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400..700;1,8..60,400&display=swap" />
+  <link rel="stylesheet" href="/blog/blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting","headline":"I Built Linger: A Private Journaling App That Stores Plain-Text Diary Files in Your Google Drive","description":"Why I built Linger, an open-source private daily diary web app that stores plain-text (.txt) files in your own Google Drive, with WebAuthn PRF passkeys, Durable Objects, and client-side search.","image":["https://linger.europeanplaice.com/screenshots/editor.png","https://linger.europeanplaice.com/screenshots/search.png"],"datePublished":"2026-12-03","dateModified":"2026-12-03","inLanguage":"en","author":{"@type":"Person","name":"europeanplaice"},"publisher":{"@type":"Organization","name":"Linger","url":"https://linger.europeanplaice.com/","logo":{"@type":"ImageObject","url":"https://linger.europeanplaice.com/icon-512.png"}},"mainEntityOfPage":{"@type":"WebPage","@id":"https://linger.europeanplaice.com/blog/plain-text-diary-in-google-drive"}}</script>
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <a class="site-brand" href="/">
+        <img src="/icon.svg" alt="" width="24" height="24" />
+        <span>Linger</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <a class="site-nav-link" href="/blog/">Blog</a>
+        <a class="site-nav-cta" href="/">Open app</a>
+      </nav>
+    </header>
+
+    <main>
+      <article>
+        <header class="article-header">
+          <a class="back-link" href="/blog/">← All posts</a>
+          <h1>I Built Linger: A Private Journaling App That Stores Plain-Text Diary Files in Your Google Drive</h1>
+          <p class="article-meta">
+            <time datetime="2026-12-03">December 3, 2026</time> · By europeanplaice · 6 min read
+          </p>
+        </header>
+
+        <div class="article-body">
+          <p>
+            Most diary and journaling apps ask you to make an uncomfortable trade-off: hand your most personal
+            thoughts over to someone else's proprietary database, and hope the service stays online, stays
+            affordable, and never changes its terms.
+          </p>
+
+          <p>
+            I wanted a diary that felt calm and effortless to write in every day — on desktop or mobile — while
+            guaranteeing that <strong>if the app disappeared tomorrow, I would still own every single word in plain text</strong>.
+            As a solo developer, I think that's only fair: nobody should have to trust a one-person project to stay
+            online forever just to read their own memories.
+          </p>
+
+          <p>
+            So I built <strong><a href="/">Linger</a></strong> — an open-source private daily diary web app that stores
+            each day as a plain <code>.txt</code> file in your own Google Drive.
+          </p>
+
+          <ul>
+            <li><strong>Live app:</strong> <a href="/">https://linger.europeanplaice.com/</a></li>
+            <li><strong>Source code (MIT):</strong> <a href="https://github.com/europeanplaice/linger" target="_blank" rel="noopener noreferrer">https://github.com/europeanplaice/linger</a></li>
+          </ul>
+
+          <hr />
+
+          <h2 id="core-idea">The Core Idea: One <code>.txt</code> File Per Day</h2>
+
+          <p>
+            When you write in Linger, your entries are saved straight into a <code>linger_diary/</code> folder in your own Google Drive:
+          </p>
+
+          <pre><code>/linger_diary/
+  diary-2026-06-01.txt
+  diary-2026-06-03.txt
+  diary-2026-06-06.txt
+  milestones.json</code></pre>
+
+          <p>
+            There is no proprietary format and no vendor lock-in. You can open your entries in any text editor, back
+            them up however you like, or walk away from Linger at any time.
+          </p>
+
+          <p>
+            Linger only requests the non-sensitive <code>drive.file</code> OAuth scope (plus <code>openid</code> and
+            <code>email</code> for sign-in). That means Google Drive strictly limits the app to files Linger itself
+            creates or that you explicitly select — it cannot see, read, or touch anything else in your Drive.
+          </p>
+
+          <hr />
+
+          <h2 id="daily-journaling">Designed for Quiet Daily Journaling</h2>
+
+          <figure>
+            <img
+              src="/screenshots/editor.png"
+              width="1280"
+              height="820"
+              loading="lazy"
+              decoding="async"
+              alt="Linger diary editor showing a dated entry alongside a monthly calendar in the sidebar"
+            />
+            <figcaption>Linger diary editor with a dated entry and monthly calendar sidebar.</figcaption>
+          </figure>
+
+          <p>
+            A diary app only works if you actually enjoy opening it. Linger is designed around a calm, editorial
+            paper-and-ink aesthetic with:
+          </p>
+
+          <ul>
+            <li><strong>Distraction-free writing</strong> — autosave, keyboard shortcuts, serif/sans-serif font options, light/dark themes, accent colors, and optional daily journaling prompts.</li>
+            <li><strong>Calendar &amp; Milestones</strong> — navigate entries on a monthly calendar, track recurring anniversaries or one-time milestones with custom emoji badges, and display regional public holidays.</li>
+            <li><strong>"Looking Back" (Recollection Journey)</strong> — revisit entries from <em>On this day</em> in past years, periodic checkpoints (1 week, 1 month, 6 months, 1/5/10/20 years ago), weighted random serendipity picks, and <strong>similar past entries</strong> surfaced automatically.</li>
+            <li><strong>Full-text search</strong> — fast client-side search across your entries with highlighted snippets, supporting both English and Japanese.</li>
+            <li><strong>Offline resilience &amp; revision history</strong> — durable offline drafts, cross-device edit conflict detection with diffing, and Google Drive version history with one-click restore.</li>
+            <li><strong>PWA &amp; Share Target</strong> — installable on mobile and desktop; you can share text or links from other apps directly into a diary entry.</li>
+            <li><strong>Portable ZIP export with a standalone offline viewer</strong> — export all your <code>.txt</code> files in one click along with a self-contained, searchable <code>index.html</code> viewer that works completely offline in any browser.</li>
+          </ul>
+
+          <figure>
+            <img
+              src="/screenshots/search.png"
+              width="1280"
+              height="820"
+              loading="lazy"
+              decoding="async"
+              alt="Linger full-text search listing matching diary entries with highlighted keywords"
+            />
+            <figcaption>Client-side full-text search with highlighted snippets across English and Japanese entries.</figcaption>
+          </figure>
+
+          <hr />
+
+          <h2 id="under-the-hood">Under the Hood: Architecture &amp; Engineering Highlights</h2>
+
+          <p>
+            Even though the UI tries to stay invisible, building a privacy-respecting web app on top of Google Drive
+            turned out to be a fascinating engineering problem. Here is how Linger is put together on
+            <strong>React 19 + TypeScript + Vite</strong> and the <strong>Cloudflare</strong> stack (Pages, Functions,
+            D1, Durable Objects, and Turnstile).
+          </p>
+
+          <pre><code>Browser (React SPA + Encrypted IndexedDB + Web Worker Search)
+  │
+  ├── Direct entry body upload / download ──────────► Google Drive (linger_diary/*.txt)
+  │
+  └── Auth, metadata &amp; write coordination (HTTPS) ──► Cloudflare Pages Functions
+                                                        ├── D1 (Passkeys + Encrypted envelopes)
+                                                        ├── DiaryWriter Durable Object (serialized writes)
+                                                        └── Optional AWS S3 Backup (via Google OIDC STS)</code></pre>
+
+          <h3>1. WebAuthn PRF Passkey Vault + Google OAuth (Two-Layer Auth)</h3>
+
+          <p>
+            Instead of storing plaintext Google user IDs, email addresses, or OAuth refresh tokens in a database,
+            Linger pairs Google OAuth 2.0 (PKCE) with a <strong>discoverable passkey that supports the WebAuthn PRF extension</strong>:
+          </p>
+
+          <ol>
+            <li>The browser generates a random 256-bit master key and wraps it per passkey credential using <strong>HKDF-SHA-256 + AES-GCM</strong> derived from the passkey's PRF output. The PRF output never leaves the browser.</li>
+            <li><strong>Cloudflare D1</strong> stores only random internal account IDs, public passkey credentials, wrapped master keys, AES-GCM encrypted account envelopes (containing <code>google_sub</code> and Drive IDs), and encrypted Google refresh tokens.</li>
+            <li><strong>Browser-local storage is encrypted too</strong>: account-scoped offline drafts, diary caches, local mirrors, milestones, and sync queues in IndexedDB are encrypted with AES-GCM keys derived from the unlocked master key.</li>
+            <li>
+              <strong>Memory-only by default, with ergonomic unlock options</strong>:
+              <ul>
+                <li>Opening a second tab on the same origin can securely hand off the in-memory vault key over <code>BroadcastChannel</code> after verifying against the active D1 session.</li>
+                <li>Users can optionally enable <em>"Open my diary automatically next time on this browser"</em> (1 or 7 days), which splits the secret between an AES-256-GCM encrypted IndexedDB record and a 256-bit wrapping key held only in an <code>HttpOnly; Secure; SameSite=Strict</code> cookie scoped to <code>/auth/passkey/device-unlock</code>, backed by a revocable D1 grant.</li>
+              </ul>
+            </li>
+            <li><strong>Google RISC support without storing plaintext Google IDs</strong>: Linger handles Google Cross-Account Protection (RISC) Security Event Tokens using a server-keyed HMAC-SHA-256 blind index (<code>RISC_INDEX_PEPPER</code>) so revoked accounts have their sessions and saved refresh tokens cleared atomically.</li>
+          </ol>
+
+          <h3>2. Serialized Writes &amp; Direct-to-Drive Transfers with Durable Objects</h3>
+
+          <p>
+            Google Drive doesn't have an atomic "upsert by filename" primitive — naive concurrent writes from two tabs
+            or devices can easily create duplicate <code>diary-2026-06-06.txt</code> files or silently overwrite edits.
+          </p>
+
+          <p>
+            Linger solves this with a per-account <strong><code>DiaryWriter</code> Cloudflare Durable Object</strong>:
+          </p>
+
+          <ul>
+            <li>Every write, folder lookup, and restore for an account is serialized through its Durable Object with optimistic version checks.</li>
+            <li>Folder IDs and per-date file IDs are cached encrypted inside Durable Object storage under keyed digests rather than raw date strings.</li>
+            <li>For ordinary diary saves, reads, and revision downloads, the backend coordinates metadata and temporary upload URLs while <strong>the browser transfers the entry body directly to and from Google Drive</strong>.</li>
+          </ul>
+
+          <h3>3. Client-Side Bilingual Search &amp; Similarity in a Web Worker</h3>
+
+          <p>
+            Because diary entries live in your Drive, search needs to work cleanly on the client — and for English
+            <em>and</em> Japanese text without shipping a multi-megabyte morphological dictionary.
+          </p>
+
+          <p>
+            Linger runs a <strong>TF-IDF / BM25 index inside a Web Worker</strong> (<code>tfidf.worker.ts</code>) using a hybrid tokenizer:
+          </p>
+
+          <ul>
+            <li>Latin word tokens for English/ASCII text</li>
+            <li>Native <code>Intl.Segmenter('ja', { granularity: 'word' })</code> for Japanese words (cleanly capturing multi-character nouns and katakana)</li>
+            <li>Unicode code-point character bigrams (with grammatical stopword/noise filtering) to handle inflections and partial matches</li>
+          </ul>
+
+          <p>
+            The same client-side index also powers the <strong>"Similar days"</strong> suggestions inside <em>Looking Back</em>.
+          </p>
+
+          <h3>4. Optional Bring-Your-Own AWS S3 Backup (Zero Stored AWS Keys)</h3>
+
+          <p>
+            If you want a second, versioned backup outside Google Drive, Linger includes a Terraform configuration
+            (<code>self-hosted/aws-s3/</code>) that sets up an S3 bucket in <strong>your own AWS account</strong> with:
+          </p>
+
+          <ul>
+            <li>Versioning enabled, public access blocked, and <code>prevent_destroy</code> protection</li>
+            <li>An AWS IAM OIDC identity provider trusting Google (<code>accounts.google.com</code>)</li>
+            <li>An IAM role whose trust policy restricts assumption to <strong>both</strong> Linger's OAuth client ID (<code>aud</code>) and your specific Google <code>sub</code></li>
+          </ul>
+
+          <p>
+            Linger never asks for long-lived AWS access keys. While the app is open and authorized, it exchanges your
+            short-lived Google ID token via <code>sts:AssumeRoleWithWebIdentity</code> for temporary 15-minute AWS credentials.
+          </p>
+
+          <h3>5. Built-In Deployment Integrity Verification</h3>
+
+          <p>
+            Open source is great, but how do you know the live site running in your browser actually matches the public repository?
+          </p>
+
+          <p>
+            Linger runs an hourly GitHub Actions workflow (<code>Deployment Integrity Audit</code>) that checks out the
+            deployed commit from <code>main</code>, rebuilds the production static assets from source, and compares them
+            against the live Cloudflare Pages deployment.
+          </p>
+
+          <p>
+            Right from the footer or Settings modal inside the app, you can click <strong>"Check status"</strong> — the
+            browser queries the public GitHub Actions API directly and verifies that the build SHA you're running
+            matches a recent, passing audit.
+          </p>
+
+          <hr />
+
+          <h2 id="threat-model">An Honest Note on the Threat Model</h2>
+
+          <p>
+            I'm intentionally transparent about what Linger <strong>is</strong> and <strong>isn't</strong>:
+          </p>
+
+          <ul>
+            <li><strong>Diary files in Google Drive (and optional S3) are plaintext</strong>, not end-to-end encrypted. That's a deliberate trade-off so your entries stay readable anywhere without depending on Linger.</li>
+            <li><strong>Passkey protection hardens data at rest</strong> (Cloudflare D1 metadata, encrypted refresh tokens, Durable Object metadata, and browser-local caches/drafts), meaning a database dump or session cookie alone cannot unlock your Google connection or metadata.</li>
+            <li><strong>However</strong>, because the backend processes tokens/keys in request memory during authorized operations (and reads diary text if you enable S3 backup), a malicious operator modifying the deployed code could still intercept data during use. That's why Linger is MIT-licensed, includes automated privacy-boundary regression tests (<code>npm run test:privacy</code>), exposes deployment integrity verification, and documents full self-hosting on your own Cloudflare and Google Cloud accounts.</li>
+          </ul>
+
+          <hr />
+
+          <section class="article-cta" aria-labelledby="try-it">
+            <h2 id="try-it">Try It or Self-Host It</h2>
+            <p>
+              If you've been looking for a quiet place to write that respects your ownership of your own words, give
+              <strong><a href="/">Linger</a></strong> a try — it takes about a minute to connect Google Drive and
+              register a passkey.
+            </p>
+            <p>
+              And if you'd like to inspect the code, poke at the WebAuthn PRF / Durable Objects implementation, or
+              deploy your own instance, everything is on GitHub. Feedback, questions about the architecture, and ideas
+              are very welcome on <a href="https://github.com/europeanplaice/linger/issues" target="_blank" rel="noopener noreferrer">GitHub</a>!
+            </p>
+            <div class="article-cta-actions">
+              <a class="btn-primary" href="/">Open Linger</a>
+              <a class="btn-secondary" href="https://github.com/europeanplaice/linger" target="_blank" rel="noopener noreferrer">View on GitHub</a>
+            </div>
+          </section>
+        </div>
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <a href="/">Open app</a>
+      <span aria-hidden="true">·</span>
+      <a href="/blog/">Blog</a>
+      <span aria-hidden="true">·</span>
+      <a href="/privacy">Privacy Policy</a>
+      <span aria-hidden="true">·</span>
+      <a href="/terms-of-service">Terms of Service</a>
+      <span aria-hidden="true">·</span>
+      <a href="https://github.com/europeanplaice/linger" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </footer>
+  </div>
+</body>
+</html>

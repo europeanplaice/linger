@@ -126,6 +126,7 @@ export const ja: Dictionary = {
     privacyPolicy: 'プライバシーポリシー',
     termsOfService: '利用規約',
     aboutLinger: 'Lingerについて',
+    blog: 'ブログ',
     scrollToDetails: '詳細を見る',
     passkeyTitle: 'パスキーでアカウントを保護',
     passkeySignInTitle: 'Lingerにログイン',
