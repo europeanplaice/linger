@@ -204,6 +204,8 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
         <p className="login-footer">
           <a href="#about">{t.login.aboutLinger}</a>
           {' · '}
+          <a href="/blog/" target="_blank" rel="noopener noreferrer">{t.login.blog}</a>
+          {' · '}
           <a href="/privacy" target="_blank" rel="noopener noreferrer">{t.login.privacyPolicy}</a>
           {' · '}
           <a href="/terms-of-service" target="_blank" rel="noopener noreferrer">{t.login.termsOfService}</a>

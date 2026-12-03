@@ -506,6 +506,7 @@ export const ja: Dictionary = {
     s3OverwriteConfirmDesc: (count: number) => `このバケットには、あなたの日記エントリと同じ名前のファイルが既に${count}件あります。バックアップを有効にすると、現在の内容で上書きされます — バケットでバージョニングが有効でない限り元に戻せません。`,
     s3OverwriteConfirmMore: (remaining: number) => `他 ${remaining} 件`,
     s3OverwriteConfirmProceed: '上書きして有効にする',
+    blog: 'ブログ',
     privacyPolicy: 'プライバシーポリシー',
     termsOfService: '利用規約',
     github: 'GitHub',

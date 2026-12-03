@@ -518,6 +518,7 @@ export const en = {
     s3OverwriteConfirmDesc: (count: number) => `This bucket already has ${count} file${count === 1 ? '' : 's'} with the same name as one of your diary entries. Enabling backup will overwrite ${count === 1 ? 'it' : 'them'} with your current entries — this can't be undone unless the bucket has versioning enabled.`,
     s3OverwriteConfirmMore: (remaining: number) => `…and ${remaining} more`,
     s3OverwriteConfirmProceed: 'Overwrite and enable',
+    blog: 'Blog',
     privacyPolicy: 'Privacy Policy',
     termsOfService: 'Terms of Service',
     github: 'GitHub',

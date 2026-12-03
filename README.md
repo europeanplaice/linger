@@ -2,7 +2,7 @@
 
 A private daily diary that saves plain-text entries to your Google Drive.
 
-**[Open Linger](https://linger.europeanplaice.com/)** · [Privacy](public/privacy.html) · [Terms](public/terms-of-service.html)
+**[Open Linger](https://linger.europeanplaice.com/)** · [Blog](https://linger.europeanplaice.com/blog/) · [Privacy](public/privacy.html) · [Terms](public/terms-of-service.html)
 
 ## Features
 

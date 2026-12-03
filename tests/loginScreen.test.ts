@@ -100,16 +100,20 @@ test.describe('LoginScreen — auth error panel', () => {
 })
 
 test.describe('LoginScreen — footer links', () => {
-  test('shows About, Privacy Policy and Terms of Service links', async ({ page }) => {
+  test('shows About, Blog, Privacy Policy and Terms of Service links', async ({ page }) => {
     await loadHarness(page)
     await render(page)
 
     const aboutLink = page.locator('.login-footer a[href="/home"]')
+    const blogLink = page.locator('.login-footer a[href="/blog/"]')
     const privacyLink = page.locator('.login-footer a[href="/privacy"]')
     const tosLink = page.locator('.login-footer a[href="/terms-of-service"]')
 
     await expect(aboutLink).toBeVisible()
     await expect(aboutLink).toHaveText('About')
+
+    await expect(blogLink).toBeVisible()
+    await expect(blogLink).toHaveText('Blog')
 
     await expect(privacyLink).toBeVisible()
     await expect(privacyLink).toHaveText('Privacy Policy')
@@ -123,11 +127,15 @@ test.describe('LoginScreen — footer links', () => {
     await render(page)
 
     const aboutLink = page.locator('.login-footer a[href="/home"]')
+    const blogLink = page.locator('.login-footer a[href="/blog/"]')
     const privacyLink = page.locator('.login-footer a[href="/privacy"]')
     const tosLink = page.locator('.login-footer a[href="/terms-of-service"]')
 
     await expect(aboutLink).toHaveAttribute('target', '_blank')
     await expect(aboutLink).toHaveAttribute('rel', 'noopener noreferrer')
+
+    await expect(blogLink).toHaveAttribute('target', '_blank')
+    await expect(blogLink).toHaveAttribute('rel', 'noopener noreferrer')
 
     await expect(privacyLink).toHaveAttribute('target', '_blank')
     await expect(privacyLink).toHaveAttribute('rel', 'noopener noreferrer')

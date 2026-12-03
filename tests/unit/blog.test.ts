@@ -92,8 +92,16 @@ describe('blog pages', () => {
     )
   })
 
-  it('includes a link to /blog/ in the prerendered landing page', () => {
+  it('includes links to /blog/ in the prerendered landing page', () => {
     const html = renderLanding()
-    expect(html).toContain('href="/blog/"')
+    const doc = new JSDOM(html).window.document
+
+    const loginBlogLink = doc.querySelector('.login-footer a[href="/blog/"]')
+    expect(loginBlogLink).not.toBeNull()
+    expect(loginBlogLink?.getAttribute('target')).toBe('_blank')
+    expect((loginBlogLink?.getAttribute('rel') ?? '').split(' ')).toEqual(
+      expect.arrayContaining(['noopener', 'noreferrer']),
+    )
+    expect(doc.querySelector('.landing-footer a[href="/blog/"]')).not.toBeNull()
   })
 })

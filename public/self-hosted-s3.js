@@ -1,4 +1,5 @@
 const about = document.getElementById('nav-about')
+const blog = document.getElementById('nav-blog')
 const app = document.getElementById('nav-app')
 const buttons = document.querySelectorAll('[data-set-lang]')
 
@@ -9,6 +10,7 @@ function setLanguage(language) {
     ? '自分のAWS S3バケットへのバックアップ設定 — Linger'
     : 'Bring your own S3 bucket — Linger'
   about.textContent = isJapanese ? '← Lingerについて' : '← About'
+  if (blog) blog.textContent = isJapanese ? 'ブログ' : 'Blog'
   app.textContent = isJapanese ? 'アプリを開く' : 'Open app'
 
   for (const button of buttons) {
