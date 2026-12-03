@@ -1,4 +1,5 @@
 .wrangler
+.certs/
 node_modules
 dist
 artifacts

@@ -23,6 +23,9 @@ function loadTurnstile(): Promise<TurnstileApi> {
   return loading!
 }
 
+const DEFAULT_TURNSTILE_SITE_KEY = '0x4AAAAAAGBh2FPKQPWYBSp1'
+const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || DEFAULT_TURNSTILE_SITE_KEY
+
 export function Turnstile({ action, onToken, onFailure, resetKey, language }: { action: 'login' | 'register'; onToken: (token: string) => void; onFailure?: () => void; resetKey: number; language: string }) {
   const element = useRef<HTMLDivElement>(null)
   const widget = useRef<string | null>(null)
@@ -38,7 +41,7 @@ export function Turnstile({ action, onToken, onFailure, resetKey, language }: { 
       if (!active || !element.current) return
       api = instance
       widget.current = instance.render(element.current, {
-        sitekey: '0x4AAAAAAGBh2FPKQPWYBSp1', action,
+        sitekey: TURNSTILE_SITE_KEY, action,
         callback: (token: string) => callback.current(token),
         'expired-callback': () => callback.current(''),
         'error-callback': () => { callback.current(''); failure.current?.(); setFailed(true) },

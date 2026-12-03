@@ -31,18 +31,31 @@ Requires Node.js 26 and npm 12 (see `.nvmrc` and `package.json`).
 
 ```bash
 npm ci
-npm run dev       # UI at http://localhost:5173
+npm run dev       # Vite UI only at http://127.0.0.1:5173 (mocked/UI development)
 ```
 
-For local auth and API development, register `http://localhost:8788/auth/callback` with your Google OAuth client, configure the Cloudflare bindings and secrets, then run these in separate terminals:
+For full-stack local development (Google OAuth, WebAuthn PRF passkeys, D1, and `DiaryWriter` Durable Objects):
+
+1. Copy `.dev.vars.example` to `.dev.vars` and fill in `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_DOMAIN=http://localhost:5173`, `TURNSTILE_SECRET`, and `RISC_INDEX_PEPPER`.
+2. Register `http://localhost:5173/auth/callback` as an authorized redirect URI in your Google Cloud OAuth client, and ensure your Turnstile widget authorizes `localhost` (or set `VITE_TURNSTILE_SITE_KEY` in `.env.local` for a dedicated dev widget).
+3. Validate and launch all three local processes (`s3-workflows` Worker, Pages Functions, and Vite) under the single `localhost:5173` origin:
 
 ```bash
-npm run dev
-npm run workers:dev
-npx wrangler dev --config workers/s3-workflows/wrangler.jsonc --persist-to .wrangler/local-state
+npm run dev:local:check   # optional: validate .dev.vars and TLS certs
+npm run dev:local         # applies local D1 migrations and serves http://localhost:5173
 ```
 
-The Pages dev server runs at `http://localhost:8788`. The Workflows Worker is required for diary writes, even when S3 backup is disabled. See [D1 setup](D1-MIGRATION.md) for database migrations.
+Always open `http://localhost:5173` (or `https://localhost:5173` when HTTPS is enabled) — never `127.0.0.1` or `:8788`, because WebAuthn `rpID` forbids IP addresses and OAuth popups target `SESSION_DOMAIN`.
+
+- **Optional local HTTPS (`__Host-` / `__Secure-` cookies)**: generate trusted certificates with `mkcert`:
+  ```bash
+  mkdir -p .certs && mkcert -cert-file .certs/localhost.pem -key-file .certs/localhost-key.pem localhost
+  ```
+  Set `SESSION_DOMAIN=https://localhost:5173` in `.dev.vars` and register `https://localhost:5173/auth/callback` in Google Cloud Console. `npm run dev:local` automatically switches to HTTPS when `.certs/localhost.pem` and `.certs/localhost-key.pem` exist (pass `--http` to override).
+- **Passkey debugging**: use Chrome DevTools → **WebAuthn** → **Enable virtual authenticator environment** with **Supports PRF** checked so test credentials stay out of your personal password manager. On Android over USB, run `adb reverse tcp:5173 tcp:5173` and open `http://localhost:5173` on the device.
+- **Production-like preview & reset**: run `npm run build && npm run preview:local` to test the built `dist/` bundle (including `_headers`, CSP nonces, and the service worker) on `localhost:5173`. Run `npm run dev:reset` to wipe `.wrangler/local-state` and re-apply D1 migrations (also clear browser Site Data and DevTools Virtual Authenticator credentials if resetting passkey state).
+
+See [D1 setup](D1-MIGRATION.md) for migration details.
 
 Useful commands:
 
@@ -82,7 +95,7 @@ job before browser tests start. Run `npm run test:ci` to check the resolver loca
 
 To deploy your own fork, configure a Google Cloud OAuth web client with the Drive API enabled and your `/auth/callback` URL registered. Provision Cloudflare Pages, D1, KV, and the `s3-workflows` Worker; configure the bindings in the Wrangler files and set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `SESSION_DOMAIN` for both Pages and the Worker. Apply the auth migrations as described in [D1-MIGRATION.md](D1-MIGRATION.md), add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub Actions secrets, and update the project names and domains in the deployment workflow for your fork.
 
-Passkey sign-in and registration also require the Turnstile widget secret as the Pages secret `TURNSTILE_SECRET` in each deployed environment. The site key is configured in `src/components/Turnstile.tsx`; use a widget registered for the frontend hostname in `SESSION_DOMAIN`. For local Pages development, add the secret to the ignored `.dev.vars` file and register the local hostname on the widget. Requests fail closed if the secret or verification is unavailable.
+Passkey sign-in and registration also require the Turnstile widget secret as the Pages secret `TURNSTILE_SECRET` in each deployed environment. The default site key is configured in `src/components/Turnstile.tsx` (overridable via `VITE_TURNSTILE_SITE_KEY` for local dev widgets); use a widget registered for the frontend hostname in `SESSION_DOMAIN`. For local Pages development, add the secret to the ignored `.dev.vars` file and register `localhost` on the widget. Requests fail closed if the secret or verification is unavailable.
 
 Set the Pages secret `RISC_INDEX_PEPPER` to a stable random value of at least 32 characters in each environment. Passkey recovery and Google security notifications use it to match the linked accounts without storing a readable Google identifier. See [D1 setup](D1-MIGRATION.md) for migration and legacy account behavior.
 

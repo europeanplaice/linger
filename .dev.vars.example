@@ -1,0 +1,16 @@
+# Local secrets for Cloudflare Pages Functions and s3-workflows Worker (`npm run dev:local`).
+# Copy to `.dev.vars` (gitignored) and fill in your local values.
+GOOGLE_CLIENT_ID=<your-google-oauth-client-id>
+GOOGLE_CLIENT_SECRET=<your-google-oauth-client-secret>
+
+# Single local origin served by `npm run dev:local` (and `npm run preview:local`).
+# Use `localhost` (not `127.0.0.1`) because WebAuthn rpID forbids IP addresses.
+# Register `<SESSION_DOMAIN>/auth/callback` as an authorized redirect URI in Google Cloud Console.
+# Switch to `https://localhost:5173` when using mkcert certificates under `.certs/`.
+SESSION_DOMAIN=http://localhost:5173
+
+# Turnstile widget secret authorizing `localhost`.
+TURNSTILE_SECRET=<turnstile-widget-secret-for-localhost>
+
+# Random secret (32+ chars) for targeted RISC revocation & passkey recovery (e.g. `openssl rand -hex 32`).
+RISC_INDEX_PEPPER=<random-32-plus-char-secret>

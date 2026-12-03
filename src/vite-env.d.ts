@@ -1,5 +1,13 @@
 /// <reference types="vite/client" />
 
+interface ImportMetaEnv {
+  readonly VITE_TURNSTILE_SITE_KEY?: string
+}
+
+interface ImportMeta {
+  readonly env: ImportMetaEnv
+}
+
 declare const __DEPLOY_VERSION__: string
 declare const __DEPLOY_BRANCH__: string
 declare const __DEPLOY_COMMIT_URL__: string

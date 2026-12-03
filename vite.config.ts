@@ -43,6 +43,15 @@ function hashDistFiles(dir: string, root = dir): string {
   return hash.digest('hex')
 }
 
+const apiProxyTarget = process.env.LINGER_API_TARGET ?? 'http://127.0.0.1:8788'
+const wsProxyTarget = apiProxyTarget.replace(/^http/, 'ws')
+const devHttps = process.env.LINGER_DEV_HTTPS === '1'
+  ? {
+      cert: readFileSync(resolve(import.meta.dirname, process.env.LINGER_DEV_CERT ?? '.certs/localhost.pem')),
+      key: readFileSync(resolve(import.meta.dirname, process.env.LINGER_DEV_KEY ?? '.certs/localhost-key.pem')),
+    }
+  : undefined
+
 export default defineConfig({
   base: '/',
   define: {
@@ -62,10 +71,12 @@ export default defineConfig({
     },
   },
   server: {
+    ...(devHttps ? { https: devHttps } : {}),
     proxy: {
-      '/api': 'http://localhost:8788',
-      '/auth': 'http://localhost:8788',
-      '/ws/diary': { target: 'ws://localhost:8788', ws: true },
+      '/api': apiProxyTarget,
+      '/auth': apiProxyTarget,
+      '/share-target': apiProxyTarget,
+      '/ws/diary': { target: wsProxyTarget, ws: true },
     },
   },
   plugins: [
@@ -188,6 +199,7 @@ export default defineConfig({
             'import.meta.env.DEV': 'false',
             'import.meta.env.PROD': 'true',
             'import.meta.env.MODE': '"production"',
+            'import.meta.env.VITE_TURNSTILE_SITE_KEY': JSON.stringify(process.env.VITE_TURNSTILE_SITE_KEY ?? ''),
             'process.env.NODE_ENV': '"production"',
             __DEPLOY_VERSION__: JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'),
             __DEPLOY_BRANCH__: JSON.stringify(process.env.DEPLOY_BRANCH ?? 'local'),
