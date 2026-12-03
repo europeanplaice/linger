@@ -31,6 +31,11 @@ const BLOG_PAGES = [
     url: 'https://linger.europeanplaice.com/blog/plain-text-diary-in-google-drive',
     schemaType: 'BlogPosting',
   },
+  {
+    file: 'public/blog/put-dots-on-your-canvas.html',
+    url: 'https://linger.europeanplaice.com/blog/put-dots-on-your-canvas',
+    schemaType: 'BlogPosting',
+  },
 ] as const
 
 describe('blog pages', () => {
@@ -81,6 +86,7 @@ describe('blog pages', () => {
     const doc = new JSDOM(html).window.document
 
     expect(doc.querySelector('a[href="/blog/plain-text-diary-in-google-drive"]')).not.toBeNull()
+    expect(doc.querySelector('a[href="/blog/put-dots-on-your-canvas"]')).not.toBeNull()
     expect(doc.querySelector('a[href="/"]')).not.toBeNull()
   })
 
@@ -89,6 +95,9 @@ describe('blog pages', () => {
     expect(sitemap).toContain('<loc>https://linger.europeanplaice.com/blog/</loc>')
     expect(sitemap).toContain(
       '<loc>https://linger.europeanplaice.com/blog/plain-text-diary-in-google-drive</loc>',
+    )
+    expect(sitemap).toContain(
+      '<loc>https://linger.europeanplaice.com/blog/put-dots-on-your-canvas</loc>',
     )
   })
 
