@@ -4426,13 +4426,25 @@ dialog.milestone-form-dialog::backdrop {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+.editor-meta-end {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  gap: inherit;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+.editor-meta-end:not(:has(> :not(.sr-only):not(:empty))) {
+  display: contents;
+}
 .editor-meta-sync {
   display: inline-flex;
   flex-direction: row-reverse;
   align-items: center;
   flex-shrink: 0;
   gap: 0.6rem;
-  margin-left: auto;
 }
 
 .editor-meta-sync:empty {
@@ -4742,7 +4754,8 @@ dialog.milestone-form-dialog::backdrop {
   .editor-date-group .btn-day-nav:first-of-type {
     margin-left: -0.75rem;
   }
-  .editor-meta {
+  .editor-meta,
+  .editor-meta-end {
     flex-wrap: nowrap;
   }
 }

@@ -3154,6 +3154,62 @@ test.describe('EntryEditor — save button appearance', () => {
     await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
   })
 
+  for (const viewport of [
+    { name: 'desktop', width: 900, height: 700 },
+    { name: 'mobile', width: 320, height: 700 },
+  ]) {
+    test(`manual save status and save button are right-aligned without milestones (${viewport.name})`, async ({ page }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height })
+      await loadHarness(page)
+      await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: false })
+
+      const save = page.locator('.editor-meta button.btn-save')
+      const status = page.locator('.editor-save-status')
+      await expect(save).toHaveCount(0)
+      await expect.poll(() => page.locator('textarea.editor-textarea').evaluate(el => getComputedStyle(el).transform)).toBe('none')
+
+      const before = await page.evaluate(() => {
+        const meta = document.querySelector('.editor-meta')?.getBoundingClientRect()
+        const textarea = document.querySelector('textarea.editor-textarea')?.getBoundingClientRect()
+        if (!meta || !textarea) throw new Error('missing editor elements')
+        return { metaHeight: meta.height, textareaTop: textarea.top }
+      })
+
+      await page.fill('textarea.editor-textarea', 'edited content')
+      await expect(status).toBeVisible()
+      await expect(status).toHaveText('Unsaved')
+      await expect(save).toBeVisible()
+      await expect.poll(() => save.evaluate(el => getComputedStyle(el).transform)).toBe('none')
+      await expect.poll(() => page.locator('.editor-save-status-inner').evaluate(el => getComputedStyle(el).transform)).toBe('none')
+
+      const dirty = await page.evaluate(() => {
+        const meta = document.querySelector('.editor-meta')?.getBoundingClientRect()
+        const time = document.querySelector('.editor-meta-time')?.getBoundingClientRect()
+        const statusRect = document.querySelector('.editor-save-status')?.getBoundingClientRect()
+        const saveRect = document.querySelector('.editor-meta button.btn-save')?.getBoundingClientRect()
+        const textarea = document.querySelector('textarea.editor-textarea')?.getBoundingClientRect()
+        if (!meta || !time || !statusRect || !saveRect || !textarea) throw new Error('missing dirty editor elements')
+        return {
+          metaHeight: meta.height,
+          metaRight: meta.right,
+          timeRight: time.right,
+          statusLeft: statusRect.left,
+          statusRight: statusRect.right,
+          saveLeft: saveRect.left,
+          saveRight: saveRect.right,
+          textareaTop: textarea.top,
+        }
+      })
+
+      expect(Math.abs(dirty.metaRight - dirty.saveRight)).toBeLessThanOrEqual(2)
+      expect(dirty.statusRight).toBeLessThanOrEqual(dirty.saveLeft)
+      expect(dirty.saveLeft - dirty.statusRight).toBeLessThanOrEqual(12)
+      expect(dirty.statusLeft).toBeGreaterThan(dirty.timeRight + 20)
+      expect(Math.abs(dirty.metaHeight - before.metaHeight)).toBeLessThanOrEqual(1)
+      expect(Math.abs(dirty.textareaTop - before.textareaTop)).toBeLessThanOrEqual(1)
+    })
+  }
+
   test('desktop save button stays on the same row as wide milestones without layout shift', async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 700 })
     await loadHarness(page)
