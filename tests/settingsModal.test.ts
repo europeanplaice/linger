@@ -29,11 +29,6 @@ async function render(
   }
 }
 
-async function expandMilestoneList(page: import('@playwright/test').Page) {
-  const toggle = page.getByRole('button', { name: /show milestones/i })
-  if (await toggle.count() > 0) await toggle.click()
-}
-
 function milestoneRow(page: import('@playwright/test').Page, label: string) {
   return page.locator('.settings-milestone-row', {
     has: page.getByRole('button', { name: `Remove ${label}` }),
@@ -146,7 +141,6 @@ test.describe('SettingsModal — milestones', () => {
     await milestoneDialog.getByRole('button', { name: 'Add' }).click()
     await expect(milestoneDialog).toBeHidden()
 
-    await expandMilestoneList(page)
     const row = page.locator('.settings-milestone-row', { hasText: 'Birthday' })
     await expect(row).toContainText('2020-05-10')
 
@@ -176,7 +170,7 @@ test.describe('SettingsModal — milestones', () => {
     await expect(page.getByRole('button', { name: 'Add' })).toBeDisabled()
   })
 
-  test('milestone list is expanded by default when milestones exist', async ({ page }) => {
+  test('milestone list is visible by default when milestones exist', async ({ page }) => {
     await loadHarness(page)
     await render(page, { category: 'Milestones',
       milestones: [
@@ -186,32 +180,13 @@ test.describe('SettingsModal — milestones', () => {
     })
 
     await expect(page.locator('.settings-milestone-list')).toBeVisible()
-    await expect(page.getByRole('button', { name: /hide milestones/i })).toBeVisible()
   })
 
-  test('clicking the toggle collapses and re-expands the milestone list', async ({ page }) => {
-    await loadHarness(page)
-    await render(page, { category: 'Milestones',
-      milestones: [
-        { id: 'one', label: 'Birthday', date: '2020-01-01' },
-      ],
-    })
-
-    const toggle = page.getByRole('button', { name: /hide milestones/i })
-    await toggle.click()
-    await expect(page.locator('.settings-milestone-list')).toBeHidden()
-    await expect(page.getByRole('button', { name: /show milestones/i })).toBeVisible()
-
-    await page.getByRole('button', { name: /show milestones/i }).click()
-    await expect(page.locator('.settings-milestone-list')).toBeVisible()
-  })
-
-  test('milestone list is visible by default when no milestones exist', async ({ page }) => {
+  test('empty state is visible when no milestones exist', async ({ page }) => {
     await loadHarness(page)
     await render(page, { category: 'Milestones' })
 
     await expect(page.locator('.settings-milestone-none')).toBeVisible()
-    await expect(page.getByRole('button', { name: /show milestones/i })).toHaveCount(0)
   })
 
   test('Add button appears in the title row alongside the usage count', async ({ page }) => {
@@ -284,7 +259,6 @@ test.describe('SettingsModal — milestones', () => {
       ],
     })
 
-    await expandMilestoneList(page)
     const firstSwitch = milestoneRow(page, 'One').getByRole('switch', { name: 'Show badge' })
     const sixthSwitch = milestoneRow(page, 'Six').getByRole('switch', { name: 'Show badge' })
 
@@ -352,7 +326,6 @@ test.describe('SettingsModal — milestones', () => {
 
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toBeHidden()
-    await expandMilestoneList(page)
     await page.getByRole('button', { name: 'Remove Wedding anniversary with a very long label' }).click()
     const confirmation = page.locator('.settings-milestone-confirm')
     await expect(confirmation).toBeVisible()
@@ -399,7 +372,6 @@ test.describe('SettingsModal — EmojiPicker', () => {
     await milestoneDialog.getByRole('button', { name: 'Add' }).click()
     await expect(milestoneDialog).toBeHidden()
 
-    await expandMilestoneList(page)
     const row = page.locator('.settings-milestone-row', { hasText: 'Anniversary' })
     await expect(row.locator('.settings-milestone-emoji')).toHaveText(selectedEmoji!)
   })
@@ -477,7 +449,6 @@ test.describe('SettingsModal — EmojiPicker', () => {
     await milestoneDialog.getByRole('button', { name: 'Add' }).click()
     await expect(milestoneDialog).toBeHidden()
 
-    await expandMilestoneList(page)
     const row = page.locator('.settings-milestone-row', { hasText: 'Work anniversary' })
     await expect(row.locator('.settings-milestone-emoji')).toHaveText('🎀')
   })
@@ -488,7 +459,6 @@ test.describe('SettingsModal — EmojiPicker', () => {
       milestones: [{ id: 'one', label: 'Birthday', date: '2020-05-10', emoji: '🎂' }],
     })
 
-    await expandMilestoneList(page)
     const row = page.locator('.settings-milestone-row', { hasText: 'Birthday' })
     await row.getByRole('button', { name: 'Edit Birthday' }).click()
 
@@ -817,7 +787,6 @@ test.describe('SettingsModal — import milestones', () => {
     await expect(page.locator('.import-confirm-dialog')).not.toBeVisible()
 
     await openCategory(page, 'Milestones')
-    await expandMilestoneList(page)
     await expect(page.locator('.settings-milestone-row', { hasText: 'Birthday' })).toHaveCount(1)
     await expect(page.locator('.settings-milestone-row', { hasText: 'Anniversary' })).toHaveCount(1)
     await expect(page.locator('.settings-milestone-row')).toHaveCount(2)

@@ -2937,25 +2937,6 @@ dialog.settings-dialog::backdrop {
   font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
 }
-.settings-milestone-toggle {
-  align-items: center;
-  background: var(--bg);
-  border: 1.5px solid var(--border);
-  border-radius: 6px;
-  color: var(--text-muted);
-  cursor: pointer;
-  display: flex;
-  font-size: var(--font-size-ui-sm);
-  gap: 0.35rem;
-  padding: 0.3rem 0.6rem;
-  text-align: left;
-  transition: border-color 0.15s, color 0.15s, background 0.15s;
-}
-.settings-milestone-toggle:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--selected-bg);
-}
 .settings-milestone-toggle-chevron {
   display: inline-block;
   flex-shrink: 0;

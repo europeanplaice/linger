@@ -543,8 +543,6 @@ export const ja: Dictionary = {
     milestoneInvalidDate: '日付が正しくありません',
     milestoneEmptyLabel: '名前を入力してください',
     milestoneNone: 'まだマイルストーンがありません。',
-    milestoneShowList: 'マイルストーンを表示',
-    milestonHideList: 'マイルストーンを隠す',
     milestoneSave: '追加',
     milestoneCancel: 'キャンセル',
     milestoneRemove: (label: string) => `${label}を削除`,

@@ -555,8 +555,6 @@ export const en = {
     milestoneInvalidDate: 'Invalid date',
     milestoneEmptyLabel: 'Name is required',
     milestoneNone: 'No milestones yet.',
-    milestoneShowList: 'Show milestones',
-    milestonHideList: 'Hide milestones',
     milestoneSave: 'Add',
     milestoneCancel: 'Cancel',
     milestoneRemove: (label: string) => `Remove ${label}`,

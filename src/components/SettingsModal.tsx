@@ -177,7 +177,6 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   const reducedMotion = useReducedMotion()
   const [pendingDelete, setPendingDelete] = useState<Milestone | null>(null)
   const [milestoneModal, setMilestoneModal] = useState<{ mode: 'add' | 'edit'; milestone?: Milestone } | null>(null)
-  const [listExpanded, setListExpanded] = useState(true)
   const milestoneLimitId = useId()
   const badgeLimitId = useId()
   const s3BucketId = useId()
@@ -991,26 +990,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               {milestones.length === 0 ? (
                 <span className="settings-milestone-none">{t.settings.milestoneNone}</span>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    className="settings-milestone-toggle"
-                    onClick={() => setListExpanded(v => !v)}
-                    aria-expanded={listExpanded}
-                  >
-                    <ChevronRight size={14} strokeWidth={2} className={`settings-milestone-toggle-chevron${listExpanded ? ' open' : ''}`} aria-hidden="true" />
-                    {listExpanded ? t.settings.milestonHideList : t.settings.milestoneShowList}
-                  </button>
-                <AnimatePresence initial={false}>
-                {listExpanded && (
-                  <motion.div
-                    key="list"
-                    className="settings-milestone-list"
-                    initial={{ opacity: 0, y: -4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -4 }}
-                    transition={{ duration: 0.16, ease: 'easeOut' }}
-                  >
+                <div className="settings-milestone-list">
                   <AnimatePresence initial={false}>
                     {milestones.map(a => {
                       const badgeEnabled = a.showBadge !== false
@@ -1105,10 +1085,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                       )
                     })}
                   </AnimatePresence>
-                  </motion.div>
-                )}
-                </AnimatePresence>
-                </>
+                </div>
               )}
             </div>
           </div>
