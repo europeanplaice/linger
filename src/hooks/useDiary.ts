@@ -415,7 +415,11 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       if (!scope.active || scope.folderRevision !== folderRevision) return null
       try {
         let current = cacheRef.current.get(date)
-        if (!options.forceNetwork && email !== null) {
+        // After the initial list is authoritative, a date missing from the cache
+        // is not an entry, so there is nothing to recover from IndexedDB. Skip
+        // the decrypt (and its awaits) in that case. Before the list is ready the
+        // local cache is still a useful startup preview.
+        if (!options.forceNetwork && email !== null && (current !== undefined || !scope.ready)) {
           const idbEntry = await getCached(date).catch(() => null)
           if (!scope.active || scope.folderRevision !== folderRevision) return null
           const latestBeforeNet = cacheRef.current.get(date)
@@ -1113,21 +1117,24 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         }
       })
     } catch {
-      // Drive search unavailable (offline or API error) — fall back to local
-      // encrypted cache for any entries evicted from the in-memory LRU.
+      // Drive search unavailable (offline or API error) — fall back to the local
+      // encrypted cache for entries evicted from the in-memory LRU. Decrypt only
+      // the missing dates (bounded concurrency) instead of every cached body.
       let stillUncached = uncachedCount
-      if (uncachedCount > 0 && email !== null) {
-        const idbEntries = await getAllCached().catch(() => [] as CachedEntry[])
-        if (!scope.active) return { results: [], unindexedCount: 0, totalCount: 0 }
-        for (const e of idbEntries) {
-          if (e.owner !== undefined && e.owner !== email) continue
-          const mem = cached.get(e.date)
-          if (!mem || mem.content || !e.content) continue
-          if (mem.meta.id !== e.meta.id || mem.meta.version !== e.meta.version) continue
+      const missing = Array.from(cached.entries()).filter(([, entry]) => !entry.content).map(([date]) => date)
+      if (missing.length > 0 && email !== null) {
+        await mapWithConcurrency(missing, 4, async (date) => {
+          if (!scope.active) return
+          const e = await getCached(date).catch(() => null)
+          if (!scope.active) return
+          const mem = cached.get(date)
+          if (!mem || mem.content || !e?.content) return
+          if (e.owner !== undefined && e.owner !== email) return
+          if (mem.meta.id !== e.meta.id || mem.meta.version !== e.meta.version) return
           stillUncached--
           const snippet = localMatchSnippet(e.content.content, terms)
-          if (snippet !== null) found.set(e.date, { snippet, text: e.content.content })
-        }
+          if (snippet !== null) found.set(date, { snippet, text: e.content.content })
+        })
       }
       failedCount = Math.max(0, stillUncached)
     }
@@ -1143,7 +1150,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     const results = scored.map(({ date, snippet }) => ({ date, snippet }))
     const totalCount = results.length + unfetchedMatches
     return { results: results.slice(0, SEARCH_RESULT_LIMIT), unindexedCount: failedCount, totalCount }
-  }, [isSignedIn, updateCache, getScope])
+  }, [isSignedIn, email, updateCache, getScope])
 
   const retryPendingSave = useCallback(async (): Promise<LoadedDiaryEntry | null> => {
     const pending = pendingSaveRef.current

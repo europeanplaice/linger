@@ -321,6 +321,6 @@ describe('useDiary search ranking', () => {
     const loaded = await result.current.getContent('2024-01-01')
     expect(loaded?.entry.content).toBe('entry 2024-01-01')
     expect(diaryCache.getCached).toHaveBeenCalledWith('2024-01-01')
-    expect(driveEntries.getEntryByDate).not.toHaveBeenCalledWith('2024-01-01', expect.anything(), expect.anything(), expect.anything(), expect.anything())
+    expect(vi.mocked(driveEntries.getEntryByDate).mock.calls.some(([date]) => date === '2024-01-01')).toBe(false)
   })
 })

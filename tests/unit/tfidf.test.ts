@@ -164,6 +164,12 @@ describe('search', () => {
     const idx = buildIndex(docs)
     expect(search(idx, '')).toEqual([])
   })
+
+  it('restricts results to the supplied candidate dates', () => {
+    const idx = buildIndex(docs)
+    const restricted = search(idx, '疲れ', 20, undefined, new Set(['2024-01-03']))
+    expect(restricted.map(r => r.date)).toEqual(['2024-01-03'])
+  })
 })
 
 describe('findSimilar', () => {

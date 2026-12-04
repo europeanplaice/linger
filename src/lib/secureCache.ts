@@ -2,12 +2,16 @@ import { getAllCached as getLegacyCached } from './diaryCache'
 import type { CachedEntry } from './diaryCache'
 import { draftOwnerHash, migrateEncryptedCache, readEncryptedLocal, syncEncryptedLocalBatch, writeEncryptedLocal } from './encryptedLocalStore'
 import { accountIdentity, getAccountSnapshot } from './accountSession'
+import { getVaultRevision } from './passkeyVault'
 import { SecureLocalData } from './secureLocalData'
 import { captureLocalContext, prepareLocalContext, sameLocalOwner } from './secureLocalContext'
+import type { PreparedLocalContext } from './secureLocalContext'
 import type { RestoredDeviceAccount } from './tabSession'
 
 const records = new SecureLocalData<CachedEntry>('diary-cache')
 const STARTUP_OWNER_KIND = 'diary-cache-startup-owner'
+// Dates are always YYYY-MM-DD, so this cannot collide with a real entry.
+const BATCH_PENDING_KEY = '\u0000batch'
 const pending = new Map<string, Promise<void>>()
 let inflightList: { key: string; promise: Promise<CachedEntry[]> } | null = null
 
@@ -15,10 +19,24 @@ function invalidateInflightList(): void {
   inflightList = null
 }
 
+function pendingKey(context: { userId: string; owner: string }, id: string): string {
+  return JSON.stringify([context.userId, context.owner.toLowerCase(), id])
+}
+
+function trackPending(context: { userId: string; owner: string }, ids: string[], operation: () => Promise<void>): Promise<void> {
+  const keys = ids.map(id => pendingKey(context, id))
+  const next = operation()
+  for (const key of keys) pending.set(key, next)
+  void next.finally(() => {
+    for (const key of keys) if (pending.get(key) === next) pending.delete(key)
+  }).catch(() => {})
+  return next
+}
+
 function ordered(date: string, operation: () => Promise<void>): Promise<void> {
   invalidateInflightList()
   const context = captureLocalContext()
-  const key = JSON.stringify([context.userId, context.owner.toLowerCase(), date])
+  const key = pendingKey(context, date)
   const previous = pending.get(key) ?? Promise.resolve()
   const next = previous.catch(() => {}).then(async () => { context.assertCurrent(); await operation() })
   pending.set(key, next)
@@ -33,15 +51,31 @@ async function waitPending(): Promise<void> {
   context.assertCurrent()
 }
 
-async function migrate(prepared?: Awaited<ReturnType<typeof prepareLocalContext>>): Promise<void> {
+// Legacy plaintext rows are moved into encrypted storage once per unlocked
+// vault. Reuse the completed (or in-flight) migration so repeated reads such as
+// per-date search hydration do not re-scan the legacy store every time.
+let migrated: { key: string; promise: Promise<void> } | null = null
+
+function migrateKey(state: PreparedLocalContext): string {
+  return JSON.stringify([state.userId, state.owner.toLowerCase(), getVaultRevision(), getAccountSnapshot().account])
+}
+
+async function migrate(prepared?: PreparedLocalContext): Promise<void> {
   const state = prepared ?? await prepareLocalContext()
-  const legacy = await getLegacyCached()
-  state.assertCurrent()
-  for (const entry of legacy) {
-    if (entry.owner && sameLocalOwner(entry.owner, state.owner)) {
-      await migrateEncryptedCache(state.userId, entry, state.guard, state.assertCurrent)
+  const key = migrateKey(state)
+  if (migrated?.key === key) return migrated.promise
+  const promise = (async () => {
+    const legacy = await getLegacyCached()
+    state.assertCurrent()
+    for (const entry of legacy) {
+      if (entry.owner && sameLocalOwner(entry.owner, state.owner)) {
+        await migrateEncryptedCache(state.userId, entry, state.guard, state.assertCurrent)
+      }
     }
-  }
+  })()
+  migrated = { key, promise }
+  promise.catch(() => { if (migrated?.promise === promise) migrated = null })
+  return promise
 }
 
 export async function rememberStartupCacheOwner(googleSub: string): Promise<void> {
@@ -99,23 +133,30 @@ export async function putCached(entry: CachedEntry): Promise<void> {
 export async function syncCachedBatch(upserts: CachedEntry[], deletes: string[]): Promise<void> {
   if (upserts.length === 0 && deletes.length === 0) return
   invalidateInflightList()
+  // Wait for earlier writes before opening the batch transaction, then publish
+  // the batch itself as pending so readers cannot observe a half-applied sync.
   await waitPending()
-  const state = await prepareLocalContext(upserts[0]?.owner)
-  for (const entry of upserts) {
-    if (!entry.owner || !sameLocalOwner(entry.owner, state.owner)) {
-      throw new Error('A verified cache owner is required')
+  const context = captureLocalContext()
+  const touched = [...new Set([...upserts.map(entry => entry.date), ...deletes])]
+  const ids = touched.length > 0 ? touched : [BATCH_PENDING_KEY]
+  return trackPending(context, ids, async () => {
+    const state = await prepareLocalContext(upserts[0]?.owner)
+    for (const entry of upserts) {
+      if (!entry.owner || !sameLocalOwner(entry.owner, state.owner)) {
+        throw new Error('A verified cache owner is required')
+      }
     }
-  }
-  await migrate(state)
-  state.assertCurrent()
-  await syncEncryptedLocalBatch(
-    state.userId,
-    `diary-cache:${state.guard.ownerHash}`,
-    upserts.map(entry => ({ id: entry.date, value: entry })),
-    deletes,
-    state.guard,
-    state.assertCurrent,
-  )
+    await migrate(state)
+    state.assertCurrent()
+    await syncEncryptedLocalBatch(
+      state.userId,
+      `diary-cache:${state.guard.ownerHash}`,
+      upserts.map(entry => ({ id: entry.date, value: entry })),
+      deletes,
+      state.guard,
+      state.assertCurrent,
+    )
+  })
 }
 
 export async function deleteCached(date: string, owner?: string): Promise<void> {

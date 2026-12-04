@@ -122,8 +122,11 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
   const searchLocal = useCallback(async (query: string, limit = 20): Promise<LocalSearchResult[]> => {
     const idx = indexRef.current
     if (!idx) return []
-    const candidateLimit = Math.max(limit * 2, limit)
-    const candidates = search(idx, query, candidateLimit)
+    // Two passes: a cheap content-free ranking picks a candidate set, then the
+    // candidates' bodies are decrypted on demand for content-aware re-ranking
+    // and snippets. The final pass is restricted to that set so a non-candidate
+    // cannot re-enter the top results after content-aware scores shift.
+    const candidates = search(idx, query, limit * 2)
     if (candidates.length === 0) return []
 
     const generation = rebuildGenerationRef.current
@@ -141,7 +144,10 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
     if (generation !== rebuildGenerationRef.current || indexRef.current !== idx) {
       return []
     }
-    return search(idx, query, limit, contents).map(h => ({ date: h.date, snippet: h.snippet }))
+    // Restrict the final ranking to the candidate set so a document that lost
+    // score in the content-aware pass cannot be replaced by a non-candidate.
+    const candidateDates = new Set(candidates.map(candidate => candidate.date))
+    return search(idx, query, limit, contents, candidateDates).map(h => ({ date: h.date, snippet: h.snippet }))
   }, [])
 
   const getSimilar = useCallback((date: string, limit = 3): string[] => {

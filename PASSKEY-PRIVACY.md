@@ -127,6 +127,13 @@ remain accessible separately. Sync requires an unlocked account. Milestone
 changes stay encrypted and pending when cross-tab locking is unavailable; Drive
 milestone updates remain last-write-wins across different devices.
 
+Decrypted diary bodies are not retained indefinitely in memory. Only a small,
+recently used window of entries stays decrypted; older bodies are decrypted from
+IndexedDB on demand. The full-text index keeps per-entry token and character
+counts rather than the text, so search snippets are produced by decrypting only
+the candidate entries, and the offline search fallback decrypts only the cached
+bodies that are missing from that window.
+
 ## Recovery
 
 Settings offers additional passkeys and a list of registered credentials. Users

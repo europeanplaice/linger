@@ -16,7 +16,10 @@ const JA_STOPWORDS = new Set([
 ])
 
 export function tokenize(text: string): string[] {
-  const normalized = text.normalize('NFKC').toLowerCase()
+  return tokenizeNormalized(text.normalize('NFKC').toLowerCase())
+}
+
+function tokenizeNormalized(normalized: string): string[] {
   const tokens: string[] = []
 
   // Word tokens for Latin/ASCII text (min 2 chars) — duplicates kept for TF
@@ -81,11 +84,15 @@ export interface TfIdfIndex {
 }
 
 function countDocTerms(content: string): DocTermCounts {
-  const tokens = tokenize(content).filter(t => !NOISE_BIGRAMS.has(t))
+  const normalized = content.normalize('NFKC').toLowerCase()
+  const tokens = tokenizeNormalized(normalized).filter(t => !NOISE_BIGRAMS.has(t))
   const counts = new Map<string, number>()
   for (const t of tokens) counts.set(t, (counts.get(t) ?? 0) + 1)
+  // Keep a character histogram so content-free search (before the stored body
+  // is decrypted) can still score single-character terms and verify coverage.
+  // This is a weak frequency fingerprint of each entry, not the body itself.
   const charCounts = new Map<string, number>()
-  for (const ch of content.normalize('NFKC').toLowerCase()) {
+  for (const ch of normalized) {
     if (ch.trim() === '' || PUNCT.test(ch)) continue
     charCounts.set(ch, (charCounts.get(ch) ?? 0) + 1)
   }
@@ -197,17 +204,36 @@ function resolveContent(contents: ContentLookup | undefined, date: string): stri
   return typeof contents === 'function' ? contents(date) : contents.get(date)
 }
 
-function docMatchesTerm(docTerms: DocTermCounts | undefined, normContent: string | undefined, term: string): boolean {
-  if (normContent !== undefined) return normContent.includes(term)
-  if (!docTerms) return false
-  const chars = [...term]
-  if (chars.length === 1) return (docTerms.charCounts.get(term) ?? 0) > 0
-  const tokens = tokenize(term).filter(t => !NOISE_BIGRAMS.has(t))
-  if (tokens.length > 0) return tokens.every(t => (docTerms.counts.get(t) ?? 0) > 0)
-  return chars.every(ch => ch.trim() === '' || PUNCT.test(ch) || (docTerms.charCounts.get(ch) ?? 0) > 0)
+interface PreparedQueryTerm {
+  text: string
+  singleChar: boolean
+  tokens: string[] | null
+  chars: string[]
 }
 
-export function search(index: TfIdfIndex, query: string, limit = 20, contents?: ContentLookup): SearchHit[] {
+function prepareQueryTerm(text: string): PreparedQueryTerm {
+  const chars = [...text]
+  const singleChar = chars.length === 1
+  // tokenize() is expensive (Intl.Segmenter). Do it once per query term rather
+  // than once per document in the content-free coverage pass.
+  const tokens = singleChar ? null : tokenize(text).filter(t => !NOISE_BIGRAMS.has(t))
+  return { text, singleChar, tokens, chars }
+}
+
+function docMatchesTerm(docTerms: DocTermCounts | undefined, normContent: string | undefined, term: PreparedQueryTerm): boolean {
+  if (normContent !== undefined) return normContent.includes(term.text)
+  if (!docTerms) return false
+  if (term.singleChar) return (docTerms.charCounts.get(term.text) ?? 0) > 0
+  if (term.tokens && term.tokens.length > 0) return term.tokens.every(t => (docTerms.counts.get(t) ?? 0) > 0)
+  return term.chars.every(ch => ch.trim() === '' || PUNCT.test(ch) || (docTerms.charCounts.get(ch) ?? 0) > 0)
+}
+
+/**
+ * Rank entries for `query`. `contents` supplies decrypted bodies for
+ * content-aware scoring and snippets; omit it for a cheaper content-free pass.
+ * `restrictTo` limits scoring to a candidate date set (used by two-pass search).
+ */
+export function search(index: TfIdfIndex, query: string, limit = 20, contents?: ContentLookup, restrictTo?: ReadonlySet<string>): SearchHit[] {
   const normalizedQuery = query.normalize('NFKC').toLowerCase().trim()
   if (!normalizedQuery || index.vectors.size === 0) return []
 
@@ -217,11 +243,13 @@ export function search(index: TfIdfIndex, query: string, limit = 20, contents?: 
 
   if (uniqueQueryTokens.length === 0 && !hasShortTerm) return []
 
+  const preparedTerms = rawTerms.map(prepareQueryTerm)
   const N = index.vectors.size
   const avgDl = index.avgDocLength ?? (index.termCounts ? computeAvgDocLength(index.termCounts) : 1)
   const scores: { date: string; score: number }[] = []
 
   index.vectors.forEach((vec, date) => {
+    if (restrictTo && !restrictTo.has(date)) return
     const rawContent = resolveContent(contents, date)
     const normContent = rawContent?.normalize('NFKC').toLowerCase()
     const docTerms = index.termCounts?.get(date)
@@ -263,7 +291,7 @@ export function search(index: TfIdfIndex, query: string, limit = 20, contents?: 
     // Coverage boost: reward documents containing a higher fraction of the query terms
     if (rawTerms.length > 1) {
       let matchedTerms = 0
-      for (const term of rawTerms) {
+      for (const term of preparedTerms) {
         if (docMatchesTerm(docTerms, normContent, term)) matchedTerms++
       }
       if (matchedTerms > 0) {

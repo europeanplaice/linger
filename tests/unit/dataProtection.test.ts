@@ -71,7 +71,10 @@ it('does not repopulate persistent diary cache after logout when an older read f
   vi.mocked(api.getEntryByDate).mockReturnValueOnce(oldRead.promise)
   let pending!: Promise<LoadedDiaryEntry | null>
   await act(async () => { pending = hook.result.current.getContent(secret.entry.date) })
-  const signal = vi.mocked(api.getEntryByDate).mock.calls.at(-1)?.[3]
+  // getContent decrypts the local cache before falling back to Drive; wait for
+  // the network read so the captured AbortSignal exists on slower machines.
+  await waitFor(() => expect(vi.mocked(api.getEntryByDate).mock.calls.some(([date]) => date === secret.entry.date)).toBe(true))
+  const signal = vi.mocked(api.getEntryByDate).mock.calls.find(([date]) => date === secret.entry.date)?.[3]
   expect(signal?.aborted).toBe(false)
   await act(async () => hook.rerender({ status: 'signedOut', email: 'a@example.com' }))
   expect(signal?.aborted).toBe(true)
