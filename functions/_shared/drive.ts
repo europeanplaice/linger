@@ -474,14 +474,14 @@ export async function getEntryMeta(token: string, fileId: string): Promise<Drive
 
 // Both the legacy `.md` and current `.txt` extensions are accepted on read.
 // `date` is always a validated YYYY-MM-DD string when provided.
-function expectedDiaryName(date?: string): RegExp {
+function matchesExpectedDiaryName(name: string, date?: string): boolean {
   return date
-    ? new RegExp(`^diary-${date}\\.(md|txt)$`)
-    : /^diary-\d{4}-\d{2}-\d{2}\.(md|txt)$/
+    ? name === `diary-${date}.txt` || name === `diary-${date}.md`
+    : /^diary-\d{4}-\d{2}-\d{2}\.(md|txt)$/.test(name)
 }
 
 function isExpectedDiaryFile(meta: DriveFileMeta, folderId: string, date?: string): boolean {
-  const nameMatches = expectedDiaryName(date).test(meta.name)
+  const nameMatches = matchesExpectedDiaryName(meta.name, date)
 
   return nameMatches
     && meta.mimeType === 'text/plain'

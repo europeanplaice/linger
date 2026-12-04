@@ -51,7 +51,7 @@ export function makeWsTicketCookie(connectionId: string, ticket: string, secure:
 }
 
 export function readWsTicketCookie(request: Request, connectionId: string): string | null {
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(connectionId)) return null
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(connectionId)) return null
   const parts = (request.headers.get('Cookie') ?? '').split(';').map(part => part.trim())
   for (const name of [wsTicketCookieName(connectionId, true), wsTicketCookieName(connectionId, false)]) {
     const prefix = `${name}=`

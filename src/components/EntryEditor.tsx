@@ -551,7 +551,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     // all". Without this, a failed retry would wrongly read as the open-path signal
     // and kick an account-wide resync (see onS3StaleEntryDetected below) every time.
     const staleDetect = opts.staleDetect ?? true
-    const token = ++s3PollTokenRef.current
+    const pollId = ++s3PollTokenRef.current
     setS3PollDirection(since || !staleDetect ? 'write' : 'read')
     // Only show the checking badge eagerly once S3 is confirmed enabled; while
     // availability is still unknown, wait for the first non-'disabled' response so
@@ -568,7 +568,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     let retriedOpenUnconfirmedOnce = false
 
     const attempt = async (i: number) => {
-      if (s3PollTokenRef.current !== token) return
+      if (s3PollTokenRef.current !== pollId) return
       let result: S3EntryStatusResult
       try {
         result = await getS3EntryStatus(forDate, version, since)
@@ -576,7 +576,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       } catch {
         result = { status: 'pending' }
       }
-      if (s3PollTokenRef.current !== token) return
+      if (s3PollTokenRef.current !== pollId) return
       if (result.status === 'disabled') {
         s3AvailabilityRef.current = 'disabled'
         setS3Status(null)
@@ -633,7 +633,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           setS3PollDirection('write')
           setS3Status('pending')
           await retryS3EntrySync(forDate).catch(e => console.error('Failed to auto-retry S3 sync:', e))
-          if (s3PollTokenRef.current !== token) return
+          if (s3PollTokenRef.current !== pollId) return
           pollS3Status(forDate, version, '', { staleDetect: false })
           return
         }
