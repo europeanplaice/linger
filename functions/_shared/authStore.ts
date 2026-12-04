@@ -361,6 +361,61 @@ export async function saveOAuthState(state: string, data: string, env: Env): Pro
     .bind(state, data, Date.now() + OAUTH_STATE_TTL * 1000).run()
 }
 
+function parseIpv4Octets(value: string): number[] | null {
+  const parts = value.split('.')
+  if (parts.length !== 4) return null
+  const octets: number[] = []
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null
+    const num = Number(part)
+    if (num < 0 || num > 255) return null
+    octets.push(num)
+  }
+  return octets
+}
+
+// Collapse IPv6 clients to their /64 prefix so host-byte rotation cannot evade rate limits.
+export function normalizeRateLimitIp(rawIp: string): string {
+  const trimmed = rawIp.trim()
+  if (!trimmed.includes(':')) return trimmed
+  const zoneIdx = trimmed.indexOf('%')
+  const withoutZone = (zoneIdx === -1 ? trimmed : trimmed.slice(0, zoneIdx)).toLowerCase()
+
+  let addr = withoutZone
+  const lastColon = addr.lastIndexOf(':')
+  const tail = addr.slice(lastColon + 1)
+  if (tail.includes('.')) {
+    const octets = parseIpv4Octets(tail)
+    if (!octets) return withoutZone
+    const high = ((octets[0] << 8) | octets[1]).toString(16)
+    const low = ((octets[2] << 8) | octets[3]).toString(16)
+    addr = `${addr.slice(0, lastColon + 1)}${high}:${low}`
+  }
+
+  const halves = addr.split('::')
+  if (halves.length > 2) return withoutZone
+  let groups: string[]
+  if (halves.length === 2) {
+    const left = halves[0] ? halves[0].split(':') : []
+    const right = halves[1] ? halves[1].split(':') : []
+    const missing = 8 - left.length - right.length
+    if (missing < 1) return withoutZone
+    groups = [...left, ...Array<string>(missing).fill('0'), ...right]
+  } else {
+    groups = addr.split(':')
+    if (groups.length !== 8) return withoutZone
+  }
+
+  if (!groups.every(g => /^[0-9a-f]{1,4}$/.test(g))) return withoutZone
+  const padded = groups.map(g => g.padStart(4, '0'))
+  if (padded.slice(0, 5).every(g => g === '0000') && padded[5] === 'ffff') {
+    const hi = parseInt(padded[6], 16)
+    const lo = parseInt(padded[7], 16)
+    return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`
+  }
+  return `${padded.slice(0, 4).join(':')}::/64`
+}
+
 export async function checkAuthRateLimit(
   request: Request,
   env: Env,
@@ -369,8 +424,9 @@ export async function checkAuthRateLimit(
   windowMs: number,
 ): Promise<{ allowed: true } | { allowed: false; retryAfter: number }> {
   if (!env.AUTH_DB) return { allowed: true }
-  const ip = request.headers.get('CF-Connecting-IP')?.trim()
-  if (!ip) return { allowed: true }
+  const rawIp = request.headers.get('CF-Connecting-IP')?.trim()
+  if (!rawIp) return { allowed: true }
+  const ip = normalizeRateLimitIp(rawIp)
   const now = Date.now()
   const windowStart = Math.floor(now / windowMs) * windowMs
   const expiresAt = windowStart + windowMs

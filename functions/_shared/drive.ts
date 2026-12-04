@@ -149,15 +149,16 @@ async function driveWithRetry<T>(
     if (res.ok) return parse(res)
 
     if (res.status === 412) throw new DriveConflictError()
-    const body = await res.text()
     if ((res.status === 429 || res.status >= 500) && attempt < delays.length) {
+      await res.body?.cancel?.().catch(() => {})
       let delay = delays[attempt]
       const ra = res.headers.get('Retry-After')
       if (ra) { const s = parseFloat(ra); if (!isNaN(s)) delay = s * 1000 }
       await new Promise(r => setTimeout(r, delay * (1 + 0.2 * (Math.random() * 2 - 1))))
       continue
     }
-    throw new DriveError(res.status, body)
+    await res.body?.cancel?.().catch(() => {})
+    throw new DriveError(res.status, `Google Drive HTTP ${res.status}`)
   }
 }
 

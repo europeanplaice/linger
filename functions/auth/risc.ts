@@ -88,6 +88,8 @@ async function shouldAllowForceRefresh(cache: Cache): Promise<boolean> {
   return true
 }
 
+class RiscTransientError extends Error {}
+
 async function fetchJwks(forceRefresh = false): Promise<JwkKey[]> {
   const cacheKey = new Request(GOOGLE_RISC_JWKS_URL)
   const cache = await caches.open('risc-jwks')
@@ -99,15 +101,30 @@ async function fetchJwks(forceRefresh = false): Promise<JwkKey[]> {
       if (Array.isArray(json?.keys)) return json.keys as JwkKey[]
     }
   } else if (!await shouldAllowForceRefresh(cache)) {
-    throw new Error('JWKS force refresh cooldown active')
+    throw new RiscTransientError('JWKS force refresh cooldown active')
   }
 
-  const resp = await fetch(GOOGLE_RISC_JWKS_URL, {
-    signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
-  })
-  if (!resp.ok) throw new Error(`JWKS fetch failed: ${resp.status}`)
-  const json = await resp.json() as { keys?: unknown }
-  if (!Array.isArray(json?.keys)) throw new Error('JWKS response invalid')
+  let resp: Response
+  try {
+    resp = await fetch(GOOGLE_RISC_JWKS_URL, {
+      signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
+    })
+  } catch {
+    throw new RiscTransientError('JWKS fetch unavailable')
+  }
+  if (!resp.ok) {
+    if (resp.status === 429 || resp.status >= 500) {
+      throw new RiscTransientError(`JWKS fetch failed: ${resp.status}`)
+    }
+    throw new Error(`JWKS fetch failed: ${resp.status}`)
+  }
+  let json: { keys?: unknown }
+  try {
+    json = await resp.json() as { keys?: unknown }
+  } catch {
+    throw new RiscTransientError('JWKS response invalid')
+  }
+  if (!Array.isArray(json?.keys)) throw new RiscTransientError('JWKS response invalid')
   const keys = json.keys as JwkKey[]
 
   try {
@@ -147,7 +164,8 @@ async function verifyJwt(token: string, clientId: string): Promise<SetClaims> {
     try {
       keys = await fetchJwks(true)
       jwk = keys.find(k => k.kid === header.kid)
-    } catch {
+    } catch (error) {
+      if (error instanceof RiscTransientError) throw error
       jwk = undefined
     }
   }
@@ -237,15 +255,18 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   if (body === null) return jsonResponse({ error: 'Request too large' }, 413)
   if (!body) return jsonResponse({ error: 'Empty request body' }, 400)
 
+  const retry = () => jsonResponse({ error: 'Session revocation temporarily unavailable' }, 503, { 'Retry-After': '1' })
   let claims: SetClaims
   try {
     claims = await verifyJwt(body, env.GOOGLE_CLIENT_ID)
-  } catch {
+  } catch (error) {
+    if (error instanceof RiscTransientError) {
+      console.error('RISC JWKS temporarily unavailable')
+      return retry()
+    }
     console.error('RISC SET verification failed')
     return jsonResponse({ error: 'invalid SET' }, 400)
   }
-
-  const retry = () => jsonResponse({ error: 'Session revocation temporarily unavailable' }, 503, { 'Retry-After': '1' })
   const subjects: string[] = []
   let handled = 0
   for (const [eventType, payload] of Object.entries(claims.events)) {

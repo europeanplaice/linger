@@ -7,6 +7,11 @@ export class S3Error extends Error {
   }
 }
 
+function s3ResponseError(operation: string, status: number, body: string): S3Error {
+  const code = safeProviderCode(body)
+  return new S3Error(status, code ?? `S3 ${operation} failed (HTTP ${status})`)
+}
+
 // `expiresAt` is used only during the current request to avoid starting work with
 // nearly expired STS credentials. Credentials are never cached or persisted.
 export interface AssumedCredentials {
@@ -131,7 +136,7 @@ export async function putObject(
     signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS),
   })
   if (!resp.ok) {
-    throw new S3Error(resp.status, `S3 PutObject failed: ${await resp.text()}`)
+    throw s3ResponseError('PutObject', resp.status, await resp.text())
   }
 }
 
@@ -157,7 +162,7 @@ export async function headObject(creds: AssumedCredentials, bucket: string, regi
   const head = await client.fetch(objectUrl(bucket, region, key), { method: 'HEAD', signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
   if (head.status === 404) return null
   if (!head.ok) {
-    throw new S3Error(head.status, `S3 HeadObject failed: ${await head.text()}`)
+    throw s3ResponseError('HeadObject', head.status, await head.text())
   }
   return { etag: head.headers.get('etag') ?? '', version: head.headers.get('x-amz-meta-linger-version'), fileId: head.headers.get('x-amz-meta-linger-file-id') }
 }
@@ -343,7 +348,7 @@ export async function listObjectKeys(creds: AssumedCredentials, bucket: string, 
     if (continuationToken) params.set('continuation-token', continuationToken)
     const resp = await client.fetch(`https://${bucket}.s3.${region}.amazonaws.com/?${params.toString()}`, { method: 'GET', signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
     if (!resp.ok) {
-      throw new S3Error(resp.status, `S3 ListObjectsV2 failed: ${await resp.text()}`)
+      throw s3ResponseError('ListObjectsV2', resp.status, await resp.text())
     }
     const xml = await resp.text()
     for (const match of xml.matchAll(/<Key>([^<]*)<\/Key>/g)) {
@@ -366,7 +371,7 @@ export async function getObjectContent(creds: AssumedCredentials, bucket: string
   const resp = await client.fetch(objectUrl(bucket, region, key), { method: 'GET', signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
   if (resp.status === 404) return null
   if (!resp.ok) {
-    throw new S3Error(resp.status, `S3 GetObject failed: ${await resp.text()}`)
+    throw s3ResponseError('GetObject', resp.status, await resp.text())
   }
   return await resp.text()
 }
@@ -375,7 +380,7 @@ export async function deleteObject(creds: AssumedCredentials, bucket: string, re
   const client = s3Client(creds, region)
   const resp = await client.fetch(objectUrl(bucket, region, key), { method: 'DELETE', signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
   if (!resp.ok && resp.status !== 404) {
-    throw new S3Error(resp.status, `S3 DeleteObject failed: ${await resp.text()}`)
+    throw s3ResponseError('DeleteObject', resp.status, await resp.text())
   }
 }
 

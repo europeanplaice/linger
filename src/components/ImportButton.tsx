@@ -67,6 +67,68 @@ function checkDeclaredUncompressedBytes(zipEntry: JSZip.JSZipObject, maxBytes: n
   }
 }
 
+interface ZipStreamHelper {
+  on(event: 'data', listener: (chunk: Uint8Array) => void): this
+  on(event: 'end', listener: () => void): this
+  on(event: 'error', listener: (error: unknown) => void): this
+  pause(): void
+  resume(): this
+}
+
+function readZipEntryTextBounded(zipEntry: JSZip.JSZipObject, maxChars: number): Promise<string> {
+  const maxBytes = maxChars * 4
+  return new Promise((resolve, reject) => {
+    const stream = (zipEntry as JSZip.JSZipObject & {
+      internalStream(type: 'uint8array'): ZipStreamHelper
+    }).internalStream('uint8array')
+    const decoder = new TextDecoder('utf-8')
+    const chunks: string[] = []
+    let totalBytes = 0
+    let charCount = 0
+    let settled = false
+
+    const fail = (error: unknown) => {
+      if (settled) return
+      settled = true
+      try { stream.pause() } catch { /* ignore */ }
+      reject(error)
+    }
+
+    stream
+      .on('data', (chunk: Uint8Array) => {
+        if (settled) return
+        totalBytes += chunk.byteLength
+        if (totalBytes > maxBytes) {
+          fail(new ArchiveTooLargeError())
+          return
+        }
+        const piece = decoder.decode(chunk, { stream: true })
+        charCount += piece.length
+        if (charCount > maxChars) {
+          fail(new ArchiveTooLargeError())
+          return
+        }
+        if (piece) chunks.push(piece)
+      })
+      .on('end', () => {
+        if (settled) return
+        const tail = decoder.decode()
+        charCount += tail.length
+        if (charCount > maxChars) {
+          fail(new ArchiveTooLargeError())
+          return
+        }
+        if (tail) chunks.push(tail)
+        settled = true
+        resolve(chunks.join(''))
+      })
+      .on('error', (err: unknown) => {
+        fail(err)
+      })
+      .resume()
+  })
+}
+
 // Legacy .md entries carry a `---\ndate: …\n---` frontmatter block; the date
 // there is never authoritative (the filename is), so only the body is kept.
 function stripFrontmatter(text: string): string {
@@ -95,8 +157,9 @@ export async function parseZip(file: File, limits: ZipImportLimits = DEFAULT_ZIP
       if (!parseYmd(diaryMatch[1]) || dates.has(diaryMatch[1])) throw new InvalidDiaryArchiveError()
       dates.add(diaryMatch[1])
       const remainingChars = Math.max(0, limits.maxTotalExtractedChars - totalExtractedChars)
-      checkDeclaredUncompressedBytes(zipEntry, Math.min(limits.maxEntryChars, remainingChars) * 4)
-      const content = await zipEntry.async('string')
+      const entryLimit = Math.min(limits.maxEntryChars, remainingChars)
+      checkDeclaredUncompressedBytes(zipEntry, entryLimit * 4)
+      const content = await readZipEntryTextBounded(zipEntry, entryLimit)
       const normalized = basename.endsWith('.md') ? stripFrontmatter(content) : content
       if (content.length > limits.maxEntryChars || normalized.length > limits.maxEntryChars) {
         throw new ArchiveTooLargeError()
@@ -119,8 +182,9 @@ export async function parseZip(file: File, limits: ZipImportLimits = DEFAULT_ZIP
   let milestones: Milestone[] = []
   if (milestonesEntry) {
     const remainingChars = Math.max(0, limits.maxTotalExtractedChars - totalExtractedChars)
-    checkDeclaredUncompressedBytes(milestonesEntry, Math.min(limits.maxMilestonesChars, remainingChars) * 4)
-    const milestonesText = await milestonesEntry.async('string')
+    const milestoneLimit = Math.min(limits.maxMilestonesChars, remainingChars)
+    checkDeclaredUncompressedBytes(milestonesEntry, milestoneLimit * 4)
+    const milestonesText = await readZipEntryTextBounded(milestonesEntry, milestoneLimit)
     if (milestonesText.length > limits.maxMilestonesChars) throw new ArchiveTooLargeError()
     totalExtractedChars += milestonesText.length
     if (totalExtractedChars > limits.maxTotalExtractedChars) throw new ArchiveTooLargeError()

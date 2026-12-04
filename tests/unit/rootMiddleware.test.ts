@@ -78,4 +78,14 @@ describe('root CSP nonce middleware', () => {
     expect(res.statusText).toBe('Created')
     expect(await res.text()).toBe('<html>hi</html>')
   })
+
+  it('leaves HTML responses that already define a script-src nonce untouched', async () => {
+    const existingCsp = "default-src 'none'; script-src 'nonce-existing'; base-uri 'none'; frame-ancestors 'none'"
+    const html = new Response('<html><script nonce="existing"></script></html>', {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': existingCsp },
+    })
+    const res = await onRequest(makeContext(html) as never)
+
+    expect(res.headers.get('Content-Security-Policy')).toBe(existingCsp)
+  })
 })

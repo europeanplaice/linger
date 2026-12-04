@@ -491,4 +491,19 @@ describe('describeError', () => {
   it('returns a generic message for a non-Error value', () => {
     expect(describeError('weird')).toBe('Unknown error')
   })
+
+  it('strips raw AWS XML and security tokens at S3Error construction time', async () => {
+    const xml = '<Error><Code>SignatureDoesNotMatch</Code><AWSAccessKeyId>AKIASECRETKEY</AWSAccessKeyId><CanonicalRequest>x-amz-security-token=secret-tok</CanonicalRequest></Error>'
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(xml, { status: 403 })))
+    await expect(putObject(creds, 'my-bucket', 'us-east-1', 'diary-2026-01-01.txt', 'hello')).rejects.toSatisfy((err: unknown) => {
+      return err instanceof S3Error && err.status === 403 && err.message === 'SignatureDoesNotMatch'
+        && !err.message.includes('AKIASECRETKEY') && !err.message.includes('secret-tok')
+    })
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('raw error body with secret-tok', { status: 400 })))
+    await expect(putObject(creds, 'my-bucket', 'us-east-1', 'diary-2026-01-01.txt', 'hello')).rejects.toSatisfy((err: unknown) => {
+      return err instanceof S3Error && err.status === 400 && err.message === 'S3 PutObject failed (HTTP 400)'
+        && !err.message.includes('secret-tok')
+    })
+  })
 })

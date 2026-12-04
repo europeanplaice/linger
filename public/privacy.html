@@ -34,7 +34,7 @@
     <a href="/" class="back">Open app</a>
   </nav>
   <h1>Privacy Policy</h1>
-  <p class="meta">Last updated: November 27, 2026</p>
+  <p class="meta">Last updated: December 4, 2026</p>
 
   <h2>1. Overview</h2>
   <p>
@@ -113,6 +113,8 @@
     to your browser and passkey provider so you can identify the credential. OAuth access, refresh, and identity tokens and
     AWS temporary credentials are not persisted in session records. Short-lived Google tokens are
     held in browser memory and sent with authorized requests; the backend uses them transiently.
+    During initial Google OAuth setup or reconnection, the Google refresh token is also briefly held
+    in browser memory until it is encrypted with your passkey-protected key and saved in D1.
     Reloading requires passkey unlock by default, after which the saved refresh token can restore
     Google access. While another Linger tab is open and unlocked in the same browser, a new tab can
     obtain the in-memory unlock key from that tab after verifying the active server session, without
@@ -274,6 +276,12 @@
     data for seven days, then aggregates it; analytics are available for up to six months. See
     <a href="https://developers.cloudflare.com/web-analytics/about/" target="_blank" rel="noopener">Cloudflare Web Analytics</a> and its
     <a href="https://developers.cloudflare.com/web-analytics/faq/" target="_blank" rel="noopener">retention details</a>.
+  </p>
+  <p>
+    Sign-in and passkey registration/unlock pages also load Cloudflare Turnstile
+    (<code>challenges.cloudflare.com</code>) and Cloudflare bot-detection scripts for automated abuse
+    protection. Cloudflare may process device and connection signals under
+    <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener">Cloudflare's Privacy Policy</a>.
   </p>
   <p>Linger does not use advertising or behavioral ad tracking.</p>
 

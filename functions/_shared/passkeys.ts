@@ -414,8 +414,21 @@ export async function loginVerify(request: Request, env: Env): Promise<Response>
   const body = await readJson(request)
   const managementAction = body?.managementAction === 'add' || body?.managementAction === 'delete'
   const confirmingDeviceUnlock = body?.deviceUnlock === true
-  if (!body || !validWebAuthnResponse(body.response, !managementAction && !confirmingDeviceUnlock)) return withClearedChallengeCookie(jsonResponse({ error: 'Invalid passkey response' }, 400), env)
-  if (!managementAction && !confirmingDeviceUnlock && !await verifyTurnstile(request, env, 'login', body['cf-turnstile-response'])) return withClearedChallengeCookie(jsonResponse({ error: 'Verification failed' }, 403), env)
+  if (!body || (managementAction && confirmingDeviceUnlock) || !validWebAuthnResponse(body.response, !managementAction && !confirmingDeviceUnlock)) {
+    return withClearedChallengeCookie(jsonResponse({ error: 'Invalid passkey response' }, 400), env)
+  }
+  let authenticatedUserId: string | null = null
+  if (managementAction || confirmingDeviceUnlock) {
+    const currentId = parseSessionId(request)
+    const headerUserId = request.headers.get('X-Linger-Vault-User')
+    const current = currentId ? await getPasskeySessionInfo(currentId, env) : null
+    if (!current || !headerUserId || current.userId !== headerUserId || !await validateUnlockedProfile(request, env, current.userId)) {
+      return withClearedChallengeCookie(jsonResponse({ error: 'Passkey verification failed' }, 401), env)
+    }
+    authenticatedUserId = current.userId
+  } else if (!await verifyTurnstile(request, env, 'login', body['cf-turnstile-response'])) {
+    return withClearedChallengeCookie(jsonResponse({ error: 'Verification failed' }, 403), env)
+  }
   const challenge = await consumeChallenge(request, env, 'login')
   if (!challenge) return withClearedChallengeCookie(jsonResponse({ error: 'Challenge expired' }, 400), env)
   const response = body.response as AuthenticationResponseJSON
@@ -424,10 +437,10 @@ export async function loginVerify(request: Request, env: Env): Promise<Response>
     const browserSessionId = browserSession ? await sessionStorageId(browserSession) : null
     if (confirmingDeviceUnlock !== Boolean(challenge.device_unlock_session_id) ||
         (confirmingDeviceUnlock && (managementAction || browserSessionId !== challenge.device_unlock_session_id ||
-          !challenge.user_id || !await validateUnlockedProfile(request, env, challenge.user_id)))) throw new Error('Account mismatch')
+          challenge.user_id !== authenticatedUserId))) throw new Error('Account mismatch')
     const row = await env.AUTH_DB.prepare('SELECT credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key FROM passkey_credentials WHERE credential_id = ?')
       .bind(credentialId(response)).first<CredentialRow>()
-    if (!row || (confirmingDeviceUnlock && row.user_id !== challenge.user_id)) throw new Error('Unknown credential')
+    if (!row || (authenticatedUserId && row.user_id !== authenticatedUserId)) throw new Error('Unknown credential')
     const expectedUserHandle = base64url(new TextEncoder().encode(row.user_id))
     const userHandle = response.response.userHandle
     if (userHandle !== expectedUserHandle && !(confirmingDeviceUnlock && userHandle == null)) throw new Error('Credential user handle mismatch')

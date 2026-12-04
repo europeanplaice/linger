@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { createPasskeyTestEnv } from '../helpers/passkeyAuth'
 import { getSession, saveSession } from '../../functions/_shared/session'
-import { applyRiscEvent, getPasskeySessionUserId, revokeD1Session, sessionStorageId } from '../../functions/_shared/authStore'
+import { applyRiscEvent, getPasskeySessionUserId, normalizeRateLimitIp, revokeD1Session, sessionStorageId } from '../../functions/_shared/authStore'
 import { encodeVaultBytes } from '../../functions/_shared/vaultCrypto'
 
 describe('encrypted account metadata and opaque passkey sessions', () => {
@@ -125,5 +125,14 @@ describe('encrypted account metadata and opaque passkey sessions', () => {
       expect(await getPasskeySessionUserId(legacySessionId, envWithPepper)).toBe(legacyUser)
       expect(await getPasskeySessionUserId(sessionBId, envWithPepper)).toBe(userB)
     } finally { envA.db.close() }
+  })
+
+  it('normalizes IPv6 addresses to /64 prefixes for rate limiting while keeping IPv4 intact', () => {
+    expect(normalizeRateLimitIp('2001:db8:1:2::1')).toBe('2001:0db8:0001:0002::/64')
+    expect(normalizeRateLimitIp('2001:0DB8:0001:0002:ffff:aaaa:bbbb:cccc')).toBe('2001:0db8:0001:0002::/64')
+    expect(normalizeRateLimitIp('2001:db8:1:3::1')).toBe('2001:0db8:0001:0003::/64')
+    expect(normalizeRateLimitIp('::1')).toBe('0000:0000:0000:0000::/64')
+    expect(normalizeRateLimitIp('::ffff:192.0.2.1')).toBe('192.0.2.1')
+    expect(normalizeRateLimitIp(' 192.0.2.1 ')).toBe('192.0.2.1')
   })
 })

@@ -704,4 +704,33 @@ describe('passkey handlers', () => {
       db.close()
     }
   })
+
+  it('rejects unauthenticated loginVerify managementAction and deviceUnlock without consuming the challenge', async () => {
+    const { env, db, userId } = await createPasskeyTestEnv()
+    try {
+      seedCredential(db, userId)
+      const options = await loginOptions(request('/auth/passkey/login/options', {}), env)
+      const cookie = challengeCookie(options)
+      const before = db.prepare('SELECT COUNT(*) AS n FROM passkey_challenges').get() as { n: number }
+      expect(before.n).toBe(1)
+
+      const unauthManagement = await loginVerify(request('/auth/passkey/login/verify', {
+        managementAction: 'add',
+        response: { ...assertionResponse, response: { ...assertionResponse.response, userHandle: base64url(userId) } },
+      }, { Cookie: cookie }), env)
+      expect(unauthManagement.status).toBe(401)
+      expect(webauthn.verifyAuthenticationResponse).not.toHaveBeenCalled()
+      expect(db.prepare('SELECT COUNT(*) AS n FROM passkey_challenges').get()).toEqual({ n: 1 })
+
+      const unauthDeviceUnlock = await loginVerify(request('/auth/passkey/login/verify', {
+        deviceUnlock: true,
+        response: { ...assertionResponse, clientExtensionResults: {} },
+      }, { Cookie: cookie }), env)
+      expect(unauthDeviceUnlock.status).toBe(401)
+      expect(webauthn.verifyAuthenticationResponse).not.toHaveBeenCalled()
+      expect(db.prepare('SELECT COUNT(*) AS n FROM passkey_challenges').get()).toEqual({ n: 1 })
+    } finally {
+      db.close()
+    }
+  })
 })

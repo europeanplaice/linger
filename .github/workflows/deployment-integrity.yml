@@ -66,7 +66,9 @@ jobs:
           cache-dependency-path: source/package-lock.json
 
       - name: Match the deployed source's npm version
-        run: npm install --global "$(node -p "require('./source/package.json').packageManager")"
+        run: |
+          NPM_SPEC="$(node -e "const pkg = require('./source/package.json'); const spec = pkg.packageManager; if (typeof spec !== 'string' || !/^npm@\d+\.\d+\.\d+$/.test(spec)) { throw new Error('Invalid packageManager: ' + spec); } console.log(spec);")"
+          npm install --global "$NPM_SPEC"
 
       - name: Install dependencies
         working-directory: source

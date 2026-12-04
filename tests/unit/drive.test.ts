@@ -48,6 +48,15 @@ describe('DriveError', () => {
     expect(describeDriveError(new DriveError(502, 'raw backend trace'))).toBe('Google Drive temporarily unavailable')
     expect(describeDriveError(new DriveError(404, 'missing'))).toBe('not_found')
   })
+
+  it('does not include raw Google Drive response bodies in thrown DriveError messages', async () => {
+    mockFetch(new Response('{"error":{"message":"sensitive-drive-body"}}', { status: 403 }))
+
+    await expect(findJsonFile('token', 'folder-1', 'anniversaries.json')).rejects.toSatisfy((err: unknown) => {
+      return err instanceof DriveError && err.status === 403 && err.message === 'Google Drive HTTP 403'
+        && !err.message.includes('sensitive-drive-body')
+    })
+  })
 })
 
 describe('findJsonFile', () => {

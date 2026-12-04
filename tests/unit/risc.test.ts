@@ -194,22 +194,22 @@ describe('onRequestPost (RISC webhook)', () => {
     expect(await response.json()).toEqual({ error: 'invalid SET' })
   })
 
-  it('returns 400 when JWKS fetch fails', async () => {
+  it('returns 503 with Retry-After when JWKS fetch fails transiently', async () => {
     mockCrypto(true)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('error', { status: 500 })))
     const jwt = makeJwt(VALID_HEADER, validPayload())
     const response = await postRisc(jwt, makeEnv())
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'invalid SET' })
+    expect(response.status).toBe(503)
+    expect(response.headers.get('Retry-After')).toBe('1')
   })
 
   it('returns 400 when kid does not match any JWKS key', async () => {
     mockCrypto(true)
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => Promise.resolve(
       new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'other-key', n: 'n', e: 'e' }] }), {
         status: 200, headers: { 'Content-Type': 'application/json' },
       }),
-    ))
+    )))
     const jwt = makeJwt(VALID_HEADER, validPayload())
     const response = await postRisc(jwt, makeEnv())
     expect(response.status).toBe(400)
@@ -398,7 +398,9 @@ describe('onRequestPost (RISC webhook)', () => {
     const jwt2 = makeJwt({ alg: 'RS256', kid: 'unknown-2', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
 
     expect((await postRisc(jwt1, makeEnv())).status).toBe(400)
-    expect((await postRisc(jwt2, makeEnv())).status).toBe(400)
+    const cooledDown = await postRisc(jwt2, makeEnv())
+    expect(cooledDown.status).toBe(503)
+    expect(cooledDown.headers.get('Retry-After')).toBe('1')
     expect(fetchSpy).toHaveBeenCalledOnce()
   })
 
@@ -425,11 +427,15 @@ describe('onRequestPost (RISC webhook)', () => {
     const validJwt = makeJwt(VALID_HEADER, validPayload({ events: { 'unknown-event': {} } }))
     const unknownJwt2 = makeJwt({ alg: 'RS256', kid: 'unknown-2', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
 
-    expect((await postRisc(unknownJwt1, makeEnv())).status).toBe(400)
+    const first = await postRisc(unknownJwt1, makeEnv())
+    expect(first.status).toBe(503)
+    expect(first.headers.get('Retry-After')).toBe('1')
     expect(fetchSpy).toHaveBeenCalledOnce()
     expect((await postRisc(validJwt, makeEnv())).status).toBe(202)
     expect(fetchSpy).toHaveBeenCalledOnce()
-    expect((await postRisc(unknownJwt2, makeEnv())).status).toBe(400)
+    const second = await postRisc(unknownJwt2, makeEnv())
+    expect(second.status).toBe(503)
+    expect(second.headers.get('Retry-After')).toBe('1')
     expect(fetchSpy).toHaveBeenCalledOnce()
   })
 

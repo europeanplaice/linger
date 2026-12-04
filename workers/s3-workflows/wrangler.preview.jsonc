@@ -8,8 +8,7 @@
     "nodejs_compat"
   ],
   "observability": {
-    "enabled": true,
-    "head_sampling_rate": 0.1
+    "enabled": false
   },
   "workflows": [
     {

@@ -26,8 +26,9 @@ export const onRequest: PagesFunction = async (context) => {
   if (!contentType.includes('text/html')) return response
 
   const csp = response.headers.get('Content-Security-Policy')
-  // Only touch responses that already define a script-src to extend.
-  if (!csp || !/script-src /.test(csp)) return response
+  // Only touch responses that already define a script-src without an existing nonce.
+  const scriptSrcMatch = csp ? /script-src ([^;]*)/.exec(csp) : null
+  if (!csp || !scriptSrcMatch || /'nonce-/.test(scriptSrcMatch[1])) return response
 
   const nonce = randomNonce()
   const withNonce = csp.replace(

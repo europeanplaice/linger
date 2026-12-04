@@ -184,8 +184,10 @@
   </p>
   <p>
     Diary entries reside entirely in your own Google Drive folder (<code>linger_diary/</code>).
-    No diary content is stored on Linger's servers. OAuth tokens are handled server-side and
-    are never exposed to the browser.
+    No diary content is stored on Linger's servers. During ordinary reads and saves, your browser
+    transfers entry text directly to and from Google Drive using short-lived Google OAuth tokens held
+    in browser memory while the app is open, while your refresh token is encrypted in D1 with your
+    passkey-protected key.
   </p>
   <p>
     For full details, see the <a href="/privacy">Privacy Policy</a>.
@@ -222,9 +224,12 @@
     </li>
     <li>
       <strong>Inspect network requests in your browser</strong> —
-      Open DevTools (F12) → Network tab while using the app. Diary requests go to
-      <code>/api/drive/…</code> (the Cloudflare proxy on this domain) or
-      <code>accounts.google.com</code> (OAuth). If you choose the deployment check, your browser
+      Open DevTools (F12) → Network tab while using the app. Diary entry bodies transfer directly
+      between your browser and <code>www.googleapis.com</code> (Google Drive), while metadata and
+      authentication requests go to <code>/api/drive/…</code> (the Cloudflare coordination proxy on
+      this domain) and <code>accounts.google.com</code> (Google OAuth), alongside
+      <code>challenges.cloudflare.com</code> (Turnstile abuse protection), Google Fonts, and
+      aggregate Cloudflare Web Analytics. If you choose the deployment check, your browser
       also requests public status metadata from <code>api.github.com</code>. GitHub receives normal
       connection metadata such as your IP address, but not diary contents, Google account details,
       or credentials from that request.

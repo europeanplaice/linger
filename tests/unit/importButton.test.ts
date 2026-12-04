@@ -62,4 +62,29 @@ describe('ImportButton parseZip bounds', () => {
     })
     await expect(parseZip(file, smallLimits)).rejects.toBeInstanceOf(ArchiveTooLargeError)
   })
+
+  it('rejects a compressed ZIP bomb even when the declared uncompressedSize header is forged small', async () => {
+    const zip = new JSZip()
+    const payloadSize = 5000
+    zip.file('diary-2026-05-01.txt', 'a'.repeat(payloadSize), { compression: 'DEFLATE' })
+    const bytes = new Uint8Array(await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }))
+    const view = new DataView(bytes.buffer)
+    // Forge uncompressedSize to 1 (non-zero so JSZip decompresses, but well below the limit)
+    // in both Local File Header (offset 22) and Central Directory Header (offset 24).
+    let patched = 0
+    for (let i = 0; i <= bytes.length - 4; i++) {
+      if (view.getUint32(i, true) === 0x04034b50 && i + 26 <= bytes.length && view.getUint32(i + 22, true) === payloadSize) {
+        view.setUint32(i + 22, 1, true)
+        patched++
+      } else if (view.getUint32(i, true) === 0x02014b50 && i + 28 <= bytes.length && view.getUint32(i + 24, true) === payloadSize) {
+        view.setUint32(i + 24, 1, true)
+        patched++
+      }
+    }
+    expect(patched).toBe(2)
+
+    const file = new File([bytes], 'bomb.zip', { type: 'application/zip' })
+    expect(file.size).toBeLessThan(smallLimits.maxEntryChars * 4)
+    await expect(parseZip(file, smallLimits)).rejects.toBeInstanceOf(ArchiveTooLargeError)
+  })
 })
