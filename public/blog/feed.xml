@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Linger Blog</title>
+    <link>https://linger.europeanplaice.com/blog/</link>
+    <atom:link href="https://linger.europeanplaice.com/blog/feed.xml" rel="self" type="application/rss+xml" />
+    <description>Articles and engineering notes about Linger, an open-source private daily diary and journaling app stored as plain-text files in your own Google Drive.</description>
+    <language>en-us</language>
+    <lastBuildDate>Thu, 03 Dec 2026 00:00:00 GMT</lastBuildDate>
+    <item>
+      <title>Put Dots on Your Canvas. Connect Them Looking Back.</title>
+      <link>https://linger.europeanplaice.com/blog/put-dots-on-your-canvas</link>
+      <guid isPermaLink="true">https://linger.europeanplaice.com/blog/put-dots-on-your-canvas</guid>
+      <pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate>
+      <description>A short note on keeping a daily diary, revisiting forgotten days, and finding quiet meaning in ordinary moments when you look back.</description>
+    </item>
+    <item>
+      <title>I Built Linger: A Private Journaling App That Stores Plain-Text Diary Files in Your Google Drive</title>
+      <link>https://linger.europeanplaice.com/blog/plain-text-diary-in-google-drive</link>
+      <guid isPermaLink="true">https://linger.europeanplaice.com/blog/plain-text-diary-in-google-drive</guid>
+      <pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate>
+      <description>Why I built Linger, an open-source private daily diary web app that stores plain-text (.txt) files in your own Google Drive, with WebAuthn PRF passkeys, Durable Objects, and client-side search.</description>
+    </item>
+  </channel>
+</rss>

@@ -64,7 +64,7 @@ export function Landing({ passkeyGate, onLockVault, onSignIn, onUseAnotherAccoun
                 src="/screenshots/editor.png"
                 width={1280}
                 height={820}
-                loading="lazy"
+                fetchPriority="high"
                 decoding="async"
                 alt={l.shotEditorAlt}
               />
@@ -189,6 +189,32 @@ export function Landing({ passkeyGate, onLockVault, onSignIn, onUseAnotherAccoun
               {l.verifyStep3After}
             </li>
           </ol>
+        </section>
+
+        <section id="faq">
+          <h2>{l.faqTitle}</h2>
+          <dl className="landing-faq">
+            {l.faqs.map((item, idx) => (
+              <div key={item.q} className="landing-faq-item">
+                <dt>{item.q}</dt>
+                <dd>
+                  {item.a}
+                  {idx === 2 && (
+                    <>
+                      {' '}
+                      <a href="/blog/plain-text-diary-in-google-drive">{l.faqArchitectureLinkText}</a>.
+                    </>
+                  )}
+                  {idx === 4 && (
+                    <>
+                      {' '}
+                      <a href="/self-hosted-s3">{l.faqS3GuideLinkText}</a>.
+                    </>
+                  )}
+                </dd>
+              </div>
+            ))}
+          </dl>
         </section>
 
         <section className="landing-cta">

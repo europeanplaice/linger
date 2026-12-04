@@ -8,8 +8,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="description" content="A free, open-source private diary and daily journaling app. Entries save as plain-text files in your own Google Drive with full-text search and calendar." />
     <link rel="canonical" href="https://linger.europeanplaice.com/" />
+    <link rel="alternate" type="application/rss+xml" title="Linger Blog" href="https://linger.europeanplaice.com/blog/feed.xml" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Linger" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="ja_JP" />
     <meta property="og:title" content="Linger — Private Daily Diary &amp; Journaling App in Google Drive" />
     <meta property="og:description" content="Write daily entries saved as plain-text files in your own Google Drive. Free, open-source, private, and yours to keep forever." />
     <meta property="og:url" content="https://linger.europeanplaice.com/" />
@@ -30,7 +33,7 @@
     <meta name="apple-mobile-web-app-title" content="Linger" />
     <title>Linger — Private Daily Diary &amp; Journaling App in Google Drive</title>
     <meta name="referrer" content="no-referrer">
-    <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Linger","alternateName":"Linger Daily Diary & Journal","applicationCategory":"LifestyleApplication","applicationSubCategory":"Daily Diary and Journaling","operatingSystem":"Web","browserRequirements":"Requires JavaScript and a modern browser with WebAuthn passkey support","url":"https://linger.europeanplaice.com/","description":"A free, open-source private diary and daily journaling app that stores your entries as plain-text files in your own Google Drive. Write daily, browse by calendar, full-text search, and keep full ownership of your data.","screenshot":["https://linger.europeanplaice.com/screenshots/editor.png","https://linger.europeanplaice.com/screenshots/search.png","https://linger.europeanplaice.com/screenshots/mobile-editor.png"],"featureList":["Plain-text (.txt) diary entries stored in your own Google Drive","Monthly calendar view and Looking Back recollection","Client-side full-text search in English and Japanese","Offline drafts, version history, and portable ZIP export with offline viewer","WebAuthn passkey protection and optional AWS S3 backup"],"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"isAccessibleForFree":true,"inLanguage":["en","ja"],"license":"https://github.com/europeanplaice/linger/blob/main/LICENSE","sameAs":["https://github.com/europeanplaice/linger"],"author":{"@type":"Person","name":"europeanplaice"}}</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Organization","@id":"https://linger.europeanplaice.com/#organization","name":"Linger","url":"https://linger.europeanplaice.com/","logo":{"@type":"ImageObject","url":"https://linger.europeanplaice.com/icon-512.png"},"sameAs":["https://github.com/europeanplaice/linger"]},{"@type":"WebSite","@id":"https://linger.europeanplaice.com/#website","name":"Linger","url":"https://linger.europeanplaice.com/","inLanguage":["en","ja"],"publisher":{"@id":"https://linger.europeanplaice.com/#organization"}},{"@type":"WebApplication","name":"Linger","alternateName":"Linger Daily Diary & Journal","applicationCategory":"LifestyleApplication","applicationSubCategory":"Daily Diary and Journaling","operatingSystem":"Web","browserRequirements":"Requires JavaScript and a modern browser with WebAuthn passkey support","url":"https://linger.europeanplaice.com/","description":"A free, open-source private diary and daily journaling app that stores your entries as plain-text files in your own Google Drive. Write daily, browse by calendar, full-text search, and keep full ownership of your data.","screenshot":["https://linger.europeanplaice.com/screenshots/editor.png","https://linger.europeanplaice.com/screenshots/search.png","https://linger.europeanplaice.com/screenshots/mobile-editor.png"],"featureList":["Plain-text (.txt) diary entries stored in your own Google Drive","Monthly calendar view and Looking Back recollection","Client-side full-text search in English and Japanese","Offline drafts, version history, and portable ZIP export with offline viewer","WebAuthn passkey protection and optional AWS S3 backup"],"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"isAccessibleForFree":true,"inLanguage":["en","ja"],"license":"https://github.com/europeanplaice/linger/blob/main/LICENSE","sameAs":["https://github.com/europeanplaice/linger"],"author":{"@type":"Person","name":"europeanplaice","url":"https://github.com/europeanplaice"},"publisher":{"@id":"https://linger.europeanplaice.com/#organization"}},{"@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Is Linger really free?","acceptedAnswer":{"@type":"Answer","text":"Yes. Linger is free and open-source under the MIT license. There are no subscriptions or ads; your diary is stored in your own Google Drive quota."}},{"@type":"Question","name":"Can Linger read my other Google Drive files?","acceptedAnswer":{"@type":"Answer","text":"No. Linger requests only the narrow drive.file OAuth scope, which restricts access exclusively to files and folders created by Linger itself. It cannot view, modify, or delete any other files in your Google Drive."}},{"@type":"Question","name":"What happens if Linger goes offline or shuts down?","acceptedAnswer":{"@type":"Answer","text":"Every entry is saved as a standard plain-text (.txt) file inside your Google Drive folder (linger_diary/). You can open, search, and read your entire diary directly in Google Drive or export a portable ZIP archive with an offline HTML viewer at any time."}},{"@type":"Question","name":"Does Linger work offline and on mobile?","acceptedAnswer":{"@type":"Answer","text":"Yes. Linger is an installable Progressive Web App (PWA) for desktop and mobile with offline draft auto-save, and it supports both English and Japanese."}},{"@type":"Question","name":"Can I back up my diary to my own AWS S3 bucket?","acceptedAnswer":{"@type":"Answer","text":"Yes. You can optionally configure an S3 bucket in your own AWS account as a secondary backup target."}}]}]}</script>
     <script>try{if(localStorage.getItem('linger_had_session')==='true')document.documentElement.classList.add('session-restoring')}catch(e){}</script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -42,14 +45,14 @@
     <noscript>
       <style>
         .ns{max-width:560px;margin:60px auto;padding:0 1.5rem;font-family:'Helvetica Neue',Arial,sans-serif;color:#2c3e50;line-height:1.7}
-        .ns h1{font-size:1.8rem;margin-bottom:.3rem}
+        .ns .ns-title{font-size:1.8rem;font-weight:700;margin-bottom:.3rem}
         .ns p,.ns li{font-size:.95rem;color:#555}
         .ns ul{padding-left:1.4rem}
         .ns a{color:#5a7a5a}
         .ns .links{margin-top:1.5rem;font-size:.85rem}
       </style>
       <div class="ns">
-        <h1>Linger</h1>
+        <p class="ns-title">Linger</p>
         <p>Your private diary and daily journal, stored as plain-text files in your own Google Drive.</p>
         <ul>
           <li>Write and read diary entries from any device</li>

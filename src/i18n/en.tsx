@@ -678,6 +678,31 @@ export const en = {
     verifyStep3Before: 'The entire codebase is open source on ',
     verifyStep3Link: 'GitHub',
     verifyStep3After: '. You can also self-host using your own Google Cloud and Cloudflare accounts.',
+    faqTitle: 'Frequently Asked Questions',
+    faqArchitectureLinkText: 'Read the architecture story on the blog',
+    faqS3GuideLinkText: 'See the self-hosted S3 setup guide',
+    faqs: [
+      {
+        q: 'Is Linger really free?',
+        a: 'Yes. Linger is free and open-source under the MIT license. There are no subscriptions or ads; your diary is stored in your own Google Drive quota.',
+      },
+      {
+        q: 'Can Linger read my other Google Drive files?',
+        a: 'No. Linger requests only the narrow drive.file OAuth scope, which restricts access exclusively to files and folders created by Linger itself. It cannot view, modify, or delete any other files in your Google Drive.',
+      },
+      {
+        q: 'What happens if Linger goes offline or shuts down?',
+        a: 'Every entry is saved as a standard plain-text (.txt) file inside your Google Drive folder (linger_diary/). You can open, search, and read your entire diary directly in Google Drive or export a portable ZIP archive with an offline HTML viewer at any time.',
+      },
+      {
+        q: 'Does Linger work offline and on mobile?',
+        a: 'Yes. Linger is an installable Progressive Web App (PWA) for desktop and mobile with offline draft auto-save, and it supports both English and Japanese.',
+      },
+      {
+        q: 'Can I back up my diary to my own AWS S3 bucket?',
+        a: 'Yes. You can optionally configure an S3 bucket in your own AWS account as a secondary backup target.',
+      },
+    ],
     ctaTitle: 'Ready to start your private diary?',
     ctaDescription: 'Start daily journaling in your own Google Drive — connect Drive and create a passkey in about a minute.',
     ctaButton: 'Start writing',

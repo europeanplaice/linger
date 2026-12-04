@@ -666,6 +666,31 @@ export const ja: Dictionary = {
     verifyStep3Before: 'すべてのソースコードは ',
     verifyStep3Link: 'GitHub',
     verifyStep3After: ' で公開されています。ご自身の Google Cloud と Cloudflare アカウントでセルフホストすることも可能です。',
+    faqTitle: 'よくある質問',
+    faqArchitectureLinkText: '設計思想と仕組みをブログで読む',
+    faqS3GuideLinkText: 'セルフホスト S3 設定ガイドを見る',
+    faqs: [
+      {
+        q: 'Linger は本当に無料ですか？',
+        a: 'はい。Linger は MIT ライセンスの無料・オープンソースアプリです。サブスクリプションや広告はなく、日記はあなた自身の Google Drive の容量内に保存されます。',
+      },
+      {
+        q: 'Linger は Google Drive 内の他のファイルを読めますか？',
+        a: 'いいえ。Linger が要求するのは drive.file スコープのみで、Linger 自身が作成したファイルとフォルダにしかアクセスできません。Google Drive 内の他のファイルを閲覧・変更・削除することは不可能です。',
+      },
+      {
+        q: 'もし Linger のサービスが停止したらどうなりますか？',
+        a: 'すべての日記は Google Drive 内の linger_diary/ フォルダに標準のプレーンテキスト（.txt）ファイルとして保存されているため、Linger がなくても Google Drive 上でそのまま開いて読めます。オフライン閲覧用 HTML 付きの ZIP エクスポートもいつでも可能です。',
+      },
+      {
+        q: 'オフラインやスマートフォンでも使えますか？',
+        a: 'はい。Linger は PC・スマートフォン両対応の PWA（インストール可能な Web アプリ）で、オフライン時の下書き自動保存や日本語・英語の切り替えに対応しています。',
+      },
+      {
+        q: '自分の AWS S3 バケットにバックアップできますか？',
+        a: 'はい。任意の機能として、ご自身の AWS アカウントの S3 バケットをセカンダリバックアップ先として設定できます。',
+      },
+    ],
     ctaTitle: 'あなただけの日記をはじめましょう',
     ctaDescription: 'Google Drive を連携してパスキーを作るだけで、すぐに日々のジャーナリングを始められます。',
     ctaButton: 'はじめる',

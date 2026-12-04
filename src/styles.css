@@ -820,6 +820,24 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   margin-top: 0.25rem;
   padding-bottom: 0.65rem;
 }
+.landing-faq {
+  margin: 1rem 0 0;
+}
+.landing-faq-item + .landing-faq-item {
+  margin-top: 1.25rem;
+}
+.landing-faq dt {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 0.3rem;
+}
+.landing-faq dd {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--text-muted);
+  line-height: 1.7;
+}
 .landing-cta {
   text-align: left;
   padding: 2.5rem 0 0;
