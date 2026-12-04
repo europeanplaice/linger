@@ -135,6 +135,7 @@ export const en = {
     accountSwitchCheckFailed: "Could not check for unsaved changes. Reconnect Google Drive to continue.",
     switchAccountSignOutHint: 'You will return to sign-in, where you can choose another account.',
     driveFileScope: 'Only accesses diary files created by this app.',
+    freeNote: 'Free, open-source, and ad-free.',
     privacyPolicy: 'Privacy Policy',
     termsOfService: 'Terms of Service',
     aboutLinger: 'About',

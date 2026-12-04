@@ -62,6 +62,7 @@ export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetr
           </button>
         )}
         {onLockVault && <button className="btn-use-another-account" disabled={signingIn || googleConnection === 'restoring'} type="button" onClick={onLockVault}>{t.login.passkeyChange}</button>}
+        {!email && !onLockVault && <p className="login-free-note">{t.login.freeNote}</p>}
         <p className="login-footer">
           <a href="/home" target="_blank" rel="noopener noreferrer">
             {t.login.aboutLinger}

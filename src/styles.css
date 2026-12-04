@@ -430,6 +430,7 @@ body {
   flex-shrink: 0;
 }
 .login-scope-note { font-size: var(--font-size-ui-sm) !important; margin-top: -0.65rem; margin-bottom: 1.6rem; }
+.login-free-note { font-size: var(--font-size-ui-sm) !important; margin-top: 0.75rem; margin-bottom: 0 !important; }
 .login-footer {
   margin-top: 2rem !important;
   padding-top: 1.15rem;

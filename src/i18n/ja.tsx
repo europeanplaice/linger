@@ -123,6 +123,7 @@ export const ja: Dictionary = {
     accountSwitchCheckFailed: "未保存の変更を確認できませんでした。Google Drive を再連携して続けてください。",
     switchAccountSignOutHint: 'ログイン画面に戻ってから、別のアカウントを選べます。',
     driveFileScope: 'このアプリが作成した日記ファイル以外にはアクセスしません。',
+    freeNote: '無料・オープンソース・広告なし。',
     privacyPolicy: 'プライバシーポリシー',
     termsOfService: '利用規約',
     aboutLinger: 'Lingerについて',
