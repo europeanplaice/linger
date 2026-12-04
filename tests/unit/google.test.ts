@@ -6,6 +6,7 @@ const now = 1_800_000_000
 let keys: CryptoKeyPair
 let publicJwk: JsonWebKey
 let cache: Map<string, Response>
+let openedCaches: Set<string>
 let fetchMock: ReturnType<typeof vi.fn>
 
 function encode(value: unknown): string {
@@ -38,9 +39,14 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(now * 1000)
   cache = new Map()
-  vi.stubGlobal('caches', { open: vi.fn().mockResolvedValue({
-    match: async (request: Request) => cache.get(request.url)?.clone(),
-    put: async (request: Request, response: Response) => { cache.set(request.url, response.clone()) },
+  openedCaches = new Set()
+  const cacheKey = (request: Request) => request.url.split('#')[0]
+  vi.stubGlobal('caches', { open: vi.fn(async (name: string) => {
+    openedCaches.add(name)
+    return {
+      match: async (request: Request) => cache.get(cacheKey(request))?.clone(),
+      put: async (request: Request, response: Response) => { cache.set(cacheKey(request), response.clone()) },
+    }
   }) })
   fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({
     keys: [{ ...publicJwk, kid: 'key-1' }],
@@ -105,17 +111,39 @@ describe('Google ID token verification with real RSA signatures', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('uses cached keys and verified claims on subsequent verification without nonce', async () => {
+  it('caches JWKS keys without caching ID token claims or PII', async () => {
     const verifySpy = vi.spyOn(crypto.subtle, 'verify')
     const jwt = await token()
     await expect(verifyGoogleIdToken(jwt, clientId)).resolves.toMatchObject({ sub: 'account-a' })
     await expect(verifyGoogleIdToken(jwt, clientId)).resolves.toMatchObject({ sub: 'account-a' })
     expect(fetchMock).toHaveBeenCalledOnce()
-    expect(verifySpy).toHaveBeenCalledOnce()
+    expect(verifySpy).toHaveBeenCalledTimes(2)
+    expect(openedCaches.has('google-id-token-claims')).toBe(false)
+    for (const [key, res] of cache.entries()) {
+      expect(key).not.toContain('a@example.com')
+      expect(key).not.toContain('account-a')
+      const body = await res.clone().text()
+      expect(body).not.toContain('a@example.com')
+      expect(body).not.toContain('account-a')
+    }
 
     cache.clear()
     await expect(verifyGoogleIdToken(jwt, clientId)).resolves.toMatchObject({ sub: 'account-a' })
-    expect(verifySpy).toHaveBeenCalledTimes(2)
+    expect(verifySpy).toHaveBeenCalledTimes(3)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not poison cached JWKS when a force-refresh fails and enforces the 60s cooldown', async () => {
+    await expect(verifyGoogleIdToken(await token(), clientId)).resolves.toMatchObject({ sub: 'account-a' })
+    fetchMock.mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-1' }), clientId)).rejects.toThrow('JWKS fetch failed')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await expect(verifyGoogleIdToken(await token(), clientId)).resolves.toMatchObject({ sub: 'account-a' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-2' }), clientId)).rejects.toThrow('key not found')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('refreshes cached keys for a newly rotated kid', async () => {

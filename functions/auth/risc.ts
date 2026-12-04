@@ -65,7 +65,7 @@ function base64UrlDecodeToString(input: string): string {
 
 const JWKS_CACHE_TTL_SEC = 3600
 const JWKS_FORCE_REFRESH_COOLDOWN_MS = 60_000
-const JWKS_COOLDOWN_KEY = `${GOOGLE_RISC_JWKS_URL}#force-refresh-cooldown`
+const JWKS_COOLDOWN_KEY = 'https://jwks-cooldown.internal/google-risc'
 
 async function shouldAllowForceRefresh(cache: Cache): Promise<boolean> {
   try {
@@ -95,8 +95,8 @@ async function fetchJwks(forceRefresh = false): Promise<JwkKey[]> {
   if (!forceRefresh) {
     const cached = await cache.match(cacheKey)
     if (cached) {
-      const json = await cached.json() as { keys: JwkKey[] }
-      return json.keys
+      const json = await cached.json().catch(() => null) as { keys?: unknown } | null
+      if (Array.isArray(json?.keys)) return json.keys as JwkKey[]
     }
   } else if (!await shouldAllowForceRefresh(cache)) {
     throw new Error('JWKS force refresh cooldown active')
@@ -106,16 +106,20 @@ async function fetchJwks(forceRefresh = false): Promise<JwkKey[]> {
     signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
   })
   if (!resp.ok) throw new Error(`JWKS fetch failed: ${resp.status}`)
-  const json = await resp.json() as { keys: JwkKey[] }
+  const json = await resp.json() as { keys?: unknown }
+  if (!Array.isArray(json?.keys)) throw new Error('JWKS response invalid')
+  const keys = json.keys as JwkKey[]
 
-  await cache.put(cacheKey, new Response(JSON.stringify(json), {
-    headers: {
-      'Content-Type': 'application/json',
-      'Cache-Control': `public, max-age=${JWKS_CACHE_TTL_SEC}`,
-    },
-  }))
+  try {
+    await cache.put(cacheKey, new Response(JSON.stringify({ keys }), {
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': `public, max-age=${JWKS_CACHE_TTL_SEC}`,
+      },
+    }))
+  } catch { /* Ignore JWKS cache write failure. */ }
 
-  return json.keys
+  return keys
 }
 
 async function verifyJwt(token: string, clientId: string): Promise<SetClaims> {

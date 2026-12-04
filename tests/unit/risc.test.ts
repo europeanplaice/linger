@@ -373,6 +373,7 @@ describe('onRequestPost (RISC webhook)', () => {
   it('rate-limits JWKS force refreshes within the 60s cooldown window', async () => {
     mockCrypto(true)
     const entries = new Map<string, Response>()
+    const cacheKey = (req: Request) => req.url.split('#')[0]
     entries.set(
       'https://accounts.google.com/o/oauth2/risc/jwks',
       new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'old-key', n: 'n', e: 'e' }] }), {
@@ -381,8 +382,8 @@ describe('onRequestPost (RISC webhook)', () => {
     )
     vi.stubGlobal('caches', {
       open: vi.fn().mockResolvedValue({
-        match: vi.fn(async (req: Request) => entries.get(req.url)?.clone()),
-        put: vi.fn(async (req: Request, res: Response) => { entries.set(req.url, res.clone()) }),
+        match: vi.fn(async (req: Request) => entries.get(cacheKey(req))?.clone()),
+        put: vi.fn(async (req: Request, res: Response) => { entries.set(cacheKey(req), res.clone()) }),
       }),
     })
     const fetchSpy = vi.fn().mockImplementation(() =>
@@ -398,6 +399,37 @@ describe('onRequestPost (RISC webhook)', () => {
 
     expect((await postRisc(jwt1, makeEnv())).status).toBe(400)
     expect((await postRisc(jwt2, makeEnv())).status).toBe(400)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it('does not overwrite cached JWKS when a force-refresh fails and honors the 60s cooldown', async () => {
+    mockCrypto(true)
+    const entries = new Map<string, Response>()
+    const cacheKey = (req: Request) => req.url.split('#')[0]
+    entries.set(
+      'https://accounts.google.com/o/oauth2/risc/jwks',
+      new Response(JSON.stringify(FAKE_JWKS), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    vi.stubGlobal('caches', {
+      open: vi.fn().mockResolvedValue({
+        match: vi.fn(async (req: Request) => entries.get(cacheKey(req))?.clone()),
+        put: vi.fn(async (req: Request, res: Response) => { entries.set(cacheKey(req), res.clone()) }),
+      }),
+    })
+    const fetchSpy = vi.fn().mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    const unknownJwt1 = makeJwt({ alg: 'RS256', kid: 'unknown-1', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
+    const validJwt = makeJwt(VALID_HEADER, validPayload({ events: { 'unknown-event': {} } }))
+    const unknownJwt2 = makeJwt({ alg: 'RS256', kid: 'unknown-2', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
+
+    expect((await postRisc(unknownJwt1, makeEnv())).status).toBe(400)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect((await postRisc(validJwt, makeEnv())).status).toBe(202)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect((await postRisc(unknownJwt2, makeEnv())).status).toBe(400)
     expect(fetchSpy).toHaveBeenCalledOnce()
   })
 

@@ -15,6 +15,7 @@ import { unlockVaultWithKey, clearVaultKey } from '../../src/lib/passkeyVault'
 import { createPasskeyTestEnv } from '../helpers/passkeyAuth'
 import { revokeSession, startSignIn } from '../../src/api/auth'
 import { openVaultValue, sealVaultValue } from '../../functions/_shared/vaultCrypto'
+import { verifyGoogleIdToken } from '../../functions/_shared/google'
 import { onRequestPost as issueDeviceUnlock } from '../../functions/auth/passkey/device-unlock'
 import { DEVICE_UNLOCK_COOKIE, DEVICE_UNLOCK_PATH } from '../../functions/_shared/deviceUnlock'
 
@@ -164,6 +165,65 @@ describe('OAuth persistence boundary', () => {
       expect(dump).not.toContain(payload.secret)
       expect(dump).not.toContain(key)
     } finally { db.close() }
+  })
+
+  it('never writes Google ID token PII or JWTs into Cloudflare Cache storage', async () => {
+    const { publicKey, privateKey } = await crypto.subtle.generateKey(
+      { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+      true,
+      ['sign', 'verify'],
+    ) as CryptoKeyPair
+    const publicJwk = await crypto.subtle.exportKey('jwk', publicKey)
+    const encode = (value: unknown) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))))
+      .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
+    const nowSec = Math.floor(Date.now() / 1000)
+    const sentinelEmail = 'sentinel-user@example.com'
+    const sentinelSub = 'sentinel-google-sub-id'
+    const signingInput = `${encode({ alg: 'RS256', kid: 'privacy-kid' })}.${encode({
+      iss: 'https://accounts.google.com',
+      aud: 'client-id',
+      sub: sentinelSub,
+      email: sentinelEmail,
+      email_verified: true,
+      exp: nowSec + 3600,
+      iat: nowSec,
+    })}`
+    const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', privateKey, new TextEncoder().encode(signingInput))
+    const jwt = `${signingInput}.${btoa(String.fromCharCode(...new Uint8Array(sig))).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')}`
+
+    const stored = new Map<string, Response>()
+    const opened: string[] = []
+    vi.stubGlobal('caches', {
+      open: vi.fn(async (name: string) => {
+        opened.push(name)
+        return {
+          match: async (req: Request) => stored.get(req.url.split('#')[0])?.clone(),
+          put: async (req: Request, res: Response) => { stored.set(req.url.split('#')[0], res.clone()) },
+        }
+      }),
+    })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      keys: [{ ...publicJwk, kid: 'privacy-kid' }],
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+
+    try {
+      const claims = await verifyGoogleIdToken(jwt, 'client-id')
+      expect(claims.sub).toBe(sentinelSub)
+      expect(claims.email).toBe(sentinelEmail)
+      expect(opened).not.toContain('google-id-token-claims')
+      for (const [key, res] of stored.entries()) {
+        expect(key).not.toContain(sentinelEmail)
+        expect(key).not.toContain(sentinelSub)
+        expect(key).not.toContain(jwt)
+        const text = await res.clone().text()
+        expect(text).not.toContain(sentinelEmail)
+        expect(text).not.toContain(sentinelSub)
+        expect(text).not.toContain(jwt)
+      }
+    } finally {
+      fetchSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 })
 

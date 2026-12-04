@@ -24,7 +24,7 @@
     "test": "playwright test",
     "test:unit": "vitest run",
     "test:build": "vitest run --config vitest.build.config.ts",
-    "test:ci": "node --test scripts/resolve-playwright-image.test.mjs scripts/dev-local.test.mjs",
+    "test:ci": "node --test scripts/resolve-playwright-image.test.mjs scripts/dev-local.test.mjs scripts/deploy-pages-staging.test.mjs",
     "test:deployment": "node --test scripts/check-deployment.test.mjs scripts/verify-pages-deployment.test.mjs",
     "test:privacy": "vitest run --config tests/privacy/vitest.config.ts && vitest run --config workers/s3-workflows/vitest.privacy.config.ts",
     "test:workers": "vitest run --config workers/s3-workflows/vitest.config.ts",
@@ -32,7 +32,7 @@
     "lint": "eslint src tests functions workers/s3-workflows/src",
     "audit": "npm audit --audit-level=high",
     "cf:deploy": "wrangler pages deploy dist --project-name=linger --branch=main",
-    "cf:deploy:staging": "wrangler pages deploy dist --project-name=linger-staging --branch=staging",
+    "cf:deploy:staging": "bash scripts/deploy-pages-staging.sh",
     "cf:swap-oauth": "bash scripts/swap-oauth-client.sh"
   },
   "dependencies": {
