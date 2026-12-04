@@ -51,9 +51,8 @@ function readStoredLanguage(): Language {
     if (stored === 'en' || stored === 'ja') return stored
   } catch { /* Fall back to the browser language when storage is unavailable. */ }
   const browserLang = navigator.language.split('-')[0]
-  if (browserLang === 'en') return 'en'
   if (browserLang === 'ja') return 'ja'
-  return 'ja'
+  return 'en'
 }
 
 function getLocale(language: Language): string {
