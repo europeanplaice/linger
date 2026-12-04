@@ -11,7 +11,7 @@ A private daily diary that saves plain-text entries to your Google Drive.
 - Search, revision history, and restore
 - Receive shared text and links in the installed app, then choose whether to add them to a diary entry
 - ZIP import/export, including a standalone offline viewer
-- Themes, fonts, keyboard shortcuts, and mobile support
+- Themes, fonts, keyboard shortcuts, English and Japanese UI, and mobile support
 - Optional S3 backup to a bucket in your own AWS account
 - Passkey-protected account metadata and Google authorization
 
@@ -62,6 +62,7 @@ Useful commands:
 ```bash
 npm run build
 npm run ci:local     # build, lint, audit, privacy, unit, Worker, and end-to-end checks
+npm run ci:local -- --quick   # lint + changed unit tests
 ```
 
 ### Testing
@@ -93,7 +94,7 @@ Dependency updates automatically select the matching container; no image version
 or digest needs to be updated by hand. An unavailable image fails the preparation
 job before browser tests start. Run `npm run test:ci` to check the resolver locally.
 
-To deploy your own fork, configure a Google Cloud OAuth web client with the Drive API enabled and your `/auth/callback` URL registered. Provision Cloudflare Pages, D1, KV, and the `s3-workflows` Worker; configure the bindings in the Wrangler files and set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `SESSION_DOMAIN` for both Pages and the Worker. Apply the auth migrations as described in [D1-MIGRATION.md](D1-MIGRATION.md), add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub Actions secrets, and update the project names and domains in the deployment workflow for your fork.
+To deploy your own fork, configure a Google Cloud OAuth web client with the Drive API enabled and your `/auth/callback` URL registered. Provision Cloudflare Pages, D1, KV, and the `s3-workflows` Worker (see [infra/README.md](infra/README.md) for the Terraform setup used for Pages, D1, KV, and DNS); configure the bindings in the Wrangler files and set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `SESSION_DOMAIN` for both Pages and the Worker. Apply the auth migrations as described in [D1-MIGRATION.md](D1-MIGRATION.md), add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as GitHub Actions secrets, and update the project names and domains in the deployment workflow for your fork.
 
 Passkey sign-in and registration also require the Turnstile widget secret as the Pages secret `TURNSTILE_SECRET` in each deployed environment. The default site key is configured in `src/components/Turnstile.tsx` (overridable via `VITE_TURNSTILE_SITE_KEY` for local dev widgets); use a widget registered for the frontend hostname in `SESSION_DOMAIN`. For local Pages development, add the secret to the ignored `.dev.vars` file and register `localhost` on the widget. Requests fail closed if the secret or verification is unavailable.
 

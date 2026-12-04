@@ -1,5 +1,16 @@
 # Authentication metadata in D1
 
+## Opt-in browser device unlock grants (migration 0012)
+
+Apply `0012_device_unlock.sql` before deploying Pages code that supports
+"Open my diary automatically next time on this browser" (`POST /auth/passkey/device-unlock`).
+The migration adds `device_unlock_id`, `device_unlock_digest`, `device_unlock_expires_at`,
+`device_unlock_confirmed_days`, and `device_unlock_confirmed_until` (plus an index on
+`device_unlock_id`) to `auth_sessions`, and `device_unlock_session_id` /
+`device_unlock_days` to `passkey_challenges`. Only the grant ID, digest, and deadline
+are stored on the issuing session; the wrapping secret stays in an `HttpOnly` cookie
+and the encrypted vault key stays in browser IndexedDB (`linger-device-unlock`).
+
 ## Passkey recovery and atomic RISC delivery (migration 0011)
 
 Apply `0011_recovery_and_risc_commit.sql` before deploying the matching Pages and Worker code.
@@ -23,6 +34,11 @@ an expiry index on `passkey_management_grants`. Configure `RISC_INDEX_PEPPER` (a
 random secret of at least 32 characters) in Pages secrets to enable targeted
 per-account RISC revocation. The next authenticated session save indexes an
 unindexed legacy account.
+
+## Encrypted passkey labels and last-used timestamps (migration 0009)
+
+Apply `0009_passkey_metadata.sql` to add `name_envelope` (vault-key-encrypted
+passkey label with credential-bound AAD) and `last_used_at` to `passkey_credentials`.
 
 ## Passkey management verification (migration 0008)
 
@@ -139,7 +155,10 @@ npm run build
 npm run lint
 npm run test:privacy
 npm run test:unit
+npm run test:build
 npm run test:workers
+npm run test:ci
+npm run test:deployment
 npm test
 ```
 

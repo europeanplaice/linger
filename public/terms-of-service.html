@@ -61,8 +61,10 @@
   <p>
     Linger is a personal diary web app. It uses Google sign-in and Google Drive to store diary
     entries as plain-text files in your Google Drive. Cloudflare Pages and Workers provide the app's
-    hosting, authentication, and backend requests to Google Drive. Your entry contents pass through
-    the backend while it handles those requests.
+    hosting, authentication, and Drive metadata coordination. During ordinary reads and saves, your
+    browser transfers entry text directly to and from Google Drive; entry contents pass through the
+    backend during operations such as optional S3 backup and restore or compatibility requests from
+    older clients.
   </p>
   <p>
     Linger is independently developed and operated by an individual. Support, maintenance, and
