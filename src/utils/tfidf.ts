@@ -70,11 +70,11 @@ export interface TfIdfDoc {
 interface DocTermCounts {
   counts: Map<string, number>
   totalTokens: number
+  charCounts: Map<string, number>
 }
 
 export interface TfIdfIndex {
   vectors: Map<string, Map<string, number>>  // date → (token → normalized tf-idf)
-  contents: Map<string, string>              // date → raw content for snippet extraction
   termCounts?: Map<string, DocTermCounts>    // date → cached token counts for incremental updates
   df?: Map<string, number>                   // token → document frequency
   avgDocLength?: number                      // average token count across indexed docs for BM25
@@ -84,7 +84,12 @@ function countDocTerms(content: string): DocTermCounts {
   const tokens = tokenize(content).filter(t => !NOISE_BIGRAMS.has(t))
   const counts = new Map<string, number>()
   for (const t of tokens) counts.set(t, (counts.get(t) ?? 0) + 1)
-  return { counts, totalTokens: tokens.length || 1 }
+  const charCounts = new Map<string, number>()
+  for (const ch of content.normalize('NFKC').toLowerCase()) {
+    if (ch.trim() === '' || PUNCT.test(ch)) continue
+    charCounts.set(ch, (charCounts.get(ch) ?? 0) + 1)
+  }
+  return { counts, totalTokens: tokens.length || 1, charCounts }
 }
 
 function computeAvgDocLength(termCounts: Map<string, DocTermCounts>): number {
@@ -117,16 +122,14 @@ function computeVectors(termCounts: Map<string, DocTermCounts>, df: Map<string, 
 
 export function buildIndex(docs: TfIdfDoc[]): TfIdfIndex {
   const N = docs.length
-  if (N === 0) return { vectors: new Map(), contents: new Map(), termCounts: new Map(), df: new Map(), avgDocLength: 1 }
+  if (N === 0) return { vectors: new Map(), termCounts: new Map(), df: new Map(), avgDocLength: 1 }
 
   const termCounts = new Map<string, DocTermCounts>()
-  const contents = new Map<string, string>()
   const df = new Map<string, number>()
 
   for (const doc of docs) {
     const entry = countDocTerms(doc.content)
     termCounts.set(doc.date, entry)
-    contents.set(doc.date, doc.content)
     for (const token of entry.counts.keys()) {
       df.set(token, (df.get(token) ?? 0) + 1)
     }
@@ -134,7 +137,6 @@ export function buildIndex(docs: TfIdfDoc[]): TfIdfIndex {
 
   return {
     vectors: computeVectors(termCounts, df),
-    contents,
     termCounts,
     df,
     avgDocLength: computeAvgDocLength(termCounts),
@@ -143,14 +145,8 @@ export function buildIndex(docs: TfIdfDoc[]): TfIdfIndex {
 
 /** Incrementally update a single document without re-tokenizing other entries. */
 export function updateIndex(index: TfIdfIndex, date: string, content: string): TfIdfIndex {
-  const termCounts = index.termCounts ?? new Map<string, DocTermCounts>()
-  const df = index.df ?? new Map<string, number>()
-  const contents = new Map(index.contents)
-
-  if (!index.termCounts || !index.df) {
-    contents.set(date, content)
-    return buildIndex(Array.from(contents, ([d, c]) => ({ date: d, content: c })))
-  }
+  const termCounts = new Map(index.termCounts)
+  const df = new Map(index.df)
 
   const prev = termCounts.get(date)
   if (prev) {
@@ -163,14 +159,12 @@ export function updateIndex(index: TfIdfIndex, date: string, content: string): T
 
   const nextCounts = countDocTerms(content)
   termCounts.set(date, nextCounts)
-  contents.set(date, content)
   for (const token of nextCounts.counts.keys()) {
     df.set(token, (df.get(token) ?? 0) + 1)
   }
 
   return {
     vectors: computeVectors(termCounts, df),
-    contents,
     termCounts,
     df,
     avgDocLength: computeAvgDocLength(termCounts),
@@ -196,7 +190,24 @@ function countOccurrences(haystack: string, needle: string): number {
   return count
 }
 
-export function search(index: TfIdfIndex, query: string, limit = 20): SearchHit[] {
+export type ContentLookup = Map<string, string> | ((date: string) => string | undefined)
+
+function resolveContent(contents: ContentLookup | undefined, date: string): string | undefined {
+  if (!contents) return undefined
+  return typeof contents === 'function' ? contents(date) : contents.get(date)
+}
+
+function docMatchesTerm(docTerms: DocTermCounts | undefined, normContent: string | undefined, term: string): boolean {
+  if (normContent !== undefined) return normContent.includes(term)
+  if (!docTerms) return false
+  const chars = [...term]
+  if (chars.length === 1) return (docTerms.charCounts.get(term) ?? 0) > 0
+  const tokens = tokenize(term).filter(t => !NOISE_BIGRAMS.has(t))
+  if (tokens.length > 0) return tokens.every(t => (docTerms.counts.get(t) ?? 0) > 0)
+  return chars.every(ch => ch.trim() === '' || PUNCT.test(ch) || (docTerms.charCounts.get(ch) ?? 0) > 0)
+}
+
+export function search(index: TfIdfIndex, query: string, limit = 20, contents?: ContentLookup): SearchHit[] {
   const normalizedQuery = query.normalize('NFKC').toLowerCase().trim()
   if (!normalizedQuery || index.vectors.size === 0) return []
 
@@ -211,8 +222,8 @@ export function search(index: TfIdfIndex, query: string, limit = 20): SearchHit[
   const scores: { date: string; score: number }[] = []
 
   index.vectors.forEach((vec, date) => {
-    const rawContent = index.contents.get(date) ?? ''
-    const normContent = rawContent.normalize('NFKC').toLowerCase()
+    const rawContent = resolveContent(contents, date)
+    const normContent = rawContent?.normalize('NFKC').toLowerCase()
     const docTerms = index.termCounts?.get(date)
     let score = 0
 
@@ -237,7 +248,9 @@ export function search(index: TfIdfIndex, query: string, limit = 20): SearchHit[
     if (hasShortTerm) {
       for (const term of rawTerms) {
         if ([...term].length === 1) {
-          const occ = countOccurrences(normContent, term)
+          const occ = normContent !== undefined
+            ? countOccurrences(normContent, term)
+            : (docTerms?.charCounts.get(term) ?? 0)
           if (occ > 0) {
             score += (occ * (BM25_K1 + 1)) / (occ + BM25_K1)
           }
@@ -251,7 +264,7 @@ export function search(index: TfIdfIndex, query: string, limit = 20): SearchHit[
     if (rawTerms.length > 1) {
       let matchedTerms = 0
       for (const term of rawTerms) {
-        if (normContent.includes(term)) matchedTerms++
+        if (docMatchesTerm(docTerms, normContent, term)) matchedTerms++
       }
       if (matchedTerms > 0) {
         score *= 0.5 + 0.5 * (matchedTerms / rawTerms.length)
@@ -259,7 +272,7 @@ export function search(index: TfIdfIndex, query: string, limit = 20): SearchHit[
         score *= 0.4
       }
       // Phrase boost when the full multi-term query appears verbatim
-      if (normContent.includes(normalizedQuery)) {
+      if (normContent !== undefined && normContent.includes(normalizedQuery)) {
         score *= 1.3
       }
     }
@@ -270,11 +283,14 @@ export function search(index: TfIdfIndex, query: string, limit = 20): SearchHit[
   scores.sort((a, b) => b.score - a.score)
 
   const snippetNeedles = rawTerms.length > 0 ? rawTerms : uniqueQueryTokens
-  return scores.slice(0, limit).map(({ date, score }) => ({
-    date,
-    score,
-    snippet: extractBestSnippet(index.contents.get(date) ?? '', snippetNeedles),
-  }))
+  return scores.slice(0, limit).map(({ date, score }) => {
+    const rawContent = resolveContent(contents, date)
+    return {
+      date,
+      score,
+      snippet: rawContent !== undefined ? extractBestSnippet(rawContent, snippetNeedles) : '',
+    }
+  })
 }
 
 /**

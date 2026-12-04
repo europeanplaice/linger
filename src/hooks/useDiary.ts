@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError, DriveHttpError } from '../api/driveEntries'
 import { extractBestSnippet } from '../utils/tfidf'
-import { getAllCached, putCached, deleteCached, clearCache, syncCachedBatch } from '../lib/secureCache'
+import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch } from '../lib/secureCache'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
@@ -99,6 +99,7 @@ const SEARCH_RESULT_LIMIT = 30
 // Cadence for the while-online draft replay poll (see the poll effect below).
 const DRAFT_RETRY_INTERVAL_MS = 5_000
 const SEARCH_REMOTE_FETCH_LIMIT = 30
+const MAX_IN_MEMORY_CONTENT = 16
 
 // All prefetch traffic (month warmup, neighbours, recollection, recent entries)
 // shares this budget so bursts can't pile up and rate-limit Drive while the
@@ -198,6 +199,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const [conflictedDates, setConflictedDates] = useState<string[]>([])
   const [cache, setCache] = useState<Map<string, EntryCache>>(new Map())
   const cacheRef = useLatestRef(cache)
+  const contentLruRef = useRef<string[]>([])
   const saveQueueRef = useRef<Map<string, Promise<unknown>>>(new Map())
   const inflightRef = useRef<Map<string, Promise<LoadedDiaryEntry | null>>>(new Map())
   // Low-priority fetch scheduler: queued background tasks, a promote handle per
@@ -224,6 +226,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     const cacheReady = new Promise<void>(resolve => { releaseCache = resolve })
     const scope: DiaryScope = { active: true, ready: false, cacheReady, releaseCache, controller: new AbortController(), socketRefresh: Promise.resolve(), folderRevision: 0, authStatus, email, googleSub }
     scopeRef.current = scope
+    contentLruRef.current = []
     cacheRef.current = new Map()
     setCache(new Map())
     setDeletionCancelled(false)
@@ -256,11 +259,34 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     ])
   }, [storageAdapter])
 
+  const touchContentLru = useCallback((date: string) => {
+    const lru = contentLruRef.current
+    const idx = lru.indexOf(date)
+    if (idx !== -1) lru.splice(idx, 1)
+    lru.push(date)
+  }, [])
+
   const updateCache = useCallback((updater: (prev: Map<string, EntryCache>) => Map<string, EntryCache>) => {
     const scope = getScope()
     if (!scope) return
     // Async completions must see the latest cache before React commits a render.
-    const next = updater(cacheRef.current)
+    let next = updater(cacheRef.current)
+    const lru = contentLruRef.current.filter(d => next.get(d)?.content !== undefined)
+    for (const [d, entry] of next) {
+      if (entry.content !== undefined && !lru.includes(d)) lru.push(d)
+    }
+    if (lru.length > MAX_IN_MEMORY_CONTENT) {
+      const pruned = new Map(next)
+      while (lru.length > MAX_IN_MEMORY_CONTENT) {
+        const oldest = lru.shift()!
+        const entry = pruned.get(oldest)
+        if (entry?.content !== undefined) {
+          pruned.set(oldest, { meta: entry.meta })
+        }
+      }
+      next = pruned
+    }
+    contentLruRef.current = lru
     cacheRef.current = next
     setCache(next)
   }, [getScope])
@@ -370,7 +396,10 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
 
     const cached = cacheRef.current.get(date)
     // Content is already in memory (verified by listEntries version check or saved this session)
-    if (cached?.content && !options.forceNetwork) return { entry: cached.content, meta: cached.meta }
+    if (cached?.content && !options.forceNetwork) {
+      touchContentLru(date)
+      return { entry: cached.content, meta: cached.meta }
+    }
 
     // Dedupe concurrent fetches of the same entry — hover-intent, adjacent-day,
     // and month prefetch can all race for one date.
@@ -386,6 +415,22 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       if (!scope.active || scope.folderRevision !== folderRevision) return null
       try {
         let current = cacheRef.current.get(date)
+        if (!options.forceNetwork && email !== null) {
+          const idbEntry = await getCached(date).catch(() => null)
+          if (!scope.active || scope.folderRevision !== folderRevision) return null
+          const latestBeforeNet = cacheRef.current.get(date)
+          if (idbEntry?.content && (idbEntry.owner === undefined || idbEntry.owner === email) &&
+              (!latestBeforeNet ? !scope.ready : (latestBeforeNet.meta.id === idbEntry.meta.id && latestBeforeNet.meta.version === idbEntry.meta.version))) {
+            const meta = latestBeforeNet?.meta ?? idbEntry.meta
+            touchContentLru(date)
+            updateCache(prev => {
+              const next = new Map(prev)
+              next.set(date, { meta, content: idbEntry.content, snippet: idbEntry.snippet })
+              return next
+            })
+            return { entry: idbEntry.content, meta }
+          }
+        }
         const signal = scope.controller.signal
         let loaded = await getEntryByDate(date, undefined, current?.meta.id, signal, priority)
         if (!scope.active || scope.folderRevision !== folderRevision) return null
@@ -427,6 +472,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           if (latest.content) return { entry: latest.content, meta: latest.meta }
           throw new Error('Diary entry changed while loading')
         }
+        touchContentLru(date)
         updateCache(prev => {
           const next = new Map(prev)
           next.set(date, { meta, content, snippet: content.content.slice(0, 500) })
@@ -479,7 +525,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
     if (options.background) pumpBgQueue()
     return fetchPromise
-  }, [isSignedIn, email, updateCache, pumpBgQueue, getScope])
+  }, [isSignedIn, email, updateCache, touchContentLru, pumpBgQueue, getScope])
 
   // Load entry list when signed in
   useEffect(() => {
@@ -527,7 +573,15 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         if (!scope.active) return
         if (idbEntries.length > 0) {
           const hydrated = new Map<string, EntryCache>()
-          for (const e of idbEntries) hydrated.set(e.date, { meta: e.meta, content: e.content, snippet: e.snippet })
+          for (const e of idbEntries) hydrated.set(e.date, { meta: e.meta })
+          const recentWithContent = idbEntries
+            .filter(e => e.content)
+            .sort((a, b) => a.date.localeCompare(b.date))
+            .slice(-MAX_IN_MEMORY_CONTENT)
+          contentLruRef.current = recentWithContent.map(e => e.date)
+          for (const e of recentWithContent) {
+            hydrated.set(e.date, { meta: e.meta, content: e.content, snippet: e.snippet })
+          }
           cacheRef.current = hydrated
           updateCache(() => hydrated)
           setLoading(false)
@@ -750,6 +804,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           })
         }
         if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
+        touchContentLru(date)
         updateCache(p => {
           const next = new Map(p)
           next.set(date, { meta, content: entry, snippet: entry.content.slice(0, 500) })
@@ -810,7 +865,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     })
     saveQueueRef.current.set(date, run)
     return run
-  }, [isSignedIn, email, updateCache, storageAdapter, getContent, getScope])
+  }, [isSignedIn, email, updateCache, touchContentLru, storageAdapter, getContent, getScope])
 
   const selectedDateRef = useLatestRef(selectedDate)
 
@@ -1058,9 +1113,23 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         }
       })
     } catch {
-      // Drive search unavailable (offline or API error) — fall back to the
-      // local results; entries without cached content could not be searched.
-      failedCount = uncachedCount
+      // Drive search unavailable (offline or API error) — fall back to local
+      // encrypted cache for any entries evicted from the in-memory LRU.
+      let stillUncached = uncachedCount
+      if (uncachedCount > 0 && email !== null) {
+        const idbEntries = await getAllCached().catch(() => [] as CachedEntry[])
+        if (!scope.active) return { results: [], unindexedCount: 0, totalCount: 0 }
+        for (const e of idbEntries) {
+          if (e.owner !== undefined && e.owner !== email) continue
+          const mem = cached.get(e.date)
+          if (!mem || mem.content || !e.content) continue
+          if (mem.meta.id !== e.meta.id || mem.meta.version !== e.meta.version) continue
+          stillUncached--
+          const snippet = localMatchSnippet(e.content.content, terms)
+          if (snippet !== null) found.set(e.date, { snippet, text: e.content.content })
+        }
+      }
+      failedCount = Math.max(0, stillUncached)
     }
 
     if (!scope.active) return { results: [], unindexedCount: 0, totalCount: 0 }

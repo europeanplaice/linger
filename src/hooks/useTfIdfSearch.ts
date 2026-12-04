@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getAllCached } from '../lib/secureCache'
+import { getAllCached, getCached } from '../lib/secureCache'
 import { buildIndex, updateIndex, search, findSimilar, sharedTokens, type TfIdfDoc, type TfIdfIndex } from '../utils/tfidf'
 
 export interface LocalSearchResult {
@@ -63,6 +63,7 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
   const [indexVersion, setIndexVersion] = useState(0)
   const indexRef = useRef<TfIdfIndex | null>(null)
   const overridesRef = useRef<Map<string, string>>(new Map())
+  const buildingRef = useRef(false)
   const rebuildGenerationRef = useRef(0)
 
   useEffect(() => {
@@ -71,8 +72,9 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
 
     indexRef.current = null
     overridesRef.current = new Map()
+    buildingRef.current = Boolean(owner)
     setReady(false)
-    if (!owner) return () => { cancelled = true; rebuildGenerationRef.current++ }
+    if (!owner) return () => { cancelled = true; buildingRef.current = false; rebuildGenerationRef.current++ }
 
     const isStale = () => cancelled || generation !== rebuildGenerationRef.current
 
@@ -94,32 +96,52 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
         // Merge any updates that arrived while the worker was building the index.
         let merged = built
         for (const [date, content] of overridesRef.current) {
-          if (merged.contents.get(date) !== content) {
-            merged = updateIndex(merged, date, content)
-          }
+          merged = updateIndex(merged, date, content)
         }
+        overridesRef.current.clear()
+        buildingRef.current = false
         indexRef.current = merged
         setReady(true)
         setIndexVersion(v => v + 1)
       })
       .catch(() => {
+        if (!isStale()) buildingRef.current = false
         // IndexedDB unavailable — feature silently disabled
       })
 
-    return () => { cancelled = true; rebuildGenerationRef.current++ }
+    return () => { cancelled = true; buildingRef.current = false; rebuildGenerationRef.current++ }
   }, [owner, folderRevision])
 
   const updateEntry = useCallback((date: string, content: string) => {
-    overridesRef.current.set(date, content)
+    if (buildingRef.current) overridesRef.current.set(date, content)
     indexRef.current = updateIndex(indexRef.current ?? buildIndex([]), date, content)
     setReady(true)
     setIndexVersion(v => v + 1)
   }, [])
 
-  const searchLocal = useCallback((query: string, limit = 20): LocalSearchResult[] => {
+  const searchLocal = useCallback(async (query: string, limit = 20): Promise<LocalSearchResult[]> => {
     const idx = indexRef.current
     if (!idx) return []
-    return search(idx, query, limit).map(h => ({ date: h.date, snippet: h.snippet }))
+    const candidateLimit = Math.max(limit * 2, limit)
+    const candidates = search(idx, query, candidateLimit)
+    if (candidates.length === 0) return []
+
+    const generation = rebuildGenerationRef.current
+    const contents = new Map<string, string>()
+    await Promise.all(candidates.map(async ({ date }) => {
+      const override = overridesRef.current.get(date)
+      if (override !== undefined) {
+        contents.set(date, override)
+        return
+      }
+      const entry = await getCached(date).catch(() => null)
+      if (entry?.content?.content) contents.set(date, entry.content.content)
+    }))
+
+    if (generation !== rebuildGenerationRef.current || indexRef.current !== idx) {
+      return []
+    }
+    return search(idx, query, limit, contents).map(h => ({ date: h.date, snippet: h.snippet }))
   }, [])
 
   const getSimilar = useCallback((date: string, limit = 3): string[] => {

@@ -22,6 +22,7 @@ vi.mock('../../src/api/driveEntries', () => ({
 
 vi.mock('../../src/lib/secureCache', () => ({
   getAllCached: vi.fn().mockResolvedValue([]),
+  getCached: vi.fn().mockResolvedValue(null),
   putCached: vi.fn().mockResolvedValue(undefined),
   syncCachedBatch: vi.fn().mockResolvedValue(undefined),
   deleteCached: vi.fn().mockResolvedValue(undefined),
@@ -294,5 +295,32 @@ describe('useDiary search ranking', () => {
 
     const res = await result.current.search('コーヒー')
     expect(res.results.map(r => r.date)).toEqual(['2024-01-10', '2026-08-19'])
+  })
+
+  it('caps in-memory content via LRU and decrypts evicted entries from IndexedDB on demand', async () => {
+    const cachedEntries = Array.from({ length: 20 }, (_, i) => {
+      const date = `2024-01-${String(i + 1).padStart(2, '0')}`
+      return {
+        date,
+        meta: meta(date),
+        content: entryObj(date, `entry ${date}`),
+      }
+    })
+    vi.mocked(diaryCache.getAllCached).mockResolvedValueOnce(cachedEntries)
+    vi.mocked(diaryCache.getCached).mockImplementation(async (date: string) =>
+      cachedEntries.find(e => e.date === date) ?? null,
+    )
+    vi.mocked(driveEntries.listEntries).mockResolvedValueOnce(cachedEntries.map(e => e.meta))
+
+    const { result } = renderUseDiary()
+    await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+    expect(result.current.dates.length).toBe(20)
+
+    // Oldest entry (2024-01-01) was evicted from the 16-entry RAM LRU;
+    // reading it should decrypt from IndexedDB without hitting Drive.
+    const loaded = await result.current.getContent('2024-01-01')
+    expect(loaded?.entry.content).toBe('entry 2024-01-01')
+    expect(diaryCache.getCached).toHaveBeenCalledWith('2024-01-01')
+    expect(driveEntries.getEntryByDate).not.toHaveBeenCalledWith('2024-01-01', expect.anything(), expect.anything(), expect.anything(), expect.anything())
   })
 })

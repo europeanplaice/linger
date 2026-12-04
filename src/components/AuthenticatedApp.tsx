@@ -803,7 +803,7 @@ export function AuthenticatedApp({
     try {
       return await diary.search(query)
     } catch {
-      const localResults = tfIdf.searchLocal(query, 30)
+      const localResults = await tfIdf.searchLocal(query, 30)
       return { results: localResults, unindexedCount: 0, totalCount: localResults.length }
     }
   }, [diary.search, tfIdf.searchLocal])

@@ -62,6 +62,14 @@ export async function readStartupCachedEntry({ userId, googleSub }: RestoredDevi
   return { owner, content: entry.content.content }
 }
 
+export async function getCached(date: string): Promise<CachedEntry | null> {
+  await waitPending()
+  const state = await prepareLocalContext()
+  await migrate(state)
+  state.assertCurrent()
+  return records.get(date)
+}
+
 export async function getAllCached(): Promise<CachedEntry[]> {
   await waitPending()
   const context = captureLocalContext()

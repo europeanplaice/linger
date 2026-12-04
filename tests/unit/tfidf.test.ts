@@ -65,7 +65,7 @@ describe('buildIndex', () => {
   it('returns empty index for empty docs', () => {
     const idx = buildIndex([])
     expect(idx.vectors.size).toBe(0)
-    expect(idx.contents.size).toBe(0)
+    expect('contents' in idx).toBe(false)
   })
 
   it('creates one vector per document', () => {
@@ -78,9 +78,9 @@ describe('buildIndex', () => {
     expect(idx.vectors.has('2024-01-02')).toBe(true)
   })
 
-  it('stores original content for snippet extraction', () => {
+  it('does not retain raw plaintext contents in the index', () => {
     const idx = buildIndex([{ date: '2024-01-01', content: 'hello world' }])
-    expect(idx.contents.get('2024-01-01')).toBe('hello world')
+    expect('contents' in idx).toBe(false)
   })
 
   it('produces L2-normalized vectors (norm ≈ 1)', () => {
@@ -126,9 +126,10 @@ describe('search', () => {
     expect(search(idx, 'xyznotfound')).toEqual([])
   })
 
-  it('includes a non-empty snippet in each result', () => {
+  it('includes a non-empty snippet when content lookup is provided', () => {
     const idx = buildIndex(docs)
-    const results = search(idx, '疲れ')
+    const contentMap = new Map(docs.map(d => [d.date, d.content]))
+    const results = search(idx, '疲れ', 20, contentMap)
     for (const r of results) {
       expect(r.snippet.length).toBeGreaterThan(0)
     }
@@ -322,11 +323,13 @@ describe('search quality improvements', () => {
   })
 
   it('gives phrase boost when multi-word query appears verbatim', () => {
-    const idx = buildIndex([
+    const phraseDocs = [
       { date: '2024-01-01', content: 'morning walk in the park and then coffee at home' },
       { date: '2024-01-02', content: 'had morning coffee before starting work today' },
-    ])
-    const results = search(idx, 'morning coffee')
+    ]
+    const idx = buildIndex(phraseDocs)
+    const contentMap = new Map(phraseDocs.map(d => [d.date, d.content]))
+    const results = search(idx, 'morning coffee', 20, contentMap)
     expect(results[0].date).toBe('2024-01-02')
   })
 

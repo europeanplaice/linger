@@ -2,12 +2,14 @@ import { renderHook, act, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CachedEntry } from '../../src/lib/diaryCache'
 
-const { mockGetAllCached } = vi.hoisted(() => ({
+const { mockGetAllCached, mockGetCached } = vi.hoisted(() => ({
   mockGetAllCached: vi.fn<() => Promise<CachedEntry[]>>(),
+  mockGetCached: vi.fn<(date: string) => Promise<CachedEntry | null>>(),
 }))
 
 vi.mock('../../src/lib/secureCache', () => ({
   getAllCached: mockGetAllCached,
+  getCached: mockGetCached,
 }))
 
 import { useTfIdfSearch } from '../../src/hooks/useTfIdfSearch'
@@ -23,19 +25,25 @@ function makeEntry(date: string, content: string): CachedEntry {
 
 beforeEach(() => {
   mockGetAllCached.mockReset()
+  mockGetCached.mockReset()
+  mockGetCached.mockResolvedValue(null)
 })
 
 describe('useTfIdfSearch', () => {
   it('keeps a newer entry update when initial cache loading finishes last', async () => {
     const initial = deferred<CachedEntry[]>()
     mockGetAllCached.mockReturnValueOnce(initial.promise).mockResolvedValueOnce([])
+    mockGetCached.mockImplementation(async (date: string) =>
+      date === '2024-01-01' ? makeEntry('2024-01-01', 'volcano eruption') : null,
+    )
     const { result } = renderHook(() => useTfIdfSearch('user@example.com'))
     await act(async () => { result.current.updateEntry('2024-01-01', 'volcano eruption') })
     expect(result.current.ready).toBe(true)
-    expect(result.current.searchLocal('volcano').map(hit => hit.date)).toEqual(['2024-01-01'])
+    expect((await result.current.searchLocal('volcano')).map(hit => hit.date)).toEqual(['2024-01-01'])
     await act(async () => { initial.resolve([makeEntry('2024-01-01', 'old weather report')]) })
-    expect(result.current.searchLocal('volcano').map(hit => hit.date)).toEqual(['2024-01-01'])
-    expect(result.current.searchLocal('volcano')[0].snippet).toBe('volcano eruption')
+    const hits = await result.current.searchLocal('volcano')
+    expect(hits.map(hit => hit.date)).toEqual(['2024-01-01'])
+    expect(hits[0].snippet).toBe('volcano eruption')
   })
 
   it('starts with ready=false and becomes true after cache loads', async () => {
@@ -45,26 +53,30 @@ describe('useTfIdfSearch', () => {
     await waitFor(() => expect(result.current.ready).toBe(true))
   })
 
-  it('searchLocal returns empty array before ready', () => {
+  it('searchLocal returns empty array before ready', async () => {
     let resolve!: (v: CachedEntry[]) => void
     mockGetAllCached.mockReturnValueOnce(new Promise(r => { resolve = r }))
     const { result } = renderHook(() => useTfIdfSearch('user@example.com'))
-    expect(result.current.searchLocal('hello')).toEqual([])
+    expect(await result.current.searchLocal('hello')).toEqual([])
     act(() => resolve([]))
   })
 
-  it('searchLocal finds matching entries after index is built', async () => {
-    mockGetAllCached.mockResolvedValueOnce([
+  it('searchLocal finds matching entries after index is built and decrypts snippets on demand', async () => {
+    const entries = [
       makeEntry('2024-01-01', '今日は疲れた'),
       makeEntry('2024-01-02', '楽しい一日だった'),
-    ])
+    ]
+    mockGetAllCached.mockResolvedValueOnce(entries)
+    mockGetCached.mockImplementation(async date => entries.find(e => e.date === date) ?? null)
     const { result } = renderHook(() => useTfIdfSearch('user@example.com'))
     await waitFor(() => expect(result.current.ready).toBe(true))
 
-    const hits = result.current.searchLocal('疲れ')
+    const hits = await result.current.searchLocal('疲れ')
     expect(hits.length).toBe(1)
     expect(hits[0].date).toBe('2024-01-01')
     expect(hits[0].snippet).toBeTruthy()
+    expect(mockGetCached).toHaveBeenCalledTimes(1)
+    expect(mockGetCached).toHaveBeenCalledWith('2024-01-01')
   })
 
   it('getSimilar returns similar entries without including the source date', async () => {
@@ -92,7 +104,7 @@ describe('useTfIdfSearch', () => {
     await waitFor(() => expect(result.current.ready).toBe(true))
 
     // Neither entry mentions "volcano"
-    const before = result.current.searchLocal('volcano')
+    const before = await result.current.searchLocal('volcano')
     expect(before.find(h => h.date === '2024-01-01')).toBeUndefined()
 
     await act(async () => {
@@ -100,7 +112,7 @@ describe('useTfIdfSearch', () => {
       await new Promise(r => setTimeout(r, 10))
     })
 
-    const hits = result.current.searchLocal('volcano')
+    const hits = await result.current.searchLocal('volcano')
     expect(hits.length).toBeGreaterThan(0)
     expect(hits[0].date).toBe('2024-01-01')
   })
@@ -113,7 +125,7 @@ describe('useTfIdfSearch', () => {
     const { result } = renderHook(() => useTfIdfSearch('user@example.com'))
     await waitFor(() => expect(result.current.ready).toBe(true))
 
-    const hits = result.current.searchLocal('hello')
+    const hits = await result.current.searchLocal('hello')
     expect(hits.length).toBe(1)
     expect(hits[0].date).toBe('2024-01-02')
   })
@@ -139,7 +151,7 @@ describe('useTfIdfSearch', () => {
     const { result } = renderHook(() => useTfIdfSearch('user@example.com'))
     await new Promise(r => setTimeout(r, 20))
     expect(result.current.ready).toBe(false)
-    expect(result.current.searchLocal('anything')).toEqual([])
+    expect(await result.current.searchLocal('anything')).toEqual([])
     expect(result.current.getSimilar('2024-01-01')).toEqual([])
   })
 
