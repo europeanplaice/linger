@@ -2,6 +2,7 @@ import { useI18n } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { AppIcon } from './AppIcon'
+import { LoginLanguageSwitcher } from './LoginLanguageSwitcher'
 import { authFeedback } from '../lib/authFeedback'
 import type { PasskeyPhase } from '../lib/authFeedback'
 import type { RememberDays } from '../lib/tabSession'
@@ -26,7 +27,7 @@ interface Props {
 }
 
 export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, onCancelSetup, onUnlock, onClearError, phase, savedSessionConnection = 'idle', onRetrySavedSession, staticPreview }: Props) {
-  const { t, language, setLanguage } = useI18n()
+  const { t, language } = useI18n()
   const title = useRef<HTMLHeadingElement>(null)
   const [view, setView] = useState<'welcome' | 'options' | 'setup' | 'recovery'>('welcome')
   const [hasPasskeyHistory, setHasPasskeyHistory] = useState(hasAnyRegisteredPasskey)
@@ -210,11 +211,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
           {' · '}
           <a href="/terms-of-service" target="_blank" rel="noopener noreferrer">{t.login.termsOfService}</a>
         </p>
-        <div className="login-lang-toggle">
-          <button type="button" disabled={staticPreview} aria-pressed={language === 'en'} onClick={() => setLanguage('en')}>EN</button>
-          <span aria-hidden="true">·</span>
-          <button type="button" disabled={staticPreview} aria-pressed={language === 'ja'} onClick={() => setLanguage('ja')}>日本語</button>
-        </div>
+        <LoginLanguageSwitcher disabled={staticPreview} />
       </div>
       {!restoringSession && !setup && !options && (
         <a className="landing-scroll-cue" href="#screenshots">

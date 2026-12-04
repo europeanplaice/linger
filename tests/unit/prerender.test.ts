@@ -1,4 +1,4 @@
-import { renderLanding } from '../../src/prerender'
+import { renderJapaneseLanding, renderLanding } from '../../src/prerender'
 
 test('renderLanding produces HTML with key marketing sections', () => {
   const html = renderLanding()
@@ -23,4 +23,12 @@ test('renderLanding output is non-empty and contains the landing wrapper and lan
   expect(html).toContain('passkey-primary')
   expect(html).toContain('Get started with a Google account')
   expect(html).toContain('Already have a passkey?')
+})
+
+test('prerenders Japanese content and links both ways between the two public pages', async () => {
+  const { markup } = await renderJapaneseLanding()
+  expect(markup).toContain('Linger とは？')
+  expect(markup).toContain('Linger は本当に無料ですか？')
+  expect(markup).toContain('<a href="/" lang="en"')
+  expect(renderLanding()).toContain('<a href="/ja/" lang="ja"')
 })

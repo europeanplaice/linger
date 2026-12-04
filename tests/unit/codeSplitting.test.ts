@@ -54,3 +54,19 @@ describe('code splitting', () => {
     }
   })
 })
+
+describe('localized landing build', () => {
+  const origin = 'https://linger.europeanplaice.com'
+
+  test.each([
+    ['index.html', 'en', '/', 'What is Linger?'],
+    ['ja/index.html', 'ja', '/ja/', 'Linger とは？'],
+  ])('%s ships localized content and reciprocal language metadata', (file, language, path, heading) => {
+    const html = readFileSync(resolve(DIST, file), 'utf-8')
+    expect(html).toContain(`<html lang="${language}">`)
+    expect(html).toContain(`<h2>${heading}</h2>`)
+    expect(html).toContain(`rel="canonical" href="${origin}${path}"`)
+    expect(html).toContain(`hreflang="en" href="${origin}/"`)
+    expect(html).toContain(`hreflang="ja" href="${origin}/ja/"`)
+  })
+})

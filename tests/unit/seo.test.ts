@@ -98,6 +98,7 @@ describe('SEO metadata and structured data', () => {
     const sitemap = readFileSync('public/sitemap.xml', 'utf8')
     const expectedLocs = [
       'https://linger.europeanplaice.com/',
+      'https://linger.europeanplaice.com/ja/',
       'https://linger.europeanplaice.com/blog/',
       'https://linger.europeanplaice.com/blog/put-dots-on-your-canvas',
       'https://linger.europeanplaice.com/blog/plain-text-diary-in-google-drive',

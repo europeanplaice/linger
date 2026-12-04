@@ -6,18 +6,93 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { createRequire } from 'module'
 import { resolve } from 'path'
 
-type ScriptElement = {
-  hasAttribute(name: string): boolean
+type HtmlElement = {
+  getAttribute(name: string): string | null
+  setAttribute(name: string, value: string): void
+  querySelector(selector: string): HtmlElement | null
+  innerHTML: string
   textContent: string | null
 }
 
 type HtmlDocument = {
-  querySelectorAll(selector: string): Iterable<ScriptElement>
+  documentElement: HtmlElement
+  title: string
+  querySelector(selector: string): HtmlElement | null
+  querySelectorAll(selector: string): Iterable<HtmlElement>
+}
+
+type LandingCopy = {
+  pageTitle: string
+  metaDescription: string
+  shotEditorAlt: string
+  whatIsBody1: string
+  features: string[]
+  faqs: Array<{ q: string; a: string }>
 }
 
 const require = createRequire(import.meta.url)
 const { JSDOM } = require('jsdom') as {
-  JSDOM: new (html: string) => { window: { document: HtmlDocument } }
+  JSDOM: new (html: string) => { window: { document: HtmlDocument }; serialize(): string }
+}
+
+function localizeJapaneseLanding(html: string, copy: LandingCopy): string {
+  const dom = new JSDOM(html)
+  const doc = dom.window.document
+  const canonical = doc.querySelector('link[rel="alternate"][hreflang="ja"]')?.getAttribute('href')
+  if (!canonical) throw new Error('prerender-landing: missing Japanese alternate URL')
+
+  doc.documentElement.setAttribute('lang', 'ja')
+  doc.title = copy.pageTitle
+  doc.querySelector('link[rel="canonical"]')?.setAttribute('href', canonical)
+  for (const [selector, content] of Object.entries({
+    '[name="description"]': copy.metaDescription,
+    '[property="og:title"]': copy.pageTitle,
+    '[property="og:description"]': copy.metaDescription,
+    '[property="og:url"]': canonical,
+    '[property="og:locale"]': 'ja_JP',
+    '[property="og:locale:alternate"]': 'en_US',
+    '[property="og:image:alt"]': copy.shotEditorAlt,
+    '[name="twitter:title"]': copy.pageTitle,
+    '[name="twitter:description"]': copy.metaDescription,
+    '[name="twitter:image:alt"]': copy.shotEditorAlt,
+  })) {
+    doc.querySelector(`meta${selector}`)?.setAttribute('content', content)
+  }
+
+  const schema = doc.querySelector('script[type="application/ld+json"]')
+  if (schema?.textContent) {
+    const data = JSON.parse(schema.textContent) as { '@graph': Array<Record<string, unknown>> }
+    for (const node of data['@graph']) {
+      if (node['@type'] === 'WebApplication') {
+        Object.assign(node, {
+          alternateName: 'Linger 日記・ジャーナリングアプリ',
+          applicationSubCategory: '日記・ジャーナリング',
+          browserRequirements: 'JavaScript と、WebAuthn パスキーに対応したブラウザが必要です。',
+          url: canonical,
+          description: copy.whatIsBody1,
+          featureList: copy.features,
+        })
+      }
+      if (node['@type'] === 'FAQPage') {
+        node.inLanguage = 'ja'
+        node.mainEntity = copy.faqs.map(({ q, a }) => ({
+          '@type': 'Question',
+          name: q,
+          acceptedAnswer: { '@type': 'Answer', text: a },
+        }))
+      }
+    }
+    schema.textContent = JSON.stringify(data).replaceAll('<', '\\u003c')
+  }
+
+  const fallback = doc.querySelector('noscript .ns')
+  if (fallback) {
+    fallback.innerHTML = '<p class="ns-title">Linger</p><p></p><p><em>アプリを使用するには JavaScript が必要です。</em></p>'
+    const summary = fallback.querySelector('p:nth-child(2)')
+    if (summary) summary.textContent = copy.metaDescription
+  }
+
+  return dom.serialize()
 }
 
 function hashDistFiles(dir: string, root = dir): string {
@@ -138,101 +213,112 @@ export default defineConfig({
       },
     },
     {
+      // Generate both landing pages before hashing their CSP and service-worker assets.
+      name: 'prerender-landing',
+      apply: 'build',
+      writeBundle: {
+        sequential: true,
+        async handler() {
+          const esbuild = require('esbuild') as typeof import('esbuild')
+          const cacheDir = resolve(import.meta.dirname, 'node_modules/.cache/linger-prerender')
+          mkdirSync(cacheDir, { recursive: true })
+          const outfile = resolve(cacheDir, 'prerender.cjs')
+          try {
+            await esbuild.build({
+              entryPoints: [resolve(import.meta.dirname, 'src/prerender.tsx')],
+              outfile,
+              bundle: true,
+              // CJS so React's server renderer can require() Node builtins at runtime.
+              format: 'cjs',
+              platform: 'node',
+              jsx: 'automatic',
+              define: {
+                'import.meta.env.BASE_URL': '"/"',
+                'import.meta.env.DEV': 'false',
+                'import.meta.env.PROD': 'true',
+                'import.meta.env.MODE': '"production"',
+                'import.meta.env.VITE_TURNSTILE_SITE_KEY': JSON.stringify(process.env.VITE_TURNSTILE_SITE_KEY ?? ''),
+                'process.env.NODE_ENV': '"production"',
+                __DEPLOY_VERSION__: JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'),
+                __DEPLOY_BRANCH__: JSON.stringify(process.env.DEPLOY_BRANCH ?? 'local'),
+                __DEPLOY_COMMIT_URL__: JSON.stringify(process.env.DEPLOY_COMMIT_URL ?? ''),
+                __DEPLOY_AUDIT_HISTORY_URL__: JSON.stringify(process.env.DEPLOY_AUDIT_HISTORY_URL ?? ''),
+              },
+              logLevel: 'silent',
+            })
+            const { renderLanding, renderJapaneseLanding } = require(outfile) as {
+              renderLanding: () => string
+              renderJapaneseLanding: () => Promise<{ markup: string; copy: LandingCopy }>
+            }
+            const indexPath = resolve(import.meta.dirname, 'dist/index.html')
+            const index = readFileSync(indexPath, 'utf-8')
+            const marker = '<div id="root"></div>'
+            if (!index.includes(marker)) {
+              throw new Error('prerender-landing: empty #root not found in dist/index.html')
+            }
+            const injectLanding = (markup: string) => index.replace(marker, () => `<div id="root">${markup}</div>`)
+            const japanese = await renderJapaneseLanding()
+            const japaneseDir = resolve(import.meta.dirname, 'dist/ja')
+            mkdirSync(japaneseDir, { recursive: true })
+            writeFileSync(resolve(japaneseDir, 'index.html'), localizeJapaneseLanding(injectLanding(japanese.markup), japanese.copy))
+            writeFileSync(indexPath, injectLanding(renderLanding()))
+          } finally {
+            delete require.cache[outfile]
+            rmSync(cacheDir, { recursive: true, force: true })
+          }
+        },
+      },
+    },
+    {
       name: 'csp-inline-hashes',
       apply: 'build',
       writeBundle() {
         const distPath = resolve(import.meta.dirname, 'dist')
-        const html = readFileSync(resolve(distPath, 'index.html'), 'utf-8')
-        const dom = new JSDOM(html)
-        const scripts = Array.from(dom.window.document.querySelectorAll('script'))
-          .filter((script) => !script.hasAttribute('src'))
-          .map((script) => script.textContent ?? '')
-          .filter((script) => script.length > 0)
-        const scriptHashes = scripts.map((script) => {
-          const hash = createHash('sha256').update(script).digest('base64')
-          return `'sha256-${hash}'`
-        })
-
         const htmlFiles = readdirSync(distPath).filter((name) => name.endsWith('.html'))
+        htmlFiles.push('ja/index.html')
+        const landingFiles = new Set(['index.html', 'ja/index.html'])
+        const scriptHashSet = new Set<string>()
         const styleHashSet = new Set<string>()
         for (const file of htmlFiles) {
           const pageHtml = readFileSync(resolve(distPath, file), 'utf-8')
-          const pageDom = new JSDOM(pageHtml)
-          const styles = Array.from(pageDom.window.document.querySelectorAll('style'))
-            .map((style) => style.textContent ?? '')
-            .filter((style) => style.length > 0)
-          for (const style of styles) {
-            const hash = createHash('sha256').update(style).digest('base64')
-            styleHashSet.add(`'sha256-${hash}'`)
+          const doc = new JSDOM(pageHtml).window.document
+          for (const style of doc.querySelectorAll('style')) {
+            if (style.textContent) {
+              styleHashSet.add(`'sha256-${createHash('sha256').update(style.textContent).digest('base64')}'`)
+            }
+          }
+          if (landingFiles.has(file)) {
+            for (const script of doc.querySelectorAll('script:not([src])')) {
+              if (script.textContent) {
+                scriptHashSet.add(`'sha256-${createHash('sha256').update(script.textContent).digest('base64')}'`)
+              }
+            }
           }
         }
 
         const headersPath = resolve(distPath, '_headers')
         const updated = readFileSync(headersPath, 'utf-8')
-          .replace('__INLINE_SCRIPT_HASHES__', scriptHashes.join(' '))
+          .replace('__INLINE_SCRIPT_HASHES__', Array.from(scriptHashSet).join(' '))
           .replace('__INLINE_STYLE_HASHES__', Array.from(styleHashSet).join(' '))
         writeFileSync(headersPath, updated)
       },
     },
     {
-      // Build-time prerender: render the signed-out <Landing> to static HTML and
-      // inject it into dist/index.html's #root so `/` ships real, crawlable
-      // content in its initial HTML. Runs before sw-cache-version so the injected
-      // markup is included in the service-worker cache hash.
-      name: 'prerender-landing',
-      apply: 'build',
-      async writeBundle() {
-        const esbuild = require('esbuild') as typeof import('esbuild')
-        const cacheDir = resolve(import.meta.dirname, 'node_modules/.cache/linger-prerender')
-        mkdirSync(cacheDir, { recursive: true })
-        const outfile = resolve(cacheDir, 'prerender.cjs')
-        await esbuild.build({
-          entryPoints: [resolve(import.meta.dirname, 'src/prerender.tsx')],
-          outfile,
-          bundle: true,
-          // CJS so React's server renderer can require() Node builtins at runtime.
-          format: 'cjs',
-          platform: 'node',
-          jsx: 'automatic',
-          define: {
-            'import.meta.env.BASE_URL': '"/"',
-            'import.meta.env.DEV': 'false',
-            'import.meta.env.PROD': 'true',
-            'import.meta.env.MODE': '"production"',
-            'import.meta.env.VITE_TURNSTILE_SITE_KEY': JSON.stringify(process.env.VITE_TURNSTILE_SITE_KEY ?? ''),
-            'process.env.NODE_ENV': '"production"',
-            __DEPLOY_VERSION__: JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'),
-            __DEPLOY_BRANCH__: JSON.stringify(process.env.DEPLOY_BRANCH ?? 'local'),
-            __DEPLOY_COMMIT_URL__: JSON.stringify(process.env.DEPLOY_COMMIT_URL ?? ''),
-            __DEPLOY_AUDIT_HISTORY_URL__: JSON.stringify(process.env.DEPLOY_AUDIT_HISTORY_URL ?? ''),
-          },
-          logLevel: 'silent',
-        })
-        const { renderLanding } = require(outfile) as { renderLanding: () => string }
-        const html = renderLanding()
-        const indexPath = resolve(import.meta.dirname, 'dist/index.html')
-        const index = readFileSync(indexPath, 'utf-8')
-        const marker = '<div id="root"></div>'
-        if (!index.includes(marker)) {
-          throw new Error('prerender-landing: empty #root not found in dist/index.html')
-        }
-        writeFileSync(indexPath, index.replace(marker, `<div id="root">${html}</div>`))
-        rmSync(cacheDir, { recursive: true, force: true })
-      },
-    },
-    {
       name: 'sw-cache-version',
-      writeBundle() {
+      writeBundle(_options, bundle) {
         const distPath = resolve(import.meta.dirname, 'dist')
         const swPath = resolve(import.meta.dirname, 'dist/sw.js')
         const indexHtml = readFileSync(resolve(distPath, 'index.html'), 'utf-8')
-        // Precache only the entry-point assets referenced by index.html so
-        // lazy-loaded chunks (emoji picker data, jszip, modals) are fetched
-        // and runtime-cached on demand instead of on first visit.
+        // Precache the entry assets and the Japanese landing's dictionary.
+        // Diary features are fetched and cached on demand.
         const entryAssets = new Set<string>()
         for (const match of indexHtml.matchAll(/(?:src|href)="\/assets\/([^"]+\.(?:js|css))"/g)) {
           entryAssets.add(`./assets/${match[1]}`)
         }
+        const japaneseDictionary = Object.values(bundle).find(chunk =>
+          chunk.type === 'chunk' && chunk.facadeModuleId === resolve(import.meta.dirname, 'src/i18n/ja.tsx'),
+        )
+        if (japaneseDictionary) entryAssets.add(`./${japaneseDictionary.fileName}`)
         const precacheAssets = Array.from(entryAssets).sort((a, b) => a.localeCompare(b))
         let content = readFileSync(swPath, 'utf-8')
           .replace('[] // __PRECACHE_ASSETS__', JSON.stringify(precacheAssets))

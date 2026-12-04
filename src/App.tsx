@@ -1,4 +1,4 @@
-import { useState, useEffect, Suspense } from 'react'
+import { useState, useEffect, Suspense, type ReactNode } from 'react'
 import { useAuth } from './hooks/useAuth'
 import { useTheme } from './hooks/useTheme'
 import { useAccentColor } from './hooks/useAccentColor'
@@ -12,8 +12,9 @@ import { RememberDevicePrompt } from './components/RememberDevicePrompt'
 import { AuthenticatedApp, loadAuthenticatedApp } from './components/lazy'
 import { AppIcon } from './components/AppIcon'
 import { StartupEntryPreview } from './components/StartupEntryPreview'
+import { DatabaseNotice } from './components/DatabaseNotice'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, initialDiaryDate } from './utils/date'
-import { useI18n } from './i18n'
+import { I18nProvider, useI18n, type Language } from './i18n'
 
 function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string; cachedContent?: string }) {
   const { t, locale } = useI18n()
@@ -88,7 +89,7 @@ function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string
   )
 }
 
-export default function App() {
+export default function App({ landingLanguage }: { landingLanguage: Language }) {
   const [initialDate] = useState(initialDiaryDate)
   const auth = useAuth(initialDate)
   const {
@@ -145,20 +146,14 @@ export default function App() {
       onClearError={clearVaultError} savedSessionConnection={savedSessionConnection} onRetrySavedSession={retrySavedSession} />
   ) : undefined
   const restoringScreen = <RestoringScreen selectedDate={restoringDate} cachedContent={startupPreview?.date === restoringDate ? startupPreview.content : undefined} />
+  const authResolved = status === 'signedOut'
+  const showLanding = (status === 'initializing' && !hadSession) || (authResolved && !tokenExpired)
 
-  if (status === 'initializing') {
-    // A returning session restores into the app shell; everyone else (including
-    // crawlers and first-time visitors) sees the landing, which matches the
-    // build-time prerendered HTML so there is no flash before React mounts.
-    return hadSession
-      ? restoringScreen
-      : <Landing googleConnection={googleConnection} onRetryConnection={() => { void retryGoogleConnection() }} signingIn={signingIn} email={email} passkeyGate={passkeyGate} onLockVault={vaultStatus === 'unlocked' ? lockVault : undefined} onSignIn={() => signIn()} onUseAnotherAccount={() => signIn({ selectAccount: true })} onRetry={() => retryAfterExpired()} authError={authError} onDismissAuthError={clearAuthError} />
-  }
-
-  if (status === 'signedOut' && !tokenExpired) {
-    return (
+  let content: ReactNode
+  if (showLanding) {
+    content = (
       <Landing
-        rememberDevicePrompt={rememberDeviceRetry && vaultStatus === 'unlocked' && <RememberDevicePrompt retryDays={rememberDeviceRetry} onClose={dismissRememberDevice} />}
+        rememberDevicePrompt={authResolved && rememberDeviceRetry && vaultStatus === 'unlocked' && <RememberDevicePrompt retryDays={rememberDeviceRetry} onClose={dismissRememberDevice} />}
         googleConnection={googleConnection}
         onRetryConnection={() => { void retryGoogleConnection() }}
         signingIn={signingIn}
@@ -169,27 +164,36 @@ export default function App() {
         onUseAnotherAccount={() => signIn({ selectAccount: true })}
         onRetry={() => retryAfterExpired()}
         tokenExpired={tokenExpired}
-        authResolved
+        authResolved={authResolved}
         authError={authError}
         onDismissAuthError={clearAuthError}
       />
     )
+  } else if (status === 'initializing') {
+    content = restoringScreen
+  } else {
+    content = (
+      <Suspense fallback={restoringScreen}>
+        <AuthenticatedApp
+          auth={auth}
+          theme={theme}
+          accent={accent}
+          font={font}
+          fontSizeControl={fontSizeControl}
+          editorDirty={editorDirty}
+          onEditorDirtyChange={setEditorDirty}
+          updatePending={updatePending}
+          dismissUpdate={dismissUpdate}
+          applyUpdate={applyUpdate}
+        />
+      </Suspense>
+    )
   }
 
   return (
-    <Suspense fallback={restoringScreen}>
-      <AuthenticatedApp
-        auth={auth}
-        theme={theme}
-        accent={accent}
-        font={font}
-        fontSizeControl={fontSizeControl}
-        editorDirty={editorDirty}
-        onEditorDirtyChange={setEditorDirty}
-        updatePending={updatePending}
-        dismissUpdate={dismissUpdate}
-        applyUpdate={applyUpdate}
-      />
-    </Suspense>
+    <I18nProvider landingLanguage={showLanding ? landingLanguage : undefined}>
+      <DatabaseNotice />
+      {content}
+    </I18nProvider>
   )
 }

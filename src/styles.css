@@ -446,7 +446,8 @@ body {
   gap: 0.35rem;
   margin-top: 0.75rem;
 }
-.login-lang-toggle button {
+.login-lang-toggle button,
+.login-lang-toggle a {
   background: none;
   border: none;
   cursor: pointer;
@@ -456,7 +457,10 @@ body {
   color: var(--text-muted);
   padding: 0;
 }
-.login-lang-toggle button[aria-pressed="true"] {
+.login-lang-toggle a { text-decoration: none; }
+.login-lang-toggle a:hover { text-decoration: underline; }
+.login-lang-toggle button[aria-pressed="true"],
+.login-lang-toggle a[aria-current="page"] {
   font-weight: 600;
   color: var(--text);
 }
@@ -465,7 +469,7 @@ body {
   margin: 0 0.15rem;
 }
 
-/* ── Landing (signed-out marketing page at /) ── */
+/* ── Signed-out landing pages ── */
 /* Returning sessions (linger_had_session) hide the prerendered landing before
    React mounts, so they go straight to the restoring shell with no flash.
    The flag is set by an inline script in index.html. */

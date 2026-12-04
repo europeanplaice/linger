@@ -21,10 +21,7 @@ interface Props {
   rememberDevicePrompt?: ReactNode
 }
 
-// The signed-out view at `/`. The hero is the existing sign-in card; the
-// long-form marketing content below makes `/` the canonical, crawlable landing
-// page (it is rendered into the initial HTML by the build-time prerender). The
-// copy here is intentionally English — it is the canonical content for `/`.
+// Also rendered at build time for the English and Japanese landing pages.
 export function Landing({ passkeyGate, onLockVault, onSignIn, onUseAnotherAccount, onRetry, tokenExpired, authResolved, authError, onDismissAuthError, googleConnection, onRetryConnection, signingIn, email, rememberDevicePrompt }: Props) {
   const { t, setTitleOverride } = useI18n()
   const l = t.landing

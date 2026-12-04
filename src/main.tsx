@@ -5,22 +5,22 @@ import './styles.css'
 import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { registerServiceWorker } from './registerServiceWorker.ts'
-import { I18nProvider, preloadLanguage } from './i18n.tsx'
-import { DatabaseNotice } from './components/DatabaseNotice.tsx'
+import { preloadLanguage } from './i18n.tsx'
+import { landingPaths } from './landingPaths'
 
 registerServiceWorker()
+
+const path = window.location.pathname
+const landingLanguage = path === landingPaths.ja || path === '/ja' ? 'ja' : 'en'
 
 function mountApp() {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <ErrorBoundary>
-        <I18nProvider>
-          <DatabaseNotice />
-          <App />
-        </I18nProvider>
+        <App landingLanguage={landingLanguage} />
       </ErrorBoundary>
     </StrictMode>,
   )
 }
 
-void preloadLanguage().catch(() => {}).finally(mountApp)
+void Promise.allSettled([preloadLanguage(), preloadLanguage(landingLanguage)]).then(mountApp)

@@ -1,4 +1,5 @@
 import { AppIcon } from './AppIcon'
+import { LoginLanguageSwitcher } from './LoginLanguageSwitcher'
 import { useI18n } from '../i18n'
 import type { AuthErrorCode, GoogleConnection } from '../hooks/useAuth'
 import { authFeedback } from '../lib/authFeedback'
@@ -20,7 +21,7 @@ interface Props {
 }
 
 export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetry, tokenExpired, authResolved, authError, googleConnection, onRetryConnection, signingIn, email, as = 'main' }: Props) {
-  const { t, language, setLanguage } = useI18n()
+  const { t } = useI18n()
 
   const cardBody = (
     <>
@@ -78,23 +79,7 @@ export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetr
             {t.login.termsOfService}
           </a>
         </p>
-        <div className="login-lang-toggle">
-          <button
-            type="button"
-            aria-pressed={language === 'en'}
-            onClick={() => setLanguage('en')}
-          >
-            EN
-          </button>
-          <span aria-hidden="true">·</span>
-          <button
-            type="button"
-            aria-pressed={language === 'ja'}
-            onClick={() => setLanguage('ja')}
-          >
-            日本語
-          </button>
-        </div>
+        <LoginLanguageSwitcher />
     </>
   )
 

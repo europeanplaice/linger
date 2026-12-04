@@ -7,6 +7,7 @@ function scopedUrl(path) {
 }
 
 const APP_SHELL_URL = scopedUrl('./')
+const JAPANESE_SHELL_URL = scopedUrl('./ja/')
 const PRIVACY_PAGE_URL = scopedUrl('./privacy.html')
 const SHARE_TARGET_URL = scopedUrl('./share-target')
 const SHARE_FIELDS = ['title', 'text', 'url']
@@ -15,6 +16,7 @@ const pendingShares = new Map()
 const NAVIGATION_CACHE_KEYS = new Map([
   [APP_SHELL_URL, APP_SHELL_URL],
   [scopedUrl('./index.html'), APP_SHELL_URL],
+  [JAPANESE_SHELL_URL, JAPANESE_SHELL_URL],
   [scopedUrl('./privacy'), PRIVACY_PAGE_URL],
   [PRIVACY_PAGE_URL, PRIVACY_PAGE_URL],
 ])
@@ -22,6 +24,7 @@ const NAVIGATION_CACHE_KEYS = new Map([
 const APP_SHELL = [
   APP_SHELL_URL,
   scopedUrl('./index.html'),
+  JAPANESE_SHELL_URL,
   scopedUrl('./manifest.webmanifest'),
   scopedUrl('./favicon.svg'),
   scopedUrl('./icon.svg'),
