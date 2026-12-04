@@ -20,7 +20,7 @@ test.describe('i18n', () => {
     await expect(page.getByRole('heading', { name: 'What is Linger?' })).toBeVisible()
   })
 
-  test('defaults to Japanese when browser language is not ja/en', async ({ browser }) => {
+  test('defaults to English when the browser language is unsupported', async ({ browser }) => {
     const context = await browser.newContext({ locale: 'fr-FR' })
     const page = await context.newPage()
 
@@ -33,8 +33,8 @@ test.describe('i18n', () => {
       window.loginScreenHarness.render()
     })
 
-    await expect(page.getByRole('button', { name: 'Google でログイン' })).toBeVisible()
-    await expect(page.locator('html')).toHaveAttribute('lang', 'ja')
+    await expect(page.getByRole('button', { name: 'Sign in with Google' })).toBeVisible()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
     await expect(page).toHaveTitle('Linger')
 
     await context.close()
