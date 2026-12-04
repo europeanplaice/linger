@@ -56,10 +56,10 @@ function App({ autoSave: initialAutoSave, modalOpen: initialOpen, themeMode: ini
     })
   }, [])
 
-  const handleExport = useCallback(async (onProgress: (done: number, total: number) => void) => {
+  const handleExport = useCallback(async (_dates: string[], onProgress: (done: number, total: number) => void) => {
     exportCalls.push({ hasProgress: typeof onProgress === 'function' })
     if (exportReject) throw new Error('Export failed')
-    return []
+    return { entries: [], missing: [], failed: [] }
   }, [])
 
   const handleImport = useCallback(async (

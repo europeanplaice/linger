@@ -16,6 +16,7 @@ import type { ThemeMode } from '../hooks/useTheme'
 import type { AccentColor } from '../hooks/useAccentColor'
 import { FONT_SIZE_VALUES, type FontSize } from '../hooks/useFontSize'
 import type { ImportResult } from '../hooks/useDiary'
+import type { DiaryExportResult } from '../types'
 import type { HolidayCountry } from '../utils/holidays'
 import { HOLIDAY_COUNTRY_CODES, isHolidayCountry } from '../utils/holidays'
 import { loadS3Settings, saveS3Settings, testS3Settings, precheckS3Settings, retryS3Backfill, resyncS3Backfill, listS3RestoreCandidates, restoreS3Entry } from '../api/s3Settings'
@@ -141,7 +142,8 @@ interface SettingsModalProps {
   holidayCountry: HolidayCountry
   onHolidayCountryChange: (country: HolidayCountry) => void
   dates: string[]
-  onExport: (onProgress: (done: number, total: number) => void) => Promise<{ date: string; content: string }[]>
+  exportScopeKey?: string
+  onExport: (dates: string[], onProgress: (done: number, total: number) => void) => Promise<DiaryExportResult>
   onImport: (entries: { date: string; content: string }[], onProgress: (done: number, total: number) => void) => Promise<ImportResult>
   onClose: () => void
   onSignOut: () => void
@@ -170,7 +172,7 @@ interface SettingsModalProps {
   onEntryRestored?: () => void
 }
 
-export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontToggle, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored }: SettingsModalProps) {
+export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontToggle, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored }: SettingsModalProps) {
   const { t, locale, language, setLanguage } = useI18n()
   const reducedMotion = useReducedMotion()
   const [pendingDelete, setPendingDelete] = useState<Milestone | null>(null)
@@ -1123,9 +1125,9 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                   <span className="settings-item-label">{t.settings.exportAllEntries}</span>
                   <InfoTip text={t.settings.exportHelp} />
                 </span>
-                <ExportButton dates={dates} onExport={async progress => {
+                <ExportButton key={exportScopeKey} dates={dates} onExport={async (exportDates, progress) => {
                   setDataTransfers(count => count + 1)
-                  try { return await onExport(progress) } finally { setDataTransfers(count => count - 1) }
+                  try { return await onExport(exportDates, progress) } finally { setDataTransfers(count => count - 1) }
                 }} />
               </div>
               <div className="settings-item">

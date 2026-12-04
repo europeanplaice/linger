@@ -3891,6 +3891,7 @@ dialog.signout-confirm-dialog {
   gap: 0.8rem;
   margin: auto;
 }
+dialog.export-confirm-dialog { max-height: 90vh; }
 dialog.s3-overwrite-confirm-dialog {
   width: min(420px, 92vw);
 }
@@ -3924,6 +3925,28 @@ dialog.signout-confirm-dialog::backdrop {
   line-height: 1.5;
   margin: 0;
 }
+.export-result {
+  max-height: min(42vh, 300px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.export-result-dates,
+.export-result-errors,
+.export-result-error,
+.export-progress-status,
+.export-success-status {
+  font-size: 0.82rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.export-result-errors ul {
+  margin: 0.35rem 0 0;
+  padding-left: 1.2rem;
+}
+.export-result-errors li + li { margin-top: 0.3rem; }
+.export-result-error { color: var(--danger, #b42318); margin-top: 0.6rem; }
+.export-success-status { color: var(--text-muted); margin-top: 0.4rem; }
 .export-format-note {
   font-size: 0.8rem;
   color: var(--text-muted);
@@ -4048,6 +4071,7 @@ dialog.related-preview-dialog::backdrop {
   gap: 0.6rem;
   margin-top: 0.3rem;
 }
+.export-confirm-actions { flex-shrink: 0; flex-wrap: wrap; }
 .export-confirm-cancel,
 .import-confirm-cancel,
 .signout-confirm-cancel {
@@ -4772,6 +4796,14 @@ dialog.milestone-form-dialog::backdrop {
   gap: 0.4rem;
 }
 .editor-actions button:disabled { opacity: 0.5; cursor: default; }
+.editor-actions .btn-search-return {
+  padding: 0.25rem 0.45rem;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+.editor-actions .btn-search-return:hover { color: var(--accent); border-color: var(--accent); background: var(--card-bg); }
 .editor-actions .btn-today-fab { display: none; }
 @media (min-width: 641px) {
   .editor-date-group .btn-day-nav:first-of-type {
@@ -5626,7 +5658,6 @@ dialog.history-dialog::backdrop {
   cursor: default;
   white-space: pre-wrap;
   word-break: break-word;
-  will-change: opacity, transform, filter;
 }
 .history-preview-diff > div {
   padding: 0;
@@ -5695,7 +5726,6 @@ dialog.history-dialog::backdrop {
   background-image: linear-gradient(90deg, transparent, var(--skeleton-overlay), transparent);
   background-size: 220% 100%;
   animation: entry-skeleton-shimmer 1.4s ease-in-out infinite;
-  will-change: opacity, transform;
 }
 .history-preview-skeleton {
   flex: 1;
@@ -5704,7 +5734,6 @@ dialog.history-dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 0.9rem;
-  will-change: opacity, transform;
 }
 .history-preview-skeleton-row {
   height: 1.1rem;
@@ -5714,10 +5743,17 @@ dialog.history-dialog::backdrop {
   background-image: linear-gradient(90deg, transparent, var(--skeleton-overlay), transparent);
   background-size: 220% 100%;
   animation: entry-skeleton-shimmer 1.4s ease-in-out infinite;
-  will-change: opacity, transform;
 }
-.history-preview-skeleton-row.short { width: 40%; }
-.history-preview-skeleton-row.medium { width: 65%; }
+@media (prefers-reduced-motion: no-preference) {
+  .history-preview-diff { animation: history-preview-in 120ms ease-out; }
+}
+@keyframes history-preview-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .history-skeleton-row, .history-preview-skeleton-row { animation: none; }
+}
 .history-list-error,
 .history-preview-error {
   padding: 0.75rem 1rem;
@@ -5786,6 +5822,9 @@ dialog.history-dialog::backdrop {
   }
 
   .btn-menu { display: block; }
+
+  .btn-search-return-label { display: none; }
+  .editor-actions .btn-search-return { min-width: 44px; min-height: 44px; }
 
   .btn-close-sidebar { display: inline-block; }
 

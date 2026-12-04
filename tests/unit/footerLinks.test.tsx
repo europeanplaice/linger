@@ -53,7 +53,7 @@ describe('footer links', () => {
           holidayCountry="off"
           onHolidayCountryChange={noop}
           dates={[]}
-          onExport={async () => []}
+          onExport={async () => ({ entries: [], missing: [], failed: [] })}
           onImport={async () => ({ imported: [], skipped: [], failed: [] })}
           onClose={noop}
           onSignOut={noop}

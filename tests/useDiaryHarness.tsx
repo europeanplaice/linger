@@ -6,7 +6,7 @@ import { getAllDrafts } from '../src/lib/draftStorage'
 import { setActiveAccount } from '../src/lib/accountSession'
 import { clearVaultKey, unlockVaultWithKey } from '../src/lib/passkeyVault'
 import type { CachedEntry } from '../src/lib/diaryCache'
-import type { LoadedDiaryEntry } from '../src/types'
+import type { DiaryExportResult, LoadedDiaryEntry } from '../src/types'
 import type { ImportResult } from '../src/hooks/useDiary'
 import { setOAuthCredentials } from '../src/lib/oauthCredentials'
 import { mockUploadUrl } from './helpers/mockGoogleDrive'
@@ -78,7 +78,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 type SaveFn = (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null) => Promise<LoadedDiaryEntry>
 type GetContentFn = (date: string, options?: { forceNetwork?: boolean; background?: boolean }) => Promise<LoadedDiaryEntry | null>
 type SearchFn = (query: string) => Promise<{ results: { date: string; snippet: string }[]; unindexedCount: number; totalCount: number }>
-type ExportAllFn = (onProgress?: (done: number, total: number) => void) => Promise<{ date: string; content: string }[]>
+type ExportAllFn = (onProgress?: (done: number, total: number) => void) => Promise<DiaryExportResult>
 type ImportAllFn = (entries: { date: string; content: string }[], onProgress?: (done: number, total: number) => void) => Promise<ImportResult>
 let _save: SaveFn | null = null
 let _getContent: GetContentFn | null = null
@@ -103,7 +103,7 @@ function Harness() {
     _save = diary.save
     _getContent = diary.getContent
     _search = diary.search
-    _exportAll = diary.exportAll
+    _exportAll = progress => diary.exportAll(diary.dates, progress)
     _importAll = diary.importAll
     _refreshEntries = diary.refreshEntries
     _retryPendingSave = diary.retryPendingSave

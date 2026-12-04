@@ -160,12 +160,15 @@ export function AuthenticatedApp({
     catch { setLegacyRecoveryError(true) }
   }, [email])
   const [folderRevision, setFolderRevision] = useState(0)
+  const [folderRequest, setFolderRequest] = useState<Promise<void> | null>(null)
   const tfIdf = useTfIdfSearch(status === 'signedIn' ? email : null, folderRevision)
   const isOnline = useOnline()
   const previewParams = new URLSearchParams(window.location.search).getAll('preview')
   const forceEmptyState = previewParams.includes('empty-state')
   const [selectedDate, setSelectedDate] = useState(initialDiaryDate)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const diaryContextKey = JSON.stringify([status, googleSub, email, folderRevision, !!folderRequest])
+  const [searchReturnContext, setSearchReturnContext] = useState<string | null>(null)
 
   useEffect(() => {
     const url = new URL(window.location.href)
@@ -365,10 +368,15 @@ export function AuthenticatedApp({
       else if (event.action === 'deleted') setSocketToast({ message: t.app.passkeyDeletedToast })
     } else if (event.type === 'FOLDER_CHANGED') {
       setSocketToast({ message: t.app.folderChangedToast })
-      void diary.refreshSocketEntries(undefined, true).then(() => {
+      const refresh = diary.refreshSocketEntries(undefined, true)
+      setFolderRequest(refresh)
+      setSearchReturnContext(null)
+      void refresh.then(() => {
         setFolderRevision(v => v + 1)
         setEntryRefreshSignal(v => v + 1)
-      }).catch(() => {})
+      }).catch(() => {}).finally(() => {
+        setFolderRequest(current => current === refresh ? null : current)
+      })
       void refreshMilestones()
       s3Backfill.refreshSettings()
       folderSharing.recheck()
@@ -591,6 +599,15 @@ export function AuthenticatedApp({
   }, [doNavigateToDate])
   selectDateRef.current = selectDate
 
+  const handleSearchResultSelect = useCallback((date: string) => {
+    setSearchReturnContext(diaryContextKey)
+    selectDate(date)
+  }, [selectDate, diaryContextKey])
+
+  const handleSearchQueryChange = useCallback(() => {
+    setSearchReturnContext(null)
+  }, [])
+
   const handleSelectRelated = useCallback((targetDate: string) => {
     if (targetDate !== selectedDateRef.current && editorDirtyRef.current) {
       pendingRelatedFromRef.current = selectedDateRef.current
@@ -803,6 +820,11 @@ export function AuthenticatedApp({
     }
   }, [])
 
+  const handleReturnToSearchResults = useCallback(() => {
+    if (isMobileLayout()) handleMenuClick()
+    requestAnimationFrame(() => searchBarRef.current?.focusSelectedResult())
+  }, [handleMenuClick])
+
   const handleGoToToday = useCallback(() => {
     selectDate(todayYmd())
   }, [selectDate])
@@ -956,7 +978,7 @@ export function AuthenticatedApp({
             <button className="btn-close-sidebar" onClick={closeSidebar} title={t.app.closeMenu} aria-label={t.app.closeMenu}>×</button>
           </div>
         </div>
-        <SearchBar ref={searchBarRef} onSearch={handleSearch} onSelect={selectDate} entriesLoading={diary.loading} />
+        <SearchBar key={diaryContextKey} ref={searchBarRef} onSearch={handleSearch} onSelect={handleSearchResultSelect} onQueryChange={handleSearchQueryChange} entriesLoading={diary.loading || !!folderRequest} />
         <CalendarView dates={datesSet} conflictedDates={conflictedDatesSet} selectedDate={selectedDate} onSelect={selectDate} onPrefetch={prefetchEntry} onMonthChange={prefetchMonth} holidayCountry={holidayCountry} milestones={milestones} />
         {diary.conflictedDates.length > 0 && (
           <div className="sidebar-status notice notice-warning" role="status">
@@ -1064,7 +1086,8 @@ export function AuthenticatedApp({
               onFontSizeChange={setFontSize}
               holidayCountry={holidayCountry}
               onHolidayCountryChange={setHolidayCountry}
-              dates={diary.dates}
+              dates={folderRequest ? [] : diary.dates}
+              exportScopeKey={diaryContextKey}
               onExport={diary.exportAll}
               onImport={async (entries, onProgress) => {
                 const account = getAccountSnapshot()
@@ -1145,6 +1168,8 @@ export function AuthenticatedApp({
           onSave={handleSave}
           onDelete={diary.remove}
           onMenuClick={handleMenuClick}
+          canReturnToSearch={searchReturnContext === diaryContextKey}
+          onReturnToSearch={handleReturnToSearchResults}
           onDirtyChange={onEditorDirtyChange}
           autoSave={autoSave}
           onPrevDay={onPrevDay}

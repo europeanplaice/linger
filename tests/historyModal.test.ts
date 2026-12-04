@@ -44,6 +44,32 @@ test.describe('HistoryModal — revision list', () => {
     await expect(items).toHaveCount(3)
   })
 
+  test('renders the oldest row at full opacity as soon as a long list arrives', async ({ page }) => {
+    await loadHarness(page)
+    const oldestOpacity = await page.evaluate(async () => {
+      const revisions = Array.from({ length: 60 }, (_, i) => ({
+        id: String(60 - i),
+        modifiedTime: new Date(Date.UTC(2026, 4, 1, 12, 0) - i * 60_000).toISOString(),
+      }))
+      const firstRender = new Promise<string>(resolve => {
+        const observer = new MutationObserver(() => {
+          const rows = document.querySelectorAll('.history-revision-list li')
+          if (rows.length !== revisions.length) return
+          observer.disconnect()
+          resolve(getComputedStyle(rows[rows.length - 1]).opacity)
+        })
+        observer.observe(document.body, { childList: true, subtree: true })
+      })
+      window.historyHarness.list({ status: 200, body: { revisions } })
+      window.historyHarness.content({ '1': { status: 200, body: { content: 'oldest entry' } } })
+      window.historyHarness.render()
+      return firstRender
+    })
+    expect(oldestOpacity).toBe('1')
+    await page.locator('.history-revision-item').last().click()
+    await expect(page.locator('.history-preview-diff')).toHaveText('oldest entry')
+  })
+
   test('shows "Current" badge only on the first (newest) revision', async ({ page }) => {
     await loadHarness(page)
     await renderModal(page)

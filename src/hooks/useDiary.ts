@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
-import type { DiaryEntry, DriveFileMeta, LoadedDiaryEntry } from '../types'
+import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError, DriveHttpError } from '../api/driveEntries'
 import { extractBestSnippet } from '../utils/tfidf'
 import { getAllCached, putCached, deleteCached, clearCache, syncCachedBatch } from '../lib/secureCache'
@@ -66,7 +66,7 @@ export interface DiaryState {
   savingCount: number
   pendingSaveDate: string | null
   retryPendingSave: () => Promise<LoadedDiaryEntry | null>
-  exportAll: (onProgress?: (done: number, total: number) => void) => Promise<{ date: string; content: string }[]>
+  exportAll: (dates: string[], onProgress?: (done: number, total: number) => void) => Promise<DiaryExportResult>
   importAll: (entries: { date: string; content: string }[], onProgress?: (done: number, total: number) => void) => Promise<ImportResult>
 }
 
@@ -1086,26 +1086,37 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     })
   }, [save])
 
-  const exportAll = useCallback(async (onProgress?: (done: number, total: number) => void): Promise<{ date: string; content: string }[]> => {
+  const exportAll = useCallback(async (requestedDates: string[], onProgress?: (done: number, total: number) => void): Promise<DiaryExportResult> => {
     const scope = getScope()
     if (!isSignedIn || !scope) throw new Error('Not signed in')
 
-    const dates = Array.from(cache.keys()).sort((a, b) => a.localeCompare(b))
+    const folderRevision = scope.folderRevision
+    const dates = [...new Set(requestedDates)].sort((a, b) => a.localeCompare(b))
     const total = dates.length
     let done = 0
-    const results = await mapWithConcurrency(dates, 4, async (date) => {
-      if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
-      const loaded = await getContent(date)
-      if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
+    const entries: DiaryEntry[] = []
+    const missing: string[] = []
+    const failed: { date: string; error: string }[] = []
+    await mapWithConcurrency(dates, 4, async (date) => {
+      if (!scope.active || scope.folderRevision !== folderRevision) throw new DOMException('Diary session or folder changed', 'AbortError')
+      try {
+        const loaded = await getContent(date)
+        if (!scope.active || scope.folderRevision !== folderRevision) throw new DOMException('Diary session or folder changed', 'AbortError')
+        if (!loaded) missing.push(date)
+        else entries.push({ date, content: loaded.entry.content })
+      } catch (e) {
+        if (!scope.active || scope.folderRevision !== folderRevision || (e instanceof DOMException && e.name === 'AbortError')) throw e
+        failed.push({ date, error: e instanceof Error ? e.message : String(e) })
+      }
       done += 1
       onProgress?.(done, total)
-      const entry = loaded?.entry
-      if (!entry) return { date, content: '' }
-      return { date, content: entry.content }
     })
 
-    return results
-  }, [isSignedIn, cache, getContent, getScope])
+    entries.sort((a, b) => a.date.localeCompare(b.date))
+    missing.sort()
+    failed.sort((a, b) => a.date.localeCompare(b.date))
+    return { entries, missing, failed }
+  }, [isSignedIn, getContent, getScope])
 
   // Imports previously-exported entries. Dates that already exist locally (or
   // that the server reports as a conflict, e.g. a stale cache snapshot) are

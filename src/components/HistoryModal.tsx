@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
+import { motion } from 'motion/react'
 import type { LoadedDiaryEntry } from '../types'
 import { useRevisions } from '../hooks/useRevisions'
 import { formatRevisionTime } from '../utils/date'
@@ -84,43 +84,15 @@ export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDir
       </div>
       <div className="history-modal-body">
         <div className="history-revision-list">
-          <AnimatePresence>
-            {listLoading && Array.from({ length: 5 }, (_, i) => (
-              <motion.div
-                key={i}
-                className="history-skeleton-row"
-                initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.98 }}
-                transition={{ duration: 0.18, delay: i * 0.025, ease: 'easeOut' }}
-              />
-            ))}
-          </AnimatePresence>
+          {listLoading && Array.from({ length: 5 }, (_, i) => (
+            <div key={i} className="history-skeleton-row" aria-hidden="true" />
+          ))}
           {!listLoading && listError && (
             <div className="history-list-error">{listError}</div>
           )}
-          <motion.ul
-            key={listLoading ? 'history-list-loading' : 'history-list-loaded'}
-            initial="hidden"
-            animate="show"
-            variants={{
-              hidden: {},
-              show: {
-                transition: {
-                  staggerChildren: 0.04,
-                  delayChildren: 0.03,
-                },
-              },
-            }}
-          >
+          <ul>
             {showUnsavedEntry && (
-              <motion.li
-                variants={{
-                  hidden: { opacity: 0, y: 8, scale: 0.98, filter: 'blur(3px)' },
-                  show: { opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' },
-                }}
-                transition={{ type: 'spring', stiffness: 520, damping: 34 }}
-              >
+              <li>
                 <button
                   type="button"
                   className={`history-revision-item${selectedId === '__unsaved__' ? ' selected' : ''}`}
@@ -130,17 +102,10 @@ export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDir
                   <span className="history-revision-time">{t.history.unsaved}</span>
                   <span className="history-revision-badge unsaved-badge">{t.history.unsaved}</span>
                 </button>
-              </motion.li>
+              </li>
             )}
             {!listLoading && !listError && revisions.map((rev, i) => (
-              <motion.li
-                key={rev.id}
-                variants={{
-                  hidden: { opacity: 0, y: 8, scale: 0.98, filter: 'blur(3px)' },
-                  show: { opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' },
-                }}
-                transition={{ type: 'spring', stiffness: 520, damping: 34 }}
-              >
+              <li key={rev.id}>
                 <button
                   type="button"
                   className={`history-revision-item${selectedId === rev.id ? ' selected' : ''}`}
@@ -150,71 +115,31 @@ export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDir
                   <span className="history-revision-time">{formatRevisionTime(rev.modifiedTime, locale, t.dates)}</span>
                   {i === 0 && !showUnsavedEntry && <span className="history-revision-badge">{t.history.current}</span>}
                 </button>
-              </motion.li>
+              </li>
             ))}
-          </motion.ul>
+          </ul>
         </div>
         <div className="history-preview-pane">
-          <AnimatePresence>
-            {previewLoading && (
-              <motion.div
-                className="history-preview-skeleton"
-                initial={{ opacity: 0, y: 8, scale: 0.99 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.99 }}
-                transition={{ duration: 0.18, ease: 'easeInOut' }}
-              >
-                {[80, 65, 90, 40, 75, 55].map((w, i) => (
-                  <motion.div
-                    key={i}
-                    className={`history-preview-skeleton-row${w <= 45 ? ' short' : w <= 70 ? ' medium' : ''}`}
-                    style={{ width: `${w}%` }}
-                    initial={{ opacity: 0, x: -8 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.16, delay: i * 0.025, ease: 'easeOut' }}
-                  />
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
-          {!previewLoading && previewError && (
-            <motion.div
-              key={`history-preview-error-${selectedId ?? 'none'}`}
-              className="history-preview-error"
-              initial={{ opacity: 0, y: 8, filter: 'blur(3px)' }}
-              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-            >
-              {previewError}
-            </motion.div>
+          {previewLoading && (
+            <div className="history-preview-skeleton" aria-hidden="true">
+              {[80, 65, 90, 40, 75, 55].map((width, i) => (
+                <div key={i} className="history-preview-skeleton-row" style={{ width: `${width}%` }} />
+              ))}
+            </div>
           )}
-          {!previewLoading && !previewError && diffSegments && (
-            <motion.div
-              key={`history-preview-diff-${selectedId ?? 'none'}`}
-              className="history-preview-diff"
-              initial={{ opacity: 0, y: 10, scale: 0.992, filter: 'blur(4px)' }}
-              animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-              transition={{ duration: 0.24, ease: 'easeOut' }}
-            >
-              {diffSegments.map((segment, index) => {
+          {!previewLoading && previewError && (
+            <div className="history-preview-error" role="alert">{previewError}</div>
+          )}
+          {!previewLoading && !previewError && (
+            <div key={selectedId} className="history-preview-diff">
+              {diffSegments ? diffSegments.map((segment, index) => {
                 const content = segment.value.split('\n').flatMap((line, lineIndex) =>
                   lineIndex === 0 ? [line] : [<br key={`br-${lineIndex}`} />, line],
                 )
                 if (segment.kind === 'plain') return <span key={index}>{content}</span>
                 return <span key={index} className={segment.kind === 'add' ? 'diff-add-word' : 'diff-remove-word'}>{content}</span>
-              })}
-            </motion.div>
-          )}
-          {!previewLoading && !previewError && !diffSegments && (
-            <motion.div
-              key={`history-preview-text-${selectedId ?? 'none'}`}
-              className="history-preview-diff"
-              initial={{ opacity: 0, y: 10, scale: 0.992, filter: 'blur(4px)' }}
-              animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-              transition={{ duration: 0.24, ease: 'easeOut' }}
-            >
-              {previewContent ?? ''}
-            </motion.div>
+              }) : previewContent}
+            </div>
           )}
           <div className="history-modal-footer">
             {restoreError && <span className="history-restore-error">{restoreError}</span>}

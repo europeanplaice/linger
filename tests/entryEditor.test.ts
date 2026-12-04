@@ -13,6 +13,8 @@ test('warns when an encrypted recovery draft cannot be written', async ({ page }
   await renderEditor(page, { token: 'test', autoSave: false })
   await page.locator('textarea.editor-textarea').fill('unsaved private text')
   await expect(page.getByRole('alert')).toContainText('Could not update the local recovery draft')
+  await page.evaluate(() => window.editorHarness.setOnline(false))
+  await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft not saved')
   await expect(page.locator('textarea.editor-textarea')).toHaveValue('unsaved private text')
 })
 
@@ -702,6 +704,49 @@ test.describe('EntryEditor — offline', () => {
       { date: '2026-05-01', content: 'auto written offline', baseVersion: '1' },
     ])
     await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+  })
+
+  test('reports local draft pending then confirms the current encrypted draft while Drive auto-sync waits', async ({ page }) => {
+    await loadHarness(page)
+    await clearDraftDb(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', token: 'tok', autoSave: true })
+
+    await page.evaluate(() => window.editorHarness.setOnline(false))
+    await page.fill('textarea.editor-textarea', 'current offline text')
+    const status = page.locator('.editor-save-status')
+    await expect(status).toHaveText('Saving encrypted draft on device…')
+    await expect(status).toHaveAttribute('data-phase', 'offline')
+    await expect(status).toHaveText('Encrypted draft saved · Drive sync pending')
+    await expect.poll(() => getDrafts(page)).toMatchObject([
+      { owner: 'test@example.com', date: '2026-05-01', content: 'current offline text' },
+    ])
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
+
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'next date text', '2')
+      window.editorHarness.setDate('2026-05-02')
+    })
+    await expect(page.locator('textarea.editor-textarea').last()).toHaveValue('next date text')
+    await expect(page.locator('.editor-save-status').last()).not.toContainText('Encrypted draft saved')
+  })
+
+  test('explains that a successfully saved offline draft still needs a manual Drive save', async ({ page }) => {
+    await loadHarness(page)
+    await clearDraftDb(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', token: 'tok', autoSave: false })
+
+    await page.evaluate(() => window.editorHarness.setOnline(false))
+    await page.fill('textarea.editor-textarea', 'manual offline text')
+    await expect.poll(() => getDrafts(page)).toMatchObject([
+      { owner: 'test@example.com', date: '2026-05-01', content: 'manual offline text' },
+    ])
+    await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft saved · Drive save is manual')
+    await expect(page.locator('button.btn-save')).toBeVisible()
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
+    await page.evaluate(() => window.editorHarness.setOnline(true))
+    await page.locator('button.btn-save').click()
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
   })
 
   test('auto-save mode navigates away offline after flushing the local draft without showing the unsaved banner', async ({ page }) => {

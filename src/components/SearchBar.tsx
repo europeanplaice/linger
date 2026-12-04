@@ -13,6 +13,7 @@ interface Result {
 interface Props {
   onSearch: (query: string) => Promise<SearchResult>
   onSelect: (date: string) => void
+  onQueryChange?: () => void
   entriesLoading: boolean
 }
 
@@ -40,9 +41,10 @@ const QUERY_WARN_THRESHOLD = 400
 
 export interface SearchBarHandle {
   focus(): void
+  focusSelectedResult(): void
 }
 
-export const SearchBar = memo(forwardRef<SearchBarHandle, Props>(function SearchBar({ onSearch, onSelect, entriesLoading }, ref) {
+export const SearchBar = memo(forwardRef<SearchBarHandle, Props>(function SearchBar({ onSearch, onSelect, onQueryChange, entriesLoading }, ref) {
   const { t, locale } = useI18n()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<Result[]>([])
@@ -53,11 +55,17 @@ export const SearchBar = memo(forwardRef<SearchBarHandle, Props>(function Search
   const timerRef = useRef<number | undefined>(undefined)
   const abortRef = useRef<AbortController | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const selectedResultRef = useRef<HTMLButtonElement>(null)
 
   useImperativeHandle(ref, () => ({
     focus() {
       inputRef.current?.focus()
       inputRef.current?.select()
+    },
+    focusSelectedResult() {
+      const selected = selectedResultRef.current
+      if (selected?.isConnected) selected.focus({ preventScroll: true })
+      else inputRef.current?.focus()
     },
   }))
 
@@ -130,7 +138,11 @@ export const SearchBar = memo(forwardRef<SearchBarHandle, Props>(function Search
           placeholder={t.search.placeholder}
           aria-label={t.search.placeholder}
           value={query}
-          onChange={e => setQuery(e.target.value)}
+          onChange={e => {
+            setQuery(e.target.value)
+            selectedResultRef.current = null
+            onQueryChange?.()
+          }}
           maxLength={QUERY_MAX_LENGTH}
           aria-describedby={nearLimit ? 'search-char-count' : undefined}
         />
@@ -173,7 +185,10 @@ export const SearchBar = memo(forwardRef<SearchBarHandle, Props>(function Search
             <ul className="search-results">
               {results.map(r => (
                 <li key={r.date}>
-                  <button type="button" onClick={() => { onSelect(r.date); setQuery(''); setResults([]); setSearched(false); setFailedCount(0); setTotalCount(0) }}>
+                  <button data-search-date={r.date} type="button" onClick={event => {
+                    selectedResultRef.current = event.currentTarget
+                    onSelect(r.date)
+                  }}>
                     <span className="search-date">{diaryDateLabel(r.date, true, 'long', locale)}</span>
                     <span className="search-snippet">…{highlightSnippet(r.snippet, query)}…</span>
                   </button>

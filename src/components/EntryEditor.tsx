@@ -26,7 +26,7 @@ import { useSwipeNav } from '../hooks/useSwipeNav'
 import { useHolidays } from '../hooks/useHolidays'
 import type { HolidayCountry } from '../utils/holidays'
 import { haptics } from '../utils/haptics'
-import { Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, Share2, Sparkles, Trash2 } from 'lucide-react'
+import { Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, Search, Share2, Sparkles, Trash2 } from 'lucide-react'
 
 const dayNavWhileTap = { scale: 0.82 }
 const dayNavTransition = { type: 'spring' as const, stiffness: 600, damping: 25 }
@@ -88,6 +88,8 @@ interface Props {
   onSave: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: DiarySaveOptions) => Promise<LoadedDiaryEntry>
   onDelete: (date: string, target?: { fileId: string; baseVersion: string }) => Promise<void>
   onMenuClick: () => void
+  canReturnToSearch?: boolean
+  onReturnToSearch?: () => void
   onDirtyChange: (isDirty: boolean) => void
   autoSave: boolean
   onPrevDay: () => void
@@ -258,7 +260,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError }: Props) {
+export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError }: Props) {
   const { t, locale, language } = useI18n()
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
@@ -275,6 +277,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const [draftReadFailed, setDraftReadFailed] = useState(false)
   const [draftKeyMismatch, setDraftKeyMismatch] = useState(false)
   const [draftWriteFailed, setDraftWriteFailed] = useState(false)
+  const draftWriteGenRef = useRef(0)
+  const [offlineDraftWrite, setOfflineDraftWrite] = useState<{ date: string; content: string; state: 'pending' | 'saved' | 'failed' } | null>(null)
   useEffect(() => {
     const warn = () => setDraftWriteFailed(true)
     window.addEventListener(DRAFT_STORAGE_ERROR_EVENT, warn)
@@ -740,6 +744,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setDraftReadFailed(false)
     setDraftKeyMismatch(false)
     setDraftWriteFailed(false)
+    setOfflineDraftWrite(null)
+    draftWriteGenRef.current++
     setHasConflict(false)
     setConflictRemote(null)
     setFollowupMergeBase(null)
@@ -893,23 +899,27 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const isDirty = text !== savedText
   const draftTimerRef = useRef<number | null>(null)
-  const draftWriteGenRef = useRef(0)
   const savingContentRef = useRef<string | null>(null)
 
-  const persistLocalDraft = useCallback((content: string, forDate: string, conflicted = false): Promise<boolean> => {
-    if (!draftOwner) return Promise.resolve(false)
-    if (currentDateRef.current !== forDate) return Promise.resolve(true)
-    const alreadyPreserved = () => !conflicted && (content === savedTextRef.current || (savingRef.current && savingContentRef.current === content))
-    if (alreadyPreserved()) return Promise.resolve(true)
+  const persistLocalDraft = useCallback(async (content: string, forDate: string, conflicted = false): Promise<boolean> => {
+    if (!draftOwner) return false
+    if (currentDateRef.current !== forDate) return true
+    // An online Drive request in flight is already the recovery path for its
+    // snapshot. Offline edits still need a completed encrypted local write.
+    const alreadyPreserved = () => !conflicted && (
+      content === savedTextRef.current ||
+      (isOnline && savingRef.current && savingContentRef.current === content)
+    )
+    if (alreadyPreserved()) return true
     const gen = ++draftWriteGenRef.current
-    return getDraft(forDate, draftOwner).then(existing => {
-      if (
-        draftWriteGenRef.current !== gen ||
-        alreadyPreserved() ||
-        textRef.current !== content ||
-        currentDateRef.current !== forDate
-      ) return true
-      return putDraft({
+    if (!conflicted && !isOnline && currentDateRef.current === forDate && textRef.current === content) {
+      setOfflineDraftWrite({ date: forDate, content, state: 'pending' })
+    }
+    const isCurrent = () => draftWriteGenRef.current === gen && currentDateRef.current === forDate && textRef.current === content
+    try {
+      const existing = await getDraft(forDate, draftOwner)
+      if (!isCurrent() || alreadyPreserved()) return true
+      await putDraft({
         owner: draftOwner,
         date: forDate,
         content,
@@ -918,17 +928,20 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         baseContent: baseContentRef.current,
         savedAt: nextDraftCheckpointTime(),
         conflicted: conflicted || existing?.conflicted,
-      }).then(() => true)
-    }).then((ok) => {
-      if (ok && draftWriteGenRef.current === gen && currentDateRef.current === forDate && textRef.current === content) {
+      })
+      if (isCurrent()) {
         setDraftWriteFailed(false)
+        if (!conflicted && !isOnline) setOfflineDraftWrite({ date: forDate, content, state: 'saved' })
       }
-      return ok
-    }).catch(() => {
-      if (currentDateRef.current === forDate) setDraftWriteFailed(true)
+      return true
+    } catch {
+      if (isCurrent()) {
+        setDraftWriteFailed(true)
+        if (!conflicted && !isOnline) setOfflineDraftWrite({ date: forDate, content, state: 'failed' })
+      }
       return false
-    })
-  }, [draftOwner, baseVersionRef, savedTextRef, savingRef, textRef])
+    }
+  }, [draftOwner, baseVersionRef, savedTextRef, savingRef, textRef, isOnline])
 
   const flushLocalDraft = useCallback((): Promise<boolean> => {
     if (draftTimerRef.current !== null) {
@@ -947,6 +960,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   useEffect(() => {
     if (!draftOwner || (!isDirty && !hasConflict) || loading || isComposing) return
     const content = text
+    if (!isOnline && isDirty) setOfflineDraftWrite({ date, content, state: 'pending' })
     const timer = window.setTimeout(() => {
       if (draftTimerRef.current === timer) draftTimerRef.current = null
       void persistLocalDraft(content, date, hasConflict)
@@ -956,7 +970,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       window.clearTimeout(timer)
       if (draftTimerRef.current === timer) draftTimerRef.current = null
     }
-  }, [date, draftOwner, isDirty, loading, hasConflict, isComposing, text, persistLocalDraft])
+  }, [date, draftOwner, isDirty, loading, hasConflict, isComposing, text, persistLocalDraft, isOnline])
 
   // Flush the 350ms debounced local draft immediately when the tab is hidden or
   // leaving so keystrokes typed in the last moments are still recovered locally.
@@ -1869,9 +1883,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
   }
 
+  const currentOfflineDraftState = offlineDraftWrite?.date === date && offlineDraftWrite.content === text
+    ? offlineDraftWrite.state
+    : null
   const savePhase = hasConflict ? 'conflict'
     : saving ? 'saving'
-    : !isOnline && isDirty && (autoSave || pendingOfflineSave) ? 'offline'
+    : !isOnline && isDirty && (autoSave || pendingOfflineSave || (draftOwner !== null && currentOfflineDraftState !== null)) ? 'offline'
     : status === t.entry.saveFailed && isDirty ? 'error'
     : autoSave && autoSavePaused && isDirty ? 'paused'
     : isDirty ? 'waiting'
@@ -1880,6 +1897,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const saveStatusText = savePhase === 'conflict' ? t.entry.changedElsewhere
     : savePhase === 'saving' && !autoSave ? t.common.savingEllipsis
+    : savePhase === 'offline' && currentOfflineDraftState === 'pending' ? t.entry.offlineDraftPending
+    : savePhase === 'offline' && currentOfflineDraftState === 'failed' ? t.entry.offlineDraftFailed
+    : savePhase === 'offline' && currentOfflineDraftState === 'saved' && (autoSave || pendingOfflineSave) ? t.entry.offlineDraftSaved
+    : savePhase === 'offline' && currentOfflineDraftState === 'saved' ? t.entry.offlineDraftSavedManual
     : savePhase === 'offline' ? t.entry.saveSyncPending
     : savePhase === 'error' ? t.entry.saveFailed
     : savePhase === 'paused' ? t.entry.autoSavePaused
@@ -1894,7 +1915,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     || status === t.session.saveStillDraft
     || status === t.session.saveStillUnsaved ? 'error' : 'info'
   const saveAction: 'save' | 'save-now' | 'retry' | null =
-    !isDirty || hasConflict || saving || loading || loadFailed || savePhase === 'offline'
+    !isDirty || hasConflict || saving || loading || loadFailed || (savePhase === 'offline' && (autoSave || pendingOfflineSave))
       ? null
       : savePhase === 'error' ? 'retry'
       : savePhase === 'paused' ? 'save-now'
@@ -2050,6 +2071,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           >›</motion.button>
         </div>
         <div className="editor-actions">
+          {canReturnToSearch && onReturnToSearch && (
+            <button className="btn-search-return" type="button" onPointerDown={preventFocusSteal} onClick={onReturnToSearch} aria-label={t.search.returnToResults} title={t.search.returnToResults}>
+              <Search className="btn-icon" size={15} aria-hidden="true" />
+              <span className="btn-search-return-label">{t.search.returnToResults}</span>
+            </button>
+          )}
           <AnimatePresence>
             {isDirty && !loading && !saving && !autoSave && (
               <motion.button
@@ -2212,7 +2239,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             <span
               className={`editor-save-status${!saveStatusVisible ? ' sr-only' : ` editor-save-status--${savePhase}`}`}
               data-phase={savePhase}
-              title={savePhase === 'offline' ? t.entry.offlineSavePending : undefined}
+              title={savePhase === 'offline' ? saveStatusText : undefined}
               role="status"
               aria-live="polite"
             >

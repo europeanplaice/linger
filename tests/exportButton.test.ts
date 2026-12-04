@@ -47,6 +47,47 @@ test.describe('ExportButton', () => {
     expect(await zip.file('diary-2026-05-02.txt')?.async('string')).toBe('second entry')
   })
 
+  test('shows failed dates, retries only unresolved dates, and preserves a valid empty entry', async ({ page }) => {
+    await page.goto(`${baseUrl}/tests/exportButtonHarness.html`)
+    await page.evaluate(() => window.exportButtonHarness.render([
+      { date: '2026-05-01', content: '' },
+      { date: '2026-05-02', content: 'second entry' },
+    ], { failOnceDates: ['2026-05-02'] }))
+    await page.locator('.btn-export-modern').click()
+    await page.locator('.export-confirm-start').click()
+    await expect(page.locator('.export-result')).toContainText('Ready to export: 1 of 2. Missing: 0. Failed: 1.')
+    await expect(page.locator('.export-result')).toContainText('2026-05-02: Temporary read error')
+
+    const downloadPromise = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Retry unresolved dates' }).click()
+    const download = await downloadPromise
+    expect(await page.evaluate(() => window.exportButtonHarness.exportCalls())).toBe(2)
+    expect(await page.evaluate(() => window.exportButtonHarness.progressCalls())).toEqual([{ done: 1, total: 1 }])
+    const zip = await JSZip.loadAsync(await readDownload(download))
+    expect(Object.keys(zip.files).sort()).toEqual(['diary-2026-05-01.txt', 'diary-2026-05-02.txt', 'index.html'])
+    expect(await zip.file('diary-2026-05-01.txt')?.async('string')).toBe('')
+    expect(await zip.file('diary-2026-05-02.txt')?.async('string')).toBe('second entry')
+    await expect(page.locator('.export-success-status')).toContainText('ZIP created with 2 entries.')
+  })
+
+  test('offers a clearly partial ZIP and lists dates that were missing', async ({ page }) => {
+    await page.goto(`${baseUrl}/tests/exportButtonHarness.html`)
+    await page.evaluate(() => window.exportButtonHarness.render([
+      { date: '2026-05-01', content: 'saved entry' },
+      { date: '2026-05-02', content: 'missing entry' },
+    ], { missingDates: ['2026-05-02'] }))
+    await page.locator('.btn-export-modern').click()
+    await page.locator('.export-confirm-start').click()
+    await expect(page.locator('.export-result')).toContainText('Ready to export: 1 of 2. Missing: 1. Failed: 0.')
+    await expect(page.locator('.export-result')).toContainText('Missing dates: 2026-05-02')
+
+    const downloadPromise = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Save partial ZIP' }).click()
+    const zip = await JSZip.loadAsync(await readDownload(await downloadPromise))
+    expect(Object.keys(zip.files).sort()).toEqual(['diary-2026-05-01.txt', 'index.html'])
+    expect(await zip.file('diary-2026-05-01.txt')?.async('string')).toBe('saved entry')
+  })
+
   test('imports an exported zip without changing Unicode, newlines, or empty entries', async ({ page }) => {
     const entries = [
       { date: '2026-05-01', content: '日本語 🌸\nsecond line\r\nlast line' },

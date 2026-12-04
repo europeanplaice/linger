@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SearchBar } from '../../src/components/SearchBar'
 import type { SearchResult } from '../../src/hooks/useDiary'
@@ -22,14 +23,15 @@ const match: SearchResult = {
 function setup(response = empty, entriesLoading = false) {
   const onSearch = vi.fn<(query: string) => Promise<SearchResult>>().mockResolvedValue(response)
   const onSelect = vi.fn()
+  const ref = createRef<import('../../src/components/SearchBar').SearchBarHandle>()
   const view = (loading: boolean) => (
     <I18nProvider initialLanguage="en">
-      <SearchBar entriesLoading={loading} onSearch={onSearch} onSelect={onSelect} />
+      <SearchBar ref={ref} entriesLoading={loading} onSearch={onSearch} onSelect={onSelect} />
     </I18nProvider>
   )
   const rendered = render(view(entriesLoading))
   return {
-    ...rendered, onSearch, onSelect,
+    ...rendered, onSearch, onSelect, ref,
     input: screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search entries...' }),
     setLoading: (loading: boolean) => rendered.rerender(view(loading)),
   }
@@ -59,15 +61,37 @@ describe('SearchBar', () => {
     expect(screen.getByText('alpha', { selector: 'mark' })).toBeTruthy()
   })
 
-  it('selecting a result calls onSelect and clears the search UI', async () => {
-    const { input, onSelect } = setup(match)
+  it('keeps the query and result available after opening an entry', async () => {
+    const { input, onSelect, ref } = setup(match)
     fireEvent.change(input, { target: { value: 'alpha' } })
     await advance()
-    fireEvent.click(screen.getByRole('button'))
-    await advance()
+    fireEvent.click(screen.getByRole('button', { name: /April 1, 2026/ }))
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('2026-04-01')
-    expect(input.value).toBe('')
-    expect(screen.queryByRole('list')).toBeNull()
+    expect(input.value).toBe('alpha')
+    expect(screen.getByRole('list').textContent).toContain('alpha match')
+    expect(ref.current).toBeTruthy()
+  })
+
+  it('focuses the selected result without changing the results list scroll', async () => {
+    const crowdedResults: SearchResult = {
+      results: Array.from({ length: 14 }, (_, index) => ({
+        date: `2026-04-${String(14 - index).padStart(2, '0')}`,
+        snippet: `alpha match ${index}`,
+      })),
+      unindexedCount: 0,
+      totalCount: 14,
+    }
+    const { input, ref } = setup(crowdedResults)
+    fireEvent.change(input, { target: { value: 'alpha' } })
+    await advance()
+    const resultButton = screen.getByRole('button', { name: /April 14, 2026/ })
+    const list = screen.getByRole('list')
+    list.scrollTop = 60
+    fireEvent.click(resultButton)
+    const focus = vi.spyOn(resultButton, 'focus')
+    ref.current?.focusSelectedResult()
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+    expect(list.scrollTop).toBe(60)
   })
 
   it('does not search while entries are loading and resumes once loaded', async () => {

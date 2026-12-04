@@ -435,7 +435,7 @@ describe('useDiary HTTP and storage integration', () => {
     let task!: Promise<unknown>
     act(() => {
       task = operation === 'search' ? result.current.search('needle')
-        : operation === 'export' ? result.current.exportAll(progress)
+        : operation === 'export' ? result.current.exportAll(days, progress)
           : result.current.importAll(entries, progress)
     })
     await waitFor(() => expect(started).toBe(limit))
@@ -462,7 +462,7 @@ describe('useDiary HTTP and storage integration', () => {
       })
     } else {
       expect(progress.mock.calls).toEqual(days.map((_, i) => [i + 1, days.length]))
-      if (operation === 'export') expect(output).toEqual(entries)
+      if (operation === 'export') expect(output).toEqual({ entries, missing: [], failed: [] })
       else expect(output).toEqual({ imported: expect.arrayContaining(days), skipped: [], failed: [] })
     }
   })
@@ -471,7 +471,42 @@ describe('useDiary HTTP and storage integration', () => {
     const { result } = await start([meta()])
     read.mockResolvedValueOnce(json(entry(date, '1', 'hello world')))
     await act(async () => {
-      expect(await result.current.exportAll()).toEqual([{ date, content: 'hello world' }])
+      expect(await result.current.exportAll([date])).toEqual({ entries: [{ date, content: 'hello world' }], missing: [], failed: [] })
+    })
+    // Previously loaded entries remain exportable when Drive is unreachable.
+    fetchMock.mockClear()
+    await act(async () => {
+      expect((await result.current.exportAll([date])).entries).toEqual([{ date, content: 'hello world' }])
+    })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('reports missing and failed export dates separately and can retry only those dates', async () => {
+    const missingDate = '2026-05-02'
+    const failedDate = '2026-05-03'
+    const { result } = await start([meta()])
+    read.mockImplementation(async day => {
+      if (day === date) return json(entry(date, '1', ''))
+      if (day === missingDate) return json(null, 404)
+      return json({ error: 'temporary failure' }, 503)
+    })
+    let first!: Awaited<ReturnType<typeof result.current.exportAll>>
+    await act(async () => { first = await result.current.exportAll([date, missingDate, failedDate]) })
+    expect(first.entries).toEqual([{ date, content: '' }])
+    expect(first.missing).toEqual([missingDate])
+    expect(first.failed.map(item => item.date)).toEqual([failedDate])
+
+    read.mockResolvedValueOnce(json(entry(missingDate, '1', 'recovered missing')))
+    read.mockResolvedValueOnce(json(entry(failedDate, '1', 'recovered failure')))
+    let retried!: Awaited<ReturnType<typeof result.current.exportAll>>
+    await act(async () => { retried = await result.current.exportAll([...first.missing, ...first.failed.map(item => item.date)]) })
+    expect(read.mock.calls.map(([day]) => day).slice(-2)).toEqual([missingDate, failedDate])
+    expect(retried).toEqual({
+      entries: [
+        { date: missingDate, content: 'recovered missing' },
+        { date: failedDate, content: 'recovered failure' },
+      ],
+      missing: [], failed: [],
     })
   })
 

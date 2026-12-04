@@ -3,6 +3,12 @@ export interface DiaryEntry {
   content: string
 }
 
+export interface DiaryExportResult {
+  entries: DiaryEntry[]
+  missing: string[]
+  failed: { date: string; error: string }[]
+}
+
 export interface DriveFileMeta {
   id: string
   name: string

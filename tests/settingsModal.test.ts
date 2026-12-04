@@ -687,6 +687,15 @@ test.describe('SettingsModal — export confirm modal', () => {
     await expect(page.locator('.export-confirm-dialog')).toBeVisible()
   })
 
+  test('shows an export error inside the dialog if the transfer fails', async ({ page }) => {
+    await loadHarness(page)
+    await render(page, { category: 'Data & storage', modalOpen: true })
+    await page.evaluate(() => window.settingsHarness.setExportReject(true))
+    await page.locator('.btn-export-modern').click()
+    await page.locator('.export-confirm-start').click()
+    await expect(page.locator('.export-confirm-dialog .export-result-error')).toContainText('Export failed')
+  })
+
   test('confirm modal shows entry count', async ({ page }) => {
     await loadHarness(page)
     await render(page, { category: 'Data & storage', modalOpen: true })

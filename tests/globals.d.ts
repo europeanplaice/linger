@@ -15,7 +15,7 @@ interface Window {
     toggle: () => void
   }
   exportButtonHarness: {
-    render: (entries?: { date: string; content: string }[]) => void
+    render: (entries?: { date: string; content: string }[], options?: { failOnceDates?: string[]; missingDates?: string[] }) => void
     exportCalls: () => number
     progressCalls: () => { done: number; total: number }[]
   }
@@ -66,7 +66,7 @@ interface Window {
     >
     triggerGetContent: (date: string, options?: { forceNetwork?: boolean; background?: boolean }) => Promise<import('../src/types').LoadedDiaryEntry | null>
     search: (query: string) => Promise<import('../src/hooks/useDiary').SearchResult>
-    exportAll: () => Promise<{ date: string; content: string }[]>
+    exportAll: () => Promise<import('../src/types').DiaryExportResult>
     importAll: (entries: { date: string; content: string }[]) => Promise<
       | { ok: true; result: import('../src/hooks/useDiary').ImportResult }
       | { ok: false; error: string }
