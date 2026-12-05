@@ -14,8 +14,11 @@ import { AppIcon } from './components/AppIcon'
 import { StartupEntryPreview } from './components/StartupEntryPreview'
 import { DatabaseNotice } from './components/DatabaseNotice'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, initialDiaryDate } from './utils/date'
-import { I18nProvider, useI18n, type Language } from './i18n'
+import { I18nProvider, readStoredLanguage, useI18n, type Language } from './i18n'
+import { resolveWritingLanguage } from './hooks/useWritingLanguage'
 import { EntryFontStyles } from './fonts/EntryFontStyles'
+import { getActiveEntryFontStylesheets, prepareUiFontStylesheets, prepareWritingFontStylesheets } from './fonts/entryFontRegions'
+import { areEntryFontStylesheetsLoaded, ensureEntryFontStylesheets, FONT_STYLESHEET_WAIT_MS } from './fonts/entryFontStylesheets'
 
 function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string; cachedContent?: string }) {
   const { t, locale } = useI18n()
@@ -148,7 +151,23 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   ) : undefined
   const restoringScreen = <RestoringScreen selectedDate={restoringDate} cachedContent={startupPreview?.date === restoringDate ? startupPreview.content : undefined} />
   const authResolved = status === 'signedOut'
-  const showLanding = (status === 'initializing' && !hadSession) || (authResolved && !tokenExpired)
+  const rawShowLanding = (status === 'initializing' && !hadSession) || (authResolved && !tokenExpired)
+  const [settledAuthFontKey, setSettledAuthFontKey] = useState('')
+  const authFontStylesheets = !rawShowLanding && status !== 'initializing'
+    ? getActiveEntryFontStylesheets(readStoredLanguage(), resolveWritingLanguage(), font.mode !== 'system')
+    : []
+  const authFontKey = authFontStylesheets.join('\n')
+  const waitingForAuthFonts = !hadSession && authFontKey !== '' && authFontKey !== settledAuthFontKey && !areEntryFontStylesheetsLoaded(authFontStylesheets)
+  const showLanding = rawShowLanding || waitingForAuthFonts
+
+  useEffect(() => {
+    if (!waitingForAuthFonts || !authFontKey) return
+    let cancelled = false
+    void ensureEntryFontStylesheets(authFontKey.split('\n'), FONT_STYLESHEET_WAIT_MS).then(() => {
+      if (!cancelled) setSettledAuthFontKey(authFontKey)
+    })
+    return () => { cancelled = true }
+  }, [waitingForAuthFonts, authFontKey])
 
   let content: ReactNode
   if (showLanding) {
@@ -157,7 +176,7 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
         rememberDevicePrompt={authResolved && rememberDeviceRetry && vaultStatus === 'unlocked' && <RememberDevicePrompt retryDays={rememberDeviceRetry} onClose={dismissRememberDevice} />}
         googleConnection={googleConnection}
         onRetryConnection={() => { void retryGoogleConnection() }}
-        signingIn={signingIn}
+        signingIn={signingIn || waitingForAuthFonts}
         email={email}
         passkeyGate={passkeyGate}
         onLockVault={vaultStatus === 'unlocked' ? lockVault : undefined}
@@ -192,7 +211,11 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   }
 
   return (
-    <I18nProvider landingLanguage={showLanding ? landingLanguage : undefined}>
+    <I18nProvider
+      landingLanguage={showLanding ? landingLanguage : undefined}
+      prepareUiFonts={prepareUiFontStylesheets}
+      prepareWritingFonts={prepareWritingFontStylesheets}
+    >
       <EntryFontStyles enabled={!showLanding && font.mode !== 'system'} />
       <DatabaseNotice />
       {content}

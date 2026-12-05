@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLatestRef } from './useEvent'
 
 export const WRITING_LANGUAGES = {
   en: { label: 'English', sample: 'A quiet moment to look back on today.\nEven the little things are worth remembering.' },
@@ -62,21 +63,47 @@ export function resolveWritingLanguage(): string {
   return preference === 'auto' ? browserWritingLanguage() : preference
 }
 
-export function useWritingLanguage() {
+export function useWritingLanguage(prepareFonts?: (resolvedLanguage: string) => Promise<void> | undefined) {
   const [preference, setPreference] = useState(readWritingLanguage)
-  const [browserLanguage, setBrowserLanguage] = useState(browserWritingLanguage)
-  const language = preference === 'auto' ? browserLanguage : preference
+  const [language, setActiveLanguage] = useState(
+    () => (preference === 'auto' ? browserWritingLanguage() : preference),
+  )
+  const prepareFontsRef = useLatestRef(prepareFonts)
+  const preferenceRef = useLatestRef(preference)
+  const switchGenRef = useRef(0)
 
   useEffect(() => {
-    const update = () => setBrowserLanguage(browserWritingLanguage())
+    const update = () => {
+      if (preferenceRef.current !== 'auto') return
+      const gen = ++switchGenRef.current
+      const resolved = browserWritingLanguage()
+      const pending = prepareFontsRef.current?.(resolved)
+      if (!pending) {
+        setActiveLanguage(resolved)
+        return
+      }
+      void pending.then(() => {
+        if (gen === switchGenRef.current) setActiveLanguage(resolved)
+      })
+    }
     window.addEventListener('languagechange', update)
     return () => window.removeEventListener('languagechange', update)
-  }, [])
+  }, [preferenceRef, prepareFontsRef])
 
   const setLanguage = useCallback((next: WritingLanguagePreference) => {
+    const gen = ++switchGenRef.current
     try { localStorage.setItem(STORAGE_KEY, next) } catch { /* Apply for this session. */ }
     setPreference(next)
-  }, [])
+    const resolved = next === 'auto' ? browserWritingLanguage() : next
+    const pending = prepareFontsRef.current?.(resolved)
+    if (!pending) {
+      setActiveLanguage(resolved)
+      return
+    }
+    void pending.then(() => {
+      if (gen === switchGenRef.current) setActiveLanguage(resolved)
+    })
+  }, [prepareFontsRef])
 
   return useMemo(() => ({ language, preference, setLanguage }), [language, preference, setLanguage])
 }

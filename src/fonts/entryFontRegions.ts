@@ -3,6 +3,7 @@ import koreanFonts from './entry-fonts-ko.css?url'
 import simplifiedChineseFonts from './entry-fonts-zh-hans.css?url'
 import taiwaneseFonts from './entry-fonts-zh-hant-tw.css?url'
 import hongKongFonts from './entry-fonts-zh-hant-hk.css?url'
+import { FONT_STYLESHEET_WAIT_MS, ensureEntryFontStylesheets, isEntryFontStylesheetLoaded } from './entryFontStylesheets'
 
 /**
  * Single source of truth for the regional (CJK) entry webfonts: which writing
@@ -50,4 +51,29 @@ export function getActiveEntryFontStylesheets(
     ...(useJapanese ? [ENTRY_FONT_REGIONS.ja.stylesheet] : []),
     ...(regionalFonts !== undefined ? [regionalFonts] : []),
   ]
+}
+
+export function prepareUiFontStylesheets(uiLanguage: string): Promise<void> | undefined {
+  if (uiLanguage !== 'ja' || isEntryFontStylesheetLoaded(ENTRY_FONT_REGIONS.ja.stylesheet)) {
+    return undefined
+  }
+  return ensureEntryFontStylesheets([ENTRY_FONT_REGIONS.ja.stylesheet], FONT_STYLESHEET_WAIT_MS)
+}
+
+export function prepareWritingFontStylesheets(
+  writingLanguage: string,
+  options?: { ignoreSystemMode?: boolean },
+): Promise<void> | undefined {
+  if (
+    !options?.ignoreSystemMode
+    && typeof document !== 'undefined'
+    && document.documentElement.getAttribute('data-font') === 'system'
+  ) {
+    return undefined
+  }
+  const region = getEntryFontRegion(writingLanguage)
+  if (!region || isEntryFontStylesheetLoaded(region.stylesheet)) {
+    return undefined
+  }
+  return ensureEntryFontStylesheets([region.stylesheet], FONT_STYLESHEET_WAIT_MS)
 }

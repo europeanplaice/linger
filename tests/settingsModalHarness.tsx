@@ -5,6 +5,7 @@ import type { AccentColor } from '../src/hooks/useAccentColor'
 import type { FontSize } from '../src/hooks/useFontSize'
 import type { FontMode } from '../src/hooks/useFont'
 import { EntryFontStyles } from '../src/fonts/EntryFontStyles'
+import { prepareUiFontStylesheets, prepareWritingFontStylesheets } from '../src/fonts/entryFontRegions'
 import type { HolidayCountry } from '../src/utils/holidays'
 import {
   MAX_MILESTONES,
@@ -152,7 +153,10 @@ window.settingsHarness = {
     exportReject = false
     signOutCount = 0
     root.render(
-      <I18nProvider>
+      <I18nProvider
+        prepareUiFonts={prepareUiFontStylesheets}
+        prepareWritingFonts={prepareWritingFontStylesheets}
+      >
         <App
           autoSave={initialAutoSave ?? true}
           modalOpen={initialOpen ?? true}

@@ -11,7 +11,7 @@ import { landingPaths } from './landingPaths'
 import { readStoredFont } from './hooks/useFont'
 import { resolveWritingLanguage } from './hooks/useWritingLanguage'
 import { getActiveEntryFontStylesheets } from './fonts/entryFontRegions'
-import { ensureEntryFontStylesheet } from './fonts/entryFontStylesheets'
+import { FONT_STYLESHEET_WAIT_MS, ensureEntryFontStylesheets } from './fonts/entryFontStylesheets'
 
 registerServiceWorker()
 
@@ -27,14 +27,7 @@ function preloadInitialEntryFonts(): Promise<void> {
     resolveWritingLanguage(),
     hadSession && readStoredFont() !== 'system',
   )
-  if (stylesheets.length === 0) return Promise.resolve()
-
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const loads = Promise.allSettled(stylesheets.map(ensureEntryFontStylesheet)).then(() => {})
-  const timeout = new Promise<void>(resolve => { timer = setTimeout(resolve, 300) })
-  return Promise.race([loads, timeout]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer)
-  })
+  return ensureEntryFontStylesheets(stylesheets, FONT_STYLESHEET_WAIT_MS)
 }
 
 function mountApp() {

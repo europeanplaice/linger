@@ -1,8 +1,20 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { getEntryFontFamilies, preloadEntryFonts } from '../../src/fonts/preloadEntryFonts'
-import { ENTRY_FONT_REGIONS, getActiveEntryFontStylesheets, getEntryFontRegion } from '../../src/fonts/entryFontRegions'
-import { ensureEntryFontStylesheet, resetEntryFontStylesheetsForTest } from '../../src/fonts/entryFontStylesheets'
+import {
+  ENTRY_FONT_REGIONS,
+  getActiveEntryFontStylesheets,
+  getEntryFontRegion,
+  prepareUiFontStylesheets,
+  prepareWritingFontStylesheets,
+} from '../../src/fonts/entryFontRegions'
+import {
+  areEntryFontStylesheetsLoaded,
+  ensureEntryFontStylesheet,
+  ensureEntryFontStylesheets,
+  isEntryFontStylesheetLoaded,
+  resetEntryFontStylesheetsForTest,
+} from '../../src/fonts/entryFontStylesheets'
 
 const entryFontLinks = () => Array.from(document.querySelectorAll<HTMLLinkElement>('link[data-entry-fonts]'))
 
@@ -62,6 +74,98 @@ describe('ensureEntryFontStylesheet', () => {
 
     void ensureEntryFontStylesheet(ENTRY_FONT_REGIONS.ko.stylesheet)
     expect(entryFontLinks()).toHaveLength(1)
+  })
+
+  it('tracks loaded state across load events, errors, and existing sheets', async () => {
+    expect(isEntryFontStylesheetLoaded(ENTRY_FONT_REGIONS.ko.stylesheet)).toBe(false)
+    expect(areEntryFontStylesheetsLoaded([ENTRY_FONT_REGIONS.ko.stylesheet])).toBe(false)
+
+    const failed = ensureEntryFontStylesheet(ENTRY_FONT_REGIONS.ko.stylesheet)
+    entryFontLinks()[0].dispatchEvent(new Event('error'))
+    await failed
+    expect(isEntryFontStylesheetLoaded(ENTRY_FONT_REGIONS.ko.stylesheet)).toBe(false)
+
+    const ok = ensureEntryFontStylesheet(ENTRY_FONT_REGIONS.ko.stylesheet)
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await ok
+    expect(isEntryFontStylesheetLoaded(ENTRY_FONT_REGIONS.ko.stylesheet)).toBe(true)
+    expect(areEntryFontStylesheetsLoaded([ENTRY_FONT_REGIONS.ko.stylesheet])).toBe(true)
+
+    resetEntryFontStylesheetsForTest()
+    expect(isEntryFontStylesheetLoaded(ENTRY_FONT_REGIONS.ko.stylesheet)).toBe(false)
+
+    Object.defineProperty(entryFontLinks()[0], 'sheet', { configurable: true, value: {} })
+    expect(isEntryFontStylesheetLoaded(ENTRY_FONT_REGIONS.ko.stylesheet)).toBe(true)
+  })
+})
+
+describe('ensureEntryFontStylesheets and prepare helpers', () => {
+  beforeEach(() => {
+    document.documentElement.removeAttribute('data-font')
+    resetEntryFontStylesheetsForTest()
+    entryFontLinks().forEach(link => link.remove())
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('resolves immediately for empty lists and waits for all stylesheets or timeout', async () => {
+    await expect(ensureEntryFontStylesheets([])).resolves.toBeUndefined()
+
+    vi.useFakeTimers()
+    let settled = false
+    const pending = ensureEntryFontStylesheets(
+      ['/assets/fonts/test-ja.css', '/assets/fonts/test-ko.css'],
+      200,
+    ).then(() => { settled = true })
+
+    expect(entryFontLinks()).toHaveLength(2)
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await vi.advanceTimersByTimeAsync(199)
+    expect(settled).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(settled).toBe(true)
+
+    resetEntryFontStylesheetsForTest()
+    entryFontLinks().forEach(link => link.remove())
+
+    let allLoaded = false
+    const waitBoth = ensureEntryFontStylesheets(
+      ['/assets/fonts/test-ja-2.css', '/assets/fonts/test-ko-2.css'],
+      200,
+    ).then(() => { allLoaded = true })
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    entryFontLinks()[1].dispatchEvent(new Event('load'))
+    await waitBoth
+    expect(allLoaded).toBe(true)
+  })
+
+  it('prepareUiFontStylesheets only waits for unloaded Japanese UI fonts', async () => {
+    expect(prepareUiFontStylesheets('en')).toBeUndefined()
+
+    const pending = prepareUiFontStylesheets('ja')
+    expect(pending).toBeInstanceOf(Promise)
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await pending
+
+    expect(prepareUiFontStylesheets('ja')).toBeUndefined()
+  })
+
+  it('prepareWritingFontStylesheets respects system mode unless ignored', async () => {
+    expect(prepareWritingFontStylesheets('en')).toBeUndefined()
+
+    document.documentElement.setAttribute('data-font', 'system')
+    expect(prepareWritingFontStylesheets('ko')).toBeUndefined()
+
+    const pending = prepareWritingFontStylesheets('ko', { ignoreSystemMode: true })
+    expect(pending).toBeInstanceOf(Promise)
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await pending
+
+    expect(prepareWritingFontStylesheets('ko', { ignoreSystemMode: true })).toBeUndefined()
   })
 })
 

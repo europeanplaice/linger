@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react'
 import { en, type Dictionary } from './i18n/en'
 import { useWritingLanguage } from './hooks/useWritingLanguage'
+import { useLatestRef } from './hooks/useEvent'
 
 export type Language = 'ja' | 'en'
 
@@ -85,17 +86,22 @@ export function I18nProvider({
   children,
   initialLanguage,
   landingLanguage,
+  prepareUiFonts,
+  prepareWritingFonts,
 }: {
   children: ReactNode
   initialLanguage?: Language
   // Public landing pages use the URL's language. The diary keeps its own preference.
   landingLanguage?: Language
+  prepareUiFonts?: (language: Language) => Promise<void> | undefined
+  prepareWritingFonts?: (resolvedLanguage: string) => Promise<void> | undefined
 }) {
   const [preferredLanguage, setLanguageState] = useState<Language>(
     () => initialLanguage ?? readStoredLanguage(),
   )
   const language = landingLanguage ?? preferredLanguage
-  const writing = useWritingLanguage()
+  const writing = useWritingLanguage(prepareWritingFonts)
+  const prepareUiFontsRef = useLatestRef(prepareUiFonts)
   const [dictVersion, setDictVersion] = useState(0)
   const [titleOverride, setTitleOverride] = useState<string | null>(null)
   const switchGenerationRef = useRef(0)
@@ -116,19 +122,21 @@ export function I18nProvider({
     } catch {
       // Storage may be unavailable (private mode / SSR); language still applies in-memory.
     }
-    if (loadedDictionaries[nextLanguage]) {
+    const needsDictionary = !loadedDictionaries[nextLanguage]
+    const pendingFonts = prepareUiFontsRef.current?.(nextLanguage)
+    if (!needsDictionary && !pendingFonts) {
       setLanguageState(nextLanguage)
       return
     }
-    void loadDictionary(nextLanguage).then(() => {
+    void Promise.allSettled([
+      needsDictionary ? loadDictionary(nextLanguage) : Promise.resolve(),
+      pendingFonts ?? Promise.resolve(),
+    ]).then(() => {
       if (generation !== switchGenerationRef.current) return
-      setDictVersion(v => v + 1)
-      setLanguageState(nextLanguage)
-    }).catch(() => {
-      if (generation !== switchGenerationRef.current) return
+      if (needsDictionary) setDictVersion(v => v + 1)
       setLanguageState(nextLanguage)
     })
-  }, [])
+  }, [prepareUiFontsRef])
 
   const value = useMemo<I18nContextValue>(() => ({
     language,
