@@ -15,6 +15,8 @@ import { useI18n } from '../i18n'
 import type { ThemeMode } from '../hooks/useTheme'
 import type { AccentColor } from '../hooks/useAccentColor'
 import { FONT_SIZE_VALUES, type FontSize } from '../hooks/useFontSize'
+import type { FontMode } from '../hooks/useFont'
+import { getWritingSample, isWritingLanguagePreference, WRITING_LANGUAGES } from '../hooks/useWritingLanguage'
 import type { ImportResult } from '../hooks/useDiary'
 import type { DiaryExportResult } from '../types'
 import type { HolidayCountry } from '../utils/holidays'
@@ -135,8 +137,8 @@ interface SettingsModalProps {
   onThemeModeChange: (mode: ThemeMode) => void
   accentColor: AccentColor
   onAccentChange: (color: AccentColor) => void
-  fontMode: 'serif' | 'sans'
-  onFontToggle: () => void
+  fontMode: FontMode
+  onFontChange: (mode: FontMode) => void
   fontSize: FontSize
   onFontSizeChange: (size: FontSize) => void
   holidayCountry: HolidayCountry
@@ -172,8 +174,15 @@ interface SettingsModalProps {
   onEntryRestored?: () => void
 }
 
-export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontToggle, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored }: SettingsModalProps) {
-  const { t, locale, language, setLanguage } = useI18n()
+export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored }: SettingsModalProps) {
+  const { t, locale, language, setLanguage, writing } = useI18n()
+  const writingLanguageId = useId()
+  const writingSample = getWritingSample(writing.language)
+  const fontOptions = [
+    { mode: 'sans', label: t.settings.fontSans },
+    { mode: 'serif', label: t.settings.fontSerif },
+    { mode: 'system', label: t.settings.fontSystem },
+  ] as const
   const reducedMotion = useReducedMotion()
   const [pendingDelete, setPendingDelete] = useState<Milestone | null>(null)
   const [milestoneModal, setMilestoneModal] = useState<{ mode: 'add' | 'edit'; milestone?: Milestone } | null>(null)
@@ -764,40 +773,56 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
           <>
             <figure className="settings-writing-preview" aria-label={t.settings.previewLabel}>
               <figcaption>{t.settings.previewLabel}</figcaption>
-              <p style={{
-                fontFamily: fontMode === 'serif' ? 'var(--font-display)' : 'var(--font-body)',
-                fontSize: FONT_SIZE_VALUES[fontSize],
-              }}>{t.settings.previewText}</p>
+              <p className="entry-typography" lang={writingSample?.language ?? language} dir="auto" data-entry-font={fontMode} style={{ fontSize: FONT_SIZE_VALUES[fontSize] }}>
+                {writingSample?.text ?? t.settings.previewText}
+              </p>
             </figure>
 
             <div className="settings-section" id="settings-writing">
               <h4 className="settings-section-title">{t.settings.sectionWriting}</h4>
+              <div className="settings-item settings-writing-language">
+                <span className="settings-item-label-group">
+                  <label className="settings-item-label" htmlFor={writingLanguageId}>{t.settings.writingLanguage}</label>
+                  {appliedFlash === 'writingLanguage' && <AppliedChip />}
+                </span>
+                <select
+                  id={writingLanguageId}
+                  name="writing-language"
+                  value={writing.preference}
+                  onChange={event => {
+                    const next = event.currentTarget.value
+                    if (!isWritingLanguagePreference(next)) return
+                    writing.setLanguage(next)
+                    flashApplied('writingLanguage')
+                  }}
+                >
+                  <option value="auto">{t.settings.writingLanguageAuto}</option>
+                  {Object.entries(WRITING_LANGUAGES).map(([tag, { label }]) => (
+                    <option key={tag} value={tag} lang={tag} dir="auto">{label}</option>
+                  ))}
+                </select>
+              </div>
               <div className="settings-item">
                 <span className="settings-item-label-group">
                   <span className="settings-item-label">{t.settings.serifFont}</span>
                   {appliedFlash === 'font' && <AppliedChip />}
                 </span>
                 <div className="settings-font-picker" role="group" aria-label={t.settings.serifFont}>
-                  <button
-                    type="button"
-                    className={`settings-font-option ${fontMode === 'sans' ? 'active' : ''}`}
-                    onClick={() => { if (fontMode !== 'sans') { flashApplied('font'); onFontToggle() } }}
-                    aria-label={t.settings.fontSans}
-                    aria-pressed={fontMode === 'sans'}
-                  >
-                    <span className="settings-font-sample" style={{ fontFamily: 'var(--font-body)' }}>Aあ</span>
-                    <span className="settings-font-label">{t.settings.fontSans}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`settings-font-option ${fontMode === 'serif' ? 'active' : ''}`}
-                    onClick={() => { if (fontMode !== 'serif') { flashApplied('font'); onFontToggle() } }}
-                    aria-label={t.settings.fontSerif}
-                    aria-pressed={fontMode === 'serif'}
-                  >
-                    <span className="settings-font-sample" style={{ fontFamily: 'var(--font-display)' }}>Aあ</span>
-                    <span className="settings-font-label">{t.settings.fontSerif}</span>
-                  </button>
+                  {fontOptions.map(({ mode, label }) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`settings-font-option${fontMode === mode ? ' active' : ''}`}
+                      onClick={() => {
+                        if (fontMode === mode) return
+                        onFontChange(mode)
+                        flashApplied('font')
+                      }}
+                      aria-pressed={fontMode === mode}
+                    >
+                      <span className="settings-font-label">{label}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
               <div className="settings-item">

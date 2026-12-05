@@ -15,6 +15,7 @@ import { StartupEntryPreview } from './components/StartupEntryPreview'
 import { DatabaseNotice } from './components/DatabaseNotice'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, initialDiaryDate } from './utils/date'
 import { I18nProvider, useI18n, type Language } from './i18n'
+import { EntryFontStyles } from './fonts/EntryFontStyles'
 
 function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string; cachedContent?: string }) {
   const { t, locale } = useI18n()
@@ -192,6 +193,7 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
 
   return (
     <I18nProvider landingLanguage={showLanding ? landingLanguage : undefined}>
+      <EntryFontStyles enabled={!showLanding && font.mode !== 'system'} />
       <DatabaseNotice />
       {content}
     </I18nProvider>

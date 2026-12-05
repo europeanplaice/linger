@@ -36,6 +36,18 @@
     "cf:swap-oauth": "bash scripts/swap-oauth-client.sh"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "5.3.0",
+    "@fontsource-variable/noto-sans-hk": "5.3.1",
+    "@fontsource-variable/noto-sans-kr": "5.3.1",
+    "@fontsource-variable/noto-sans-sc": "5.3.1",
+    "@fontsource-variable/noto-sans-tc": "5.3.1",
+    "@fontsource-variable/noto-serif-hk": "5.3.1",
+    "@fontsource-variable/noto-serif-jp": "5.3.1",
+    "@fontsource-variable/noto-serif-kr": "5.3.1",
+    "@fontsource-variable/noto-serif-sc": "5.3.1",
+    "@fontsource-variable/noto-serif-tc": "5.3.1",
+    "@fontsource-variable/source-serif-4": "5.3.1",
+    "@fontsource/line-seed-jp": "5.3.2",
     "@github/relative-time-element": "^5.5.0",
     "@simplewebauthn/server": "^14.1.0",
     "aws4fetch": "^1.0.20",

@@ -1,18 +1,14 @@
 import { useState, useEffect, useCallback } from 'react'
 
-type FontMode = 'serif' | 'sans'
+export type FontMode = 'serif' | 'sans' | 'system'
 
 const STORAGE_KEY = 'linger_font'
 
-declare global {
-  interface Window {
-    __fontUrls?: Record<string, string>
-  }
-}
-
 function readStoredFont(): FontMode {
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (stored === 'serif') return 'serif'
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY)
+    if (stored === 'serif' || stored === 'system') return stored
+  } catch { /* Local storage can be unavailable. */ }
   return 'sans'
 }
 
@@ -20,33 +16,17 @@ function applyFont(mode: FontMode) {
   document.documentElement.setAttribute('data-font', mode)
 }
 
-function ensureFontLoaded(mode: FontMode) {
-  const id = `linger-font-${mode}`
-  if (document.getElementById(id)) return
-  const url = window.__fontUrls?.[mode]
-  if (!url) return
-  const link = document.createElement('link')
-  link.id = id
-  link.rel = 'stylesheet'
-  link.href = url
-  document.head.appendChild(link)
-}
-
 export function useFont() {
   const [mode, setMode] = useState<FontMode>(readStoredFont)
 
   useEffect(() => {
     applyFont(mode)
+    try { localStorage.setItem(STORAGE_KEY, mode) } catch { /* Apply for this session. */ }
   }, [mode])
 
   const toggleFont = useCallback(() => {
-    setMode(prev => {
-      const next: FontMode = prev === 'serif' ? 'sans' : 'serif'
-      ensureFontLoaded(next)
-      localStorage.setItem(STORAGE_KEY, next)
-      return next
-    })
+    setMode(prev => prev === 'serif' ? 'sans' : 'serif')
   }, [])
 
-  return { mode, toggleFont }
+  return { mode, setMode, toggleFont }
 }

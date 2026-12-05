@@ -215,6 +215,24 @@ test.describe('HistoryModal — preview', () => {
     await expect.poll(() => page.evaluate(() => window.__historyXss)).toBe(false)
   })
 
+  test('lays out paragraphs with mixed writing directions independently', async ({ page }) => {
+    await loadHarness(page)
+    await page.evaluate(() => {
+      window.historyHarness.list({ status: 200, body: { revisions: [{ id: 'rev-1', modifiedTime: new Date().toISOString() }] } })
+      window.historyHarness.content({ 'rev-1': { status: 200, body: { date: '2026-05-01', content: 'Today\nمرحبا بالعالم', updated_at: new Date().toISOString() } } })
+      window.historyHarness.render()
+    })
+
+    const preview = page.locator('.history-preview-diff')
+    await expect(preview).toHaveText('Today\nمرحبا بالعالم')
+    const [english, arabic] = await preview.evaluate(node => {
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      return Array.from(range.getClientRects()).filter(rect => rect.width > 0).map(rect => rect.x)
+    })
+    expect(arabic - english).toBeGreaterThan(40)
+  })
+
   for (const [kind, saved, current] of [
     ['removed', '<img src=x onerror="window.__historyXss = true"> first line', ''],
     ['added', '', '<svg onload="window.__historyXss = true"> first line'],

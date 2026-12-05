@@ -1,4 +1,6 @@
 const CACHE_NAME = '__CACHE_VERSION__'
+const FONT_CACHE_NAME = 'linger-fonts-v1'
+const FONT_CACHE_RETAIN_LIMIT = 512
 const DEPLOY_VERSION = '__DEPLOY_VERSION__'
 const PRECACHE_ASSETS = [] // __PRECACHE_ASSETS__
 
@@ -79,7 +81,11 @@ self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(keys =>
       Promise.all([
-        ...keys.map(key => (key === CACHE_NAME ? undefined : caches.delete(key))),
+        ...keys.filter(key => key !== CACHE_NAME && key !== FONT_CACHE_NAME).map(key => caches.delete(key)),
+        ...(keys.includes(FONT_CACHE_NAME) ? [caches.open(FONT_CACHE_NAME).then(async cache => {
+          const fonts = await cache.keys()
+          await Promise.all(fonts.slice(0, Math.max(0, fonts.length - FONT_CACHE_RETAIN_LIMIT)).map(request => cache.delete(request)))
+        }).catch(() => {})] : []),
         caches.open(CACHE_NAME).then(cache =>
           cache.keys().then(requests =>
             Promise.all(
@@ -226,8 +232,11 @@ self.addEventListener('fetch', event => {
     return
   }
 
+  const isFontAsset = url.pathname.startsWith(`${scopePath}assets/fonts/`)
+    && (request.destination === 'font' || request.destination === 'style')
+  const cacheName = isFontAsset ? FONT_CACHE_NAME : CACHE_NAME
   event.respondWith(
-    caches.match(request).then(cached => {
+    caches.match(request, { cacheName }).catch(() => undefined).then(cached => {
       // Never serve a cache entry whose MIME doesn't match the request
       // destination — a stale entry can be HTML for an asset URL. Skipping it
       // lets the network refetch the real file, which then overwrites the entry.
@@ -237,7 +246,7 @@ self.addEventListener('fetch', event => {
         .then(response => {
           if (response.ok && contentTypeMatches(request, response)) {
             const copy = response.clone()
-            caches.open(CACHE_NAME).then(cache => cache.put(request, copy))
+            event.waitUntil(caches.open(cacheName).then(cache => cache.put(request, copy)).catch(() => {}))
           }
           return response
         })

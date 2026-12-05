@@ -21,7 +21,7 @@ interface Props {
 }
 
 export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDirty, autoSave, showUnsavedInAutoSave, onSave, onRestored, onClose, onExpired }: Props) {
-  const { t, locale } = useI18n()
+  const { t, locale, writing } = useI18n()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const {
     revisions, showUnsavedEntry, listLoading, listError,
@@ -131,7 +131,7 @@ export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDir
             <div className="history-preview-error" role="alert">{previewError}</div>
           )}
           {!previewLoading && !previewError && (
-            <div key={selectedId} className="history-preview-diff">
+            <pre key={selectedId} className="history-preview-diff entry-typography" lang={writing.language} dir="auto">
               {diffSegments ? diffSegments.map((segment, index) => {
                 const content = segment.value.split('\n').flatMap((line, lineIndex) =>
                   lineIndex === 0 ? [line] : [<br key={`br-${lineIndex}`} />, line],
@@ -139,7 +139,7 @@ export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDir
                 if (segment.kind === 'plain') return <span key={index}>{content}</span>
                 return <span key={index} className={segment.kind === 'add' ? 'diff-add-word' : 'diff-remove-word'}>{content}</span>
               }) : previewContent}
-            </div>
+            </pre>
           )}
           <div className="history-modal-footer">
             {restoreError && <span className="history-restore-error">{restoreError}</span>}

@@ -129,7 +129,7 @@ export function AuthenticatedApp({
   } = auth
   const { mode: themeMode, setMode: setThemeMode, toggleTheme } = theme
   const { accent: accentColor, setAccent } = accent
-  const { mode: fontMode, toggleFont } = font
+  const { mode: fontMode, setMode: setFontMode, toggleFont } = font
   const { fontSize, setFontSize } = fontSizeControl
   const { country: holidayCountry, setCountry: setHolidayCountry } = useHolidayCountry(language)
   const { milestones, recoveryReady: milestonesRecoveryReady, storageError: milestonesError, syncError: milestonesSyncError, legacyAvailable: legacyMilestones, recoverLegacy: recoverLegacyMilestones, waitForLocalChanges: waitForMilestoneChanges, refresh: refreshMilestones, add: addMilestone, update: updateMilestone, remove: removeMilestone, toggleBadge: toggleMilestoneBadge } = useMilestones(status, handleExpired, email)
@@ -1081,7 +1081,7 @@ export function AuthenticatedApp({
               accentColor={accentColor}
               onAccentChange={setAccent}
               fontMode={fontMode}
-              onFontToggle={toggleFont}
+              onFontChange={setFontMode}
               fontSize={fontSize}
               onFontSizeChange={setFontSize}
               holidayCountry={holidayCountry}

@@ -138,10 +138,15 @@ export default defineConfig({
   build: {
     rolldownOptions: {
       output: {
-        // Retire stylesheet URLs that previously allowed immutable HTML fallbacks.
-        assetFileNames: asset => asset.names.some(name => name.endsWith('.css'))
-          ? 'assets/stylesheet-[name]-[hash][extname]'
-          : 'assets/[name]-[hash][extname]',
+        assetFileNames: asset => {
+          if (asset.names.some(name => /\.woff2?$|^entry-fonts-.+\.css$/.test(name))) {
+            return 'assets/fonts/[name]-[hash][extname]'
+          }
+          // Retire stylesheet URLs that previously allowed immutable HTML fallbacks.
+          return asset.names.some(name => name.endsWith('.css'))
+            ? 'assets/stylesheet-[name]-[hash][extname]'
+            : 'assets/[name]-[hash][extname]'
+        },
       },
     },
   },
@@ -163,6 +168,17 @@ export default defineConfig({
         },
       },
     }),
+    {
+      name: 'font-licenses',
+      apply: 'build',
+      generateBundle() {
+        // CSS @imports are flattened before the JS dependency license report is generated.
+        const { dependencies } = JSON.parse(readFileSync(resolve(import.meta.dirname, 'package.json'), 'utf8')) as { dependencies: Record<string, string> }
+        const packages = Object.keys(dependencies).filter(name => /^@fontsource(?:-variable)?\//.test(name))
+        const licenses = packages.map(name => `${name}\n\n${readFileSync(require.resolve(`${name}/LICENSE`), 'utf8').trim()}`)
+        this.emitFile({ type: 'asset', fileName: 'assets/fonts/LICENSES.txt', source: `${licenses.join('\n\n')}\n` })
+      },
+    },
     {
       // Serve public/*.html and public/*/index.html at clean URLs to match Cloudflare Pages behavior.
       // e.g. /home → public/home.html, /blog/ → public/blog/index.html

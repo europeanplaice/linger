@@ -261,7 +261,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError }: Props) {
-  const { t, locale, language } = useI18n()
+  const { t, locale, language, writing } = useI18n()
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
   const [text, setTextState] = useState('')
@@ -2480,7 +2480,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               <div className="conflict-comparison-heading">
                 <strong>{t.entry.yourVersion}</strong>
               </div>
-              <pre>
+              <pre className="entry-typography" lang={text ? writing.language : language} dir="auto">
                 {conflictDiff && conflictDiff.localLines.length > 0
                   ? conflictDiff.localLines.map((line, idx) => (
                       <span
@@ -2503,7 +2503,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                   </button>
                 )}
               </div>
-              <pre>
+              <pre className="entry-typography" lang={conflictRemote?.entry.content ? writing.language : language} dir="auto">
                 {conflictRemote
                   ? (conflictDiff && conflictDiff.remoteLines.length > 0
                       ? conflictDiff.remoteLines.map((line, idx) => (
@@ -2523,7 +2523,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           {conflictMerge && (
             <div>
               <strong>{t.entry.mergePreview}</strong>
-              <pre>{conflictMerge.text || t.entry.emptyVersion}</pre>
+              <pre className="entry-typography" lang={conflictMerge.text ? writing.language : language} dir="auto">{conflictMerge.text || t.entry.emptyVersion}</pre>
             </div>
           )}
         </details>
@@ -2593,7 +2593,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               <motion.textarea
                 key="textarea"
                 ref={textareaRef}
-                className="editor-textarea"
+                className="editor-textarea entry-typography"
+                lang={writing.language}
+                dir="auto"
                 value={text}
                 onChange={e => {
                   if (loadFailed) return
@@ -2682,7 +2684,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               <div className="entry-skeleton-row medium" />
             </div>
           ) : previewContent ? (
-            <p className="related-preview-content">
+            <p className="related-preview-content entry-typography" lang={writing.language} dir="auto">
               {highlightText(
                 previewContent,
                 previewDate && getRelatedTokens ? getRelatedTokens(previewDate) : [],

@@ -53,9 +53,10 @@ function createHarness() {
     async delete(name: string) {
       return cachesByKey.delete(name);
     },
-    async match(req: string | RequestLike) {
-      for (const entries of cachesByKey.values()) {
-        const hit = entries.get(urlOf(req));
+    async match(req: string | RequestLike, options?: { cacheName: string }) {
+      const caches = options ? [cachesByKey.get(options.cacheName)] : cachesByKey.values();
+      for (const entries of caches) {
+        const hit = entries?.get(urlOf(req));
         if (hit) return hit.clone();
       }
       return undefined;
@@ -117,6 +118,13 @@ function createHarness() {
       return cachesByKey.get(cacheName)?.get(url);
     },
     dispatchFetch,
+    async activate() {
+      const pending: Promise<unknown>[] = [];
+      for (const fn of listeners.get('activate') ?? []) {
+        fn({ waitUntil: (promise: Promise<unknown>) => pending.push(promise) });
+      }
+      await Promise.all(pending);
+    },
     takeShare(location: string) {
       const reply = vi.fn();
       const id = new URL(location).hash.replace('#linger-share=', '');
@@ -184,6 +192,26 @@ describe('service worker (public/sw.js) fetch handling', () => {
 
     expect(await result?.text()).toContain('fallback');
     expect(h.entriesFor(h.CACHE_NAME, ASSET_URL)).toBeUndefined();
+  });
+
+  it.each([
+    ['style', 'entry-fonts-ko-test.css', 'text/css'],
+    ['font', 'noto-sans-kr-test.woff2', 'font/woff2'],
+  ])('keeps an acquired font %s available offline after app cache cleanup', async (destination, file, contentType) => {
+    const url = `https://app.example.com/assets/fonts/${file}`;
+    h.seedEntry('linger-old-build', ASSET_URL, jsResponse('old build'));
+    h.setFetch(async () => new Response('font asset', { headers: { 'Content-Type': contentType } }));
+
+    await h.dispatchFetch({ url, method: 'GET', destination });
+    await h.flush();
+    await h.activate();
+    expect(h.entriesFor('linger-old-build', ASSET_URL)).toBeUndefined();
+
+    const offline = vi.fn(async () => { throw new TypeError('network down'); });
+    h.setFetch(offline);
+    const cached = await h.dispatchFetch({ url, method: 'GET', destination });
+    expect(await cached?.text()).toBe('font asset');
+    expect(offline).not.toHaveBeenCalled();
   });
 
   it('ignores a poisoned HTML cache entry and refetches from the network, healing the entry', async () => {

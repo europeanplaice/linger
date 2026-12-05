@@ -47,7 +47,7 @@ function renderSettings() {
         accentColor="indigo"
         onAccentChange={noop}
         fontMode="sans"
-        onFontToggle={noop}
+        onFontChange={noop}
         fontSize="md"
         onFontSizeChange={noop}
         holidayCountry="off"

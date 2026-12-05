@@ -122,6 +122,36 @@ test.describe('SettingsModal — section navigation and preview', () => {
     await page.getByRole('group', { name: 'Font', exact: true }).getByRole('button', { name: 'Serif', exact: true }).click()
     await expect(preview).toHaveCSS('font-family', /Source Serif 4/)
   })
+
+  test('uses the browser writing region and persists changes independently of the UI language', async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, 'languages', { value: ['zh-HK', 'en'] }))
+    const fontRequests: string[] = []
+    page.on('request', request => {
+      if (request.resourceType() === 'font') fontRequests.push(request.url())
+    })
+    await loadHarness(page)
+    await render(page)
+
+    const picker = page.getByLabel('Writing language')
+    const preview = page.getByRole('figure', { name: 'Writing preview' }).locator('p')
+    await expect(picker).toHaveValue('auto')
+    await expect(preview).toHaveAttribute('lang', 'zh-Hant-HK')
+    await expect.poll(() => fontRequests.some(url => url.includes('noto-serif-hk'))).toBe(true)
+    expect(fontRequests.every(url => new URL(url).origin === new URL(baseUrl).origin)).toBe(true)
+
+    await picker.selectOption('zh-Hant-TW')
+    await expect(preview).toHaveCSS('font-family', /Noto Serif TC/)
+    await expect.poll(() => fontRequests.some(url => url.includes('noto-serif-tc'))).toBe(true)
+
+    await picker.selectOption('ar')
+    await expect(preview).toHaveCSS('direction', 'rtl')
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    await page.reload()
+    await render(page)
+    await expect(picker).toHaveValue('ar')
+    await page.getByRole('button', { name: 'System', exact: true }).click()
+    await expect(preview).toHaveCSS('font-family', 'system-ui, sans-serif')
+  })
 })
 
 test.describe('SettingsModal — milestones', () => {

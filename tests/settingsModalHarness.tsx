@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { SettingsModal } from '../src/components/SettingsModal'
 import type { AccentColor } from '../src/hooks/useAccentColor'
 import type { FontSize } from '../src/hooks/useFontSize'
+import type { FontMode } from '../src/hooks/useFont'
+import { EntryFontStyles } from '../src/fonts/EntryFontStyles'
 import type { HolidayCountry } from '../src/utils/holidays'
 import {
   MAX_MILESTONES,
@@ -12,6 +14,7 @@ import {
 import { I18nProvider } from '../src/i18n'
 import { useS3Backfill } from '../src/hooks/useS3Backfill'
 import '../src/styles.css'
+import '../src/fonts/base.css'
 
 type ExportCall = { hasProgress: boolean }[]
 
@@ -40,7 +43,7 @@ function App({ autoSave: initialAutoSave, modalOpen: initialOpen, themeMode: ini
   const [open, setOpen] = useState(initialOpen)
   const [theme, setTheme] = useState<'light' | 'dark' | 'system'>(initialTheme)
   const [accent, setAccent] = useState<AccentColor>(initialAccent)
-  const [font, setFont] = useState<'serif' | 'sans'>('serif')
+  const [font, setFont] = useState<FontMode>('serif')
   const [fontSize, setFontSize] = useState<FontSize>(initialFontSize)
   const [holidayCountry, setHolidayCountry] = useState<HolidayCountry>('off')
   const [milestones, setMilestones] = useState(initialMilestones)
@@ -74,6 +77,7 @@ function App({ autoSave: initialAutoSave, modalOpen: initialOpen, themeMode: ini
   return (
     <>
       <button id="open-settings" onClick={() => setOpen(true)}>Open Settings</button>
+      <EntryFontStyles enabled={font !== 'system'} />
       {open && (
         <SettingsModal
           autoSave={autoSave}
@@ -86,7 +90,7 @@ function App({ autoSave: initialAutoSave, modalOpen: initialOpen, themeMode: ini
             setAccent(c)
           }}
           fontMode={font}
-          onFontToggle={() => setFont(f => f === 'serif' ? 'sans' : 'serif')}
+          onFontChange={setFont}
           fontSize={fontSize}
           onFontSizeChange={setFontSize}
           holidayCountry={holidayCountry}

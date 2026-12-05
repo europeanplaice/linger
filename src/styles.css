@@ -15,9 +15,8 @@
   --deployment-success: #2e6b39;
   --sidebar-w: 276px;
   --mobile-save-action-space: 0px;
-  --font-body: 'Inter', 'LINE Seed JP', sans-serif;
-  --font-editor: 'Inter', 'LINE Seed JP', sans-serif;
-  --font-display: 'Source Serif 4', 'Noto Serif JP', Georgia, serif;
+  --font-body: 'Inter Variable', 'LINE Seed JP', system-ui, sans-serif;
+  --font-display: 'Source Serif 4 Variable', 'Noto Serif JP Variable', Georgia, serif;
   --font-size-diary-control: 0.9375rem;
   --font-size-ui-lg: 1rem;
   --font-size-ui: 0.9375rem;
@@ -187,8 +186,7 @@
 }
 
 [data-font="serif"] {
-  --font-body: 'Source Serif 4', 'Noto Serif JP', serif;
-  --font-editor: 'Source Serif 4', 'Noto Serif JP', serif;
+  --font-body: var(--font-display);
 }
 
 /* In Japanese sans mode, prioritize LINE Seed JP on date displays so digits
@@ -202,7 +200,76 @@ html[lang="ja"]:not([data-font="serif"]) :is(
   .recollection-card-date,
   .related-preview-date
 ) {
-  font-family: 'LINE Seed JP', 'Inter', sans-serif;
+  font-family: 'LINE Seed JP', 'Inter Variable', system-ui, sans-serif;
+}
+
+.entry-typography {
+  --entry-region-sans: 'LINE Seed JP';
+  --entry-region-serif: 'Noto Serif JP Variable';
+  --entry-native-sans: system-ui, sans-serif;
+  --entry-native-serif: Georgia, serif;
+  --entry-sans: 'Inter Variable', var(--entry-region-sans), var(--entry-native-sans);
+  --entry-serif: 'Source Serif 4 Variable', var(--entry-region-serif), var(--entry-native-serif);
+  font-family: var(--entry-sans);
+  font-weight: 400;
+  line-height: 1.7;
+  letter-spacing: normal;
+  text-align: start;
+  unicode-bidi: plaintext;
+  overflow-wrap: anywhere;
+}
+
+.entry-typography:lang(ja) {
+  --entry-native-sans: 'Hiragino Sans', 'Yu Gothic', Meiryo, system-ui, sans-serif;
+  --entry-native-serif: 'Hiragino Mincho ProN', 'Yu Mincho', serif;
+  line-height: 2;
+}
+
+.entry-typography:lang(ko) {
+  --entry-region-sans: 'Noto Sans KR Variable';
+  --entry-region-serif: 'Noto Serif KR Variable';
+  --entry-native-sans: 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+  --entry-native-serif: 'AppleMyungjo', Batang, serif;
+  line-height: 1.9;
+}
+
+.entry-typography:lang(zh-Hans) {
+  --entry-region-sans: 'Noto Sans SC Variable';
+  --entry-region-serif: 'Noto Serif SC Variable';
+  --entry-native-sans: 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --entry-native-serif: 'Songti SC', SimSun, serif;
+}
+
+.entry-typography:lang(zh-Hant) {
+  --entry-region-sans: 'Noto Sans TC Variable';
+  --entry-region-serif: 'Noto Serif TC Variable';
+  --entry-native-sans: 'PingFang TC', 'Microsoft JhengHei', system-ui, sans-serif;
+  --entry-native-serif: 'Songti TC', PMingLiU, serif;
+}
+
+.entry-typography:lang(zh-Hant-HK) {
+  --entry-region-sans: 'Noto Sans HK Variable';
+  --entry-region-serif: 'Noto Serif HK Variable';
+  --entry-native-sans: 'PingFang HK', 'Microsoft JhengHei', system-ui, sans-serif;
+  --entry-native-serif: 'Songti TC', PMingLiU, serif;
+}
+
+.entry-typography:is(:lang(zh-Hans), :lang(zh-Hant), :lang(ar), :lang(he), :lang(fa), :lang(ur), :lang(th), :lang(hi)) {
+  line-height: 1.9;
+}
+
+.entry-typography:is(:lang(ja), :lang(zh-Hans), :lang(zh-Hant)) {
+  line-break: strict;
+}
+
+[data-font="serif"] .entry-typography:not([data-entry-font]),
+.entry-typography[data-entry-font="serif"] {
+  font-family: var(--entry-serif);
+}
+
+[data-font="system"] .entry-typography:not([data-entry-font]),
+.entry-typography[data-entry-font="system"] {
+  font-family: var(--entry-native-sans);
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -2010,10 +2077,23 @@ dialog.settings-dialog::backdrop {
 }
 .settings-writing-preview p {
   color: var(--text);
-  line-height: 1.9;
   white-space: pre-line;
-  overflow-wrap: anywhere;
   margin: 0;
+}
+.settings-writing-language select {
+  width: 100%;
+  min-height: 48px;
+  padding-inline: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+}
+.settings-writing-language select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
 }
 .settings-drilldown-section {
   padding-block: 0;
@@ -2497,9 +2577,11 @@ dialog.settings-dialog::backdrop {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 0.3rem;
   padding: 0.5rem 0.75rem;
   min-width: 4.5rem;
+  min-height: 48px;
   flex: 1;
   border: 1.5px solid var(--border);
   border-radius: 8px;
@@ -2516,10 +2598,6 @@ dialog.settings-dialog::backdrop {
 .settings-font-option:hover:not(.active) {
   border-color: var(--text-muted);
   color: var(--text);
-}
-.settings-font-sample {
-  font-size: 1.3rem;
-  line-height: 1;
 }
 .settings-font-label {
   font-size: var(--font-size-ui-sm);
@@ -3611,6 +3689,7 @@ dialog.settings-dialog::backdrop {
   /* Stack label above picker on narrow screens to prevent label wrapping */
   .settings-item:has(.settings-theme-picker),
   .settings-item:has(.settings-font-picker),
+  .settings-writing-language,
   .settings-item:has(.settings-color-picker),
   .settings-item:has(.settings-export),
   .settings-item:has(.settings-import),
@@ -3984,9 +4063,7 @@ dialog.related-preview-dialog::backdrop {
 }
 .related-preview-content {
   font-size: 0.9rem;
-  line-height: 1.7;
   white-space: pre-wrap;
-  word-break: break-word;
   margin: 0;
   color: var(--text);
 }
@@ -5035,7 +5112,6 @@ dialog.milestone-form-dialog::backdrop {
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: inherit;
   padding: 0.5rem;
   border: 1px solid var(--border);
   border-radius: 5px;
@@ -5441,24 +5517,13 @@ dialog.session-expired-dialog::backdrop {
   resize: none;
   border: none;
   outline: none;
-  font-family: var(--font-editor);
   font-size: var(--editor-font-size, 1.1rem);
-  font-weight: 400;
-  line-height: 2;
-  letter-spacing: 0.02em;
   color: var(--text);
   background: transparent;
   width: 100%;
   word-break: normal;
-  overflow-wrap: anywhere;
-  line-break: strict;
   padding-block-start: var(--entry-content-padding-start);
   text-rendering: optimizeLegibility;
-}
-
-[data-font="serif"] .editor-textarea {
-  font-weight: 380;
-  letter-spacing: 0.01em;
 }
 
 .entry-load-error {
@@ -5629,16 +5694,14 @@ dialog.history-dialog::backdrop {
   border: none;
   outline: none;
   padding: 1rem 1.5rem;
-  font-family: var(--font-editor);
-  font-size: 1rem;
-  line-height: 1.8;
+  margin: 0;
+  font-size: var(--editor-font-size, 1rem);
   color: var(--text);
   background: transparent;
   overflow-y: auto;
   overscroll-behavior: contain;
   cursor: default;
   white-space: pre-wrap;
-  word-break: break-word;
 }
 .history-preview-diff > div {
   padding: 0;

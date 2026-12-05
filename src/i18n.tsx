@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { en, type Dictionary } from './i18n/en'
+import { useWritingLanguage } from './hooks/useWritingLanguage'
 
 export type Language = 'ja' | 'en'
 
@@ -38,6 +39,7 @@ interface I18nContextValue {
   language: Language
   landingLanguage?: Language
   locale: string
+  writing: ReturnType<typeof useWritingLanguage>
   t: Dictionary
   setLanguage: (language: Language) => void
   setTitleOverride: (title: string | null) => void
@@ -71,6 +73,7 @@ function getDictionary(language: Language): Dictionary {
 const fallbackContext: I18nContextValue = {
   language: 'en',
   locale: 'en-US',
+  writing: { language: 'en', preference: 'auto', setLanguage: () => {} },
   t: en,
   setLanguage: () => {},
   setTitleOverride: () => {},
@@ -92,6 +95,7 @@ export function I18nProvider({
     () => initialLanguage ?? readStoredLanguage(),
   )
   const language = landingLanguage ?? preferredLanguage
+  const writing = useWritingLanguage()
   const [dictVersion, setDictVersion] = useState(0)
   const [titleOverride, setTitleOverride] = useState<string | null>(null)
   const switchGenerationRef = useRef(0)
@@ -130,10 +134,11 @@ export function I18nProvider({
     language,
     landingLanguage,
     locale: getLocale(language),
+    writing,
     t: getDictionary(language),
     setLanguage,
     setTitleOverride,
-  }), [language, landingLanguage, setLanguage, dictVersion])
+  }), [language, landingLanguage, writing, setLanguage, dictVersion])
 
   useEffect(() => {
     document.documentElement.lang = language
