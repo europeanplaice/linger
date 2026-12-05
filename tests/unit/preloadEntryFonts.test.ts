@@ -1,6 +1,54 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { getEntryFontFamilies, preloadEntryFonts } from '../../src/fonts/preloadEntryFonts'
+import { ENTRY_FONT_REGIONS, getEntryFontRegion } from '../../src/fonts/entryFontRegions'
+import { ensureEntryFontStylesheet, resetEntryFontStylesheetsForTest } from '../../src/fonts/entryFontStylesheets'
+
+const entryFontLinks = () => Array.from(document.querySelectorAll<HTMLLinkElement>('link[data-entry-fonts]'))
+
+describe('getEntryFontRegion', () => {
+  it('normalizes writing languages to one regional font set', () => {
+    expect(getEntryFontRegion('ja')?.id).toBe('ja')
+    expect(getEntryFontRegion('ja-JP')?.id).toBe('ja')
+    expect(getEntryFontRegion('ko-KR')?.id).toBe('ko')
+    expect(getEntryFontRegion('zh-Hans')?.id).toBe('zh-Hans')
+    expect(getEntryFontRegion('zh-Hant')?.id).toBe('zh-Hant-TW')
+    expect(getEntryFontRegion('zh-Hant-TW')?.id).toBe('zh-Hant-TW')
+    expect(getEntryFontRegion('zh-Hant-HK')?.id).toBe('zh-Hant-HK')
+    expect(getEntryFontRegion('en')).toBeUndefined()
+  })
+})
+
+describe('ensureEntryFontStylesheet', () => {
+  beforeEach(() => {
+    resetEntryFontStylesheetsForTest()
+    entryFontLinks().forEach(link => link.remove())
+  })
+
+  it('injects the stylesheet once and resolves when it loads', async () => {
+    let resolved = false
+    const first = ensureEntryFontStylesheet(ENTRY_FONT_REGIONS.ko.stylesheet).then(() => { resolved = true })
+    const second = ensureEntryFontStylesheet(ENTRY_FONT_REGIONS.ko.stylesheet)
+
+    expect(entryFontLinks()).toHaveLength(1)
+    await Promise.resolve()
+    expect(resolved).toBe(false)
+
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await Promise.all([first, second])
+    expect(resolved).toBe(true)
+  })
+
+  it('removes a failed stylesheet so a later call can retry', async () => {
+    const failed = ensureEntryFontStylesheet(ENTRY_FONT_REGIONS.ko.stylesheet)
+    entryFontLinks()[0].dispatchEvent(new Event('error'))
+    await expect(failed).resolves.toBeUndefined()
+    expect(entryFontLinks()).toHaveLength(0)
+
+    void ensureEntryFontStylesheet(ENTRY_FONT_REGIONS.ko.stylesheet)
+    expect(entryFontLinks()).toHaveLength(1)
+  })
+})
 
 describe('getEntryFontFamilies', () => {
   it('returns base and regional fonts for Japanese in sans and serif modes', () => {
@@ -26,6 +74,8 @@ describe('preloadEntryFonts', () => {
 
   beforeEach(() => {
     document.documentElement.removeAttribute('data-font')
+    resetEntryFontStylesheetsForTest()
+    entryFontLinks().forEach(link => link.remove())
   })
 
   afterEach(() => {
@@ -42,7 +92,15 @@ describe('preloadEntryFonts', () => {
     Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
     document.documentElement.setAttribute('data-font', 'sans')
 
-    await preloadEntryFonts('今日は漢字のテスト', 'ja')
+    const promise = preloadEntryFonts('今日は漢字のテスト', 'ja', 0)
+    await Promise.resolve()
+    // The regional @font-face rules are not available until the lazily
+    // injected stylesheet has loaded.
+    expect(load).not.toHaveBeenCalled()
+    expect(entryFontLinks().map(link => link.href)).toEqual([new URL(ENTRY_FONT_REGIONS.ja.stylesheet, document.baseURI).href])
+
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await promise
 
     expect(load).toHaveBeenCalledTimes(2)
     expect(load).toHaveBeenNthCalledWith(1, '400 16px "Inter Variable"', '今日は漢字のテスト')
@@ -82,6 +140,9 @@ describe('preloadEntryFonts', () => {
     const load = vi.fn().mockRejectedValue(new Error('network error'))
     Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
 
-    await expect(preloadEntryFonts('漢字', 'ja')).resolves.toBeUndefined()
+    const promise = preloadEntryFonts('漢字', 'ja', 0)
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await expect(promise).resolves.toBeUndefined()
+    expect(load).toHaveBeenCalledTimes(2)
   })
 })

@@ -1,38 +1,15 @@
 import type { FontMode } from '../hooks/useFont'
+import { getEntryFontRegion } from './entryFontRegions'
+import { ensureEntryFontStylesheet } from './entryFontStylesheets'
 
-const REGIONAL_FONT_FAMILIES: Array<{
-  matches: (lang: string) => boolean
-  sans: string
-  serif: string
-}> = [
-  {
-    matches: lang => lang === 'ja' || lang.startsWith('ja-'),
-    sans: 'LINE Seed JP',
-    serif: 'Noto Serif JP Variable',
-  },
-  {
-    matches: lang => lang === 'ko' || lang.startsWith('ko-'),
-    sans: 'Noto Sans KR Variable',
-    serif: 'Noto Serif KR Variable',
-  },
-  {
-    matches: lang => lang === 'zh-Hans' || lang.startsWith('zh-Hans-'),
-    sans: 'Noto Sans SC Variable',
-    serif: 'Noto Serif SC Variable',
-  },
-  {
-    matches: lang => lang === 'zh-Hant-HK',
-    sans: 'Noto Sans HK Variable',
-    serif: 'Noto Serif HK Variable',
-  },
-  {
-    matches: lang => lang === 'zh-Hant' || lang.startsWith('zh-Hant-'),
-    sans: 'Noto Sans TC Variable',
-    serif: 'Noto Serif TC Variable',
-  },
-]
-
-const DEFAULT_PRELOAD_TIMEOUT_MS = 150
+// Upper bound on how long a loaded entry stays behind the skeleton while its
+// webfont subsets download. Cached subsets resolve almost immediately. Measured
+// cold-cache times for a ~400-character Japanese entry (≈28 unicode-range
+// subsets, 430–800 KB): ~170ms on broadband (20ms RTT, 50Mbps), 430–730ms on
+// fast 4G, 2–4s on slow 4G. 250ms covers broadband with headroom; slower links
+// fall back to the normal font-display: swap behaviour rather than holding the
+// skeleton for seconds.
+export const DEFAULT_PRELOAD_TIMEOUT_MS = 250
 
 function readFontMode(): FontMode {
   if (typeof document === 'undefined') return 'sans'
@@ -44,7 +21,7 @@ function readFontMode(): FontMode {
 export function getEntryFontFamilies(writingLanguage: string, mode: FontMode = readFontMode()): string[] {
   if (mode === 'system') return []
   const base = mode === 'serif' ? 'Source Serif 4 Variable' : 'Inter Variable'
-  const regional = REGIONAL_FONT_FAMILIES.find(entry => entry.matches(writingLanguage))
+  const regional = getEntryFontRegion(writingLanguage)
   if (!regional) return [base]
   return [base, mode === 'serif' ? regional.serif : regional.sans]
 }
@@ -52,6 +29,8 @@ export function getEntryFontFamilies(writingLanguage: string, mode: FontMode = r
 /**
  * Triggers and briefly waits for the unicode-range webfont subsets needed to
  * render `text`, avoiding a per-character FOUT flash when switching entry dates.
+ * Waits for the regional font stylesheet first (it is injected lazily, and
+ * without its @font-face rules document.fonts.load() is a no-op).
  * Always resolves within `timeoutMs` so slow or offline loads never block.
  */
 export async function preloadEntryFonts(
@@ -62,12 +41,15 @@ export async function preloadEntryFonts(
   if (!text) return
   if (typeof document === 'undefined' || typeof document.fonts?.load !== 'function') return
 
-  const families = getEntryFontFamilies(writingLanguage)
+  const mode = readFontMode()
+  const families = getEntryFontFamilies(writingLanguage, mode)
   if (families.length === 0) return
+  const region = getEntryFontRegion(writingLanguage)
 
-  const loads = Promise.allSettled(
-    families.map(family => document.fonts.load(`400 16px "${family}"`, text)),
-  ).then(() => undefined)
+  const loads = (async () => {
+    if (region) await ensureEntryFontStylesheet(region.stylesheet)
+    await Promise.allSettled(families.map(family => document.fonts.load(`400 16px "${family}"`, text)))
+  })()
 
   if (timeoutMs <= 0) {
     await loads

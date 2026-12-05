@@ -876,8 +876,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         setLoadFailed(true)
         setStatus(t.entry.failedToLoad)
       }
-      await preloadEntryFonts(textRef.current, writingLanguageRef.current)
-      if (cancelled) return
+      if (fromStartupPreview) {
+        // The read-only startup preview is already showing this text, so the
+        // fonts are in flight; don't hold the preview (and startup) any longer.
+        void preloadEntryFonts(textRef.current, writingLanguageRef.current)
+      } else {
+        await preloadEntryFonts(textRef.current, writingLanguageRef.current)
+        if (cancelled) return
+      }
       finishLoading()
     })()
     return () => { cancelled = true }
