@@ -14,6 +14,7 @@ import { highlightText } from '../utils/highlight'
 import { HistoryModal, MilestoneFormModal } from './lazy'
 import { StartupEntryPreview } from './StartupEntryPreview'
 import { shareEntry } from '../utils/share'
+import { preloadEntryFonts } from '../fonts/preloadEntryFonts'
 import { useI18n } from '../i18n'
 import { useSaveProgress } from '../hooks/useSaveProgress'
 import { useEvent, useLatestRef } from '../hooks/useEvent'
@@ -262,6 +263,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigat
 
 export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError }: Props) {
   const { t, locale, language, writing } = useI18n()
+  const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
   const [text, setTextState] = useState('')
@@ -735,6 +737,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setRefreshing(false)
     setRemoteUpdateAvailable(false)
     if (resumeBgSave) {
+      void preloadEntryFonts(pendingBgSave.latestText, writingLanguageRef.current)
       setText(pendingBgSave.latestText)
       setSavedTextValue(pendingBgSave.savedText)
       setBaseVersionValue(pendingBgSave.baseVersion)
@@ -873,10 +876,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         setLoadFailed(true)
         setStatus(t.entry.failedToLoad)
       }
+      await preloadEntryFonts(textRef.current, writingLanguageRef.current)
+      if (cancelled) return
       finishLoading()
     })()
     return () => { cancelled = true }
-  }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setLoadingValue, setSavedTextValue, setText, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
+  }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
     if (loading || loadFailed || !pendingSharedText) return
