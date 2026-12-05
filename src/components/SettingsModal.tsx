@@ -11,7 +11,7 @@ import { shareApp } from '../utils/share'
 import { usePwaInstall } from '../hooks/usePwaInstall'
 import { useLatestRef } from '../hooks/useEvent'
 import { folderNameForHostname } from '../utils/folderName'
-import { useI18n } from '../i18n'
+import { DEFAULT_LANGUAGE, isLanguage, SUPPORTED_LANGUAGES, useI18n, type Language } from '../i18n'
 import type { ThemeMode } from '../hooks/useTheme'
 import type { AccentColor } from '../hooks/useAccentColor'
 import { FONT_SIZE_VALUES, type FontSize } from '../hooks/useFontSize'
@@ -963,11 +963,15 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                 <SettingsSelect
                   aria-label={t.common.language}
                   value={language}
-                  onChange={val => { flashApplied('language'); setLanguage(val === 'en' ? 'en' : 'ja') }}
-                  options={[
-                    { value: 'ja', label: t.common.japanese },
-                    { value: 'en', label: t.common.english },
-                  ]}
+                  onChange={val => {
+                    if (!isLanguage(val)) return
+                    flashApplied('language')
+                    setLanguage(val)
+                  }}
+                  options={SUPPORTED_LANGUAGES.map(value => ({
+                    value,
+                    label: ({ en: t.common.english, ja: t.common.japanese } satisfies Record<Language, string>)[value],
+                  }))}
                 />
               </div>
             </div>
@@ -1412,7 +1416,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                   {t.settings.s3DownloadTfvars}
                 </button>
                 <a
-                  href={`/self-hosted-s3${language === 'ja' ? '?lang=ja' : ''}`}
+                  href={language === DEFAULT_LANGUAGE ? '/self-hosted-s3' : `/self-hosted-s3?lang=${encodeURIComponent(language)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                 >

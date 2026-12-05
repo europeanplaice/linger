@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n'
 
 type TurnstileApi = {
   render: (element: HTMLElement, options: Record<string, unknown>) => string
@@ -27,6 +28,7 @@ const DEFAULT_TURNSTILE_SITE_KEY = '0x4AAAAAAGBh2FPKQPWYBSp1'
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || DEFAULT_TURNSTILE_SITE_KEY
 
 export function Turnstile({ action, onToken, onFailure, resetKey, language }: { action: 'login' | 'register'; onToken: (token: string) => void; onFailure?: () => void; resetKey: number; language: string }) {
+  const { t } = useI18n()
   const element = useRef<HTMLDivElement>(null)
   const widget = useRef<string | null>(null)
   const callback = useRef(onToken)
@@ -41,14 +43,14 @@ export function Turnstile({ action, onToken, onFailure, resetKey, language }: { 
       if (!active || !element.current) return
       api = instance
       widget.current = instance.render(element.current, {
-        sitekey: TURNSTILE_SITE_KEY, action,
+        sitekey: TURNSTILE_SITE_KEY, action, language,
         callback: (token: string) => callback.current(token),
         'expired-callback': () => callback.current(''),
         'error-callback': () => { callback.current(''); failure.current?.(); setFailed(true) },
       })
     }).catch(() => { if (active) { failure.current?.(); setFailed(true) } })
     return () => { active = false; if (widget.current && api) api.remove(widget.current); widget.current = null; callback.current('') }
-  }, [action])
+  }, [action, language])
   useEffect(() => { if (resetKey && widget.current) window.turnstile?.reset(widget.current) }, [resetKey])
-  return <><div ref={element} />{failed && <p className="notice notice-error" role="alert">{language === 'ja' ? '認証を読み込めませんでした。ページを再読み込みしてください。' : 'Verification could not load. Please reload the page.'}</p>}</>
+  return <><div ref={element} />{failed && <p className="notice notice-error" role="alert">{t.login.turnstileLoadError}</p>}</>
 }

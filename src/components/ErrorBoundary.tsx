@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from 'react'
+import { getActiveDictionary } from '../i18n'
 
 interface Props {
   children: ReactNode
@@ -24,10 +25,11 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render(): ReactNode {
     if (this.state.hasError) {
+      const copy = getActiveDictionary().errorBoundary
       return (
         <div className="error-boundary-fallback">
-          <h2>Something went wrong.</h2>
-          <button onClick={() => window.location.reload()}>Reload</button>
+          <h2>{copy.title}</h2>
+          <button onClick={() => window.location.reload()}>{copy.reload}</button>
         </div>
       )
     }

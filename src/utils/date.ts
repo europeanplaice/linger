@@ -1,6 +1,6 @@
 import type { MilestoneProximity } from '../types'
 
-export const DEFAULT_DATE_LOCALE = 'ja-JP'
+export const DEFAULT_DATE_LOCALE = 'en-US'
 
 export function todayYmd(): string {
   const d = new Date()

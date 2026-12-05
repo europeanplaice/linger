@@ -13,7 +13,7 @@ interface ExportReview extends DiaryExportResult {
 }
 
 export function ExportButton({ dates, onExport }: ExportButtonProps) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const [exporting, setExporting] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -41,7 +41,12 @@ export function ExportButton({ dates, onExport }: ExportButtonProps) {
     const { default: JSZip } = await import('jszip')
     const zip = new JSZip()
     for (const { date, content } of entries) zip.file(`diary-${date}.txt`, content)
-    zip.file('index.html', exportPortableHtml(entries))
+    zip.file('index.html', exportPortableHtml(entries, {
+      language,
+      title: t.export.portableDocumentTitle,
+      subtitle: t.export.portableViewerSubtitle,
+      searchPlaceholder: t.export.portableSearchPlaceholder,
+    }))
 
     const blob = await zip.generateAsync({ type: 'blob' })
     if (!mountedRef.current) return

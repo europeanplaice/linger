@@ -49,10 +49,9 @@ async function fetchGitHubJson(url: string): Promise<unknown> {
   return response.json()
 }
 
-function formatCheckedAt(value: string, language: 'en' | 'ja'): string | null {
+function formatCheckedAt(value: string, locale: string): string | null {
   const date = new Date(value)
   if (!Number.isFinite(date.getTime())) return null
-  const locale = language === 'ja' ? 'ja-JP' : 'en-GB'
   return `${new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium',
     timeStyle: 'short',
@@ -61,7 +60,7 @@ function formatCheckedAt(value: string, language: 'en' | 'ja'): string | null {
 }
 
 export function DeploymentVerification() {
-  const { t, language } = useI18n()
+  const { t, locale } = useI18n()
   const [state, setState] = useState<VerificationState>(() => ({
     kind: !FULL_SHA_PATTERN.test(BUILD_SHA)
       ? 'dev-build'
@@ -185,7 +184,7 @@ export function DeploymentVerification() {
       case 'loading': return t.settings.deploymentChecking
       case 'pending': return t.settings.deploymentPending
       case 'verified': {
-        const checkedAt = state.checkedAt ? formatCheckedAt(state.checkedAt, language) : null
+        const checkedAt = state.checkedAt ? formatCheckedAt(state.checkedAt, locale) : null
         return checkedAt ? t.settings.deploymentVerified(shortBuildSha, checkedAt) : t.settings.deploymentNotVerified
       }
       case 'failed': return t.settings.deploymentFailed

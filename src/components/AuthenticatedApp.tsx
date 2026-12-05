@@ -109,7 +109,7 @@ export function AuthenticatedApp({
   dismissUpdate,
   applyUpdate,
 }: AuthenticatedAppProps) {
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const {
     status,
     tokenExpired,
@@ -131,7 +131,7 @@ export function AuthenticatedApp({
   const { accent: accentColor, setAccent } = accent
   const { mode: fontMode, setMode: setFontMode, toggleFont } = font
   const { fontSize, setFontSize } = fontSizeControl
-  const { country: holidayCountry, setCountry: setHolidayCountry } = useHolidayCountry(language)
+  const { country: holidayCountry, setCountry: setHolidayCountry } = useHolidayCountry()
   const { milestones, recoveryReady: milestonesRecoveryReady, storageError: milestonesError, syncError: milestonesSyncError, legacyAvailable: legacyMilestones, recoverLegacy: recoverLegacyMilestones, waitForLocalChanges: waitForMilestoneChanges, refresh: refreshMilestones, add: addMilestone, update: updateMilestone, remove: removeMilestone, toggleBadge: toggleMilestoneBadge } = useMilestones(status, handleExpired, email)
   const [legacyMirror, setLegacyMirror] = useState(false)
   const [legacyCache, setLegacyCache] = useState(false)
@@ -919,7 +919,7 @@ export function AuthenticatedApp({
   return (
     <MotionConfig reducedMotion="user">
     <a href="#main-content" className="skip-link">
-      {language === 'ja' ? 'コンテンツへスキップ' : 'Skip to main content'}
+      {t.app.skipToMainContent}
     </a>
     <div className="app">
       <AnimatePresence>

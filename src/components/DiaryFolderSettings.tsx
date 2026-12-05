@@ -10,88 +10,9 @@ interface DiaryFolderSettingsProps {
   onSelected?: () => void | Promise<void>
 }
 
-const COPY = {
-  en: {
-    title: 'Reconnect existing diary folder',
-    description: 'Switch the Google Drive folder used on all devices (existing files stay put; sign in again after switching).',
-    label: 'Google Drive folder',
-    loading: 'Loading folders…',
-    refresh: 'Refresh folders',
-    select: 'Use this folder',
-    selecting: 'Connecting…',
-    empty: 'No folders are visible to Linger. Sign in with the Google account that owns the diary, then refresh.',
-    loadError: 'Could not load folders. Refresh and try again.',
-    selectError: 'Could not connect to that folder. Refresh and try again.',
-    blocked: 'Save or sync pending diary changes before changing folders.',
-    success: 'Diary folder connected. Sign in again to reload your diary.',
-    signIn: 'You will need to sign in again after selecting a folder.',
-    current: 'currently connected',
-    choose: 'Choose a folder',
-    impact: 'Existing files stay in their folders. Switching does not move or merge diaries. Backup settings will be loaded from the selected folder.',
-    inspect: 'Checking diary files and write access…',
-    inspectError: 'Could not check this folder. Refresh the folders and try again.',
-    open: 'Open in Google Drive',
-    count: 'Visible diary files',
-    range: 'Diary dates',
-    modified: 'Folder updated',
-    writable: 'New diary entries can be saved here.',
-    readOnly: 'You cannot save new diary entries in this folder. Choose a folder you can write to.',
-    noEntries: 'No diary files visible to Linger were found. Check the folder in Drive before continuing.',
-    allowEmpty: 'Use this folder for new diary entries',
-    busy: 'A diary save or backup is in progress. Wait for it to finish, then try again.',
-    permission: 'Linger cannot access this folder. Check its Google Drive permissions, then refresh.',
-    unavailable: 'This folder is no longer available. Check whether it was deleted or moved to the trash, then refresh.',
-    expired: 'Your session has expired. Sign in again before choosing a folder.',
-    rateLimited: 'Google Drive is receiving too many requests. Wait a moment and try again.',
-    emptyChanged: 'No diary files were found. Refresh and confirm using this folder for new entries.',
-    shared: 'This folder is shared. People with access to it may be able to read diary entries saved here.',
-    sharingUnknown: 'Linger could not verify that this folder is private. Check its sharing settings in Google Drive.',
-    allowSharing: 'Use this folder with its current sharing settings',
-    sharingChanged: 'The sharing status needs confirmation. Review it and try again.',
-  },
-  ja: {
-    title: '既存の日記フォルダに接続',
-    description: '全端末で使う Google Drive フォルダを切り替えます（既存ファイルは移動せず、再ログインが必要です）。',
-    label: 'Google Drive フォルダ',
-    loading: 'フォルダを読み込み中…',
-    refresh: 'フォルダを再読み込み',
-    select: 'このフォルダを使う',
-    selecting: '接続中…',
-    empty: 'Linger から見えるフォルダがありません。日記を保存した Google アカウントでログインして再読み込みしてください。',
-    loadError: 'フォルダを読み込めませんでした。再読み込みしてもう一度お試しください。',
-    selectError: 'フォルダに接続できませんでした。再読み込みしてもう一度お試しください。',
-    blocked: 'フォルダを変更する前に、未保存の日記の変更を保存または同期してください。',
-    success: '日記フォルダに接続しました。日記を読み込むには、もう一度ログインしてください。',
-    signIn: 'フォルダ選択後に、もう一度ログインする必要があります。',
-    current: '現在接続中',
-    choose: 'フォルダを選択',
-    impact: '既存のファイルは元の場所に残ります。日記の移動・統合は行いません。バックアップ設定は選択先のフォルダから読み込みます。',
-    inspect: '日記ファイルと書き込み権限を確認中…',
-    inspectError: 'フォルダを確認できませんでした。フォルダを再読み込みしてお試しください。',
-    open: 'Google Drive で開く',
-    count: '読み取れる日記ファイル数',
-    range: '日記の日付範囲',
-    modified: 'フォルダの更新日時',
-    writable: 'このフォルダに新しい日記を保存できます。',
-    readOnly: 'このフォルダには新しい日記を保存できません。書き込み可能なフォルダを選択してください。',
-    noEntries: 'Linger から読み取れる日記ファイルが見つかりません。接続前に Drive で内容を確認してください。',
-    allowEmpty: 'このフォルダを新しい日記の保存先として使う',
-    busy: '日記の保存またはバックアップが進行中です。完了してからもう一度お試しください。',
-    permission: 'フォルダにアクセスできません。Google Drive のアクセス権を確認して再読み込みしてください。',
-    unavailable: 'フォルダが見つかりません。削除やゴミ箱への移動を確認して再読み込みしてください。',
-    expired: '認証の有効期限が切れました。もう一度ログインしてからフォルダを選択してください。',
-    rateLimited: 'Google Drive へのアクセスが集中しています。少し待ってからお試しください。',
-    emptyChanged: '日記ファイルが見つかりません。再読み込みして、新しい日記の保存先として使うことを確認してください。',
-    shared: 'このフォルダは共有されています。アクセス権のある人が、ここに保存した日記を読める場合があります。',
-    sharingUnknown: 'このフォルダが非公開か確認できません。Google Drive で共有設定をご確認ください。',
-    allowSharing: '現在の共有設定でこのフォルダを使用する',
-    sharingChanged: '共有状態を確認してください。内容を確認してから、もう一度お試しください。',
-  },
-} as const
-
 export function DiaryFolderSettings({ disabled = false, beforeSelect, onSelected }: DiaryFolderSettingsProps) {
-  const { language } = useI18n()
-  const copy = COPY[language === 'ja' ? 'ja' : 'en']
+  const { t, locale } = useI18n()
+  const copy = t.diaryFolder
   const selectId = useId()
   const [folders, setFolders] = useState<DiaryFolderCandidate[]>([])
   const [selectedFolderId, setSelectedFolderId] = useState('')
@@ -245,7 +166,7 @@ export function DiaryFolderSettings({ disabled = false, beforeSelect, onSelected
       {candidate && <>
         <p className="settings-section-description">{copy.count}: {candidate.entryCount}
           {candidate.firstEntryDate && candidate.lastEntryDate && <><br />{copy.range}: {candidate.firstEntryDate} – {candidate.lastEntryDate}</>}
-          {candidate.modifiedTime && !Number.isNaN(Date.parse(candidate.modifiedTime)) && <><br />{copy.modified}: {new Date(candidate.modifiedTime).toLocaleString(language === 'ja' ? 'ja-JP' : 'en-US')}</>}
+          {candidate.modifiedTime && !Number.isNaN(Date.parse(candidate.modifiedTime)) && <><br />{copy.modified}: {new Date(candidate.modifiedTime).toLocaleString(locale)}</>}
         </p>
         <p className="settings-section-description">{candidate.canAddChildren ? copy.writable : copy.readOnly}</p>
         {sharingNeedsConfirmation && <>

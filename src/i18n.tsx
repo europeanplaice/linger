@@ -4,12 +4,29 @@ import { en, type Dictionary } from './i18n/en'
 import { useWritingLanguage } from './hooks/useWritingLanguage'
 import { useLatestRef } from './hooks/useEvent'
 
-export type Language = 'ja' | 'en'
+export const SUPPORTED_LANGUAGES = ['en', 'ja'] as const
+export type Language = (typeof SUPPORTED_LANGUAGES)[number]
+export const DEFAULT_LANGUAGE: Language = 'en'
+
+export function isLanguage(value: string | null | undefined): value is Language {
+  return value !== null && value !== undefined && (SUPPORTED_LANGUAGES as readonly string[]).includes(value)
+}
+
+const DEFAULT_LOCALES: Record<Language, string> = {
+  en: 'en-US',
+  ja: 'ja-JP',
+}
 
 const STORAGE_KEY = 'linger_language'
 
 const loadedDictionaries: Partial<Record<Language, Dictionary>> = { en }
 const inflightLoads: Partial<Record<Language, Promise<Dictionary>>> = {}
+const DICTIONARY_LOADERS: Partial<Record<Language, () => Promise<Dictionary>>> = {
+  ja: () => import('./i18n/ja').then((mod) => {
+    loadedDictionaries.ja = mod.ja
+    return mod.ja
+  }),
+}
 
 function loadDictionary(language: Language): Promise<Dictionary> {
   const existing = loadedDictionaries[language]
@@ -17,12 +34,7 @@ function loadDictionary(language: Language): Promise<Dictionary> {
   const inflight = inflightLoads[language]
   if (inflight) return inflight
 
-  const loader = language === 'ja'
-    ? import('./i18n/ja').then((mod) => {
-        loadedDictionaries.ja = mod.ja
-        return mod.ja
-      })
-    : Promise.resolve(en)
+  const loader = DICTIONARY_LOADERS[language]?.() ?? Promise.resolve(en)
 
   inflightLoads[language] = loader.finally(() => {
     delete inflightLoads[language]
@@ -46,29 +58,79 @@ interface I18nContextValue {
   setTitleOverride: (title: string | null) => void
 }
 
-export function readStoredLanguage(): Language {
-  // Guarded for Node: the build-time prerender renders this provider server-side.
-  if (typeof window === 'undefined') return 'en'
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    if (stored === 'en' || stored === 'ja') return stored
-  } catch { /* Fall back to the browser language when storage is unavailable. */ }
-  const browserLang = navigator.language.split('-')[0]
-  if (browserLang === 'ja') return 'ja'
-  return 'en'
+export function getBrowserLanguages(): readonly string[] {
+  if (typeof navigator === 'undefined') return []
+  const list = Array.isArray(navigator.languages) ? navigator.languages : []
+  return [...list, navigator.language].filter((tag): tag is string => Boolean(tag))
 }
 
-function getLocale(language: Language): string {
-  switch (language) {
-    case 'en':
-      return 'en-US'
-    case 'ja':
-      return 'ja-JP'
+export function matchSupportedLanguage(tags: readonly string[]): Language {
+  for (const tag of tags) {
+    const trimmed = tag.trim()
+    if (!trimmed) continue
+    const lower = trimmed.toLowerCase()
+    if (isLanguage(lower)) return lower
+    let base = lower.split('-')[0]
+    try {
+      base = new Intl.Locale(trimmed).language.toLowerCase()
+    } catch {
+      // Fall back to subtag split when tag is malformed.
+    }
+    if (isLanguage(base)) return base
   }
+  return DEFAULT_LANGUAGE
+}
+
+function hasValidStoredLanguage(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return isLanguage(localStorage.getItem(STORAGE_KEY))
+  } catch {
+    return false
+  }
+}
+
+export function readStoredLanguage(): Language {
+  // Guarded for Node: the build-time prerender renders this provider server-side.
+  if (typeof window === 'undefined') return DEFAULT_LANGUAGE
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY)
+    if (isLanguage(stored)) return stored
+  } catch { /* Fall back to the browser language when storage is unavailable. */ }
+  return matchSupportedLanguage(getBrowserLanguages())
+}
+
+export function resolveLocale(language: Language, browserTags: readonly string[] = getBrowserLanguages()): string {
+  for (const tag of browserTags) {
+    try {
+      const parsed = new Intl.Locale(tag)
+      if (parsed.language.toLowerCase() === language) {
+        return parsed.baseName
+      }
+    } catch {
+      // Ignore malformed browser locale tags.
+    }
+  }
+  return DEFAULT_LOCALES[language]
 }
 
 function getDictionary(language: Language): Dictionary {
   return loadedDictionaries[language] ?? en
+}
+
+export function getActiveDictionary(preferredLang?: string): Dictionary {
+  if (isLanguage(preferredLang)) {
+    const dict = loadedDictionaries[preferredLang]
+    if (dict) return dict
+  }
+  if (typeof document !== 'undefined') {
+    const docLang = document.documentElement.lang
+    if (isLanguage(docLang)) {
+      const dict = loadedDictionaries[docLang]
+      if (dict) return dict
+    }
+  }
+  return loadedDictionaries[readStoredLanguage()] ?? en
 }
 
 const fallbackContext: I18nContextValue = {
@@ -103,6 +165,7 @@ export function I18nProvider({
   const writing = useWritingLanguage(prepareWritingFonts)
   const prepareUiFontsRef = useLatestRef(prepareUiFonts)
   const [dictVersion, setDictVersion] = useState(0)
+  const [browserLangVersion, setBrowserLangVersion] = useState(0)
   const [titleOverride, setTitleOverride] = useState<string | null>(null)
   const switchGenerationRef = useRef(0)
 
@@ -114,6 +177,33 @@ export function I18nProvider({
     }).catch(() => {})
     return () => { cancelled = true }
   }, [language])
+
+  useEffect(() => {
+    const onLanguageChange = () => {
+      setBrowserLangVersion(v => v + 1)
+      if (initialLanguage !== undefined || landingLanguage !== undefined || hasValidStoredLanguage()) {
+        return
+      }
+      const nextLanguage = matchSupportedLanguage(getBrowserLanguages())
+      const generation = ++switchGenerationRef.current
+      const needsDictionary = !loadedDictionaries[nextLanguage]
+      const pendingFonts = prepareUiFontsRef.current?.(nextLanguage)
+      if (!needsDictionary && !pendingFonts) {
+        setLanguageState(nextLanguage)
+        return
+      }
+      void Promise.allSettled([
+        needsDictionary ? loadDictionary(nextLanguage) : Promise.resolve(),
+        pendingFonts ?? Promise.resolve(),
+      ]).then(() => {
+        if (generation !== switchGenerationRef.current) return
+        if (needsDictionary) setDictVersion(v => v + 1)
+        setLanguageState(nextLanguage)
+      })
+    }
+    window.addEventListener('languagechange', onLanguageChange)
+    return () => window.removeEventListener('languagechange', onLanguageChange)
+  }, [initialLanguage, landingLanguage, prepareUiFontsRef])
 
   const setLanguage = useCallback((nextLanguage: Language) => {
     const generation = ++switchGenerationRef.current
@@ -138,15 +228,20 @@ export function I18nProvider({
     })
   }, [prepareUiFontsRef])
 
+  const browserTags = useMemo(() => {
+    void browserLangVersion
+    return getBrowserLanguages()
+  }, [browserLangVersion])
+
   const value = useMemo<I18nContextValue>(() => ({
     language,
     landingLanguage,
-    locale: getLocale(language),
+    locale: landingLanguage ? DEFAULT_LOCALES[language] : resolveLocale(language, browserTags),
     writing,
     t: getDictionary(language),
     setLanguage,
     setTitleOverride,
-  }), [language, landingLanguage, writing, setLanguage, dictVersion])
+  }), [language, landingLanguage, writing, setLanguage, dictVersion, browserTags])
 
   useEffect(() => {
     document.documentElement.lang = language

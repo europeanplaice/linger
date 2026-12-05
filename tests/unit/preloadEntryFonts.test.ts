@@ -32,16 +32,23 @@ describe('getEntryFontRegion', () => {
 })
 
 describe('getActiveEntryFontStylesheets', () => {
-  it('loads Japanese fonts for Japanese UI even when entry fonts are disabled', () => {
+  it('loads UI regional fonts even when entry fonts are disabled', () => {
     expect(getActiveEntryFontStylesheets('ja', 'en', false)).toEqual([ENTRY_FONT_REGIONS.ja.stylesheet])
+    expect(getActiveEntryFontStylesheets('ko', 'en', false)).toEqual([ENTRY_FONT_REGIONS.ko.stylesheet])
+    expect(getActiveEntryFontStylesheets('zh-Hans', 'en', false)).toEqual([ENTRY_FONT_REGIONS['zh-Hans'].stylesheet])
     expect(getActiveEntryFontStylesheets('en', 'ja', false)).toEqual([])
   })
 
-  it('loads regional fonts when entry fonts are enabled without duplicating Japanese', () => {
+  it('loads regional fonts when entry fonts are enabled without duplicating UI region', () => {
     expect(getActiveEntryFontStylesheets('ja', 'ja-JP', true)).toEqual([ENTRY_FONT_REGIONS.ja.stylesheet])
     expect(getActiveEntryFontStylesheets('ja', 'ko', true)).toEqual([
       ENTRY_FONT_REGIONS.ja.stylesheet,
       ENTRY_FONT_REGIONS.ko.stylesheet,
+    ])
+    expect(getActiveEntryFontStylesheets('ko', 'ko-KR', true)).toEqual([ENTRY_FONT_REGIONS.ko.stylesheet])
+    expect(getActiveEntryFontStylesheets('ko', 'ja', true)).toEqual([
+      ENTRY_FONT_REGIONS.ko.stylesheet,
+      ENTRY_FONT_REGIONS.ja.stylesheet,
     ])
   })
 })
@@ -143,7 +150,7 @@ describe('ensureEntryFontStylesheets and prepare helpers', () => {
     expect(allLoaded).toBe(true)
   })
 
-  it('prepareUiFontStylesheets only waits for unloaded Japanese UI fonts', async () => {
+  it('prepareUiFontStylesheets waits for unloaded regional UI fonts generically', async () => {
     expect(prepareUiFontStylesheets('en')).toBeUndefined()
 
     const pending = prepareUiFontStylesheets('ja')
@@ -152,6 +159,16 @@ describe('ensureEntryFontStylesheets and prepare helpers', () => {
     await pending
 
     expect(prepareUiFontStylesheets('ja')).toBeUndefined()
+
+    resetEntryFontStylesheetsForTest()
+    entryFontLinks().forEach(link => link.remove())
+
+    const pendingKo = prepareUiFontStylesheets('ko')
+    expect(pendingKo).toBeInstanceOf(Promise)
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await pendingKo
+
+    expect(prepareUiFontStylesheets('ko')).toBeUndefined()
   })
 
   it('prepareWritingFontStylesheets respects system mode unless ignored', async () => {

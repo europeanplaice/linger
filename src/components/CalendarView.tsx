@@ -6,7 +6,7 @@ import { todayYmd, ymd, daysInMonth as daysInMonthUtil, parseYmd } from '../util
 import { useI18n } from '../i18n'
 import { useHolidays } from '../hooks/useHolidays'
 import { useSwipeNav } from '../hooks/useSwipeNav'
-import type { HolidayCountry } from '../utils/holidays'
+import { getHolidayDisplayName, type HolidayCountry } from '../utils/holidays'
 import type { Milestone } from '../types'
 
 interface Props {
@@ -385,7 +385,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
               const isSelected = dateStr === selectedDate
               const isToday = dateStr === todayStr
               const holiday = yearHolidays[dateStr]
-              const holidayName = holiday ? (language === 'ja' ? holiday.localName : holiday.name) : undefined
+              const holidayName = holiday ? getHolidayDisplayName(holiday, holidayCountry, language) : undefined
               const dayMilestones = day !== null ? (monthMilestones.get(day) ?? []) : []
               const hasMilestone = dayMilestones.length > 0
               const isConflicted = conflictedDates?.has(dateStr) ?? false

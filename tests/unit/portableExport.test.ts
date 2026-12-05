@@ -11,9 +11,37 @@ describe('portableExport utility', () => {
     const html = exportPortableHtml(sampleEntries);
 
     expect(html).toContain('<!DOCTYPE html>');
+    expect(html).toContain('<html lang="en">');
+    expect(html).toContain('content.dir = \'auto\'');
     expect(html).toContain('Linger Diary Backup');
     expect(html).toContain('2026-07-05');
     expect(html).toContain('Awesome day writing TDD code with Antigravity AI!');
+  });
+
+  it('supports localized export metadata and escapes option fields', () => {
+    const html = exportPortableHtml(sampleEntries, {
+      language: 'ja',
+      title: 'Linger 日記バックアップ',
+      subtitle: 'ポータブル・オフラインビューアー',
+      searchPlaceholder: '日記を検索...',
+    });
+
+    expect(html).toContain('<html lang="ja">');
+    expect(html).toContain('<title>Linger 日記バックアップ</title>');
+    expect(html).toContain('<h1>📖 Linger 日記バックアップ</h1>');
+    expect(html).toContain('ポータブル・オフラインビューアー');
+    expect(html).toContain('placeholder="日記を検索..."');
+
+    const xssHtml = exportPortableHtml(sampleEntries, {
+      language: 'en"><script>alert(1)</script>',
+      title: '<script>alert(2)</script>',
+      subtitle: '<img onerror="alert(3)">',
+      searchPlaceholder: '" autofocus onfocus="alert(4)',
+    });
+    expect(xssHtml).not.toContain('<script>alert(1)</script>');
+    expect(xssHtml).not.toContain('<script>alert(2)</script>');
+    expect(xssHtml).not.toContain('<img onerror="alert(3)">');
+    expect(xssHtml).toContain('&quot; autofocus onfocus=&quot;alert(4)');
   });
 
   it('safely escapes XSS injection attempts in entries and scripts', () => {

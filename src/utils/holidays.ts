@@ -28,3 +28,23 @@ export interface HolidayInfo {
 
 /** Map of YYYY-MM-DD → holiday for a single year. */
 export type HolidayMap = Record<string, HolidayInfo>
+
+const HOLIDAY_COUNTRY_PRIMARY_LANGUAGE: Record<HolidayCountryCode, string> = {
+  JP: 'ja',
+  US: 'en',
+  GB: 'en',
+  DE: 'de',
+  FR: 'fr',
+}
+
+export function getHolidayDisplayName(
+  holiday: HolidayInfo,
+  country: HolidayCountry,
+  uiLanguage: string,
+): string {
+  const baseLang = uiLanguage.split('-')[0].toLowerCase()
+  if (country !== 'off' && HOLIDAY_COUNTRY_PRIMARY_LANGUAGE[country] === baseLang) {
+    return holiday.localName
+  }
+  return holiday.name
+}

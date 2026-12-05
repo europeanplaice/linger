@@ -5,19 +5,30 @@ export interface DiaryExportEntry {
   content: string;
 }
 
-export function exportPortableHtml(entries: DiaryExportEntry[]): string {
+export interface PortableExportOptions {
+  language?: string;
+  title?: string;
+  subtitle?: string;
+  searchPlaceholder?: string;
+}
+
+export function exportPortableHtml(entries: DiaryExportEntry[], options?: PortableExportOptions): string {
   // Serialize JSON safely so script tags or quotes within contents cannot break out of HTML
   const safeJson = JSON.stringify(entries)
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
     .replace(/&/g, '\\u0026');
+  const safeLang = escapeHtml(options?.language ?? 'en');
+  const safeTitle = escapeHtml(options?.title ?? 'Linger Diary Backup');
+  const safeSubtitle = escapeHtml(options?.subtitle ?? 'Portable Standalone Viewer');
+  const safeSearchPlaceholder = escapeHtml(options?.searchPlaceholder ?? 'Search entries...');
 
   return `<!DOCTYPE html>
-<html lang="ja">
+<html lang="${safeLang}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Linger Diary Backup</title>
+  <title>${safeTitle}</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -75,10 +86,10 @@ export function exportPortableHtml(entries: DiaryExportEntry[]): string {
 <body>
   <div class="container">
     <header>
-      <h1>📖 Linger Diary Backup</h1>
-      <p style="color: var(--text-muted)">Portable Standalone Viewer</p>
+      <h1>📖 ${safeTitle}</h1>
+      <p style="color: var(--text-muted)">${safeSubtitle}</p>
     </header>
-    <input type="text" id="search" class="search-box" placeholder="Search entries..." />
+    <input type="text" id="search" class="search-box" placeholder="${safeSearchPlaceholder}" />
     <div id="entries-container"></div>
   </div>
   <script id="export-data" type="application/json">${safeJson}</script>
@@ -95,6 +106,7 @@ export function exportPortableHtml(entries: DiaryExportEntry[]): string {
         date.textContent = String(entry.date);
         const content = document.createElement('div');
         content.className = 'entry-content';
+        content.dir = 'auto';
         content.textContent = String(entry.content);
         card.append(date, content);
         fragment.append(card);
@@ -119,7 +131,7 @@ export function generateDiaryCardHtml(entry: DiaryExportEntry): string {
 
   return `<div class="diary-card" style="background: linear-gradient(135deg, #1e1b4b 0%, #312e81 100%); color: #f8fafc; padding: 2rem; border-radius: 16px; font-family: sans-serif; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3); max-width: 500px;">
   <div style="font-size: 0.875rem; color: #a5b4fc; text-transform: uppercase; tracking: 0.05em; font-weight: 700; margin-bottom: 0.75rem;">${safeDate}</div>
-  <div style="font-size: 1.125rem; line-height: 1.6; white-space: pre-wrap;">${safeContent}</div>
+  <div style="font-size: 1.125rem; line-height: 1.6; white-space: pre-wrap;" dir="auto">${safeContent}</div>
   <div style="margin-top: 1.5rem; text-align: right; font-size: 0.75rem; color: #818cf8;">✨ Written with Linger</div>
 </div>`;
 }

@@ -18,9 +18,20 @@ function setLanguage(language) {
   }
 }
 
+const SUPPORTED_LANGUAGES = ['en', 'ja']
+
+function matchBrowserLanguage() {
+  const tags = [...(Array.isArray(navigator.languages) ? navigator.languages : []), navigator.language].filter(Boolean)
+  for (const tag of tags) {
+    const base = String(tag).trim().toLowerCase().split('-')[0]
+    if (SUPPORTED_LANGUAGES.includes(base)) return base
+  }
+  return 'en'
+}
+
 const queryLanguage = new URLSearchParams(window.location.search).get('lang')
-const browserLanguage = navigator.language.toLowerCase().startsWith('ja') ? 'ja' : 'en'
-setLanguage(queryLanguage === 'ja' || queryLanguage === 'en' ? queryLanguage : browserLanguage)
+const browserLanguage = matchBrowserLanguage()
+setLanguage(SUPPORTED_LANGUAGES.includes(queryLanguage) ? queryLanguage : browserLanguage)
 
 for (const button of buttons) {
   button.addEventListener('click', () => setLanguage(button.dataset.setLang))

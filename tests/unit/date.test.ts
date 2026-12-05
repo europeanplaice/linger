@@ -111,10 +111,16 @@ describe('date utils', () => {
   })
 
   describe('weekdayLabel', () => {
-    it('returns correct weekday abbreviation', () => {
-      expect(weekdayLabel('2026-05-15')).toBe('金') // May 15, 2026 is Friday
-      expect(weekdayLabel('2026-05-16')).toBe('土')
-      expect(weekdayLabel('2026-05-17')).toBe('日')
+    it('returns correct weekday abbreviation in default locale (en-US)', () => {
+      expect(weekdayLabel('2026-05-15')).toBe('Fri') // May 15, 2026 is Friday
+      expect(weekdayLabel('2026-05-16')).toBe('Sat')
+      expect(weekdayLabel('2026-05-17')).toBe('Sun')
+    })
+
+    it('supports Japanese locale', () => {
+      expect(weekdayLabel('2026-05-15', 'ja-JP')).toBe('金')
+      expect(weekdayLabel('2026-05-16', 'ja-JP')).toBe('土')
+      expect(weekdayLabel('2026-05-17', 'ja-JP')).toBe('日')
     })
 
     it('supports English locale', () => {
@@ -127,9 +133,9 @@ describe('date utils', () => {
   })
 
   describe('diaryDateLabel', () => {
-    it('formats date with long month by default', () => {
+    it('formats date with long month by default (en-US)', () => {
       const result = diaryDateLabel('2026-05-15')
-      expect(result).toContain('5月')
+      expect(result).toContain('May')
       expect(result).toContain('15')
     })
 
@@ -151,11 +157,15 @@ describe('date utils', () => {
     })
 
     it('can use short month format', () => {
-      const result = diaryDateLabel('2026-05-15', true, 'short')
+      const result = diaryDateLabel('2026-05-15', true, 'short', 'ja-JP')
       expect(result).toContain('5月')
+      expect(diaryDateLabel('2026-05-15', true, 'short')).toContain('May')
     })
 
-    it('supports English locale', () => {
+    it('supports Japanese and English locales', () => {
+      const jaResult = diaryDateLabel('2026-05-15', true, 'long', 'ja-JP')
+      expect(jaResult).toContain('5月')
+      expect(jaResult).toContain('15')
       const result = diaryDateLabel('2026-05-15', true, 'long', 'en-US')
       expect(result).toContain('May')
       expect(result).toContain('15')

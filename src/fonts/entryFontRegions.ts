@@ -42,22 +42,22 @@ export function getActiveEntryFontStylesheets(
   writingLanguage: string,
   entryFontsEnabled: boolean,
 ): string[] {
-  const writingRegion = getEntryFontRegion(writingLanguage)
-  const useJapanese = uiLanguage === 'ja' || (entryFontsEnabled && writingRegion?.id === 'ja')
-  const regionalFonts = entryFontsEnabled && writingRegion && writingRegion.id !== 'ja'
-    ? writingRegion.stylesheet
-    : undefined
-  return [
-    ...(useJapanese ? [ENTRY_FONT_REGIONS.ja.stylesheet] : []),
-    ...(regionalFonts !== undefined ? [regionalFonts] : []),
-  ]
+  const uiRegion = getEntryFontRegion(uiLanguage)
+  const writingRegion = entryFontsEnabled ? getEntryFontRegion(writingLanguage) : undefined
+  const stylesheets: string[] = []
+  if (uiRegion) stylesheets.push(uiRegion.stylesheet)
+  if (writingRegion && writingRegion.id !== uiRegion?.id) {
+    stylesheets.push(writingRegion.stylesheet)
+  }
+  return stylesheets
 }
 
 export function prepareUiFontStylesheets(uiLanguage: string): Promise<void> | undefined {
-  if (uiLanguage !== 'ja' || isEntryFontStylesheetLoaded(ENTRY_FONT_REGIONS.ja.stylesheet)) {
+  const region = getEntryFontRegion(uiLanguage)
+  if (!region || isEntryFontStylesheetLoaded(region.stylesheet)) {
     return undefined
   }
-  return ensureEntryFontStylesheets([ENTRY_FONT_REGIONS.ja.stylesheet], FONT_STYLESHEET_WAIT_MS)
+  return ensureEntryFontStylesheets([region.stylesheet], FONT_STYLESHEET_WAIT_MS)
 }
 
 export function prepareWritingFontStylesheets(

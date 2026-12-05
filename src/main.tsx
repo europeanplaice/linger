@@ -7,7 +7,7 @@ import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { registerServiceWorker } from './registerServiceWorker.ts'
 import { preloadLanguage, readStoredLanguage } from './i18n.tsx'
-import { landingPaths } from './landingPaths'
+import { landingLanguageForPath } from './landingPaths'
 import { readStoredFont } from './hooks/useFont'
 import { resolveWritingLanguage } from './hooks/useWritingLanguage'
 import { getActiveEntryFontStylesheets } from './fonts/entryFontRegions'
@@ -15,8 +15,7 @@ import { FONT_STYLESHEET_WAIT_MS, ensureEntryFontStylesheets } from './fonts/ent
 
 registerServiceWorker()
 
-const path = window.location.pathname
-const landingLanguage = path === landingPaths.ja || path === '/ja' ? 'ja' : 'en'
+const landingLanguage = landingLanguageForPath(window.location.pathname)
 
 function preloadInitialEntryFonts(): Promise<void> {
   let hadSession = false

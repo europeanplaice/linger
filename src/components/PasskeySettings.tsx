@@ -12,7 +12,7 @@ import { subscribeVaultHandoff } from '../lib/vaultHandoff'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
 
 export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSignal = 0, connectedSessionsCount = null }: { userId: string | null; busy: boolean; error: string | null; onAdd: () => Promise<void>; phase?: PasskeyPhase | null; refreshSignal?: number; connectedSessionsCount?: number | null }) {
-  const { t, language } = useI18n()
+  const { t, locale } = useI18n()
   const [credentials, setCredentials] = useState<PasskeyCredentialSummary[]>([])
   const [currentCredentialId, setCurrentCredentialId] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
@@ -181,7 +181,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
 
   const formatDate = (value: number) => {
     const date = new Date(value)
-    return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(language === 'ja' ? 'ja-JP' : 'en', { dateStyle: 'medium' }).format(date)
+    return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(date)
   }
 
   return <section className="settings-section passkey-settings" aria-labelledby="passkey-settings-title">
@@ -217,7 +217,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       })}
     </ul>}
     {deviceSession && <>
-      {!deviceSession.revocationPending && <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(language === 'ja' ? 'ja-JP' : 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(deviceSession.expiresAt)}</p>}
+      {!deviceSession.revocationPending && <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(deviceSession.expiresAt)}</p>}
       <button className="passkey-device-btn" type="button" disabled={busy || forgetting || choosingSignIn} onClick={() => { void forget() }}>
         {deviceSession.revocationPending ? t.login.passkeyForgetRetry : t.login.passkeyForgetDevice}
       </button>
