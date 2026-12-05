@@ -718,6 +718,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const fromStartupPreview = startupCachedContentRef.current !== undefined
     if (expiredEntryLoadRef.current?.date !== date) expiredEntryLoadRef.current = null
     const forceNetwork = fromStartupPreview || expiredEntryLoadRef.current?.forceNetwork === true
+    const pendingBgSave = bgSavesByDateRef.current.get(date)
+    const resumeBgSave = !forceNetwork && pendingBgSave !== undefined
     const finishLoading = () => {
       expiredEntryLoadRef.current = null
       if (fromStartupPreview) onStartupEntryLoadedRef.current?.()
@@ -727,17 +729,36 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     // skip the skeleton — show the empty editor immediately.
     // Even a date missing from Drive may have an encrypted local draft. Do not
     // let typing begin until its asynchronous lookup has completed.
-    setLoadingValue(forceNetwork || !dateKnownAbsentRef.current || !!draftOwner || bgSavesByDateRef.current.has(date))
+    // When returning to a date whose background save is still in flight, restore
+    // its snapshot immediately without showing the loading skeleton.
+    setLoadingValue(forceNetwork || (!resumeBgSave && (!dateKnownAbsentRef.current || !!draftOwner)))
     setRefreshing(false)
-    savingRef.current = false
-    savingContentRef.current = null
-    saveInFlightRef.current = null
-    saveInFlightResultRef.current = null
-    setSaving(false)
     setRemoteUpdateAvailable(false)
-    setText('')
-    setSavedTextValue('')
-    setBaseVersionValue(null)
+    if (resumeBgSave) {
+      setText(pendingBgSave.latestText)
+      setSavedTextValue(pendingBgSave.savedText)
+      setBaseVersionValue(pendingBgSave.baseVersion)
+      setFileIdValue(pendingBgSave.fileId)
+      savingContentRef.current = pendingBgSave.latestText
+      savingRef.current = true
+      setSaving(true)
+      const reattached = pendingBgSave.resultPromise.then(r => r.kind === 'saved').finally(() => {
+        if (saveInFlightRef.current === reattached) saveInFlightRef.current = null
+        if (saveInFlightResultRef.current === pendingBgSave.resultPromise) saveInFlightResultRef.current = null
+      })
+      saveInFlightRef.current = reattached
+      saveInFlightResultRef.current = pendingBgSave.resultPromise
+    } else {
+      savingRef.current = false
+      savingContentRef.current = null
+      saveInFlightRef.current = null
+      saveInFlightResultRef.current = null
+      setSaving(false)
+      setText('')
+      setSavedTextValue('')
+      setBaseVersionValue(null)
+      setFileIdValue(null)
+    }
 
     setStatus('')
     setLoadFailed(false)
@@ -763,15 +784,22 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     if (discardToastTimerRef.current) { clearTimeout(discardToastTimerRef.current); discardToastTimerRef.current = null }
     if (justSavedTimerRef.current) { clearTimeout(justSavedTimerRef.current); justSavedTimerRef.current = null }
     setJustSaved(false)
-    setFileIdValue(null)
     void (async () => {
       if (isSignedIn && !draftOwner) {
         if (!cancelled) { setDraftReadFailed(true); setLoadFailed(true); finishLoading() }
         return
       }
-      const pendingBgSave = bgSavesByDateRef.current.get(date)
+      if (resumeBgSave) {
+        const result = await pendingBgSave.resultPromise
+        if (cancelled) return
+        savingContentRef.current = null
+        savingRef.current = false
+        setSaving(false)
+        await applyBackgroundSaveOutcomeRef.current(date, result, pendingBgSave.latestText)
+        return
+      }
       if (pendingBgSave) {
-        await pendingBgSave
+        await pendingBgSave.promise
         if (cancelled) return
       }
       let entry: LoadedDiaryEntry | null = null
@@ -1045,13 +1073,22 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   type InFlightSaveResult =
     | { kind: 'saved'; entry: LoadedDiaryEntry }
-    | { kind: 'conflict' }
+    | { kind: 'conflict'; remote: LoadedDiaryEntry | null }
     | { kind: 'expired' }
-    | { kind: 'failed' }
+    | { kind: 'failed'; error?: unknown }
+
+  interface BackgroundSaveRecord {
+    promise: Promise<void>
+    resultPromise: Promise<InFlightSaveResult>
+    latestText: string
+    savedText: string | null
+    baseVersion: string | null
+    fileId: string | null
+  }
 
   const saveInFlightRef = useRef<Promise<boolean> | null>(null)
   const saveInFlightResultRef = useRef<Promise<InFlightSaveResult> | null>(null)
-  const bgSavesByDateRef = useRef<Map<string, Promise<void>>>(new Map())
+  const bgSavesByDateRef = useRef<Map<string, BackgroundSaveRecord>>(new Map())
 
   const reportBackgroundSaveError = useCallback((forDate: string, error: unknown) => {
     if (!mountedRef.current) return
@@ -1066,17 +1103,120 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     })
   }, [onBackgroundSaveErrorRef])
 
-  const trackBackgroundSave = useCallback((forDate: string, task: Promise<unknown>) => {
+  const trackBackgroundSave = useCallback((
+    forDate: string,
+    task: Promise<unknown>,
+    snapshot: Omit<BackgroundSaveRecord, 'promise'>,
+  ) => {
+    const record: BackgroundSaveRecord = {
+      ...snapshot,
+      promise: Promise.resolve(),
+    }
     const tracked = task.then(() => {}, () => {}).finally(() => {
-      if (bgSavesByDateRef.current.get(forDate) === tracked) {
+      if (bgSavesByDateRef.current.get(forDate) === record) {
         bgSavesByDateRef.current.delete(forDate)
         if (mountedRef.current) onBackgroundSavingChangeRef.current?.(bgSavesByDateRef.current.size > 0)
       }
     })
-    bgSavesByDateRef.current.set(forDate, tracked)
+    record.promise = tracked
+    bgSavesByDateRef.current.set(forDate, record)
     if (mountedRef.current) onBackgroundSavingChangeRef.current?.(true)
     return tracked
   }, [onBackgroundSavingChangeRef])
+
+  const applySavedResult = useEvent(async (
+    forDate: string,
+    saved: LoadedDiaryEntry,
+    baselineText: string,
+    explicit: boolean,
+  ): Promise<boolean> => {
+    const newVersion = saved.meta.version ?? null
+    const savedContent = saved.entry.content
+    const merged = savedContent !== baselineText
+    const rebased = merged ? mergeConflictTexts(textRef.current, savedContent, baselineText) : null
+    const needsReview = rebased?.kind === 'combined'
+    if (needsReview) {
+      // Keep the working text and its original Drive base until the user
+      // resolves the overlap with the version that was just saved.
+      setFollowupMergeBase(baselineText)
+      setHasConflict(true)
+      setConflictRemote(saved)
+    } else {
+      if (rebased) {
+        setText(rebased.text)
+      }
+      setSavedTextValue(savedContent)
+      setBaseVersionValue(newVersion)
+      setFileIdValue(saved.meta.id)
+    }
+    setPendingOfflineSave(false)
+    setAutoSavePausedValue(false)
+    setRemoteUpdateAvailable(false)
+    if (!needsReview) triggerJustSaved()
+    // Captured only once the Drive save itself has resolved — the mirror is
+    // scheduled server-side after that response, so starting the clock any
+    // earlier would burn part of the poll/grace budget on the Drive round
+    // trip instead of the mirror's own latency. Anchored to Drive's own
+    // modifiedTime (a server-side timestamp) rather than the local clock —
+    // a skewed browser clock would otherwise throw off the server's
+    // PENDING_GRACE_MS/freshSaveError comparisons against `since`.
+    const attemptStartedAt = saved.meta.modifiedTime ?? new Date().toISOString()
+    lastSaveAtRef.current = { date: forDate, at: attemptStartedAt }
+    pollS3Status(forDate, newVersion, attemptStartedAt)
+    if (needsReview) {
+      setStatus(t.entry.changedElsewhere)
+      haptics.warning()
+      if (draftOwner) await persistLocalDraft(textRef.current, forDate, true)
+      return false
+    }
+    setStatus(merged ? t.entry.mergedAndSaved : savedStatus)
+    if (rebased && draftOwner && textRef.current !== savedContent && !isComposingRef.current) {
+      await persistLocalDraft(textRef.current, forDate)
+    }
+    if (explicit) haptics.success()
+    return true
+  })
+
+  const applySaveError = useEvent((error: unknown, explicit: boolean) => {
+    // Offline: the fetch never reached Drive. Keep the edits dirty and let the
+    // reconnect effect retry rather than reporting a hard failure.
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setPendingOfflineSave(true)
+      setStatus(t.entry.offlineSavePending)
+      return
+    }
+    if (error instanceof EntryConflictError) {
+      setFollowupMergeBase(null)
+      setHasConflict(true)
+      setConflictRemote(error.remote)
+      setRemoteUpdateAvailable(false)
+      setStatus(t.entry.changedElsewhere)
+      haptics.warning()
+    } else if (!(error instanceof DOMException && error.name === 'AbortError')) {
+      setStatus(t.entry.saveFailed)
+      if (explicit) haptics.error()
+    }
+  })
+
+  const applyBackgroundSaveOutcome = useEvent(async (
+    forDate: string,
+    result: InFlightSaveResult,
+    baselineText: string,
+  ) => {
+    if (result.kind === 'saved') {
+      await applySavedResult(forDate, result.entry, baselineText, false)
+    } else if (result.kind === 'conflict') {
+      setFollowupMergeBase(null)
+      setHasConflict(true)
+      setConflictRemote(result.remote)
+      setRemoteUpdateAvailable(false)
+      setStatus(t.entry.changedElsewhere)
+      haptics.warning()
+    } else if (result.kind === 'failed') {
+      applySaveError(result.error, false)
+    }
+  })
+  const applyBackgroundSaveOutcomeRef = useLatestRef(applyBackgroundSaveOutcome)
 
   const save = useCallback((explicit = true, options?: AutoSaveSaveOptions): Promise<boolean> => {
     if (saveInFlightRef.current) return saveInFlightRef.current
@@ -1114,52 +1254,15 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           resolveResult({ kind: 'saved', entry: saved })
           return true
         }
-        const newVersion = saved.meta.version ?? null
         const savedContent = saved.entry.content
         const merged = savedContent !== currentText
         const rebased = merged ? mergeConflictTexts(textRef.current, savedContent, currentText) : null
         const needsReview = rebased?.kind === 'combined'
+        success = await applySavedResult(date, saved, currentText, explicit)
         if (needsReview) {
-          // Keep the working text and its original Drive base until the user
-          // resolves the overlap with the version that was just saved.
-          setFollowupMergeBase(currentText)
-          setHasConflict(true)
-          setConflictRemote(saved)
-        } else {
-          if (rebased) {
-            setText(rebased.text)
-          }
-          setSavedTextValue(savedContent)
-          setBaseVersionValue(newVersion)
-          setFileIdValue(saved.meta.id)
-        }
-        setPendingOfflineSave(false)
-        setAutoSavePausedValue(false)
-        setRemoteUpdateAvailable(false)
-        if (!needsReview) triggerJustSaved()
-        // Captured only once the Drive save itself has resolved — the mirror is
-        // scheduled server-side after that response, so starting the clock any
-        // earlier would burn part of the poll/grace budget on the Drive round
-        // trip instead of the mirror's own latency. Anchored to Drive's own
-        // modifiedTime (a server-side timestamp) rather than the local clock —
-        // a skewed browser clock would otherwise throw off the server's
-        // PENDING_GRACE_MS/freshSaveError comparisons against `since`.
-        const attemptStartedAt = saved.meta.modifiedTime ?? new Date().toISOString()
-        lastSaveAtRef.current = { date, at: attemptStartedAt }
-        pollS3Status(date, newVersion, attemptStartedAt)
-        if (needsReview) {
-          setStatus(t.entry.changedElsewhere)
-          haptics.warning()
-          if (draftOwner) await persistLocalDraft(textRef.current, date, true)
-          resolveResult({ kind: 'conflict' })
+          resolveResult({ kind: 'conflict', remote: saved })
           return false
         }
-        setStatus(merged ? t.entry.mergedAndSaved : savedStatus)
-        if (rebased && draftOwner && textRef.current !== savedContent && !isComposingRef.current) {
-          await persistLocalDraft(textRef.current, date)
-        }
-        success = true
-        if (explicit) haptics.success()
         resolveResult({ kind: 'saved', entry: saved })
         return true
       } catch (e) {
@@ -1167,32 +1270,15 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           reauthShareAppend.current = sharedAppend
           resolveResult({ kind: 'expired' })
         } else if (e instanceof EntryConflictError) {
-          resolveResult({ kind: 'conflict' })
+          resolveResult({ kind: 'conflict', remote: e.remote })
         } else {
-          resolveResult({ kind: 'failed' })
+          resolveResult({ kind: 'failed', error: e })
         }
         if (dateGenerationRef.current !== dateGeneration) {
-          reportBackgroundSaveError(date, e)
+          if (currentDateRef.current !== date) reportBackgroundSaveError(date, e)
           return false
         }
-        // Offline: the fetch never reached Drive. Keep the edits dirty and let the
-        // reconnect effect retry rather than reporting a hard failure.
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          setPendingOfflineSave(true)
-          setStatus(t.entry.offlineSavePending)
-          return false
-        }
-        if (e instanceof EntryConflictError) {
-          setFollowupMergeBase(null)
-          setHasConflict(true)
-          setConflictRemote(e.remote)
-          setRemoteUpdateAvailable(false)
-          setStatus(t.entry.changedElsewhere)
-          haptics.warning()
-        } else {
-          setStatus(t.entry.saveFailed)
-          if (explicit) haptics.error()
-        }
+        applySaveError(e, explicit)
         return false
       } finally {
         if (dateGenerationRef.current === dateGeneration) {
@@ -1257,18 +1343,33 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const leavingDate = date
     const latestText = textRef.current
     const savedAtLeave = savedTextRef.current
+    const leaveBaseVersion = baseVersionRef.current
+    const leaveFileId = fileIdRef.current
 
     if (!saveInFlightRef.current && latestText !== savedAtLeave) {
       const pending = save(false)
-      trackBackgroundSave(leavingDate, pending)
+      const resultPromise = saveInFlightResultRef.current ?? pending.then((): InFlightSaveResult => ({ kind: 'failed' }))
+      trackBackgroundSave(leavingDate, pending, {
+        resultPromise,
+        latestText,
+        savedText: savedAtLeave,
+        baseVersion: leaveBaseVersion,
+        fileId: leaveFileId,
+      })
     } else if (saveInFlightRef.current) {
       const prevPromise = saveInFlightResultRef.current
       const prevText = savingContentRef.current
-      if (latestText === prevText) {
-        trackBackgroundSave(leavingDate, saveInFlightRef.current)
+      if (latestText === prevText && prevPromise) {
+        trackBackgroundSave(leavingDate, saveInFlightRef.current, {
+          resultPromise: prevPromise,
+          latestText,
+          savedText: savedAtLeave,
+          baseVersion: leaveBaseVersion,
+          fileId: leaveFileId,
+        })
       } else if (prevPromise) {
-        const origFileId = fileIdRef.current
-        const origBaseVersion = baseVersionRef.current
+        const origFileId = leaveFileId
+        const origBaseVersion = leaveBaseVersion
         const origBaseContent = baseContentRef.current
         const checkpointTime = draftOwner ? nextDraftCheckpointTime() : undefined
         const checkpointPromise = draftOwner && checkpointTime !== undefined
@@ -1282,6 +1383,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               savedAt: checkpointTime,
             }).catch(() => {})
           : Promise.resolve()
+        let resolveFollowUp!: (value: InFlightSaveResult) => void
+        const followUpResultPromise = new Promise<InFlightSaveResult>(resolve => { resolveFollowUp = resolve })
         const followUp = (async () => {
           const [prevResult] = await Promise.all([prevPromise, checkpointPromise])
           if (prevResult.kind !== 'saved') {
@@ -1296,6 +1399,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 savedAt: checkpointTime,
               }).catch(() => {})
             }
+            resolveFollowUp(prevResult)
             return
           }
           const prevSaved = prevResult.entry
@@ -1315,7 +1419,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                   conflicted: true,
                 }).catch(() => {})
               }
-              if (mountedRef.current) onBackgroundSaveErrorRef.current?.({ date: leavingDate, kind: 'conflict' })
+              if (mountedRef.current && currentDateRef.current !== leavingDate) {
+                onBackgroundSaveErrorRef.current?.({ date: leavingDate, kind: 'conflict' })
+              }
+              resolveFollowUp({ kind: 'conflict', remote: prevSaved })
               return
             }
             textToSave = rebased.text
@@ -1324,6 +1431,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             if (draftOwner && checkpointTime !== undefined) {
               await deleteDraft(leavingDate, draftOwner, latestText, checkpointTime).catch(() => {})
             }
+            resolveFollowUp({ kind: 'saved', entry: prevSaved })
             return
           }
           const sharedAppend = captureShareAppend(leavingDate, textToSave)
@@ -1338,15 +1446,28 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             )
             notifySavedShare(sharedAppend, saved)
             lastSaveAtRef.current = { date: leavingDate, at: saved.meta.modifiedTime ?? new Date().toISOString() }
+            resolveFollowUp({ kind: 'saved', entry: saved })
           } catch (e) {
             if (e instanceof TokenExpiredError) {
               reauthShareAppend.current = sharedAppend
+              resolveFollowUp({ kind: 'expired' })
               return
             }
-            reportBackgroundSaveError(leavingDate, e)
+            if (currentDateRef.current !== leavingDate) reportBackgroundSaveError(leavingDate, e)
+            if (e instanceof EntryConflictError) {
+              resolveFollowUp({ kind: 'conflict', remote: e.remote })
+            } else {
+              resolveFollowUp({ kind: 'failed', error: e })
+            }
           }
         })()
-        trackBackgroundSave(leavingDate, followUp)
+        trackBackgroundSave(leavingDate, followUp, {
+          resultPromise: followUpResultPromise,
+          latestText,
+          savedText: savedAtLeave,
+          baseVersion: leaveBaseVersion,
+          fileId: leaveFileId,
+        })
       }
     }
 

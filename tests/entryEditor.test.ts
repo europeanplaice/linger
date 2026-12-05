@@ -1430,7 +1430,7 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
   })
 
-  test('returning to a date waits for its in-flight background save before loading', async ({ page }) => {
+  test('returning to a date with an in-flight background save renders immediately without a skeleton', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: true })
     await page.evaluate(() => {
@@ -1445,24 +1445,26 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
 
-    // Return to 2026-05-01 while its save is still blocked.
+    // Return to 2026-05-01 while its save is still blocked — should render immediately without a skeleton.
     await page.evaluate(() => {
       window.editorHarness.clearCalls()
       window.editorHarness.setDate('2026-05-01')
     })
-    await expect(page.locator('textarea.editor-textarea')).toHaveCount(0)
+    await expect(page.locator('.entry-skeleton')).toHaveCount(0)
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('first day edit')
     expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([])
 
     await page.evaluate(() => {
       window.editorHarness.setContentForDate('2026-05-01', 'first day edit', '2')
       window.editorHarness.unblockSave()
     })
-    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('first day edit')
-    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([{ date: '2026-05-01' }])
+    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([])
   })
 
-  test('returning to a brand-new date waits for its in-flight background save and loads saved content', async ({ page }) => {
+  test('returning to a brand-new date with an in-flight background save renders immediately without a skeleton', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, {
       date: '2026-05-01',
@@ -1489,16 +1491,51 @@ test.describe('EntryEditor — unsaved navigation save', () => {
       window.editorHarness.clearCalls()
       window.editorHarness.setDate('2026-05-01')
     })
-    await expect(page.locator('textarea.editor-textarea')).toHaveCount(0)
+    await expect(page.locator('.entry-skeleton')).toHaveCount(0)
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('brand new entry')
     expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([])
 
     await page.evaluate(() => {
       window.editorHarness.setContentForDate('2026-05-01', 'brand new entry', '2')
       window.editorHarness.unblockSave()
     })
-    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('brand new entry')
-    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([{ date: '2026-05-01' }])
+    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([])
+  })
+
+  test('returning to a date during an in-flight background save preserves edits typed before the save finishes', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'original', version: '1', autoSave: true })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '5')
+      window.editorHarness.blockSave()
+    })
+
+    await page.fill('textarea.editor-textarea', 'first edit')
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
+
+    // Return immediately and keep typing before the background save settles.
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-01'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('first edit')
+    await page.fill('textarea.editor-textarea', 'first edit + more')
+
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-01', 'first edit', '2')
+      window.editorHarness.unblockSave()
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('first edit + more')
+    await page.locator('textarea.editor-textarea').blur()
+    await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toEqual([
+      { date: '2026-05-01', content: 'first edit', baseVersion: '1' },
+      { date: '2026-05-01', content: 'first edit + more', baseVersion: '2' },
+    ])
   })
 
   test('ignores AbortError during a background save instead of reporting an error alert', async ({ page }) => {
@@ -1567,22 +1604,23 @@ test.describe('EntryEditor — unsaved navigation save', () => {
     await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
 
-    // Return to 2026-05-01 while its save is still blocked and a refreshSignal update arrives while loading.
+    // Return to 2026-05-01 while its save is still blocked and a refreshSignal update arrives while saving.
     await page.evaluate(() => {
       window.editorHarness.clearCalls()
       window.editorHarness.setDate('2026-05-01')
       window.editorHarness.setRefreshSignal(2)
     })
-    await expect(page.locator('textarea.editor-textarea')).toHaveCount(0)
+    await expect(page.locator('.entry-skeleton')).toHaveCount(0)
+    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('first day edit')
     expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([])
 
     await page.evaluate(() => {
       window.editorHarness.setContentForDate('2026-05-01', 'first day edit', '2')
       window.editorHarness.unblockSave()
     })
-    await expect(page.locator('textarea.editor-textarea')).toHaveCount(1)
+    await expect.poll(() => page.evaluate(() => window.editorHarness.isBackgroundSaving())).toBe(false)
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('first day edit')
-    expect(await page.evaluate(() => window.editorHarness.getContentCalls())).toEqual([{ date: '2026-05-01' }])
     await expect(page.getByText('Updated from another device')).toHaveCount(0)
   })
 
