@@ -4,7 +4,7 @@ export type FontMode = 'serif' | 'sans' | 'system'
 
 const STORAGE_KEY = 'linger_font'
 
-function readStoredFont(): FontMode {
+export function readStoredFont(): FontMode {
   try {
     const stored = localStorage.getItem(STORAGE_KEY)
     if (stored === 'serif' || stored === 'system') return stored

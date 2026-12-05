@@ -16,7 +16,9 @@ type HtmlElement = {
 
 type HtmlDocument = {
   documentElement: HtmlElement
+  head: { appendChild(node: HtmlElement): void }
   title: string
+  createElement(tag: string): HtmlElement
   querySelector(selector: string): HtmlElement | null
   querySelectorAll(selector: string): Iterable<HtmlElement>
 }
@@ -35,7 +37,7 @@ const { JSDOM } = require('jsdom') as {
   JSDOM: new (html: string) => { window: { document: HtmlDocument }; serialize(): string }
 }
 
-function localizeJapaneseLanding(html: string, copy: LandingCopy): string {
+function localizeJapaneseLanding(html: string, copy: LandingCopy, jaFontStylesheetHref?: string): string {
   const dom = new JSDOM(html)
   const doc = dom.window.document
   const canonical = doc.querySelector('link[rel="alternate"][hreflang="ja"]')?.getAttribute('href')
@@ -92,6 +94,14 @@ function localizeJapaneseLanding(html: string, copy: LandingCopy): string {
     if (summary) summary.textContent = copy.metaDescription
   }
 
+  if (jaFontStylesheetHref) {
+    const link = doc.createElement('link')
+    link.setAttribute('rel', 'stylesheet')
+    link.setAttribute('href', jaFontStylesheetHref)
+    link.setAttribute('data-entry-fonts', '')
+    doc.head.appendChild(link)
+  }
+
   return dom.serialize()
 }
 
@@ -129,6 +139,22 @@ const devHttps = process.env.LINGER_DEV_HTTPS === '1'
 
 export default defineConfig({
   base: '/',
+  css: {
+    postcss: {
+      plugins: [
+        {
+          postcssPlugin: 'font-display-block',
+          AtRule: {
+            'font-face'(atRule) {
+              atRule.walkDecls('font-display', decl => {
+                if (decl.value === 'swap') decl.value = 'block'
+              })
+            },
+          },
+        },
+      ],
+    },
+  },
   define: {
     __DEPLOY_VERSION__: JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'),
     __DEPLOY_BRANCH__: JSON.stringify(process.env.DEPLOY_BRANCH ?? 'local'),
@@ -274,9 +300,20 @@ export default defineConfig({
             }
             const injectLanding = (markup: string) => index.replace(marker, () => `<div id="root">${markup}</div>`)
             const japanese = await renderJapaneseLanding()
+            const fontsDir = resolve(import.meta.dirname, 'dist/assets/fonts')
+            const jaFontCss = existsSync(fontsDir)
+              ? readdirSync(fontsDir).find(name => /^entry-fonts-ja-.+\.css$/.test(name))
+              : undefined
             const japaneseDir = resolve(import.meta.dirname, 'dist/ja')
             mkdirSync(japaneseDir, { recursive: true })
-            writeFileSync(resolve(japaneseDir, 'index.html'), localizeJapaneseLanding(injectLanding(japanese.markup), japanese.copy))
+            writeFileSync(
+              resolve(japaneseDir, 'index.html'),
+              localizeJapaneseLanding(
+                injectLanding(japanese.markup),
+                japanese.copy,
+                jaFontCss ? `/assets/fonts/${jaFontCss}` : undefined,
+              ),
+            )
             writeFileSync(indexPath, injectLanding(renderLanding()))
           } finally {
             delete require.cache[outfile]

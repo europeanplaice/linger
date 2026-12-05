@@ -45,7 +45,7 @@ interface I18nContextValue {
   setTitleOverride: (title: string | null) => void
 }
 
-function readStoredLanguage(): Language {
+export function readStoredLanguage(): Language {
   // Guarded for Node: the build-time prerender renders this provider server-side.
   if (typeof window === 'undefined') return 'en'
   try {

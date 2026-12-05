@@ -35,3 +35,19 @@ export function getEntryFontRegion(writingLanguage: string): EntryFontRegion | u
   if (hasPrefix(writingLanguage, 'zh-Hant')) return ENTRY_FONT_REGIONS['zh-Hant-TW']
   return undefined
 }
+
+export function getActiveEntryFontStylesheets(
+  uiLanguage: string,
+  writingLanguage: string,
+  entryFontsEnabled: boolean,
+): string[] {
+  const writingRegion = getEntryFontRegion(writingLanguage)
+  const useJapanese = uiLanguage === 'ja' || (entryFontsEnabled && writingRegion?.id === 'ja')
+  const regionalFonts = entryFontsEnabled && writingRegion && writingRegion.id !== 'ja'
+    ? writingRegion.stylesheet
+    : undefined
+  return [
+    ...(useJapanese ? [ENTRY_FONT_REGIONS.ja.stylesheet] : []),
+    ...(regionalFonts !== undefined ? [regionalFonts] : []),
+  ]
+}

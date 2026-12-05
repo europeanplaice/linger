@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { getEntryFontFamilies, preloadEntryFonts } from '../../src/fonts/preloadEntryFonts'
-import { ENTRY_FONT_REGIONS, getEntryFontRegion } from '../../src/fonts/entryFontRegions'
+import { ENTRY_FONT_REGIONS, getActiveEntryFontStylesheets, getEntryFontRegion } from '../../src/fonts/entryFontRegions'
 import { ensureEntryFontStylesheet, resetEntryFontStylesheetsForTest } from '../../src/fonts/entryFontStylesheets'
 
 const entryFontLinks = () => Array.from(document.querySelectorAll<HTMLLinkElement>('link[data-entry-fonts]'))
@@ -16,6 +16,21 @@ describe('getEntryFontRegion', () => {
     expect(getEntryFontRegion('zh-Hant-TW')?.id).toBe('zh-Hant-TW')
     expect(getEntryFontRegion('zh-Hant-HK')?.id).toBe('zh-Hant-HK')
     expect(getEntryFontRegion('en')).toBeUndefined()
+  })
+})
+
+describe('getActiveEntryFontStylesheets', () => {
+  it('loads Japanese fonts for Japanese UI even when entry fonts are disabled', () => {
+    expect(getActiveEntryFontStylesheets('ja', 'en', false)).toEqual([ENTRY_FONT_REGIONS.ja.stylesheet])
+    expect(getActiveEntryFontStylesheets('en', 'ja', false)).toEqual([])
+  })
+
+  it('loads regional fonts when entry fonts are enabled without duplicating Japanese', () => {
+    expect(getActiveEntryFontStylesheets('ja', 'ja-JP', true)).toEqual([ENTRY_FONT_REGIONS.ja.stylesheet])
+    expect(getActiveEntryFontStylesheets('ja', 'ko', true)).toEqual([
+      ENTRY_FONT_REGIONS.ja.stylesheet,
+      ENTRY_FONT_REGIONS.ko.stylesheet,
+    ])
   })
 })
 

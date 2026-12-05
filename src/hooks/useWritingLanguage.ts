@@ -57,6 +57,11 @@ function readWritingLanguage(): WritingLanguagePreference {
   return 'auto'
 }
 
+export function resolveWritingLanguage(): string {
+  const preference = readWritingLanguage()
+  return preference === 'auto' ? browserWritingLanguage() : preference
+}
+
 export function useWritingLanguage() {
   const [preference, setPreference] = useState(readWritingLanguage)
   const [browserLanguage, setBrowserLanguage] = useState(browserWritingLanguage)
