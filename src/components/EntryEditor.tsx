@@ -790,12 +790,22 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         return
       }
       if (resumeBgSave) {
-        const result = await pendingBgSave.resultPromise
-        if (cancelled) return
-        savingContentRef.current = null
-        savingRef.current = false
-        setSaving(false)
-        await applyBackgroundSaveOutcomeRef.current(date, result, pendingBgSave.latestText)
+        try {
+          const result = await pendingBgSave.resultPromise
+          if (cancelled) return
+          await applyBackgroundSaveOutcomeRef.current(date, result, pendingBgSave.latestText)
+        } catch (e) {
+          if (!cancelled) {
+            console.error('Failed to resume background save:', e)
+            setStatus(t.entry.saveFailed)
+          }
+        } finally {
+          if (!cancelled) {
+            savingContentRef.current = null
+            savingRef.current = false
+            setSaving(false)
+          }
+        }
         return
       }
       if (pendingBgSave) {
