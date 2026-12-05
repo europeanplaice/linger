@@ -72,8 +72,10 @@ The latest production-bundle report still showed:
 
 ```txt
 Unused JavaScript: about 97 KiB
-Unused Google Fonts CSS: about 61 KiB
 Missing meta description
 Invalid robots.txt response, likely HTML fallback
 Login screen contrast issue for #777 text on white
 ```
+
+The previous "Unused Google Fonts CSS" signal is resolved: the app and blog now self-host
+Inter / Source Serif 4 (no `fonts.googleapis.com` stylesheet to download).

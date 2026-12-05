@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 function parseCspDirectives(headersText: string): Map<string, string[]> {
@@ -34,8 +34,52 @@ describe('public/_headers CSP', () => {
     expect(homeHtml).toContain('aggregate analytics')
   })
 
+  it('keeps privacy policy and landing copy aligned with self-hosted fonts', () => {
+    const privacyHtml = readFileSync('public/privacy.html', 'utf8')
+    const homeHtml = readFileSync('public/home.html', 'utf8')
+    const en = readFileSync('src/i18n/en.tsx', 'utf8')
+    const ja = readFileSync('src/i18n/ja.tsx', 'utf8')
+
+    // Fonts moved in-app: no copy should still claim a Google Fonts request.
+    for (const source of [homeHtml, en, ja]) {
+      expect(source).not.toContain('Google Fonts')
+    }
+    expect(privacyHtml).not.toMatch(/requests fonts from Google Fonts/)
+    expect(privacyHtml).toMatch(/Fonts are bundled with Linger and served from/)
+  })
+
   it('sets Cross-Origin-Resource-Policy: same-origin', () => {
     const headersText = readFileSync('public/_headers', 'utf8')
     expect(headersText).toMatch(/^\s*Cross-Origin-Resource-Policy:\s*same-origin\s*$/m)
+  })
+
+  it('keeps fonts same-origin while allowing inlined data: subsets', () => {
+    const headersText = readFileSync('public/_headers', 'utf8')
+    const fontSrc = parseCspDirectives(headersText).get('font-src') ?? []
+
+    expect(fontSrc).toContain("'self'")
+    // Vite inlines small woff2 subsets as data: URLs; without this the
+    // remaining @font-face blocks would be blocked by CSP.
+    expect(fontSrc).toContain('data:')
+    expect(fontSrc.join(' ')).not.toMatch(/https?:\/\//)
+  })
+
+  it('serves blog fonts from the same origin instead of Google Fonts', () => {
+    const css = readFileSync('public/blog/blog.css', 'utf8')
+    const fontFiles = [
+      'inter-latin-wght-normal.woff2',
+      'source-serif-4-latin-wght-normal.woff2',
+      'source-serif-4-latin-wght-italic.woff2',
+    ]
+    for (const file of fontFiles) {
+      expect(existsSync(`public/blog/fonts/${file}`)).toBe(true)
+      expect(css).toContain(`/blog/fonts/${file}`)
+    }
+
+    for (const page of ['index.html', 'plain-text-diary-in-google-drive.html', 'put-dots-on-your-canvas.html']) {
+      const html = readFileSync(`public/blog/${page}`, 'utf8')
+      expect(html).not.toContain('fonts.googleapis.com')
+      expect(html).not.toContain('fonts.gstatic.com')
+    }
   })
 })

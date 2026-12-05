@@ -676,7 +676,7 @@ export const ja: Dictionary = {
     verifyStep2Title: 'ブラウザの通信内容を直接確認する',
     verifyStep2Part1: 'アプリ利用中に開発者ツール（F12）→ Network タブを開いてみてください。日記本文はブラウザと www.googleapis.com（Google Drive）間で直接送受信され、メタデータや認証には ',
     verifyStep2Part2: '（このドメイン上の Cloudflare プロキシ）や ',
-    verifyStep2Part3: '（Google OAuth）が使われます（そのほか不正対策の Cloudflare Turnstile、Google Fonts、集計用の Cloudflare Web Analytics への通信があります）。下部のデプロイ検証ボタンを押した場合のみ、公開ワークフローのステータス確認のため ',
+    verifyStep2Part3: '（Google OAuth）が使われます（そのほか不正対策の Cloudflare Turnstile と集計用の Cloudflare Web Analytics への通信があります。フォントはこのサイトから配信されるため、外部のフォントサービスへの通信はありません）。下部のデプロイ検証ボタンを押した場合のみ、公開ワークフローのステータス確認のため ',
     verifyStep2Part4: ' へ通信します（IP アドレス等の通常の接続メタデータのみで、日記や Google アカウント情報は送信されません）。',
     verifyStep3Title: 'ソースコードを読む',
     verifyStep3Before: 'すべてのソースコードは ',

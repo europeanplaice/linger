@@ -688,7 +688,7 @@ export const en = {
     verifyStep2Title: 'Inspect network requests in your browser',
     verifyStep2Part1: 'Open DevTools → Network while using the app. Diary bodies transfer directly between your browser and www.googleapis.com (Google Drive), while metadata and authentication requests go to ',
     verifyStep2Part2: ' (the Cloudflare coordination proxy on this domain) and ',
-    verifyStep2Part3: ' (Google OAuth), alongside Cloudflare Turnstile (challenges.cloudflare.com), Google Fonts, and aggregate Cloudflare Web Analytics. If you choose the deployment check below, your browser also requests public workflow status from ',
+    verifyStep2Part3: ' (Google OAuth), alongside Cloudflare Turnstile (challenges.cloudflare.com) and aggregate Cloudflare Web Analytics. Fonts are served from this site, so no third-party font request is made. If you choose the deployment check below, your browser also requests public workflow status from ',
     verifyStep2Part4: '. GitHub receives normal connection metadata such as your IP address, but not diary contents, Google account details, or credentials from that request.',
     verifyStep3Title: 'Read the source code',
     verifyStep3Before: 'The entire codebase is open source on ',
