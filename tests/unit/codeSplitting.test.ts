@@ -9,6 +9,7 @@ const ASSETS = resolve(DIST, 'assets')
 
 const SPLITS = [
   { name: 'AuthenticatedApp', marker: 'sidebar-conflict-dates' },
+  { name: 'DemoApp', marker: 'demo-banner' },
   { name: 'Japanese i18n dictionary', marker: 'Google でログイン' },
   { name: 'SettingsModal', marker: 'settings-dialog' },
   { name: 'RecollectionJourney', marker: 'recollection-dialog' },

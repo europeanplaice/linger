@@ -8,6 +8,8 @@ import { lazy } from 'react'
 // module is the only place that decides "lazy" vs "eager".
 export const loadAuthenticatedApp = () => import('./AuthenticatedApp')
 export const AuthenticatedApp = lazy(() => loadAuthenticatedApp().then(m => ({ default: m.AuthenticatedApp })))
+export const loadDemoApp = () => import('./DemoApp')
+export const DemoApp = lazy(() => loadDemoApp().then(m => ({ default: m.DemoApp })))
 export const SettingsModal = lazy(() => import('./SettingsModal').then(m => ({ default: m.SettingsModal })))
 export const RecollectionJourney = lazy(() => import('./RecollectionJourney').then(m => ({ default: m.RecollectionJourney })))
 export const HistoryModal = lazy(() => import('./HistoryModal').then(m => ({ default: m.HistoryModal })))

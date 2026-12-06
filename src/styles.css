@@ -642,6 +642,7 @@ html.session-restoring .landing {
   text-decoration: underline;
 }
 .passkey-gate-navigation .btn-use-another-account { margin: 0; min-height: 44px; padding: 0.5rem; }
+.passkey-gate-navigation .passkey-demo-link { margin-top: 0.25rem; }
 .passkey-returning-row {
   display: flex;
   flex-wrap: wrap;
@@ -6640,5 +6641,127 @@ dialog:not([open]) {
   }
   .recollection-header {
     border-radius: 0;
+  }
+}
+
+/* ── Demo mode ── */
+.demo-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  padding:
+    env(safe-area-inset-top)
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+.demo-app {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  padding: 0;
+}
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.75rem;
+  padding: 0.45rem 0.9rem;
+  background: var(--sidebar-bg);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-size-ui-sm);
+  color: var(--text);
+  flex-shrink: 0;
+}
+.demo-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+.demo-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.48rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.demo-banner-text {
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.demo-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+.demo-banner-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 32px;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.demo-banner-btn:hover {
+  background: var(--sidebar-bg);
+  border-color: var(--text-muted);
+}
+.demo-banner-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.demo-banner-cta:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.demo-settings-account .demo-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.demo-settings-note p {
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .demo-banner {
+    padding: 0.4rem 0.75rem;
+    gap: 0.35rem 0.5rem;
+  }
+  .demo-banner-btn,
+  .demo-banner-cta {
+    min-height: 36px;
   }
 }

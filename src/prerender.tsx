@@ -12,7 +12,7 @@ function renderLandingInLanguage(language: Language): string {
     <I18nProvider landingLanguage={language}>
       <Landing onSignIn={noop} passkeyGate={
         <PasskeyGate staticPreview busy={false} error={null} setupEmail={null}
-          onSetup={noop} onBeginSetup={noop} onCancelSetup={noop} onUnlock={noop} />
+          onSetup={noop} onBeginSetup={noop} onCancelSetup={noop} onUnlock={noop} onTryDemo={noop} />
       } />
     </I18nProvider>,
   )

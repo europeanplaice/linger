@@ -174,6 +174,7 @@ export const en = {
     passkeySetupNote: 'Used Linger before? Sign in with your saved passkey to open your existing Linger account.',
     passkeyAlreadyRegistered: 'This email has already been used with a Linger passkey in this browser. Sign in with your saved passkey. Add backup passkeys in Settings after signing in. If you lost every passkey, use “Having trouble with your passkey?” below.',
     passkeyFirstTime: 'Get started with a Google account',
+    tryDemo: 'Try without signing in',
     passkeyBackToSignIn: 'Back to sign in',
     passkeySetup: 'Create my first Linger passkey',
     passkeyUnlock: "Sign in with a passkey",
@@ -259,6 +260,18 @@ export const en = {
   errorBoundary: {
     title: 'Something went wrong.',
     reload: 'Reload',
+  },
+  demo: {
+    bannerLabel: 'Demo mode',
+    badge: 'Demo',
+    notice: 'Sample diary in memory — changes are not saved.',
+    reset: 'Reset',
+    startUsing: 'Get started',
+    exit: 'Exit demo',
+    sidebarTitle: 'Demo mode',
+    accountTitle: 'Demo mode',
+    accountDesc: 'You are trying Linger without signing in. Entries and milestones stay in memory only and reset when you reload or exit.',
+    dataCloudNote: 'Google Drive storage, revision history, passkey protection, and S3 backup become available when you sign in with a Google account.',
   },
   diaryFolder: {
     title: 'Reconnect existing diary folder',
