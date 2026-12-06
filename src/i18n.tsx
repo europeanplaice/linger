@@ -54,7 +54,7 @@ interface I18nContextValue {
   locale: string
   writing: ReturnType<typeof useWritingLanguage>
   t: Dictionary
-  setLanguage: (language: Language) => void
+  setLanguage: (language: Language, options?: { persist?: boolean }) => void
   setTitleOverride: (title: string | null) => void
 }
 
@@ -205,12 +205,14 @@ export function I18nProvider({
     return () => window.removeEventListener('languagechange', onLanguageChange)
   }, [initialLanguage, landingLanguage, prepareUiFontsRef])
 
-  const setLanguage = useCallback((nextLanguage: Language) => {
+  const setLanguage = useCallback((nextLanguage: Language, options?: { persist?: boolean }) => {
     const generation = ++switchGenerationRef.current
-    try {
-      localStorage.setItem(STORAGE_KEY, nextLanguage)
-    } catch {
-      // Storage may be unavailable (private mode / SSR); language still applies in-memory.
+    if (options?.persist !== false) {
+      try {
+        localStorage.setItem(STORAGE_KEY, nextLanguage)
+      } catch {
+        // Storage may be unavailable (private mode / SSR); language still applies in-memory.
+      }
     }
     const needsDictionary = !loadedDictionaries[nextLanguage]
     const pendingFonts = prepareUiFontsRef.current?.(nextLanguage)

@@ -125,6 +125,7 @@ interface Props {
   onShareAppended?: (date: string) => void
   onBackgroundSavingChange?: (saving: boolean) => void
   onBackgroundSaveError?: (info: { date: string; kind: 'conflict' | 'error' }) => void
+  demoMode?: boolean
 }
 
 function DiscardIcon() {
@@ -265,7 +266,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError }: Props) {
+export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -2505,7 +2506,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           </AnimatePresence>
           <div className="editor-meta-sync">
             <AnimatePresence initial={false}>
-              {!isDirty && !loading && !loadFailed && baseVersion !== null && (
+              {!demoMode && !isDirty && !loading && !loadFailed && baseVersion !== null && (
                 <motion.span
                   key="drive"
                   className="editor-meta-drive-slot"

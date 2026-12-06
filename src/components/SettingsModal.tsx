@@ -173,9 +173,11 @@ interface SettingsModalProps {
   // Called after an entry is recreated in Drive from the S3 backup, so the
   // calendar/list refreshes and the restored entry becomes visible.
   onEntryRestored?: () => void
+  demoMode?: boolean
+  onStartSignUp?: () => void
 }
 
-export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored }: SettingsModalProps) {
+export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored, demoMode = false, onStartSignUp }: SettingsModalProps) {
   const { t, locale, language, setLanguage, writing } = useI18n()
   const writingLanguageId = useId()
   const fontSwitchGenRef = useRef(0)
@@ -330,6 +332,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   }, [])
 
   useEffect(() => {
+    if (demoMode) return
     if (s3SaveState === 'saving' || (s3LoadState !== 'loading' && loadedS3Revision === s3SettingsRevision)) return
     let cancelled = false
     loadS3Settings().then(settings => {
@@ -354,7 +357,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
       setS3LoadState('error')
     })
     return () => { cancelled = true }
-  }, [applyS3Config, loadedS3Revision, s3LoadState, s3SaveState, s3SettingsRevision, s3Target])
+  }, [applyS3Config, demoMode, loadedS3Revision, s3LoadState, s3SaveState, s3SettingsRevision, s3Target])
 
   useEffect(() => {
     const dialog = s3OverwriteDialogRef.current
@@ -416,8 +419,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
   const categorySummary: Record<SettingsCategoryId, string | null> = {
     writing: t.settings.writingDisplaySummary,
     milestones: t.settings.milestoneCountSummary(milestones.length),
-    account: email || t.settings.account,
-    data: s3LoadState === 'ready' ? `S3 ${s3Status}` : null,
+    account: demoMode ? t.demo.badge : (email || t.settings.account),
+    data: demoMode ? null : (s3LoadState === 'ready' ? `S3 ${s3Status}` : null),
     about: 'Linger',
   }
 
@@ -748,26 +751,52 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
 
         {/* Account */}
         {activeCategory === 'account' && (
-          <>
-            <div className="settings-section settings-section-account" id="settings-account">
-              <div className="settings-account-row">
-                {email && (
-                  <span className="settings-account-avatar" aria-hidden="true">
-                    {email[0].toUpperCase()}
-                  </span>
+          demoMode ? (
+            <div className="settings-section demo-settings-account" id="settings-account">
+              <h4 className="settings-section-title">{t.demo.accountTitle}</h4>
+              <p className="settings-item-description">{t.demo.accountDesc}</p>
+              <div className="demo-settings-actions">
+                {onStartSignUp && (
+                  <button
+                    type="button"
+                    className="demo-banner-cta"
+                    onClick={() => { onClose(); onStartSignUp() }}
+                  >
+                    {t.demo.startUsing}
+                  </button>
                 )}
-                <div className="settings-account-info">
-                  <span className="settings-item-label">{t.settings.account}</span>
-                  {email && <span className="settings-account-email" title={email}>{email}</span>}
-                </div>
-                <button className="settings-signout-btn" onClick={() => setSignOutConfirmOpen(true)}>
+                <button
+                  type="button"
+                  className="settings-signout-btn"
+                  onClick={() => { onClose(); onSignOut() }}
+                >
                   <LogOut size={14} strokeWidth={2} aria-hidden="true" />
-                  {t.app.signOut}
+                  {t.demo.exit}
                 </button>
               </div>
             </div>
-            {passkeyControls}
-          </>
+          ) : (
+            <>
+              <div className="settings-section settings-section-account" id="settings-account">
+                <div className="settings-account-row">
+                  {email && (
+                    <span className="settings-account-avatar" aria-hidden="true">
+                      {email[0].toUpperCase()}
+                    </span>
+                  )}
+                  <div className="settings-account-info">
+                    <span className="settings-item-label">{t.settings.account}</span>
+                    {email && <span className="settings-account-email" title={email}>{email}</span>}
+                  </div>
+                  <button className="settings-signout-btn" onClick={() => setSignOutConfirmOpen(true)}>
+                    <LogOut size={14} strokeWidth={2} aria-hidden="true" />
+                    {t.app.signOut}
+                  </button>
+                </div>
+              </div>
+              {passkeyControls}
+            </>
+          )
         )}
 
         {/* Writing & Display */}
@@ -966,7 +995,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                   onChange={val => {
                     if (!isLanguage(val)) return
                     flashApplied('language')
-                    setLanguage(val)
+                    setLanguage(val, { persist: !demoMode })
                   }}
                   options={SUPPORTED_LANGUAGES.map(value => ({
                     value,
@@ -1167,6 +1196,11 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               </div>
             </div>
 
+            {demoMode ? (
+              <div className="settings-section demo-settings-note">
+                <p className="settings-item-description">{t.demo.dataCloudNote}</p>
+              </div>
+            ) : (
             <div className="settings-section settings-drilldown-section">
               <button
                 ref={driveRowRef}
@@ -1200,6 +1234,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                 </span>
               </button>
             </div>
+            )}
           </>
         )}
 

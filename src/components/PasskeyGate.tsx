@@ -24,12 +24,20 @@ interface Props {
   savedSessionConnection?: SavedSessionConnection
   onRetrySavedSession?: () => void
   staticPreview?: boolean
+  onTryDemo?: () => void
+  initialView?: 'welcome' | 'setup'
 }
 
-export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, onCancelSetup, onUnlock, onClearError, phase, savedSessionConnection = 'idle', onRetrySavedSession, staticPreview }: Props) {
+export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, onCancelSetup, onUnlock, onClearError, phase, savedSessionConnection = 'idle', onRetrySavedSession, staticPreview, onTryDemo, initialView }: Props) {
   const { t, language } = useI18n()
   const title = useRef<HTMLHeadingElement>(null)
-  const [view, setView] = useState<'welcome' | 'options' | 'setup' | 'recovery'>('welcome')
+  const [view, setView] = useState<'welcome' | 'options' | 'setup' | 'recovery'>(() => initialView ?? 'welcome')
+  useEffect(() => {
+    if (initialView === 'setup') {
+      setView('setup')
+      setRecoveryConfirmed(false)
+    }
+  }, [initialView])
   const [hasPasskeyHistory, setHasPasskeyHistory] = useState(hasAnyRegisteredPasskey)
   useEffect(() => {
     if (staticPreview || typeof window === 'undefined') return
@@ -164,12 +172,22 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
                 {t.login.passkeyFirstTime}
               </button>
               <RememberDeviceChoice value={rememberDays} onChange={setRememberDays} disabled={staticPreview || busy} />
+              {onTryDemo && (
+                <button className="btn-use-another-account passkey-demo-link" type="button" disabled={staticPreview || busy} onClick={onTryDemo}>
+                  {t.login.tryDemo}
+                </button>
+              )}
             </> : <>
               <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy}
                 aria-describedby="passkey-gate-description"
                 onClick={() => changeView('setup')}>
                 {t.login.passkeyFirstTime}
               </button>
+              {onTryDemo && (
+                <button className="passkey-secondary passkey-demo-action" type="button" disabled={staticPreview || busy} onClick={onTryDemo}>
+                  {t.login.tryDemo}
+                </button>
+              )}
               <div className="passkey-returning-row">
                 <span className="passkey-returning-hint">{t.login.passkeyReturningHint}</span>
                 <button className="btn-use-another-account passkey-returning-action" type="button" disabled={staticPreview || busy || verificationFailed}

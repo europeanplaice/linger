@@ -162,6 +162,7 @@ export const ja: Dictionary = {
     passkeySetupNote: 'すでに Linger をお使いの方は、保存済みのパスキーでログインしてください。',
     passkeyAlreadyRegistered: 'このメールアドレスは、このブラウザーですでにLinger用パスキーを利用しています。保存済みのパスキーでログインしてください。予備のパスキーはログイン後の設定から追加できます。すべて失った場合は、「パスキーが使えない」から再設定できます。',
     passkeyFirstTime: 'Google アカウントではじめる',
+    tryDemo: 'ログインせずに試す',
     passkeyBackToSignIn: 'ログインへ戻る',
     passkeySetup: '初めてのLinger用パスキーを作成',
     passkeyUnlock: "パスキーでログイン",
@@ -247,6 +248,18 @@ export const ja: Dictionary = {
   errorBoundary: {
     title: '問題が発生しました。',
     reload: '再読み込み',
+  },
+  demo: {
+    bannerLabel: 'デモモード',
+    badge: 'デモ',
+    notice: 'サンプル日記で試用中 — 変更は保存されません',
+    reset: 'リセット',
+    startUsing: 'Googleで始める',
+    exit: '終了',
+    sidebarTitle: 'デモモード',
+    accountTitle: 'デモモード',
+    accountDesc: 'ログインせずに Linger を試しています。日記やマイルストーンはメモリ上のみに保持され、再読み込みや終了時にリセットされます。',
+    dataCloudNote: 'Google アカウントで始めると、Google Drive への保存、変更履歴、パスキー保護、S3 バックアップが利用できます。',
   },
   diaryFolder: {
     title: '既存の日記フォルダに接続',
