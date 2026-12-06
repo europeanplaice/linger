@@ -4405,6 +4405,11 @@ dialog.milestone-form-dialog::backdrop {
   min-width: 0;
   touch-action: pan-y pinch-zoom;
 }
+.editor-date-group.is-swiping,
+.editor-scroll-wrap.is-swiping {
+  user-select: none;
+  -webkit-user-select: none;
+}
 .editor-header h2 {
   min-width: 0;
   font-family: var(--font-display);
@@ -4418,6 +4423,7 @@ dialog.milestone-form-dialog::backdrop {
   gap: 0.1rem 0.4rem;
   display: inline-flex;
   flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
   line-height: 1.15;
   min-width: 0;
 }
@@ -4821,6 +4827,7 @@ dialog.milestone-form-dialog::backdrop {
 }
 .editor-meta-time {
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .entry-date-weekday {
@@ -5284,6 +5291,10 @@ dialog.session-expired-dialog::backdrop {
 }
 .btn-reauth:disabled { opacity: 0.55; cursor: default; }
 .btn-reauth:not(:disabled):hover { filter: brightness(1.08); }
+.entry-loading-hold {
+  flex: 1;
+  min-height: 0;
+}
 .entry-skeleton,
 .restoring-calendar {
   flex: 1;
@@ -5389,16 +5400,10 @@ dialog.session-expired-dialog::backdrop {
   display: none;
 }
 
-@property --entry-date-mask-start {
-  syntax: "<percentage>";
+@property --entry-date-mask-strength {
+  syntax: "<number>";
   inherits: false;
-  initial-value: 0%;
-}
-
-@property --entry-date-mask-end {
-  syntax: "<percentage>";
-  inherits: false;
-  initial-value: 0%;
+  initial-value: 0;
 }
 
 .restoring-editor-body,
@@ -5407,8 +5412,6 @@ dialog.session-expired-dialog::backdrop {
 }
 
 .editor-scroll-wrap {
-  --entry-date-mask-start: 0%;
-  --entry-date-mask-end: 0%;
   --editor-scroll-shadow: color-mix(in srgb, var(--text) 12%, transparent);
   position: relative;
   isolation: isolate;
@@ -5417,50 +5420,90 @@ dialog.session-expired-dialog::backdrop {
   overflow: hidden;
   /* Horizontal swipes are handled in JS (useSwipeNav) for day navigation. */
   touch-action: pan-y pinch-zoom;
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    black var(--entry-date-mask-start),
-    black calc(100% - var(--entry-date-mask-end)),
-    transparent 100%
-  );
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    black var(--entry-date-mask-start),
-    black calc(100% - var(--entry-date-mask-end)),
-    transparent 100%
-  );
 }
 
-.editor-scroll-wrap.date-transition-mask-left {
-  animation: entry-date-mask-left 240ms ease-out both;
+.editor-mask-stage {
+  --entry-date-mask-strength: 0;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
 }
 
-.editor-scroll-wrap.date-transition-mask-right {
-  animation: entry-date-mask-right 240ms ease-out both;
+@media (prefers-reduced-motion: no-preference) {
+  .editor-mask-stage.is-swiping,
+  .editor-mask-stage.date-transition-mask {
+    --entry-date-mask-size: calc(clamp(1.25rem, 5%, 2.5rem) * var(--entry-date-mask-strength));
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      black var(--entry-date-mask-size),
+      black calc(100% - var(--entry-date-mask-size)),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent 0,
+      black var(--entry-date-mask-size),
+      black calc(100% - var(--entry-date-mask-size)),
+      transparent 100%
+    );
+  }
+
+  .editor-mask-stage.is-swiping {
+    animation: entry-date-mask-in 100ms ease-out both;
+  }
+
+  .editor-mask-stage.date-transition-mask-a {
+    animation: entry-date-mask-both-a 360ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
+  }
+
+  .editor-mask-stage.date-transition-mask-b {
+    animation: entry-date-mask-both-b 360ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
+  }
+
+  @supports (not (mask-image: linear-gradient(to right, black, transparent))) and (not (-webkit-mask-image: linear-gradient(to right, black, transparent))) {
+    .editor-mask-stage.is-swiping::before,
+    .editor-mask-stage.is-swiping::after,
+    .editor-mask-stage.date-transition-mask::before,
+    .editor-mask-stage.date-transition-mask::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: clamp(1.25rem, 5%, 2.5rem);
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    .editor-mask-stage.is-swiping::before,
+    .editor-mask-stage.date-transition-mask::before {
+      left: 0;
+      background: linear-gradient(to right, var(--bg), transparent);
+    }
+
+    .editor-mask-stage.is-swiping::after,
+    .editor-mask-stage.date-transition-mask::after {
+      right: 0;
+      background: linear-gradient(to left, var(--bg), transparent);
+    }
+  }
 }
 
-@keyframes entry-date-mask-left {
-  0% {
-    --entry-date-mask-start: 7%;
-    --entry-date-mask-end: 0%;
-  }
-  100% {
-    --entry-date-mask-start: 0%;
-    --entry-date-mask-end: 0%;
-  }
+@keyframes entry-date-mask-in {
+  0% { --entry-date-mask-strength: 0; }
+  100% { --entry-date-mask-strength: 1; }
 }
 
-@keyframes entry-date-mask-right {
-  0% {
-    --entry-date-mask-start: 0%;
-    --entry-date-mask-end: 7%;
-  }
-  100% {
-    --entry-date-mask-start: 0%;
-    --entry-date-mask-end: 0%;
-  }
+@keyframes entry-date-mask-both-a {
+  0% { --entry-date-mask-strength: 1; }
+  55% { --entry-date-mask-strength: 1; }
+  100% { --entry-date-mask-strength: 0; }
+}
+
+@keyframes entry-date-mask-both-b {
+  0% { --entry-date-mask-strength: 1; }
+  55% { --entry-date-mask-strength: 1; }
+  100% { --entry-date-mask-strength: 0; }
 }
 
 .editor-swipe-track {
@@ -5485,6 +5528,7 @@ dialog.session-expired-dialog::backdrop {
   -webkit-backdrop-filter: blur(8px);
   color: var(--text-muted);
   font-size: var(--font-size-ui-sm);
+  font-variant-numeric: tabular-nums;
   font-weight: 500;
   white-space: nowrap;
   pointer-events: none;
@@ -5554,32 +5598,6 @@ dialog.session-expired-dialog::backdrop {
   opacity: 1;
 }
 
-@supports (not (mask-image: linear-gradient(to right, black, transparent))) and (not (-webkit-mask-image: linear-gradient(to right, black, transparent))) {
-  .editor-scroll-wrap.date-transition-mask-left::before,
-  .editor-scroll-wrap.date-transition-mask-right::after {
-    z-index: 1;
-    opacity: 1;
-  }
-
-  .editor-scroll-wrap.date-transition-mask-left::before {
-    top: 0;
-    bottom: 0;
-    right: auto;
-    width: 2rem;
-    height: auto;
-    background: linear-gradient(to right, var(--bg), transparent);
-  }
-
-  .editor-scroll-wrap.date-transition-mask-right::after {
-    top: 0;
-    bottom: 0;
-    left: auto;
-    width: 2rem;
-    height: auto;
-    background: linear-gradient(to left, var(--bg), transparent);
-  }
-}
-
 .editor-textarea {
   flex: 1;
   min-height: 0;
@@ -5595,6 +5613,20 @@ dialog.session-expired-dialog::backdrop {
   word-break: normal;
   padding-block-start: var(--entry-content-padding-start);
   text-rendering: optimizeLegibility;
+}
+
+.editor-textarea-exiting {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.editor-textarea-exiting-placeholder {
+  color: var(--text-muted);
+  opacity: 0.65;
 }
 
 .entry-load-error {
@@ -6008,7 +6040,12 @@ dialog.history-dialog::backdrop {
     padding: 0.3rem 0.5rem;
   }
 
-  .editor-header h2 {
+  .editor-date-group.is-swiping,
+.editor-scroll-wrap.is-swiping {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.editor-header h2 {
     font-size: clamp(1.1rem, 5.6vw, 1.45rem);
   }
 
@@ -6240,11 +6277,6 @@ dialog.history-dialog::backdrop {
      functional spinners (save-spinner, search-status-spinner etc). */
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
-  }
-
-  .editor-scroll-wrap.date-transition-mask-left,
-  .editor-scroll-wrap.date-transition-mask-right {
-    animation: none;
   }
 
   .editor-swipe-peek--prev,

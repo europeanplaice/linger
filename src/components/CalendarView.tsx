@@ -368,8 +368,8 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
             animate="center"
             exit="exit"
             transition={{
-              x: { duration: 0.2, ease: 'easeOut' },
-              opacity: { duration: 0.12 },
+              x: { duration: 0.3, ease: [0.22, 0.72, 0.28, 1] },
+              opacity: { duration: 0.22 },
             }}
           >
             {t.calendar.days.map(d => <div key={d} className="cal-day-label">{d}</div>)}

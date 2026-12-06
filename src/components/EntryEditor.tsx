@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { EntryConflictError, type DiarySaveOptions } from '../hooks/useDiary'
 import { DriveHttpError, TokenExpiredError } from '../api/driveEntries'
 import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime } from '../lib/draftStorage'
@@ -137,12 +137,95 @@ function DiscardIcon() {
 }
 
 
-const entryVariants = {
-  enter: (dir: number) => ({ x: dir * 64, opacity: 0 }),
-  center: { x: 0, opacity: 1 },
-  exit: (dir: number) => ({ x: dir * -64, opacity: 0 }),
+const EASE_LINGER = [0.22, 0.72, 0.28, 1] as const
+const SKELETON_DELAY_MS = 90
+
+interface EntryTransitionCustom {
+  dir: number
+  fromSwipe: boolean
+  reducedMotion: boolean
 }
-const entryTransition = { duration: 0.24, ease: 'easeOut' as const }
+
+const entryVariants = {
+  enter: ({ dir, fromSwipe, reducedMotion }: EntryTransitionCustom) => ({
+    x: reducedMotion ? 0 : dir * (fromSwipe ? 68 : 44),
+    opacity: 0,
+  }),
+  center: {
+    x: 0,
+    opacity: 1,
+    transition: {
+      x: { duration: 0.36, ease: EASE_LINGER },
+      opacity: { duration: 0.3, ease: 'easeOut' as const },
+    },
+  },
+  exit: ({ dir, fromSwipe, reducedMotion }: EntryTransitionCustom) => ({
+    x: reducedMotion ? 0 : dir * (fromSwipe ? -72 : -36),
+    opacity: 0,
+    transition: {
+      x: { duration: 0.28, ease: EASE_LINGER },
+      opacity: { duration: 0.22, ease: 'easeIn' as const },
+    },
+  }),
+}
+
+interface EntrySlidePaneProps {
+  custom: EntryTransitionCustom
+  onEnterComplete: () => void
+  hasLoadedBody: boolean
+  text: string
+  lang: string
+  placeholder: string
+  children: React.ReactNode
+}
+
+// Replaces the live textarea with a read-only text snapshot during exit so
+// two editable textareas never overlap in the DOM across rapid transitions.
+function EntrySlidePane({
+  custom,
+  onEnterComplete,
+  hasLoadedBody,
+  text,
+  lang,
+  placeholder,
+  children,
+}: EntrySlidePaneProps) {
+  const isPresent = useIsPresent()
+  const scrollTopRef = useRef(0)
+
+  return (
+    <motion.div
+      custom={custom}
+      variants={entryVariants}
+      initial="enter"
+      animate="center"
+      exit="exit"
+      onScrollCapture={(e) => {
+        if (e.target instanceof HTMLTextAreaElement) {
+          scrollTopRef.current = e.target.scrollTop
+        }
+      }}
+      onAnimationComplete={(definition) => {
+        if (definition === 'center') onEnterComplete()
+      }}
+      style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}
+    >
+      {isPresent ? children : hasLoadedBody ? (
+        <div
+          ref={(el) => { if (el) el.scrollTop = scrollTopRef.current }}
+          className="editor-textarea editor-textarea-exiting entry-typography"
+          lang={lang}
+          dir="auto"
+          aria-hidden="true"
+        >
+          {text || <span className="editor-textarea-exiting-placeholder">{placeholder}</span>}
+        </div>
+      ) : (
+        <div className="entry-loading-hold" aria-hidden="true" />
+      )}
+    </motion.div>
+  )
+}
 
 function rubberBandOffset(dx: number, maxOffset = 44): number {
   return Math.sign(dx) * maxOffset * (1 - Math.exp(-Math.abs(dx) / 110))
@@ -277,6 +360,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const savedText = savedBaseContent ?? ''
   const [baseVersion, setBaseVersion] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [syncedDate, setSyncedDate] = useState(date)
+  const [skeletonDelayReady, setSkeletonDelayReady] = useState(true)
+  const [hadSkeleton, setHadSkeleton] = useState(false)
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState('')
@@ -746,6 +832,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     // let typing begin until its asynchronous lookup has completed.
     // When returning to a date whose background save is still in flight, restore
     // its snapshot immediately without showing the loading skeleton.
+    const isNav = directionRef.current !== 0
+    setSyncedDate(date)
+    setHadSkeleton(false)
+    setSkeletonDelayReady(!isNav)
     setLoadingValue(forceNetwork || (!resumeBgSave && (!dateKnownAbsentRef.current || !!draftOwner)))
     setRefreshing(false)
     setRemoteUpdateAvailable(false)
@@ -911,11 +1001,38 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const directionRef = useRef(0)
+  const navFromSwipeRef = useRef(false)
+  const pendingSwipeCommitRef = useRef(false)
   const prevDateRef = useRef(date)
   if (date !== prevDateRef.current) {
     directionRef.current = date > prevDateRef.current ? 1 : -1
+    navFromSwipeRef.current = pendingSwipeCommitRef.current
+    pendingSwipeCommitRef.current = false
     prevDateRef.current = date
   }
+  const hasNavigated = directionRef.current !== 0
+  const entryTransitionCustom: EntryTransitionCustom = {
+    dir: directionRef.current,
+    fromSwipe: navFromSwipeRef.current,
+    reducedMotion: Boolean(reducedMotion),
+  }
+  const isSwiping = swipePeek !== null
+  const isDatePending = syncedDate !== date
+  const showLoading = loading || isDatePending
+  const showSkeletonNow = showLoading && !isDatePending && startupCachedContent === undefined && skeletonDelayReady
+
+  useEffect(() => {
+    if (!loading || syncedDate !== date || startupCachedContent !== undefined) return
+    if (skeletonDelayReady) {
+      setHadSkeleton(true)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setSkeletonDelayReady(true)
+      setHadSkeleton(true)
+    }, SKELETON_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [date, loading, syncedDate, skeletonDelayReady, startupCachedContent])
   const currentDateRef = useRef(date)
   const dateGenerationRef = useRef(0)
   if (currentDateRef.current !== date) dateGenerationRef.current += 1
@@ -1976,22 +2093,26 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   useDismissOnOutside(moreMenuRef, showMoreMenu, closeMoreMenu)
 
   const [shareMsgVisible, setShareMsgVisible] = useState(false)
-  const { scrollAtTop, scrollAtBottom, attachScrollListeners } = useScrollEdges(textareaRef, { loading, text })
-  const [dateTransitionMask, setDateTransitionMask] = useState(false)
-  const [dateTransitionMaskSide, setDateTransitionMaskSide] = useState<'left' | 'right'>('right')
+  const { scrollAtTop, scrollAtBottom, attachScrollListeners } = useScrollEdges(textareaRef, { loading: showLoading, text })
+  const [dateTransitionMaskCycle, setDateTransitionMaskCycle] = useState<0 | 1 | 2>(0)
+  const triggerDateTransitionMask = useCallback(() => {
+    if (reducedMotion) return
+    setDateTransitionMaskCycle(prev => (prev === 1 ? 2 : 1))
+  }, [reducedMotion])
 
   const dateTransitionMaskDateRef = useRef(date)
 
   useEffect(() => {
     if (dateTransitionMaskDateRef.current === date) return
     dateTransitionMaskDateRef.current = date
-    setDateTransitionMaskSide(directionRef.current < 0 ? 'left' : 'right')
-    setDateTransitionMask(true)
-  }, [date])
+    triggerDateTransitionMask()
+  }, [date, triggerDateTransitionMask])
 
   const swipeDisabled = isComposing || hasConflict || pendingNavDate !== null
 
   const handleSwipeDragMove = useCallback((state: SwipeDragState) => {
+    pendingSwipeCommitRef.current = false
+    setDateTransitionMaskCycle(0)
     if (swipeTrackCleanupRef.current) {
       window.clearTimeout(swipeTrackCleanupRef.current)
       swipeTrackCleanupRef.current = null
@@ -2020,6 +2141,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [reducedMotion])
 
   const handleSwipeDragEnd = useCallback(({ committed }: { committed: boolean }) => {
+    if (committed) {
+      pendingSwipeCommitRef.current = true
+    } else if (!reducedMotion) {
+      triggerDateTransitionMask()
+    }
     if (committed && !swipeReachedRef.current) {
       haptics.tap()
     }
@@ -2033,19 +2159,19 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       track.style.transform = ''
       return
     }
-    track.style.transition = committed
-      ? 'transform 240ms ease-out'
-      : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+    track.style.transition = 'transform 360ms cubic-bezier(0.22, 0.72, 0.28, 1)'
     track.style.transform = 'translate3d(0, 0, 0)'
     if (swipeTrackCleanupRef.current) window.clearTimeout(swipeTrackCleanupRef.current)
     swipeTrackCleanupRef.current = window.setTimeout(() => {
       swipeTrackCleanupRef.current = null
+      pendingSwipeCommitRef.current = false
+      if (!committed) setDateTransitionMaskCycle(0)
       if (swipeTrackRef.current) {
         swipeTrackRef.current.style.transition = ''
         swipeTrackRef.current.style.transform = ''
       }
-    }, 260)
-  }, [reducedMotion])
+    }, 400)
+  }, [reducedMotion, triggerDateTransitionMask])
 
   // Horizontal swipe on the entry body or date header navigates between days;
   // goes through the same onPrevDay/onNextDay path as the buttons, so the
@@ -2266,15 +2392,19 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       </AnimatePresence>
       <div className="editor-header">
         <button className="btn-menu" onPointerDown={preventFocusSteal} onClick={onMenuClick} title={t.entry.openMenu} aria-label={t.entry.openMenu}>☰</button>
-        <div ref={dateHeaderRef} className="editor-date-group">
+        <div ref={dateHeaderRef} className={`editor-date-group${isSwiping ? ' is-swiping' : ''}`}>
           <motion.button className="btn-day-nav" onPointerDown={preventFocusSteal} onClick={onPrevDay} aria-label={t.entry.previousDay}
             whileTap={dayNavWhileTap} transition={dayNavTransition}
           >‹</motion.button>
           <h2>
-            <span
+            <motion.span
+              key={date}
               className="entry-date-text"
               data-today={isToday || undefined}
               aria-label={isToday ? `${diaryDateLabel(date, true, 'long', locale, true)}${weekday ? ` ${weekday}` : ''}, ${t.common.today}` : undefined}
+              initial={hasNavigated && !reducedMotion ? { opacity: 0, x: directionRef.current * 16 } : false}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.32, ease: EASE_LINGER }}
             >
               {dateParts.yearFirst && dateParts.year && <span className="entry-date-year">{dateParts.year}</span>}
               <span className="entry-date-monthday">
@@ -2287,7 +2417,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                   {weekday && <span className={`entry-date-weekday${isHoliday ? ' holiday' : ''}`}>{weekday}</span>}
                 </span>
               )}
-            </span>
+            </motion.span>
           </h2>
           <motion.button className="btn-day-nav" onPointerDown={preventFocusSteal} onClick={onNextDay} aria-label={t.entry.nextDay}
             whileTap={dayNavWhileTap} transition={dayNavTransition}
@@ -2319,19 +2449,27 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               </motion.button>
             )}
           </AnimatePresence>
-          {!isToday && onGoToToday && (
-            <button
-              type="button"
-              className="btn-today-fab"
-              onPointerDown={preventFocusSteal}
-              onClick={onGoToToday}
-              aria-label={t.common.today}
-              title={t.common.today}
-            >
-              <TodayIcon />
-              {t.common.today}
-            </button>
-          )}
+          <AnimatePresence initial={false}>
+            {!isToday && onGoToToday && (
+              <motion.button
+                key="today-fab"
+                type="button"
+                className="btn-today-fab"
+                onPointerDown={preventFocusSteal}
+                onClick={onGoToToday}
+                aria-label={t.common.today}
+                title={t.common.today}
+                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9 }}
+                whileTap={reducedMotion ? undefined : { scale: 0.94 }}
+                transition={{ duration: 0.24, ease: EASE_LINGER }}
+              >
+                <TodayIcon />
+                {t.common.today}
+              </motion.button>
+            )}
+          </AnimatePresence>
           <div className="more-menu-container" ref={moreMenuRef}>
             <motion.button className="btn-more" onPointerDown={preventFocusSteal} onClick={() => setShowMoreMenu(v => !v)} aria-label={t.entry.moreOptions}
               aria-expanded={showMoreMenu}
@@ -2412,12 +2550,28 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         </div>
       </div>
       <div className={`editor-meta${loading && !isToday ? ' editor-meta--loading' : ''}${isFuture ? ' editor-meta--future' : ''}`}>
-        {isToday && <span className="editor-meta-today">{t.common.today}</span>}
+        {isToday && (
+          <motion.span
+            key={date}
+            className="editor-meta-today"
+            initial={hasNavigated && !reducedMotion ? { opacity: 0, x: directionRef.current * 10 } : false}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.3, ease: EASE_LINGER }}
+          >
+            {t.common.today}
+          </motion.span>
+        )}
         {!isToday && (
-          <span className="editor-meta-time">
+          <motion.span
+            key={date}
+            className="editor-meta-time"
+            initial={hasNavigated && !reducedMotion ? { opacity: 0, x: directionRef.current * 10 } : false}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.3, ease: EASE_LINGER }}
+          >
             {!isFuture && t.entry.daysAgo(Math.abs(daysDiff))}
             {isFuture && t.entry.daysAhead(daysDiff)}
-          </span>
+          </motion.span>
         )}
         {milestoneBadges.length > 0 && (
           <div
@@ -2758,26 +2912,26 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           {t.entry.backTo(diaryDateLabel(backDate, true, 'short', locale))}
         </button>
       )}
-      <div ref={scrollWrapRef} className={`editor-scroll-wrap${scrollAtTop ? ' scroll-at-top' : ''}${scrollAtBottom ? ' scroll-at-bottom' : ''}${dateTransitionMask ? ` date-transition-mask date-transition-mask-${dateTransitionMaskSide}` : ''}`}>
+      <div ref={scrollWrapRef} className={`editor-scroll-wrap${scrollAtTop ? ' scroll-at-top' : ''}${scrollAtBottom ? ' scroll-at-bottom' : ''}${isSwiping ? ' is-swiping' : ''}`}>
+      <div className={`editor-mask-stage${dateTransitionMaskCycle ? ` date-transition-mask date-transition-mask-${dateTransitionMaskCycle === 1 ? 'a' : 'b'}` : ''}${isSwiping ? ' is-swiping' : ''}`}>
       <div ref={swipeTrackRef} className="editor-swipe-track">
-      <AnimatePresence initial={false} custom={directionRef.current}>
-        <motion.div
+      <AnimatePresence initial={false} custom={entryTransitionCustom}>
+        <EntrySlidePane
           key={date}
-          custom={directionRef.current}
-          variants={entryVariants}
-          initial="enter"
-          animate="center"
-          exit="exit"
-          transition={entryTransition}
-          onAnimationComplete={(definition) => {
-            if (definition === 'center') setDateTransitionMask(false)
+          custom={entryTransitionCustom}
+          hasLoadedBody={!showLoading && !loadFailed}
+          text={text}
+          lang={writing.language}
+          placeholder={isNewEmptyEntry ? t.entry.newPlaceholder : t.entry.placeholder}
+          onEnterComplete={() => {
+            setDateTransitionMaskCycle(0)
+            attachScrollListeners()
           }}
-          style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column' }}
         >
           <AnimatePresence mode="wait" initial={false}>
-            {loading && startupCachedContent !== undefined ? (
+            {showLoading && startupCachedContent !== undefined ? (
               <StartupEntryPreview key="startup-preview" content={startupCachedContent} />
-            ) : loading ? (
+            ) : showSkeletonNow ? (
               <motion.div
                 key="skeleton"
                 className="entry-skeleton"
@@ -2786,7 +2940,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.18, ease: 'easeInOut' }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
               >
                 <div className="entry-skeleton-row short" />
                 <div className="entry-skeleton-row" />
@@ -2795,6 +2949,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 <div className="entry-skeleton-row long" />
                 <div className="entry-skeleton-row medium" />
               </motion.div>
+            ) : showLoading ? (
+              <div key="loading-hold" className="entry-loading-hold" aria-hidden="true" />
             ) : loadFailed ? (
               <motion.div
                 key="load-error"
@@ -2803,7 +2959,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.18, ease: 'easeInOut' }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
               >
                 <div className="notice notice-error">
                   <strong>{t.entry.failedToLoad}</strong>
@@ -2846,16 +3002,17 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 }}
                 readOnly={loadFailed}
                 placeholder={isNewEmptyEntry ? t.entry.newPlaceholder : t.entry.placeholder}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
+                initial={hadSkeleton ? { opacity: 0 } : false}
+                animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                transition={{ duration: 0.22, ease: 'easeOut' }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
                 onAnimationComplete={attachScrollListeners}
               />
             )}
           </AnimatePresence>
-        </motion.div>
+        </EntrySlidePane>
       </AnimatePresence>
+      </div>
       </div>
       {swipePeek && (() => {
         const isPrev = swipePeek.direction === 'right'
