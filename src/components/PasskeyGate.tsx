@@ -6,7 +6,7 @@ import { LoginLanguageSwitcher } from './LoginLanguageSwitcher'
 import { authFeedback } from '../lib/authFeedback'
 import type { PasskeyPhase } from '../lib/authFeedback'
 import type { RememberDays } from '../lib/tabSession'
-import type { SavedSessionConnection } from '../hooks/useAuth'
+import type { ExpiredDeviceUnlock, SavedSessionConnection } from '../hooks/useAuth'
 import { Turnstile } from './Turnstile'
 import { RememberDeviceChoice } from './RememberDeviceChoice'
 import { hasAnyRegisteredPasskey, PASSKEY_REGISTRATION_HISTORY_PREFIX } from '../lib/passkeyRegistrationHistory'
@@ -24,7 +24,7 @@ interface Props {
   savedSessionConnection?: SavedSessionConnection
   onRetrySavedSession?: () => void
   staticPreview?: boolean
-  deviceUnlockExpired?: 1 | 7 | null
+  deviceUnlockExpired?: ExpiredDeviceUnlock | null
 }
 
 export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, onCancelSetup, onUnlock, onClearError, phase, savedSessionConnection = 'idle', onRetrySavedSession, staticPreview, deviceUnlockExpired = null }: Props) {
@@ -44,7 +44,8 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   }, [staticPreview])
   const currentView = savedSessionConnection !== 'idle' ? 'saved-session' : error === 'already_registered' || (view === 'welcome' && error) ? 'options' : view
   const [recoveryConfirmed, setRecoveryConfirmed] = useState(false)
-  const [rememberDays, setRememberDays] = useState<RememberDays>(deviceUnlockExpired ?? 0)
+  const [rememberChoice, setRememberChoice] = useState<RememberDays | null>(null)
+  const rememberDays: RememberDays = rememberChoice ?? (deviceUnlockExpired ? (deviceUnlockExpired.days ?? 7) : 0)
   const [token, setToken] = useState('')
   const [verificationFailed, setVerificationFailed] = useState(false)
   const pendingToken = useRef<{ resolve: (token: string) => void; reject: (error: Error) => void } | null>(null)
@@ -90,7 +91,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   const setup = currentView === 'setup' || currentView === 'recovery'
   const recovery = currentView === 'recovery'
   const options = currentView === 'options'
-  const preferPasskey = options || hasPasskeyHistory
+  const preferPasskey = options || hasPasskeyHistory || deviceUnlockExpired !== null
   const restoringSession = currentView === 'saved-session'
   const unlock = (preferImmediate: boolean) => {
     if (busy) return
@@ -101,7 +102,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
       verification = new Promise<string>((resolve, reject) => { pendingToken.current = { resolve, reject } })
       void verification.catch(() => {})
     }
-    onUnlock(rememberDays, preferImmediate, verification)
+    onUnlock(preferPasskey ? rememberDays : 0, preferImmediate, verification)
     setToken('')
     pendingReset.current = true
   }
@@ -121,7 +122,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
           <button className="btn-signin-google passkey-primary" type="button" onClick={onRetrySavedSession} disabled={savedSessionConnection === 'restoring'}>{t.login.googleRetry}</button>
         </> : <>
           <p id="passkey-gate-description">{recovery ? t.login.passkeyRecoveryAccountHelp : setup ? t.login.passkeyDescription : options ? t.login.passkeyOptionsDescription : t.login.passkeySignInDescription}</p>
-          {!setup && deviceUnlockExpired && <p className="passkey-remember-expired notice notice-warning" role="status">{t.login.passkeyRememberExpired(deviceUnlockExpired)}</p>}
+          {!setup && deviceUnlockExpired && <p className="passkey-remember-expired notice notice-warning" role="status">{t.login.passkeyRememberExpired(deviceUnlockExpired.days)}</p>}
           {setup && <>
             <ol className="passkey-steps" aria-label={recovery ? t.login.passkeyRecoverySetupTitle : t.login.passkeySetupTitle}>
               {[t.login.passkeyStepGoogle, t.login.passkeyStepCreate, t.login.passkeyStepVerify].map((step, index) => <li key={step} aria-current={currentStep === index ? 'step' : undefined}>{step}</li>)}
@@ -165,7 +166,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
               <button className="passkey-secondary" type="button" disabled={staticPreview || busy} onClick={() => changeView('setup')}>
                 {t.login.passkeyFirstTime}
               </button>
-              <RememberDeviceChoice value={rememberDays} onChange={setRememberDays} disabled={staticPreview || busy} />
+              <RememberDeviceChoice value={rememberDays} onChange={setRememberChoice} disabled={staticPreview || busy} />
             </> : <>
               <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy}
                 aria-describedby="passkey-gate-description"

@@ -17,6 +17,7 @@ export type AuthStatus = 'initializing' | 'signedOut' | 'signedIn'
 export type AuthErrorCode = 'sign_in_failed' | 'account_mismatch' | 'cancelled' | 'network' | 'popup_blocked'
 export type GoogleConnection = 'idle' | 'restoring' | 'unavailable' | 'required'
 export type SavedSessionConnection = Exclude<GoogleConnection, 'required'>
+export interface ExpiredDeviceUnlock { days: 1 | 7 | null }
 
 interface StartupPreview extends RestoredDeviceAccount {
   date: string
@@ -58,7 +59,7 @@ export interface AuthState {
   retrySavedSession: () => void
   rememberDeviceRetry: 1 | 7 | null
   dismissRememberDevice: () => void
-  deviceUnlockExpired: 1 | 7 | null
+  deviceUnlockExpired: ExpiredDeviceUnlock | null
   setupPasskey: (remember?: RememberDays, recovery?: boolean, token?: string) => Promise<void>
   setupEmail: string | null
   beginSetup: (recovery?: boolean) => void
@@ -113,7 +114,7 @@ export function useAuth(startupDate?: string): AuthState {
   }, [])
   // Set when automatic unlock aged out, so the gate can explain the re-prompt
   // and re-offer the same window instead of looking like it forgot the choice.
-  const [deviceUnlockExpired, setDeviceUnlockExpired] = useState<1 | 7 | null>(null)
+  const [deviceUnlockExpired, setDeviceUnlockExpired] = useState<ExpiredDeviceUnlock | null>(null)
   const googleRetryInFlight = useRef(false)
   const vaultRevision = useRef(0)
   const vaultOperation = useRef<AbortController | null>(null)
@@ -301,7 +302,7 @@ export function useAuth(startupDate?: string): AuthState {
       }).catch(() => {})
     }
     restoreTabSession(isCurrent, showCachedEntry, days => {
-      if (isCurrent()) setDeviceUnlockExpired(days)
+      if (isCurrent()) setDeviceUnlockExpired({ days })
     }).then(async restored => {
       if (!isCurrent() || restored === 'unavailable') return null
       if (restored === 'restored') {

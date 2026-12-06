@@ -238,7 +238,7 @@ export const ja: Dictionary = {
     passkeyRememberShortNote: "有効にすると、このブラウザーを使える人は日記を開けます。共有端末では使わないでください。",
     passkeyRememberNoRenew: "期間は自動で延長されません。期限が来たら、またパスキーで確認します。",
     passkeyRememberExpires: (date: string) => `自動で開く期限: ${date}`,
-    passkeyRememberExpired: (days: 1 | 7) => `このブラウザーの自動解除（${days}日間）の期限が切れました。続けるにはパスキーで確認してください。`,
+    passkeyRememberExpired: (days: 1 | 7 | null) => days ? `このブラウザーの自動解除（${days}日間）の期限が切れました。続けるにはパスキーで確認してください。` : 'このブラウザーの自動解除の期限が切れました。続けるにはパスキーで確認してください。',
     passkeyRememberEnding: (remaining: string) => `このブラウザーの自動解除は${remaining}で終わります。期限が来ると、またパスキーで確認します。`,
     passkeyRememberRenew: "今すぐ延長",
     passkeyRememberRemainingDays: (days: number) => `約${days}日`,

@@ -242,7 +242,8 @@ function isCurrentRecord(record: StoredDeviceUnlock): boolean {
 // again) and then discard.
 function isExpiredRecord(record: StoredDeviceUnlock, now = Date.now()): boolean {
   return record.version === 2 && validId(record.id) && typeof record.userId === 'string' &&
-    Boolean(record.encrypted) && validDays(record.days) &&
+    typeof record.encrypted?.iv === 'string' && typeof record.encrypted.ciphertext === 'string' &&
+    validDays(record.days) &&
     typeof record.expiresAt === 'number' && Number.isSafeInteger(record.expiresAt) &&
     record.expiresAt > 0 && record.expiresAt <= now
 }

@@ -177,6 +177,19 @@ describe('split-key device unlock and cross-tab handoff', () => {
     expect(onExpired).toHaveBeenCalledWith(7)
     expect(await readDeviceSession(userId)).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
+
+    // Legacy v2 record written without a stored `days` field still reports expiry.
+    await writeIdbRecord({
+      version: 2,
+      id: crypto.randomUUID(),
+      userId,
+      expiresAt: Date.now() - 1000,
+      encrypted: { iv: 'iv', ciphertext: 'ciphertext' },
+    })
+    const onLegacyExpired = vi.fn()
+    expect(await restoreTabSession(() => true, undefined, onLegacyExpired)).toBe('expired')
+    expect(onLegacyExpired).toHaveBeenCalledWith(null)
+    expect(await readDeviceSession(userId)).toBeNull()
   })
 
   it('rejects a tampered IndexedDB record whose expiresAt or userId fails AAD verification', async () => {

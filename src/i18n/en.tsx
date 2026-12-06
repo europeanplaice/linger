@@ -250,7 +250,7 @@ export const en = {
     passkeyRememberShortNote: "When enabled, anyone using this browser can open your diary. Do not use on a shared device.",
     passkeyRememberNoRenew: "This period does not renew by itself. When it ends, you will verify with your passkey again.",
     passkeyRememberExpires: (date: string) => `Opens automatically until ${date}`,
-    passkeyRememberExpired: (days: 1 | 7) => `Automatic unlock on this browser (${days === 1 ? '1 day' : '7 days'}) has ended. Verify with your passkey to continue.`,
+    passkeyRememberExpired: (days: 1 | 7 | null) => days ? `Automatic unlock on this browser (${days === 1 ? '1 day' : '7 days'}) has ended. Verify with your passkey to continue.` : 'Automatic unlock on this browser has ended. Verify with your passkey to continue.',
     passkeyRememberEnding: (remaining: string) => `Automatic unlock on this browser ends in ${remaining}. After that, Linger asks for your passkey again.`,
     passkeyRememberRenew: "Extend now",
     passkeyRememberRemainingDays: (days: number) => `about ${days} ${days === 1 ? 'day' : 'days'}`,

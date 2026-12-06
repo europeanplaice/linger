@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { DeviceUnlockNotice } from '../../src/components/DeviceUnlockNotice'
 import { I18nProvider } from '../../src/i18n'
 import { readDeviceSession } from '../../src/lib/tabSession'
@@ -17,6 +17,7 @@ vi.mock('../../src/lib/tabSession', async importOriginal => {
 
 afterEach(() => {
   state.session = null
+  vi.useRealTimers()
   vi.clearAllMocks()
   sessionStorage.clear()
 })
@@ -45,10 +46,38 @@ describe('DeviceUnlockNotice', () => {
     expect(screen.queryByText(/Automatic unlock on this browser ends in/)).toBeNull()
   })
 
-  it('offers a passkey-verified extension', async () => {
+  it('offers a passkey-verified extension without false errors or nested notice cards', async () => {
     state.session = session(3 * HOUR_MS, 1)
-    renderNotice()
+    const { container } = renderNotice()
     fireEvent.click(await screen.findByRole('button', { name: 'Extend now' }))
     expect(screen.getByRole('heading', { name: 'Automatic diary unlock' })).toBeTruthy()
+    expect((screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }) as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByRole('radio', { name: 'Just 1 day' }) as HTMLInputElement).checked).toBe(true)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(container.querySelector('.device-unlock-notice .passkey-remember-prompt')).toBeNull()
+  })
+
+  it('does not render when the session is already expired', async () => {
+    state.session = session(-1000, 1)
+    renderNotice()
+    await waitFor(() => expect(readDeviceSession).toHaveBeenCalledWith('user-id'))
+    expect(screen.queryByText(/Automatic unlock on this browser ends in/)).toBeNull()
+  })
+
+  it('hides the warning once the session crosses its deadline while mounted', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-06T12:00:00Z'))
+    state.session = session(5000, 1)
+    renderNotice()
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(screen.getByText('Automatic unlock on this browser ends in about 1 hour. After that, Linger asks for your passkey again.')).toBeTruthy()
+
+    state.session = null
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+    })
+    expect(screen.queryByText(/Automatic unlock on this browser ends in/)).toBeNull()
   })
 })
