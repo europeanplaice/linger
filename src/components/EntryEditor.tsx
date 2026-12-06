@@ -2264,8 +2264,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         )}
       </AnimatePresence>
       <div className="editor-header">
+        <button className="btn-menu" onPointerDown={preventFocusSteal} onClick={onMenuClick} title={t.entry.openMenu} aria-label={t.entry.openMenu}>☰</button>
         <div ref={dateHeaderRef} className="editor-date-group">
-          <button className="btn-menu" onPointerDown={preventFocusSteal} onClick={onMenuClick} title={t.entry.openMenu} aria-label={t.entry.openMenu}>☰</button>
           <motion.button className="btn-day-nav" onPointerDown={preventFocusSteal} onClick={onPrevDay} aria-label={t.entry.previousDay}
             whileTap={dayNavWhileTap} transition={dayNavTransition}
           >‹</motion.button>

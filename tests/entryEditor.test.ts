@@ -324,6 +324,68 @@ test.describe('EntryEditor — date header', () => {
     await expect(page.locator('.discard-undo-toast')).toBeVisible()
   })
 
+  test('separates the mobile menu button from date navigation and centers the date cluster', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loadHarness(page)
+
+    const measureHeader = () => page.evaluate(() => {
+      const header = document.querySelector('.editor-header')
+      const menu = document.querySelector('button.btn-menu')
+      const dateGroup = document.querySelector('.editor-date-group')
+      const navButtons = document.querySelectorAll('.editor-date-group button.btn-day-nav')
+      const prev = navButtons[0]
+      const next = navButtons[1]
+      const more = document.querySelector('button.btn-more')
+      if (!header || !menu || !dateGroup || !prev || !next || !more) {
+        throw new Error('missing mobile header elements')
+      }
+      const headerRect = header.getBoundingClientRect()
+      const menuRect = menu.getBoundingClientRect()
+      const prevRect = prev.getBoundingClientRect()
+      const nextRect = next.getBoundingClientRect()
+      const moreRect = more.getBoundingClientRect()
+      return {
+        menuIsDirectChildOfHeader: menu.parentElement === header,
+        menuInDateGroup: dateGroup.contains(menu),
+        menuWidth: menuRect.width,
+        menuHeight: menuRect.height,
+        menuLeft: menuRect.left,
+        menuRight: menuRect.right,
+        prevLeft: prevRect.left,
+        nextRight: nextRect.right,
+        moreRight: moreRect.right,
+        headerLeft: headerRect.left,
+        headerRight: headerRect.right,
+        headerScrollWidth: header.scrollWidth,
+        headerClientWidth: header.clientWidth,
+      }
+    })
+
+    await renderEditor(page, { date: '2026-06-06', initialContent: 'saved content', version: '1' })
+    await expect(page.locator('button.btn-menu')).toBeVisible()
+    await expect(page.locator('button.btn-more')).toBeVisible()
+
+    const typical = await measureHeader()
+    expect(typical.menuIsDirectChildOfHeader).toBe(true)
+    expect(typical.menuInDateGroup).toBe(false)
+    expect(typical.menuWidth).toBeGreaterThanOrEqual(44)
+    expect(typical.menuHeight).toBeGreaterThanOrEqual(44)
+    expect(typical.prevLeft - typical.menuRight).toBeGreaterThanOrEqual(16)
+    const clusterCenter = (typical.prevLeft + typical.nextRight) / 2
+    const headerCenter = (typical.headerLeft + typical.headerRight) / 2
+    expect(Math.abs(clusterCenter - headerCenter)).toBeLessThanOrEqual(2)
+    expect(typical.headerScrollWidth).toBeLessThanOrEqual(typical.headerClientWidth)
+
+    await renderEditor(page, { date: '2024-09-30', initialContent: 'past year content', version: '1' })
+    await expect(page.locator('button.btn-menu')).toBeVisible()
+
+    const longDate = await measureHeader()
+    expect(longDate.prevLeft - longDate.menuRight).toBeGreaterThanOrEqual(8)
+    expect(longDate.menuLeft).toBeGreaterThanOrEqual(0)
+    expect(longDate.moreRight).toBeLessThanOrEqual(390)
+    expect(longDate.headerScrollWidth).toBeLessThanOrEqual(longDate.headerClientWidth)
+  })
+
   test('adjusts mobile textarea bottom clearance for the visual viewport keyboard inset', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 700 })
     await loadHarness(page)
