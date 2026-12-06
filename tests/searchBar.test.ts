@@ -85,7 +85,7 @@ test('mobile return action reopens the sidebar with the selected search result f
   const firstDate = visibleDates[0]
   const secondDate = visibleDates[1]
   await page.locator(`[data-search-date="${firstDate}"]`).click()
-  await expect(page.locator('.editor-textarea').last()).toHaveValue(`alpha diary from April ${firstDate}`)
+  await expect(page.locator('textarea.editor-textarea').last()).toHaveValue(`alpha diary from April ${firstDate}`)
   await expect(page.getByRole('button', { name: 'Return to search results' })).toBeVisible()
   await page.getByRole('button', { name: 'Return to search results' }).click()
   await expect(page.locator('.sidebar')).toHaveClass(/open/)
@@ -93,5 +93,5 @@ test('mobile return action reopens the sidebar with the selected search result f
   await expect(page.locator('[data-search-date="' + firstDate + '"]')).toBeFocused()
   await expect(results).toHaveJSProperty('scrollTop', scrollTop)
   await page.locator(`[data-search-date="${secondDate}"]`).click()
-  await expect(page.locator('.editor-textarea').last()).toHaveValue(`alpha diary from April ${secondDate}`)
+  await expect(page.locator('textarea.editor-textarea').last()).toHaveValue(`alpha diary from April ${secondDate}`)
 })
