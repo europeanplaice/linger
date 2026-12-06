@@ -3580,9 +3580,10 @@ test.describe('EntryEditor — swipe day navigation', () => {
   async function dispatchTouchSequence(
     page: import('@playwright/test').Page,
     steps: { type: string; x: number; y: number }[],
+    selector = 'textarea.editor-textarea',
   ) {
-    await page.evaluate((steps) => {
-      const el = document.querySelector('textarea.editor-textarea')!
+    await page.evaluate(({ steps, selector }) => {
+      const el = document.querySelector(selector)!
       for (const s of steps) {
         const e = new Event(s.type, { bubbles: true })
         const point = { clientX: s.x, clientY: s.y }
@@ -3590,7 +3591,7 @@ test.describe('EntryEditor — swipe day navigation', () => {
         Object.defineProperty(e, 'changedTouches', { value: [point] })
         el.dispatchEvent(e)
       }
-    }, steps)
+    }, { steps, selector })
   }
 
   test('swiping left on the entry body navigates to the next day', async ({ page }) => {
@@ -3618,6 +3619,107 @@ test.describe('EntryEditor — swipe day navigation', () => {
     ])
 
     await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
+    expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
+  })
+
+  test('dragging horizontally shows the adjacent date peek pill with entry dot and hides on release', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-01',
+      initialContent: 'hello',
+      version: '1',
+      knownDates: ['2026-04-30', '2026-05-01'],
+      diaryListLoaded: true,
+    })
+
+    // Drag right (prev day: Apr 30) below threshold -> peek visible, not reached
+    await dispatchTouchSequence(page, [
+      { type: 'touchstart', x: 200, y: 240 },
+      { type: 'touchmove', x: 250, y: 240 },
+    ])
+    const peek = page.locator('.editor-swipe-peek')
+    await expect(peek).toBeVisible()
+    await expect(peek).toHaveClass(/editor-swipe-peek--prev/)
+    await expect(peek).not.toHaveClass(/is-reached/)
+    await expect(peek).toContainText('Apr 30')
+    await expect(peek.locator('.editor-swipe-peek-dot')).toBeVisible()
+
+    // Drag past threshold -> is-reached class applied
+    await dispatchTouchSequence(page, [
+      { type: 'touchmove', x: 300, y: 240 },
+    ])
+    await expect(peek).toHaveClass(/is-reached/)
+
+    // Release -> navigates and peek disappears
+    await dispatchTouchSequence(page, [
+      { type: 'touchend', x: 300, y: 240 },
+    ])
+    await expect(peek).toHaveCount(0)
+    await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
+  })
+
+  test('pulling back before release cancels navigation and hides the peek pill', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'hello', version: '1' })
+
+    await dispatchTouchSequence(page, [
+      { type: 'touchstart', x: 320, y: 240 },
+      { type: 'touchmove', x: 200, y: 240 },
+      { type: 'touchmove', x: 230, y: 240 },
+      { type: 'touchend', x: 230, y: 240 },
+    ])
+
+    await expect(page.locator('.editor-swipe-peek')).toHaveCount(0)
+    expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
+  })
+
+  test('swiping on the date header navigates between days', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'hello', version: '1' })
+
+    await dispatchTouchSequence(page, [
+      { type: 'touchstart', x: 240, y: 24 },
+      { type: 'touchmove', x: 180, y: 24 },
+      { type: 'touchend', x: 120, y: 24 },
+    ], '.editor-date-group')
+    await expect.poll(() => page.evaluate(() => window.editorHarness.nextDayCount())).toBe(1)
+
+    await dispatchTouchSequence(page, [
+      { type: 'touchstart', x: 120, y: 24 },
+      { type: 'touchmove', x: 180, y: 24 },
+      { type: 'touchend', x: 240, y: 24 },
+    ], '.editor-date-group')
+    await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
+  })
+
+  test('ignores swipes during IME composition and while pending navigation banner is open', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'hello', version: '1', autoSave: false })
+
+    await page.locator('textarea.editor-textarea').evaluate(el => {
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    })
+    await dispatchTouchSequence(page, [
+      { type: 'touchstart', x: 320, y: 240 },
+      { type: 'touchmove', x: 260, y: 240 },
+      { type: 'touchend', x: 200, y: 240 },
+    ])
+    expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
+
+    await page.locator('textarea.editor-textarea').evaluate(el => {
+      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }))
+    })
+
+    // Show pendingNavDate banner
+    await page.evaluate(() => {
+      window.editorHarness.setPendingNavDate('2026-05-02')
+    })
+    await expect(page.locator('.editor-nav-banner')).toBeVisible()
+    await dispatchTouchSequence(page, [
+      { type: 'touchstart', x: 320, y: 240 },
+      { type: 'touchmove', x: 260, y: 240 },
+      { type: 'touchend', x: 200, y: 240 },
+    ])
     expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
   })
 

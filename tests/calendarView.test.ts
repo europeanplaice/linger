@@ -22,6 +22,7 @@ test.describe('CalendarView', () => {
     }
 
     await month.selectOption('11')
+    await expect(page.locator('.calendar-grid')).toHaveCount(1)
     await swipe([320, 200], [200, 200])
     await expect(month).toHaveValue('0')
     await expect(year).toHaveValue('2027')

@@ -1,7 +1,8 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 import { renderHook } from '@testing-library/react'
 import { useSwipeNav } from '../../src/hooks/useSwipeNav'
+import type { SwipeDragEnd, SwipeDragState } from '../../src/hooks/useSwipeNav'
 
 interface FakeTouchInit {
   type: string
@@ -41,16 +42,43 @@ describe('useSwipeNav', () => {
   let el: HTMLDivElement
   let onSwipeLeft: Mock<() => void>
   let onSwipeRight: Mock<() => void>
+  let onDragMove: Mock<(state: SwipeDragState) => void>
+  let onDragEnd: Mock<(result: SwipeDragEnd) => void>
+  const originalVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport')
 
   beforeEach(() => {
     el = document.createElement('div')
     document.body.replaceChildren(el)
     onSwipeLeft = vi.fn<() => void>()
     onSwipeRight = vi.fn<() => void>()
+    onDragMove = vi.fn<(state: SwipeDragState) => void>()
+    onDragEnd = vi.fn<(result: SwipeDragEnd) => void>()
   })
 
-  function render() {
-    return renderHook(() => useSwipeNav({ current: el }, { onSwipeLeft, onSwipeRight }))
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges()
+    if (originalVisualViewport) {
+      Object.defineProperty(window, 'visualViewport', originalVisualViewport)
+    } else {
+      delete (window as { visualViewport?: VisualViewport }).visualViewport
+    }
+  })
+
+  function render(opts: { disabled?: boolean; withDrag?: boolean } = {}) {
+    const ref = { current: el }
+    return renderHook(
+      ({ disabled }: { disabled?: boolean }) =>
+        useSwipeNav(
+          ref,
+          {
+            onSwipeLeft,
+            onSwipeRight,
+            disabled,
+            ...(opts.withDrag ? { onDragMove, onDragEnd } : {}),
+          },
+        ),
+      { initialProps: { disabled: opts.disabled } },
+    )
   }
 
   it('fires onSwipeLeft for a long leftward swipe', () => {
@@ -88,11 +116,29 @@ describe('useSwipeNav', () => {
     expect(onSwipeRight).not.toHaveBeenCalled()
   })
 
+  it('locks slightly-diagonal thumb gestures to vertical instead of horizontal', () => {
+    render()
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 100, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 288, y: 111, timeStamp: 1060 })
+    dispatchTouch(el, { type: 'touchend', x: 200, y: 115, timeStamp: 1200 })
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+    expect(onSwipeRight).not.toHaveBeenCalled()
+  })
+
   it('ignores a mostly-diagonal release even after a horizontal lock', () => {
     render()
     dispatchTouch(el, { type: 'touchstart', x: 300, y: 100, timeStamp: 1000 })
     dispatchTouch(el, { type: 'touchmove', x: 280, y: 105, timeStamp: 1050 })
     dispatchTouch(el, { type: 'touchend', x: 200, y: 200, timeStamp: 1200 })
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+  })
+
+  it('ignores a long-press hold before horizontal movement (caret loupe drag)', () => {
+    render()
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 298, y: 200, timeStamp: 1250 })
+    dispatchTouch(el, { type: 'touchmove', x: 240, y: 200, timeStamp: 1400 })
+    dispatchTouch(el, { type: 'touchend', x: 180, y: 200, timeStamp: 1500 })
     expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
@@ -104,6 +150,16 @@ describe('useSwipeNav', () => {
     expect(onSwipeRight).not.toHaveBeenCalled()
   })
 
+  it('ignores swipes while the viewport is pinch-zoomed', () => {
+    Object.defineProperty(window, 'visualViewport', {
+      value: { scale: 1.5 },
+      configurable: true,
+    })
+    render()
+    swipe(el, 300, 200)
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+  })
+
   it('ignores multi-touch gestures', () => {
     render()
     dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000, touchCount: 2 })
@@ -113,11 +169,13 @@ describe('useSwipeNav', () => {
   })
 
   it('cancels when a second finger joins mid-gesture', () => {
-    render()
+    render({ withDrag: true })
     dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
-    dispatchTouch(el, { type: 'touchmove', x: 250, y: 200, timeStamp: 1050, touchCount: 2 })
+    dispatchTouch(el, { type: 'touchmove', x: 250, y: 200, timeStamp: 1050 })
+    dispatchTouch(el, { type: 'touchmove', x: 240, y: 200, timeStamp: 1070, touchCount: 2 })
     dispatchTouch(el, { type: 'touchend', x: 200, y: 200, timeStamp: 1200 })
     expect(onSwipeLeft).not.toHaveBeenCalled()
+    expect(onDragEnd).toHaveBeenCalledWith({ committed: false, direction: 'left' })
   })
 
   it('ignores swipes while the target textarea has a selection', () => {
@@ -127,6 +185,20 @@ describe('useSwipeNav', () => {
     textarea.setSelectionRange(0, 5)
     render()
     swipe(el, 300, 200, 200, { target: textarea })
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+  })
+
+  it('ignores swipes when non-textarea DOM text is selected', () => {
+    const span = document.createElement('span')
+    span.textContent = 'selected notice'
+    el.appendChild(span)
+    const range = document.createRange()
+    range.selectNodeContents(span)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+    render()
+    swipe(el, 300, 200)
     expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
@@ -141,6 +213,85 @@ describe('useSwipeNav', () => {
     textarea.setSelectionRange(0, 5)
     dispatchTouch(el, { type: 'touchend', x: 200, y: 200, timeStamp: 1200, target: textarea })
     expect(onSwipeLeft).not.toHaveBeenCalled()
+  })
+
+  it('cancels when the user pulls back before releasing', () => {
+    render({ withDrag: true })
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 180, y: 200, timeStamp: 1100 })
+    dispatchTouch(el, { type: 'touchmove', x: 205, y: 200, timeStamp: 1150 })
+    dispatchTouch(el, { type: 'touchend', x: 210, y: 200, timeStamp: 1200 })
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+    expect(onDragEnd).toHaveBeenCalledWith({ committed: false, direction: 'left' })
+  })
+
+  it('fires on a fast flick even after a brief initial pause', () => {
+    render()
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 285, y: 200, timeStamp: 1150 })
+    dispatchTouch(el, { type: 'touchmove', x: 282, y: 200, timeStamp: 1400 })
+    dispatchTouch(el, { type: 'touchend', x: 240, y: 200, timeStamp: 1460 })
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1)
+  })
+
+  it('respects disabled at start and cancels an active drag if disabled mid-gesture', () => {
+    const { rerender } = render({ disabled: true, withDrag: true })
+    swipe(el, 300, 200)
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+    expect(onDragMove).not.toHaveBeenCalled()
+
+    rerender({ disabled: false })
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 250, y: 200, timeStamp: 1050 })
+    expect(onDragMove).toHaveBeenCalledTimes(1)
+
+    rerender({ disabled: true })
+    dispatchTouch(el, { type: 'touchmove', x: 220, y: 200, timeStamp: 1100 })
+    dispatchTouch(el, { type: 'touchend', x: 200, y: 200, timeStamp: 1150 })
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+    expect(onDragEnd).toHaveBeenCalledWith({ committed: false, direction: 'left' })
+  })
+
+  it('scales the distance threshold with container width', () => {
+    Object.defineProperty(el, 'clientWidth', { value: 240, configurable: true })
+    render()
+    // 240 * 0.2 = 48px threshold, so a 52px slow drag should commit.
+    swipe(el, 300, 248, 200, { durationMs: 600 })
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports drag progress and end callbacks for commit, short release, and touchcancel', () => {
+    render({ withDrag: true })
+
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 265, y: 200, timeStamp: 1050 })
+    expect(onDragMove).toHaveBeenLastCalledWith({
+      dx: -35,
+      threshold: 70,
+      progress: 0.5,
+      reached: false,
+      direction: 'left',
+    })
+    dispatchTouch(el, { type: 'touchmove', x: 220, y: 200, timeStamp: 1100 })
+    expect(onDragMove).toHaveBeenLastCalledWith({
+      dx: -80,
+      threshold: 70,
+      progress: 1,
+      reached: true,
+      direction: 'left',
+    })
+    dispatchTouch(el, { type: 'touchend', x: 210, y: 200, timeStamp: 1200 })
+    expect(onDragEnd).toHaveBeenLastCalledWith({ committed: true, direction: 'left' })
+
+    // Short slow release
+    swipe(el, 200, 230, 200, { durationMs: 500 })
+    expect(onDragEnd).toHaveBeenLastCalledWith({ committed: false, direction: 'right' })
+
+    // touchcancel mid-drag
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 250, y: 200, timeStamp: 1050 })
+    dispatchTouch(el, { type: 'touchcancel', x: 250, y: 200, timeStamp: 1060 })
+    expect(onDragEnd).toHaveBeenLastCalledWith({ committed: false, direction: 'left' })
   })
 
   it('does nothing after touchcancel', () => {

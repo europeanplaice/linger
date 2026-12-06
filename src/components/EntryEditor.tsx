@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react'
-import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { EntryConflictError, type DiarySaveOptions } from '../hooks/useDiary'
 import { DriveHttpError, TokenExpiredError } from '../api/driveEntries'
 import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime } from '../lib/draftStorage'
@@ -8,7 +8,7 @@ import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
 import type { DraftEntry } from '../lib/diaryCache'
 import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry, type S3EntrySyncStatus, type S3EntryStatusResult } from '../types'
 import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
-import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearEntry } from '../utils/date'
+import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearEntry, shiftDate } from '../utils/date'
 import { diffConflictLines, mergeConflictTexts } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
 import { HistoryModal, MilestoneFormModal } from './lazy'
@@ -23,7 +23,7 @@ import { useKeyboardInset } from '../hooks/useKeyboardInset'
 import { useFooterInset } from '../hooks/useFooterInset'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useDismissOnOutside } from '../hooks/useDismissOnOutside'
-import { useSwipeNav } from '../hooks/useSwipeNav'
+import { useSwipeNav, type SwipeDragState } from '../hooks/useSwipeNav'
 import { useHolidays } from '../hooks/useHolidays'
 import type { HolidayCountry } from '../utils/holidays'
 import { haptics } from '../utils/haptics'
@@ -142,6 +142,10 @@ const entryVariants = {
   exit: (dir: number) => ({ x: dir * -64, opacity: 0 }),
 }
 const entryTransition = { duration: 0.24, ease: 'easeOut' as const }
+
+function rubberBandOffset(dx: number, maxOffset = 44): number {
+  return Math.sign(dx) * maxOffset * (1 - Math.exp(-Math.abs(dx) / 110))
+}
 
 const SAVED_STATUS_VISIBLE_MS = 1600
 const SAVED_STATUS_EXIT_MS = 220
@@ -356,6 +360,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const moreMenuRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const scrollWrapRef = useRef<HTMLDivElement>(null)
+  const dateHeaderRef = useRef<HTMLDivElement>(null)
+  const swipeTrackRef = useRef<HTMLDivElement>(null)
+  const swipePeekRef = useRef<HTMLDivElement>(null)
+  const swipeProgressRef = useRef(0)
+  const swipeReachedRef = useRef(false)
+  const swipeTrackCleanupRef = useRef<number | null>(null)
+  const [swipePeek, setSwipePeek] = useState<{ direction: 'left' | 'right'; reached: boolean } | null>(null)
+  const reducedMotion = useReducedMotion()
   const footerRef = useRef<HTMLDivElement>(null)
   const deleteDialogRef = useRef<HTMLDialogElement>(null)
   const fileIdRef = useRef<string | null>(null)
@@ -1940,6 +1952,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     if (conflictUndoTimerRef.current) clearTimeout(conflictUndoTimerRef.current)
     if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current)
     if (remoteCopiedTimerRef.current) clearTimeout(remoteCopiedTimerRef.current)
+    if (swipeTrackCleanupRef.current) window.clearTimeout(swipeTrackCleanupRef.current)
   }, [])
 
   const conflictDiff = useMemo(
@@ -1975,10 +1988,77 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setDateTransitionMask(true)
   }, [date])
 
-  // Horizontal swipe on the entry body navigates between days; goes through the
-  // same onPrevDay/onNextDay path as the buttons, so the unsaved-changes guard
-  // and the directional slide animation apply unchanged.
-  useSwipeNav(scrollWrapRef, { onSwipeLeft: onNextDay, onSwipeRight: onPrevDay })
+  const swipeDisabled = isComposing || hasConflict || pendingNavDate !== null
+
+  const handleSwipeDragMove = useCallback((state: SwipeDragState) => {
+    if (swipeTrackCleanupRef.current) {
+      window.clearTimeout(swipeTrackCleanupRef.current)
+      swipeTrackCleanupRef.current = null
+    }
+    swipeProgressRef.current = state.progress
+    const track = swipeTrackRef.current
+    if (track) {
+      if (reducedMotion) {
+        track.style.transition = ''
+        track.style.transform = ''
+      } else {
+        track.style.transition = 'none'
+        track.style.transform = `translate3d(${rubberBandOffset(state.dx)}px, 0, 0)`
+      }
+    }
+    swipePeekRef.current?.style.setProperty('--swipe-progress', String(state.progress))
+    if (state.reached && !swipeReachedRef.current) {
+      haptics.tap()
+    }
+    swipeReachedRef.current = state.reached
+    setSwipePeek(prev =>
+      prev && prev.direction === state.direction && prev.reached === state.reached
+        ? prev
+        : { direction: state.direction, reached: state.reached },
+    )
+  }, [reducedMotion])
+
+  const handleSwipeDragEnd = useCallback(({ committed }: { committed: boolean }) => {
+    if (committed && !swipeReachedRef.current) {
+      haptics.tap()
+    }
+    swipeReachedRef.current = false
+    swipeProgressRef.current = 0
+    setSwipePeek(null)
+    const track = swipeTrackRef.current
+    if (!track) return
+    if (reducedMotion) {
+      track.style.transition = ''
+      track.style.transform = ''
+      return
+    }
+    track.style.transition = committed
+      ? 'transform 240ms ease-out'
+      : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+    track.style.transform = 'translate3d(0, 0, 0)'
+    if (swipeTrackCleanupRef.current) window.clearTimeout(swipeTrackCleanupRef.current)
+    swipeTrackCleanupRef.current = window.setTimeout(() => {
+      swipeTrackCleanupRef.current = null
+      if (swipeTrackRef.current) {
+        swipeTrackRef.current.style.transition = ''
+        swipeTrackRef.current.style.transform = ''
+      }
+    }, 260)
+  }, [reducedMotion])
+
+  // Horizontal swipe on the entry body or date header navigates between days;
+  // goes through the same onPrevDay/onNextDay path as the buttons, so the
+  // unsaved-changes guard and the directional slide animation apply unchanged.
+  const swipeNavHandlers = useMemo(() => ({
+    onSwipeLeft: onNextDay,
+    onSwipeRight: onPrevDay,
+    disabled: swipeDisabled,
+    onDragMove: handleSwipeDragMove,
+    onDragEnd: handleSwipeDragEnd,
+  }), [onNextDay, onPrevDay, swipeDisabled, handleSwipeDragMove, handleSwipeDragEnd])
+
+  useSwipeNav(scrollWrapRef, swipeNavHandlers)
+  useSwipeNav(dateHeaderRef, swipeNavHandlers)
 
   useEffect(() => {
     if (!previewDate) return
@@ -2184,7 +2264,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         )}
       </AnimatePresence>
       <div className="editor-header">
-        <div className="editor-date-group">
+        <div ref={dateHeaderRef} className="editor-date-group">
           <button className="btn-menu" onPointerDown={preventFocusSteal} onClick={onMenuClick} title={t.entry.openMenu} aria-label={t.entry.openMenu}>☰</button>
           <motion.button className="btn-day-nav" onPointerDown={preventFocusSteal} onClick={onPrevDay} aria-label={t.entry.previousDay}
             whileTap={dayNavWhileTap} transition={dayNavTransition}
@@ -2678,6 +2758,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         </button>
       )}
       <div ref={scrollWrapRef} className={`editor-scroll-wrap${scrollAtTop ? ' scroll-at-top' : ''}${scrollAtBottom ? ' scroll-at-bottom' : ''}${dateTransitionMask ? ` date-transition-mask date-transition-mask-${dateTransitionMaskSide}` : ''}`}>
+      <div ref={swipeTrackRef} className="editor-swipe-track">
       <AnimatePresence initial={false} custom={directionRef.current}>
         <motion.div
           key={date}
@@ -2774,6 +2855,26 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           </AnimatePresence>
         </motion.div>
       </AnimatePresence>
+      </div>
+      {swipePeek && (() => {
+        const isPrev = swipePeek.direction === 'right'
+        const targetDate = shiftDate(date, isPrev ? -1 : 1)
+        const targetLabel = diaryDateLabel(targetDate, true, 'short', locale, true)
+        const hasEntry = knownDates?.has(targetDate) ?? false
+        return (
+          <div
+            ref={swipePeekRef}
+            className={`editor-swipe-peek editor-swipe-peek--${isPrev ? 'prev' : 'next'}${swipePeek.reached ? ' is-reached' : ''}`}
+            aria-hidden="true"
+            style={{ '--swipe-progress': String(swipeProgressRef.current) } as CSSProperties}
+          >
+            {isPrev && <span className="editor-swipe-peek-arrow">‹</span>}
+            <span>{targetLabel}</span>
+            {hasEntry && <span className="editor-swipe-peek-dot" />}
+            {!isPrev && <span className="editor-swipe-peek-arrow">›</span>}
+          </div>
+        )
+      })()}
       </div>
       <div className="editor-footer" ref={footerRef}>
       {draftWriteFailed && <p className="editor-notice notice notice-error" role="alert">{t.entry.draftWriteFailed}</p>}

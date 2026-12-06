@@ -4391,6 +4391,7 @@ dialog.milestone-form-dialog::backdrop {
   flex: 1 1 auto;
   gap: 0.6rem;
   min-width: 0;
+  touch-action: pan-y pinch-zoom;
 }
 .editor-header h2 {
   min-width: 0;
@@ -5450,6 +5451,64 @@ dialog.session-expired-dialog::backdrop {
   }
 }
 
+.editor-swipe-track {
+  position: absolute;
+  inset: 0;
+}
+
+.editor-swipe-peek {
+  --swipe-progress: 0;
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.4rem 0.7rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--card-bg) 92%, transparent);
+  border: 1px solid var(--border);
+  box-shadow: 0 4px 16px var(--shadow-heavy);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--text-muted);
+  font-size: var(--font-size-ui-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: calc(0.25 + var(--swipe-progress) * 0.75);
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.editor-swipe-peek--prev {
+  left: 0.5rem;
+  transform: translate3d(calc((var(--swipe-progress) - 1) * 14px), -50%, 0) scale(calc(0.92 + var(--swipe-progress) * 0.08));
+}
+
+.editor-swipe-peek--next {
+  right: 0.5rem;
+  transform: translate3d(calc((1 - var(--swipe-progress)) * 14px), -50%, 0) scale(calc(0.92 + var(--swipe-progress) * 0.08));
+}
+
+.editor-swipe-peek.is-reached {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: var(--card-bg);
+}
+
+.editor-swipe-peek-arrow {
+  font-size: 1.05em;
+  line-height: 1;
+}
+
+.editor-swipe-peek-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--dot);
+  flex-shrink: 0;
+}
+
 .editor-scroll-wrap::before,
 .editor-scroll-wrap::after {
   content: '';
@@ -6116,6 +6175,16 @@ dialog.history-dialog::backdrop {
      functional spinners (save-spinner, search-status-spinner etc). */
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
+  }
+
+  .editor-scroll-wrap.date-transition-mask-left,
+  .editor-scroll-wrap.date-transition-mask-right {
+    animation: none;
+  }
+
+  .editor-swipe-peek--prev,
+  .editor-swipe-peek--next {
+    transform: translate3d(0, -50%, 0);
   }
 }
 

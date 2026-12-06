@@ -4,24 +4,71 @@ import type { RefObject } from 'react'
 // Movement below this is treated as a tap; beyond it the gesture locks to the
 // dominant axis, and a vertical lock hands the touch over to native scrolling.
 const DIRECTION_LOCK_PX = 10
-const SWIPE_DISTANCE_PX = 70
+// Slightly-diagonal thumb scrolls should stay vertical rather than snapping to X.
+const HORIZONTAL_LOCK_RATIO = 1.3
+const SWIPE_DEFAULT_DISTANCE_PX = 70
+const SWIPE_MIN_DISTANCE_PX = 48
+const SWIPE_MAX_DISTANCE_PX = 72
+const SWIPE_WIDTH_RATIO = 0.2
 // A faster flick may travel less distance and still count as a swipe.
 const FLICK_DISTANCE_PX = 40
 const FLICK_VELOCITY_PX_MS = 0.5
+const VELOCITY_WINDOW_MS = 120
 // Touches starting at the screen edge are likely the browser's own
 // back/forward navigation gesture — leave those alone.
 const EDGE_GUARD_PX = 24
+// Stationary holds before moving indicate an OS long-press (e.g. caret loupe).
+const LONG_PRESS_MS = 350
+// Pulling back from the furthest drag point cancels an accidental swipe.
+const REVERSE_CANCEL_PX = 16
+const PINCH_ZOOM_THRESHOLD = 1.05
 
-interface SwipeNavHandlers {
+export interface SwipeDragState {
+  dx: number
+  threshold: number
+  progress: number
+  reached: boolean
+  direction: 'left' | 'right'
+}
+
+export interface SwipeDragEnd {
+  committed: boolean
+  direction: 'left' | 'right' | null
+}
+
+export interface SwipeNavHandlers {
   onSwipeLeft: () => void
   onSwipeRight: () => void
+  disabled?: boolean
+  onDragMove?: (state: SwipeDragState) => void
+  onDragEnd?: (result: SwipeDragEnd) => void
+}
+
+function swipeDistanceThreshold(el: HTMLElement): number {
+  if (el.clientWidth <= 0) return SWIPE_DEFAULT_DISTANCE_PX
+  return Math.min(
+    SWIPE_MAX_DISTANCE_PX,
+    Math.max(SWIPE_MIN_DISTANCE_PX, Math.round(el.clientWidth * SWIPE_WIDTH_RATIO)),
+  )
+}
+
+function isPinchZoomed(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.visualViewport?.scale === 'number' &&
+    window.visualViewport.scale > PINCH_ZOOM_THRESHOLD
+  )
 }
 
 function hasTextSelection(target: EventTarget | null): boolean {
-  return (
+  if (
     (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) &&
     target.selectionStart !== target.selectionEnd
-  )
+  ) {
+    return true
+  }
+  const sel = typeof window !== 'undefined' ? window.getSelection?.() : null
+  return Boolean(sel && !sel.isCollapsed)
 }
 
 // Detects deliberate horizontal touch swipes on the given element. Listeners
@@ -41,10 +88,30 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
     let startX = 0
     let startY = 0
     let startTime = 0
+    let minDx = 0
+    let maxDx = 0
+    let dragNotified = false
+    let lastDirection: 'left' | 'right' | null = null
+    let samples: Array<{ x: number; t: number }> = []
+
+    const finishDrag = (committed: boolean, direction: 'left' | 'right' | null) => {
+      if (!dragNotified) return
+      dragNotified = false
+      handlersRef.current.onDragEnd?.({ committed, direction })
+    }
+
+    const cancelDrag = () => {
+      active = false
+      finishDrag(false, lastDirection)
+    }
 
     const onTouchStart = (e: TouchEvent) => {
       active = false
+      dragNotified = false
+      lastDirection = null
+      if (handlersRef.current.disabled) return
       if (e.touches.length !== 1) return
+      if (isPinchZoomed()) return
       const t = e.touches[0]
       if (t.clientX < EDGE_GUARD_PX || t.clientX > window.innerWidth - EDGE_GUARD_PX) return
       // A touch starting while text is selected is most likely a selection
@@ -55,16 +122,52 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       startX = t.clientX
       startY = t.clientY
       startTime = e.timeStamp
+      minDx = 0
+      maxDx = 0
+      samples = [{ x: t.clientX, t: e.timeStamp }]
     }
 
     const onTouchMove = (e: TouchEvent) => {
       if (!active) return
-      if (e.touches.length !== 1) { active = false; return }
-      if (axis !== null) return
-      const dx = Math.abs(e.touches[0].clientX - startX)
-      const dy = Math.abs(e.touches[0].clientY - startY)
-      if (Math.max(dx, dy) < DIRECTION_LOCK_PX) return
-      axis = dx > dy ? 'x' : 'y'
+      if (handlersRef.current.disabled || e.touches.length !== 1 || hasTextSelection(e.target)) {
+        cancelDrag()
+        return
+      }
+      const t = e.touches[0]
+      samples.push({ x: t.clientX, t: e.timeStamp })
+      while (samples.length > 2 && e.timeStamp - samples[1].t > VELOCITY_WINDOW_MS) {
+        samples.shift()
+      }
+
+      const rawDx = t.clientX - startX
+      const rawDy = t.clientY - startY
+      const absDx = Math.abs(rawDx)
+      const absDy = Math.abs(rawDy)
+
+      if (axis === null) {
+        if (Math.max(absDx, absDy) < DIRECTION_LOCK_PX) return
+        if (e.timeStamp - startTime >= LONG_PRESS_MS) {
+          active = false
+          return
+        }
+        axis = absDx > absDy * HORIZONTAL_LOCK_RATIO ? 'x' : 'y'
+        if (axis === 'y') return
+      }
+      if (axis !== 'x') return
+
+      minDx = Math.min(minDx, rawDx)
+      maxDx = Math.max(maxDx, rawDx)
+      const threshold = swipeDistanceThreshold(el)
+      const direction: 'left' | 'right' = rawDx < 0 ? 'left' : rawDx > 0 ? 'right' : (lastDirection ?? 'left')
+      lastDirection = direction
+      dragNotified = true
+      handlersRef.current.onDragMove?.({
+        dx: rawDx,
+        threshold,
+        progress: Math.min(1, absDx / threshold),
+        reached: absDx >= threshold,
+        direction,
+      })
     }
 
     const onTouchEnd = (e: TouchEvent) => {
@@ -73,22 +176,50 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       if (axis !== 'x') return
       // Long-press during the gesture may have selected text (and dragging
       // extended the selection) — that movement is not a swipe either.
-      if (hasTextSelection(e.target)) return
+      if (handlersRef.current.disabled || hasTextSelection(e.target)) {
+        finishDrag(false, lastDirection)
+        return
+      }
       const t = e.changedTouches[0]
-      if (!t) return
+      if (!t) {
+        finishDrag(false, lastDirection)
+        return
+      }
       const dx = t.clientX - startX
       const dy = t.clientY - startY
       const absDx = Math.abs(dx)
-      if (Math.abs(dy) > absDx / 2) return
-      const dt = Math.max(1, e.timeStamp - startTime)
-      const isSwipe = absDx >= SWIPE_DISTANCE_PX
-        || (absDx >= FLICK_DISTANCE_PX && absDx / dt >= FLICK_VELOCITY_PX_MS)
-      if (!isSwipe) return
+      if (dx === 0 || Math.abs(dy) > absDx / 2) {
+        finishDrag(false, lastDirection)
+        return
+      }
+
+      const direction: 'left' | 'right' = dx < 0 ? 'left' : 'right'
+      const pullback = dx < 0 ? dx - minDx : maxDx - dx
+      if (pullback >= REVERSE_CANCEL_PX) {
+        finishDrag(false, direction)
+        return
+      }
+
+      const threshold = swipeDistanceThreshold(el)
+      const refSample = samples.find(s => e.timeStamp - s.t <= VELOCITY_WINDOW_MS) ?? samples[samples.length - 1]
+      const recentDx = t.clientX - refSample.x
+      const recentDt = Math.max(1, e.timeStamp - refSample.t)
+      const sameDir = (dx < 0 && recentDx < 0) || (dx > 0 && recentDx > 0)
+      const recentSpeed = sameDir ? Math.abs(recentDx) / recentDt : 0
+      const overallSpeed = absDx / Math.max(1, e.timeStamp - startTime)
+      const isFlick = absDx >= FLICK_DISTANCE_PX && (recentSpeed >= FLICK_VELOCITY_PX_MS || overallSpeed >= FLICK_VELOCITY_PX_MS)
+      const isSwipe = absDx >= threshold || isFlick
+      if (!isSwipe) {
+        finishDrag(false, direction)
+        return
+      }
+
+      finishDrag(true, direction)
       if (dx < 0) handlersRef.current.onSwipeLeft()
       else handlersRef.current.onSwipeRight()
     }
 
-    const onTouchCancel = () => { active = false }
+    const onTouchCancel = () => { cancelDrag() }
 
     const opts: AddEventListenerOptions = { passive: true }
     el.addEventListener('touchstart', onTouchStart, opts)
