@@ -152,7 +152,7 @@ export const en = {
     passkeyForgetRetry: 'Retry turning off automatic unlock',
     passkeyForgetError: 'Could not turn off automatic unlock. Try again.',
     passkeyForgetPending: 'Automatic unlock is off in this browser. Retry to revoke it on the server.',
-    passkeyConnectedSessions: (count: number) => `${count} active sessions connected`,
+    passkeyConnectedSessions: (count: number) => `${count} active ${count === 1 ? 'session' : 'sessions'} connected`,
     passkeyRevokeOthers: 'Lock other devices',
     passkeyRevokingOthers: 'Locking other devices…',
     passkeyRevokedOthers: (count: number) => count > 0 ? `Locked ${count} other ${count === 1 ? 'device' : 'devices'}.` : 'No other active devices found.',
