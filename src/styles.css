@@ -5450,15 +5450,15 @@ dialog.session-expired-dialog::backdrop {
   }
 
   .editor-mask-stage.is-swiping {
-    animation: entry-date-mask-in 100ms ease-out both;
+    animation: entry-date-mask-in 80ms ease-out both;
   }
 
   .editor-mask-stage.date-transition-mask-a {
-    animation: entry-date-mask-both-a 360ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
+    animation: entry-date-mask-both-a 260ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
   }
 
   .editor-mask-stage.date-transition-mask-b {
-    animation: entry-date-mask-both-b 360ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
+    animation: entry-date-mask-both-b 260ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
   }
 
   @supports (not (mask-image: linear-gradient(to right, black, transparent))) and (not (-webkit-mask-image: linear-gradient(to right, black, transparent))) {
@@ -5496,13 +5496,13 @@ dialog.session-expired-dialog::backdrop {
 
 @keyframes entry-date-mask-both-a {
   0% { --entry-date-mask-strength: 1; }
-  55% { --entry-date-mask-strength: 1; }
+  35% { --entry-date-mask-strength: 1; }
   100% { --entry-date-mask-strength: 0; }
 }
 
 @keyframes entry-date-mask-both-b {
   0% { --entry-date-mask-strength: 1; }
-  55% { --entry-date-mask-strength: 1; }
+  35% { --entry-date-mask-strength: 1; }
   100% { --entry-date-mask-strength: 0; }
 }
 
