@@ -323,4 +323,47 @@ describe('useDiary search ranking', () => {
     expect(diaryCache.getCached).toHaveBeenCalledWith('2024-01-01')
     expect(vi.mocked(driveEntries.getEntryByDate).mock.calls.some(([date]) => date === '2024-01-01')).toBe(false)
   })
+
+  it('resumes draft retry polling when coming back online after an offline poll exit', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    let drafts = [{
+      owner: 'user@example.com',
+      date: '2024-02-01',
+      content: 'offline edit',
+      baseVersion: null,
+      baseContent: null,
+      savedAt: 1,
+    }]
+    vi.mocked(draftStorage.getAllDrafts).mockImplementation(async () => drafts)
+    vi.mocked(draftStorage.getDraft).mockImplementation(async (date) => drafts.find(d => d.date === date))
+    vi.mocked(driveEntries.saveEntry)
+      .mockRejectedValueOnce(new driveEntries.DriveHttpError(503, 'Service Unavailable'))
+      .mockImplementationOnce(async (date) => {
+        drafts = []
+        return meta(date, '2')
+      })
+
+    try {
+      const { result, unmount } = renderUseDiary()
+      await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+
+      // Initial poll runs while offline and exits without scheduling another timer.
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(driveEntries.saveEntry).not.toHaveBeenCalled()
+
+      // Coming back online triggers an immediate replay (which hits 503) and must
+      // also reschedule the 5s retry poll so the next attempt succeeds.
+      onLineSpy.mockReturnValue(true)
+      await act(async () => { window.dispatchEvent(new Event('online')) })
+      await waitFor(() => expect(driveEntries.saveEntry).toHaveBeenCalledTimes(1))
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      await waitFor(() => expect(driveEntries.saveEntry).toHaveBeenCalledTimes(2))
+      unmount()
+    } finally {
+      onLineSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
 })

@@ -53,6 +53,7 @@ export function useAutoSave({
   save,
   canSave,
 }: AutoSaveOptions) {
+  const enabledRef = useLatestRef(enabled)
   const saveRef = useLatestRef(save)
   const canSaveRef = useLatestRef(canSave)
   const isOnlineRef = useLatestRef(isOnline)
@@ -60,10 +61,10 @@ export function useAutoSave({
   const latestTextRef = useLatestRef(text)
 
   const flushWithOptions = useCallback((options?: AutoSaveSaveOptions) => {
-    if (!enabled || !isOnlineRef.current || isComposingRef.current) return
+    if (!enabledRef.current || !isOnlineRef.current || isComposingRef.current) return
     if (!canSaveRef.current()) return
     void saveRef.current(false, options)
-  }, [enabled, isOnlineRef, isComposingRef, saveRef, canSaveRef])
+  }, [enabledRef, isOnlineRef, isComposingRef, saveRef, canSaveRef])
 
   // Persist pending edits now, bypassing the debounce.
   const flush = useCallback(() => {

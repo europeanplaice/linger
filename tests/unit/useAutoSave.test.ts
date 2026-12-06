@@ -145,4 +145,18 @@ describe('useAutoSave', () => {
     expect(save).toHaveBeenCalledTimes(2)
     visibility.mockRestore()
   })
+
+  it('does not flush when auto-save is disabled, but still flushes on unmount when enabled', () => {
+    const save = vi.fn(async () => true)
+    const { rerender, unmount } = renderHook(
+      ({ enabled }) => useAutoSave({ enabled, isDirty: true, text: 'draft', save, canSave: () => true }),
+      { initialProps: { enabled: true } },
+    )
+    rerender({ enabled: false })
+    expect(save).not.toHaveBeenCalled()
+
+    rerender({ enabled: true })
+    unmount()
+    expect(save).toHaveBeenCalledTimes(1)
+  })
 })

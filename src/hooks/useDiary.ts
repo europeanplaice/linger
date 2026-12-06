@@ -1000,10 +1000,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
     schedule()
     const unsubscribe = subscribeDraftChanges(schedule)
+    window.addEventListener('online', schedule)
     return () => {
       stopped = true
       if (timer !== undefined) clearTimeout(timer)
       unsubscribe()
+      window.removeEventListener('online', schedule)
     }
   }, [isSignedIn, email])
 

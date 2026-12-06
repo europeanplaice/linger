@@ -2541,7 +2541,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                     {isSignedIn && fileIdRef.current && (
                       <button type="button" className="more-menu-item" onClick={() => {
                         setShowMoreMenu(false)
-                        window.open(`https://drive.google.com/file/d/${fileIdRef.current}/view`, '_blank')
+                        window.open(`https://drive.google.com/file/d/${fileIdRef.current}/view`, '_blank', 'noopener,noreferrer')
                       }}>
                         <ExternalLink className="btn-icon" aria-hidden="true" size={15} strokeWidth={2} />
                         {t.entry.openInDrive}
