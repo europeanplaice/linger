@@ -344,6 +344,10 @@ test.describe('EntryEditor — date header', () => {
       const prevRect = prev.getBoundingClientRect()
       const nextRect = next.getBoundingClientRect()
       const moreRect = more.getBoundingClientRect()
+      const monthDay = document.querySelector('.entry-date-monthday')
+      const monthDayRect = monthDay?.getBoundingClientRect()
+      const yearEl = document.querySelector('.entry-date-year')
+      const weekdayEl = yearEl?.querySelector('.entry-date-weekday')
       return {
         menuIsDirectChildOfHeader: menu.parentElement === header,
         menuInDateGroup: dateGroup.contains(menu),
@@ -352,7 +356,13 @@ test.describe('EntryEditor — date header', () => {
         menuLeft: menuRect.left,
         menuRight: menuRect.right,
         prevLeft: prevRect.left,
+        prevRight: prevRect.right,
+        nextLeft: nextRect.left,
         nextRight: nextRect.right,
+        monthDayLeft: monthDayRect?.left ?? null,
+        monthDayRight: monthDayRect?.right ?? null,
+        yearFontSize: yearEl ? parseFloat(getComputedStyle(yearEl).fontSize) : null,
+        weekdayFontSize: weekdayEl ? parseFloat(getComputedStyle(weekdayEl).fontSize) : null,
         moreRight: moreRect.right,
         headerLeft: headerRect.left,
         headerRight: headerRect.right,
@@ -380,7 +390,17 @@ test.describe('EntryEditor — date header', () => {
     await expect(page.locator('button.btn-menu')).toBeVisible()
 
     const longDate = await measureHeader()
-    expect(longDate.prevLeft - longDate.menuRight).toBeGreaterThanOrEqual(8)
+    expect(longDate.prevLeft - longDate.menuRight).toBeGreaterThanOrEqual(16)
+    expect(longDate.monthDayLeft).not.toBeNull()
+    expect(longDate.monthDayRight).not.toBeNull()
+    expect(longDate.monthDayLeft!).toBeGreaterThanOrEqual(longDate.prevRight)
+    expect(longDate.monthDayRight!).toBeLessThanOrEqual(longDate.nextLeft)
+    const longClusterCenter = (longDate.prevLeft + longDate.nextRight) / 2
+    const longHeaderCenter = (longDate.headerLeft + longDate.headerRight) / 2
+    expect(Math.abs(longClusterCenter - longHeaderCenter)).toBeLessThanOrEqual(2)
+    expect(longDate.yearFontSize).not.toBeNull()
+    expect(longDate.weekdayFontSize).not.toBeNull()
+    expect(Math.abs(longDate.weekdayFontSize! - longDate.yearFontSize!)).toBeLessThanOrEqual(0.5)
     expect(longDate.menuLeft).toBeGreaterThanOrEqual(0)
     expect(longDate.moreRight).toBeLessThanOrEqual(390)
     expect(longDate.headerScrollWidth).toBeLessThanOrEqual(longDate.headerClientWidth)

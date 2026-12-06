@@ -6009,6 +6009,37 @@ dialog.history-dialog::backdrop {
     text-align: center;
   }
 
+  .entry-date-text:has(.entry-date-year) {
+    align-items: center;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 0.1rem;
+  }
+
+  .entry-date-text:has(.entry-date-year) .entry-date-year {
+    color: var(--text-muted);
+    font-size: 0.62em;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1.2;
+  }
+
+  .entry-date-text:has(.entry-date-year) .entry-date-year .entry-date-weekday {
+    font-size: 1em;
+  }
+
+  .editor-header:has(.btn-search-return) {
+    gap: 0.25rem;
+  }
+
+  .editor-header:has(.btn-search-return) .editor-date-group {
+    gap: 0.1rem;
+  }
+
+  .editor-header:has(.btn-search-return) h2 {
+    font-size: clamp(1rem, 4.6vw, 1.35rem);
+  }
+
   .editor-actions button {
     padding: 0.5rem 0.8rem;
     font-size: var(--font-size-ui-sm);
