@@ -1005,22 +1005,24 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               </div>
             </div>
 
-            <div className="settings-section" id="settings-calendar">
-              <h4 className="settings-section-title">{t.settings.sectionCalendar}</h4>
-              <div className="settings-item">
-                <span className="settings-item-label-group">
-                  <span className="settings-item-label">{t.settings.holidayCountry}</span>
-                  <InfoTip text={t.settings.holidaysHelp} />
-                  {appliedFlash === 'calendar' && <AppliedChip />}
-                </span>
-                <SettingsSelect
-                  aria-label={t.settings.holidayCountry}
-                  value={holidayCountry}
-                  onChange={val => { flashApplied('calendar'); onHolidayCountryChange(isHolidayCountry(val) ? val : 'off') }}
-                  options={holidayOptions}
-                />
+            {!demoMode && (
+              <div className="settings-section" id="settings-calendar">
+                <h4 className="settings-section-title">{t.settings.sectionCalendar}</h4>
+                <div className="settings-item">
+                  <span className="settings-item-label-group">
+                    <span className="settings-item-label">{t.settings.holidayCountry}</span>
+                    <InfoTip text={t.settings.holidaysHelp} />
+                    {appliedFlash === 'calendar' && <AppliedChip />}
+                  </span>
+                  <SettingsSelect
+                    aria-label={t.settings.holidayCountry}
+                    value={holidayCountry}
+                    onChange={val => { flashApplied('calendar'); onHolidayCountryChange(isHolidayCountry(val) ? val : 'off') }}
+                    options={holidayOptions}
+                  />
+                </div>
               </div>
-            </div>
+            )}
           </>
         )}
 

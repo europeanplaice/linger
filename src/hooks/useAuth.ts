@@ -218,6 +218,7 @@ export function useAuth(startupDate?: string): AuthState {
       setSavedSessionConnection('idle')
       setVaultPhase(null)
       setRememberDeviceRetry(null)
+      setDeviceUnlockExpired(null)
     })
     return unsubscribe
   }, [])
@@ -479,7 +480,6 @@ export function useAuth(startupDate?: string): AuthState {
       restoring.current = false
       setSavedSessionConnection('idle')
       setRememberDeviceRetry(null)
-      setDeviceUnlockExpired(null)
       setStatus(current => current === 'initializing' ? 'signedOut' : current)
     }
     const revision = ++vaultRevision.current
@@ -506,6 +506,7 @@ export function useAuth(startupDate?: string): AuthState {
         if (revision !== vaultRevision.current) return
       }
       if (action !== 'add') {
+        setDeviceUnlockExpired(null)
         if (remember) {
           void enableTabSession(remember).catch(() => {
             if (revision === vaultRevision.current && getVaultUserId()) setRememberDeviceRetry(remember)
@@ -585,6 +586,7 @@ export function useAuth(startupDate?: string): AuthState {
   const signOut = useCallback(() => {
     setStartupPreview(null)
     setRememberDeviceRetry(null)
+    setDeviceUnlockExpired(null)
     setGoogleConnection('idle')
     setSavedSessionConnection('idle')
     setVaultPhase(null)

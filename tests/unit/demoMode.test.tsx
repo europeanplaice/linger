@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useDemoLanguage } from '../../src/App'
 import { createDemoData } from '../../src/data/demoData'
 import { DemoApp } from '../../src/components/DemoApp'
 import { PasskeyGate } from '../../src/components/PasskeyGate'
@@ -214,8 +215,9 @@ describe('DemoApp', () => {
     expect(screen.queryByText(/Google Drive storage/)).not.toBeNull()
     expect(screen.queryByRole('button', { name: /S3 backup/i })).toBeNull()
 
-    // Writing & Display -> switch UI language to Japanese (without writing to localStorage)
+    // Writing & Display -> Holidays is hidden in demo mode; switch UI language to Japanese (without writing to localStorage)
     fireEvent.click(screen.getByRole('button', { name: /Writing & Display/i }))
+    expect(screen.queryByRole('button', { name: 'Holidays' })).toBeNull()
     const langTrigger = screen.getByRole('button', { name: 'Language' })
     fireEvent.click(langTrigger)
     fireEvent.click(screen.getByRole('option', { name: 'Japanese', hidden: true }))
@@ -278,5 +280,39 @@ describe('PasskeyGate demo entry', () => {
     const demoBtn = screen.getByRole('button', { name: 'Try without signing in' })
     fireEvent.click(demoBtn)
     expect(onTryDemo).toHaveBeenCalledOnce()
+  })
+})
+
+describe('useDemoLanguage', () => {
+  function DemoLanguageHarness({ inDemo, landingLanguage }: { inDemo: boolean; landingLanguage: 'en' | 'ja' }) {
+    useDemoLanguage(inDemo, landingLanguage)
+    return <LanguageProbe />
+  }
+
+  it('switches to landingLanguage in demo mode and restores stored language on exit without mutating storage', async () => {
+    localStorage.setItem('linger_language', 'ja')
+    const { rerender } = render(
+      <I18nProvider>
+        <DemoLanguageHarness inDemo={false} landingLanguage="en" />
+      </I18nProvider>,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('lang-probe').textContent).toBe('ja'))
+
+    rerender(
+      <I18nProvider>
+        <DemoLanguageHarness inDemo={true} landingLanguage="en" />
+      </I18nProvider>,
+    )
+    await waitFor(() => expect(screen.getByTestId('lang-probe').textContent).toBe('en'))
+    expect(localStorage.getItem('linger_language')).toBe('ja')
+
+    rerender(
+      <I18nProvider>
+        <DemoLanguageHarness inDemo={false} landingLanguage="en" />
+      </I18nProvider>,
+    )
+    await waitFor(() => expect(screen.getByTestId('lang-probe').textContent).toBe('ja'))
+    expect(localStorage.getItem('linger_language')).toBe('ja')
   })
 })

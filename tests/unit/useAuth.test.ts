@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { useAuth } from '../../src/hooks/useAuth'
@@ -419,6 +420,74 @@ describe('useAuth', () => {
       act(() => result.current.signOut())
 
       expect(result.current.authError).toBeNull()
+    })
+  })
+
+  describe('deviceUnlockExpired', () => {
+    async function writeExpiredDeviceRecord(days: 1 | 7) {
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open('linger-device-unlock', 1)
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('sessions')) req.result.createObjectStore('sessions')
+        }
+        req.onsuccess = () => {
+          const db = req.result
+          const tx = db.transaction('sessions', 'readwrite')
+          tx.objectStore('sessions').put({
+            version: 2,
+            id: crypto.randomUUID(),
+            userId: 'vault-user',
+            expiresAt: Date.now() - 1000,
+            days,
+            encrypted: { iv: 'iv', ciphertext: 'ct' },
+          }, 'current')
+          tx.oncomplete = () => { db.close(); resolve() }
+          tx.onerror = () => { db.close(); reject(tx.error) }
+        }
+        req.onerror = () => reject(req.error)
+      })
+    }
+
+    async function clearDeviceRecords() {
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open('linger-device-unlock', 1)
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('sessions')) req.result.createObjectStore('sessions')
+        }
+        req.onsuccess = () => {
+          const db = req.result
+          const tx = db.transaction('sessions', 'readwrite')
+          tx.objectStore('sessions').clear()
+          tx.oncomplete = () => { db.close(); resolve() }
+          tx.onerror = () => { db.close(); reject(tx.error) }
+        }
+        req.onerror = () => reject(req.error)
+      })
+    }
+
+    afterEach(async () => {
+      await clearDeviceRecords()
+    })
+
+    it('preserves deviceUnlockExpired when passkey unlock is cancelled and clears it after success', async () => {
+      await writeExpiredDeviceRecord(7)
+      const { result } = renderHook(() => useAuth())
+
+      await waitFor(() => {
+        expect(result.current.status).toBe('signedOut')
+        expect(result.current.deviceUnlockExpired).toEqual({ days: 7 })
+      })
+
+      vi.mocked(loginWithPasskey).mockRejectedValueOnce(new DOMException('Cancelled', 'AbortError'))
+      await act(async () => { await result.current.unlockPasskey(7) })
+      expect(result.current.deviceUnlockExpired).toEqual({ days: 7 })
+
+      vi.mocked(loginWithPasskey).mockImplementationOnce(async () => {
+        unlockVaultWithKey('vault-user', new Uint8Array(32).fill(7))
+        return { userId: 'vault-user' }
+      })
+      await act(async () => { await result.current.unlockPasskey(7) })
+      expect(result.current.deviceUnlockExpired).toBeNull()
     })
   })
 })

@@ -106,8 +106,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
     }
 
     const onTouchStart = (e: TouchEvent) => {
-      active = false
-      dragNotified = false
+      cancelDrag()
       lastDirection = null
       if (handlersRef.current.disabled) return
       if (e.touches.length !== 1) return
@@ -160,12 +159,13 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       const threshold = swipeDistanceThreshold(el)
       const direction: 'left' | 'right' = rawDx < 0 ? 'left' : rawDx > 0 ? 'right' : (lastDirection ?? 'left')
       lastDirection = direction
+      const pullback = rawDx < 0 ? rawDx - minDx : rawDx > 0 ? maxDx - rawDx : 0
       dragNotified = true
       handlersRef.current.onDragMove?.({
         dx: rawDx,
         threshold,
         progress: Math.min(1, absDx / threshold),
-        reached: absDx >= threshold,
+        reached: absDx >= threshold && pullback < REVERSE_CANCEL_PX,
         direction,
       })
     }
@@ -227,6 +227,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
     el.addEventListener('touchend', onTouchEnd, opts)
     el.addEventListener('touchcancel', onTouchCancel, opts)
     return () => {
+      cancelDrag()
       el.removeEventListener('touchstart', onTouchStart)
       el.removeEventListener('touchmove', onTouchMove)
       el.removeEventListener('touchend', onTouchEnd)

@@ -215,14 +215,29 @@ describe('useSwipeNav', () => {
     expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
-  it('cancels when the user pulls back before releasing', () => {
+  it('cancels when the user pulls back before releasing and clears reached feedback', () => {
     render({ withDrag: true })
     dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
-    dispatchTouch(el, { type: 'touchmove', x: 180, y: 200, timeStamp: 1100 })
-    dispatchTouch(el, { type: 'touchmove', x: 205, y: 200, timeStamp: 1150 })
-    dispatchTouch(el, { type: 'touchend', x: 210, y: 200, timeStamp: 1200 })
+    dispatchTouch(el, { type: 'touchmove', x: 200, y: 200, timeStamp: 1100 })
+    expect(onDragMove).toHaveBeenLastCalledWith(expect.objectContaining({ dx: -100, reached: true }))
+    dispatchTouch(el, { type: 'touchmove', x: 220, y: 200, timeStamp: 1150 })
+    expect(onDragMove).toHaveBeenLastCalledWith(expect.objectContaining({ dx: -80, reached: false }))
+    dispatchTouch(el, { type: 'touchend', x: 220, y: 200, timeStamp: 1200 })
     expect(onSwipeLeft).not.toHaveBeenCalled()
     expect(onDragEnd).toHaveBeenCalledWith({ committed: false, direction: 'left' })
+  })
+
+  it('cancels an active drag when a second finger touches down', () => {
+    render({ withDrag: true })
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 240, y: 200, timeStamp: 1050 })
+    expect(onDragMove).toHaveBeenCalledTimes(1)
+
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1080, touchCount: 2 })
+    expect(onDragEnd).toHaveBeenCalledWith({ committed: false, direction: 'left' })
+
+    dispatchTouch(el, { type: 'touchend', x: 200, y: 200, timeStamp: 1150 })
+    expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
   it('fires on a fast flick even after a brief initial pause', () => {

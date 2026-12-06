@@ -99,6 +99,30 @@ function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string
   )
 }
 
+/**
+ * Synchronizes the in-memory UI language when entering and leaving demo mode
+ * without mutating the user's persisted language preference.
+ */
+export function useDemoLanguage(inDemo: boolean, landingLanguage: Language): () => void {
+  const { setLanguage } = useI18n()
+  const appliedRef = useRef(false)
+
+  useEffect(() => {
+    if (inDemo && !appliedRef.current) {
+      appliedRef.current = true
+      setLanguage(landingLanguage, { persist: false })
+    } else if (!inDemo && appliedRef.current) {
+      appliedRef.current = false
+      setLanguage(readStoredLanguage(), { persist: false })
+    }
+  }, [inDemo, landingLanguage, setLanguage])
+
+  return useCallback(() => {
+    appliedRef.current = true
+    setLanguage(landingLanguage, { persist: false })
+  }, [landingLanguage, setLanguage])
+}
+
 interface AppContentProps {
   auth: ReturnType<typeof useAuth>
   theme: ReturnType<typeof useTheme>
@@ -140,7 +164,6 @@ function AppContent({
   onEnterDemo,
   onExitDemo,
 }: AppContentProps) {
-  const { setLanguage } = useI18n()
   const {
     status,
     tokenExpired,
@@ -155,20 +178,12 @@ function AppContent({
     vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice, deviceUnlockExpired,
   } = auth
 
-  const initialDemoLangAppliedRef = useRef(false)
-  useEffect(() => {
-    if (inDemo && !initialDemoLangAppliedRef.current) {
-      initialDemoLangAppliedRef.current = true
-      setLanguage(landingLanguage, { persist: false })
-    } else if (!inDemo) {
-      initialDemoLangAppliedRef.current = false
-    }
-  }, [inDemo, landingLanguage, setLanguage])
+  const applyDemoLanguage = useDemoLanguage(inDemo, landingLanguage)
 
   const handleEnterDemo = useCallback(() => {
-    setLanguage(landingLanguage, { persist: false })
+    applyDemoLanguage()
     onEnterDemo()
-  }, [landingLanguage, onEnterDemo, setLanguage])
+  }, [applyDemoLanguage, onEnterDemo])
 
   const passkeyGate = vaultStatus !== 'unlocked' ? (
     <PasskeyGate phase={vaultPhase} busy={vaultBusy} error={vaultError} setupEmail={setupEmail} onBeginSetup={beginSetup} onCancelSetup={cancelSetup}

@@ -21,7 +21,6 @@ import { recollectionHint } from '../utils/recollectionHint'
 import { weightedOrder } from '../utils/serendipityWeights'
 import { clearSeen, loadSeen } from '../utils/serendipitySeen'
 import { buildIndex, findSimilar, search as searchTfIdf, sharedTokens, updateIndex, type TfIdfDoc, type TfIdfIndex } from '../utils/tfidf'
-import type { HolidayCountry } from '../utils/holidays'
 
 const MOBILE_MEDIA_QUERY = '(max-width: 640px)'
 
@@ -155,7 +154,6 @@ export function DemoApp({
   sidebarOpenRef.current = sidebarOpen
 
   const [autoSave, setAutoSave] = useState(false)
-  const [holidayCountry, setHolidayCountry] = useState<HolidayCountry>('off')
   const [pendingDate, setPendingDate] = useState<string | null>(null)
   const pendingRelatedFromRef = useRef<string | null>(null)
   const [previousDate, setPreviousDate] = useState<string | null>(null)
@@ -638,7 +636,7 @@ export function DemoApp({
               dates={datesSet}
               selectedDate={selectedDate}
               onSelect={selectDate}
-              holidayCountry={holidayCountry}
+              holidayCountry="off"
               milestones={milestones}
             />
             {dates.length === 0 && (
@@ -699,8 +697,8 @@ export function DemoApp({
                   onFontChange={setFontMode}
                   fontSize={fontSize}
                   onFontSizeChange={setFontSize}
-                  holidayCountry={holidayCountry}
-                  onHolidayCountryChange={setHolidayCountry}
+                  holidayCountry="off"
+                  onHolidayCountryChange={() => {}}
                   dates={dates}
                   exportScopeKey={`demo-${resetCounter}`}
                   onExport={handleExport}
@@ -774,7 +772,7 @@ export function DemoApp({
               onGoToToday={handleGoToToday}
               knownDates={datesSet}
               diaryListLoaded={true}
-              holidayCountry={holidayCountry}
+              holidayCountry="off"
               milestones={milestones}
               onMilestoneAdd={addMilestone}
               relatedDates={relatedDates}
