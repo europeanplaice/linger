@@ -3999,3 +3999,31 @@ test.describe('EntryEditor — related entries', () => {
     await expect(page.locator('.related-preview-content')).toHaveText('A related diary entry.')
   })
 })
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 800 }]) {
+  test(`keeps the day navigation buttons in place across dates (${viewport.width}px)`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await loadHarness(page)
+    const thisYear = await page.evaluate(() => new Date().getFullYear())
+    // Desktop sizes current-year (no year shown) and other-year labels separately;
+    // mobile pins the buttons, so both groups must match there as well.
+    const groups = [
+      ['05-01', '09-30', '12-23', '01-07'].map(md => `${thisYear}-${md}`),
+      ['11-26', '02-01', '09-27', '05-03'].map(md => `${thisYear - 1}-${md}`),
+    ]
+    const all = new Set<string>()
+    for (const dates of groups) {
+      const positions = new Set<string>()
+      for (const date of dates) {
+        await renderEditor(page, { date, initialContent: '' })
+        await expect(page.locator('.entry-date-text')).toBeVisible()
+        const rects = await page.locator('.btn-day-nav').evaluateAll(els =>
+          els.map(el => { const r = el.getBoundingClientRect(); return `${Math.round(r.left)},${Math.round(r.top)}` }).join('|'))
+        positions.add(rects)
+        all.add(rects)
+      }
+      expect([...positions]).toHaveLength(1)
+    }
+    if (viewport.width < 768) expect([...all]).toHaveLength(1)
+  })
+}

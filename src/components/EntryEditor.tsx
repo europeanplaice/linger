@@ -480,6 +480,24 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const expiredEntryLoadRef = useRef<{ date: string; forceNetwork: boolean } | null>(null)
   const weekday = weekdayLabel(date, locale)
   const dateParts = diaryDateParts(date, locale, true)
+  const dateHasYear = dateParts.year !== null
+  const dateYear = date.slice(0, 4)
+  // Invisible copies of the widest possible labels (every month × every weekday)
+  // stacked under the real date so the heading keeps a constant width and the
+  // ‹ › buttons stay put while tapping through days. Labels with and without the
+  // year are sized separately so current-year dates don't leave a wide gap.
+  const dateSizerLabels = useMemo(() => {
+    const y = Number(dateYear)
+    if (!Number.isFinite(y)) return []
+    const weekdays = Array.from({ length: 7 }, (_, i) => weekdayLabel(`${dateYear}-01-${String(i + 1).padStart(2, '0')}`, locale))
+    const labels: Array<{ key: string; parts: ReturnType<typeof diaryDateParts>; weekday: string }> = []
+    for (let m = 1; m <= 12; m++) {
+      const withYear = diaryDateParts(`${dateYear}-${String(m).padStart(2, '0')}-28`, locale, false)
+      const parts = dateHasYear ? withYear : { ...withYear, year: null, yearFirst: false }
+      for (const wd of weekdays) labels.push({ key: `${m}-${wd}`, parts, weekday: wd })
+    }
+    return labels
+  }, [dateYear, dateHasYear, locale])
   const isToday = date === todayYmd()
   const yearHolidays = useHolidays(holidayCountry, Number(date.slice(0, 4)))
   const isHoliday = !!yearHolidays[date]
@@ -2396,7 +2414,24 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           <motion.button className="btn-day-nav" onPointerDown={preventFocusSteal} onClick={onPrevDay} aria-label={t.entry.previousDay}
             whileTap={dayNavWhileTap} transition={dayNavTransition}
           >‹</motion.button>
-          <h2>
+          <h2 className="entry-date-heading">
+            <span className="entry-date-sizer" aria-hidden="true">
+              {dateSizerLabels.map(({ key, parts, weekday: wd }) => (
+                <span key={key} className="entry-date-ghost-text">
+                  {parts.yearFirst && parts.year && <span className="entry-date-ghost-year">{parts.year}</span>}
+                  <span className="entry-date-ghost-monthday">
+                    {parts.monthDay}
+                    {wd && !(!parts.yearFirst && parts.year) && <span className="entry-date-ghost-weekday">{wd}</span>}
+                  </span>
+                  {!parts.yearFirst && parts.year && (
+                    <span className="entry-date-ghost-year">
+                      {parts.year}
+                      {wd && <span className="entry-date-ghost-weekday">{wd}</span>}
+                    </span>
+                  )}
+                </span>
+              ))}
+            </span>
             <motion.span
               key={date}
               className="entry-date-text"

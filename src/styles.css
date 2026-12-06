@@ -4398,7 +4398,24 @@ dialog.milestone-form-dialog::backdrop {
   letter-spacing: -0.015em;
   white-space: nowrap;
 }
-.entry-date-text {
+/* The real date and an invisible stack of the widest possible labels share one
+   grid cell, so the heading width never changes between days and the ‹ ›
+   buttons stay in place for rapid tapping. */
+.entry-date-heading,
+.entry-date-sizer {
+  display: grid;
+}
+.entry-date-heading > *,
+.entry-date-sizer > * {
+  grid-area: 1 / 1;
+}
+.entry-date-sizer {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+:is(.entry-date-text, .entry-date-ghost-text) {
   align-items: baseline;
   gap: 0.1rem 0.4rem;
   display: inline-flex;
@@ -4410,7 +4427,9 @@ dialog.milestone-form-dialog::backdrop {
 /* Each segment stays intact; wrapping happens only between the year and the date.
    The weekday lives inside the trailing segment so it never dangles on its own line. */
 .entry-date-year,
-.entry-date-monthday {
+.entry-date-monthday,
+.entry-date-ghost-year,
+.entry-date-ghost-monthday {
   display: inline-flex;
   align-items: baseline;
   gap: 0.4rem;
@@ -4810,7 +4829,8 @@ dialog.milestone-form-dialog::backdrop {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.entry-date-weekday {
+.entry-date-weekday,
+.entry-date-ghost-weekday {
   color: var(--text-muted);
   font-size: 0.62em;
   font-weight: 600;
@@ -6007,10 +6027,16 @@ dialog.history-dialog::backdrop {
     grid-template-columns: max-content minmax(0, 1fr) max-content;
   }
 
+  /* Pin ‹ › to the edges of the centered date column so they never move with
+     the date text; the invisible sizer is unnecessary here. */
   .editor-date-group {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
     gap: 0.25rem;
-    justify-content: center;
-    justify-content: safe center;
+    padding-inline: 0.5rem;
+  }
+  .entry-date-sizer {
+    display: none;
   }
 
   .btn-day-nav {
@@ -6029,20 +6055,22 @@ dialog.history-dialog::backdrop {
     font-size: clamp(1.1rem, 5.6vw, 1.45rem);
   }
 
-  .entry-date-text {
+  :is(.entry-date-text, .entry-date-ghost-text) {
     justify-content: center;
     max-width: 100%;
     text-align: center;
   }
 
-  .entry-date-text:has(.entry-date-year) {
+  .entry-date-text:has(.entry-date-year),
+  .entry-date-ghost-text:has(.entry-date-ghost-year) {
     align-items: center;
     flex-direction: column;
     flex-wrap: nowrap;
     gap: 0.1rem;
   }
 
-  .entry-date-text:has(.entry-date-year) .entry-date-year {
+  .entry-date-text:has(.entry-date-year) .entry-date-year,
+  .entry-date-ghost-text:has(.entry-date-ghost-year) .entry-date-ghost-year {
     color: var(--text-muted);
     font-size: 0.62em;
     font-weight: 600;
@@ -6050,7 +6078,8 @@ dialog.history-dialog::backdrop {
     line-height: 1.2;
   }
 
-  .entry-date-text:has(.entry-date-year) .entry-date-year .entry-date-weekday {
+  .entry-date-text:has(.entry-date-year) .entry-date-year .entry-date-weekday,
+  .entry-date-ghost-text:has(.entry-date-ghost-year) .entry-date-ghost-year .entry-date-ghost-weekday {
     font-size: 1em;
   }
 
@@ -6060,6 +6089,7 @@ dialog.history-dialog::backdrop {
 
   .editor-header:has(.btn-search-return) .editor-date-group {
     gap: 0.1rem;
+    padding-inline: 0;
   }
 
   .editor-header:has(.btn-search-return) h2 {
