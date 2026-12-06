@@ -5454,11 +5454,11 @@ dialog.session-expired-dialog::backdrop {
   }
 
   .editor-mask-stage.date-transition-mask-a {
-    animation: entry-date-mask-both-a 260ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
+    animation: entry-date-mask-both-a 180ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
   }
 
   .editor-mask-stage.date-transition-mask-b {
-    animation: entry-date-mask-both-b 260ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
+    animation: entry-date-mask-both-b 180ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
   }
 
   @supports (not (mask-image: linear-gradient(to right, black, transparent))) and (not (-webkit-mask-image: linear-gradient(to right, black, transparent))) {

@@ -155,16 +155,16 @@ const entryVariants = {
     x: 0,
     opacity: 1,
     transition: {
-      x: { duration: 0.36, ease: EASE_LINGER },
-      opacity: { duration: 0.3, ease: 'easeOut' as const },
+      x: { duration: 0.24, ease: EASE_LINGER },
+      opacity: { duration: 0.2, ease: 'easeOut' as const },
     },
   },
   exit: ({ dir, fromSwipe, reducedMotion }: EntryTransitionCustom) => ({
     x: reducedMotion ? 0 : dir * (fromSwipe ? -72 : -36),
     opacity: 0,
     transition: {
-      x: { duration: 0.28, ease: EASE_LINGER },
-      opacity: { duration: 0.22, ease: 'easeIn' as const },
+      x: { duration: 0.18, ease: EASE_LINGER },
+      opacity: { duration: 0.15, ease: 'easeIn' as const },
     },
   }),
 }
@@ -2159,7 +2159,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       track.style.transform = ''
       return
     }
-    track.style.transition = 'transform 360ms cubic-bezier(0.22, 0.72, 0.28, 1)'
+    track.style.transition = 'transform 240ms cubic-bezier(0.22, 0.72, 0.28, 1)'
     track.style.transform = 'translate3d(0, 0, 0)'
     if (swipeTrackCleanupRef.current) window.clearTimeout(swipeTrackCleanupRef.current)
     swipeTrackCleanupRef.current = window.setTimeout(() => {
@@ -2170,7 +2170,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         swipeTrackRef.current.style.transition = ''
         swipeTrackRef.current.style.transform = ''
       }
-    }, 400)
+    }, 280)
   }, [reducedMotion, triggerDateTransitionMask])
 
   // Horizontal swipe on the entry body or date header navigates between days;
@@ -2404,7 +2404,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               aria-label={isToday ? `${diaryDateLabel(date, true, 'long', locale, true)}${weekday ? ` ${weekday}` : ''}, ${t.common.today}` : undefined}
               initial={hasNavigated && !reducedMotion ? { opacity: 0, x: directionRef.current * 16 } : false}
               animate={{ opacity: 1, x: 0 }}
-              transition={{ duration: 0.32, ease: EASE_LINGER }}
+              transition={{ duration: 0.22, ease: EASE_LINGER }}
             >
               {dateParts.yearFirst && dateParts.year && <span className="entry-date-year">{dateParts.year}</span>}
               <span className="entry-date-monthday">
@@ -2556,7 +2556,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             className="editor-meta-today"
             initial={hasNavigated && !reducedMotion ? { opacity: 0, x: directionRef.current * 10 } : false}
             animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.3, ease: EASE_LINGER }}
+            transition={{ duration: 0.2, ease: EASE_LINGER }}
           >
             {t.common.today}
           </motion.span>
@@ -2567,7 +2567,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             className="editor-meta-time"
             initial={hasNavigated && !reducedMotion ? { opacity: 0, x: directionRef.current * 10 } : false}
             animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.3, ease: EASE_LINGER }}
+            transition={{ duration: 0.2, ease: EASE_LINGER }}
           >
             {!isFuture && t.entry.daysAgo(Math.abs(daysDiff))}
             {isFuture && t.entry.daysAhead(daysDiff)}
