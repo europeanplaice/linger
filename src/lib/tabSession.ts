@@ -2,7 +2,7 @@ import { disableVaultHandoff, getVaultKey, getVaultRevision, getVaultUserId, set
 import { broadcastDeviceSessionChanged, requestVaultKeyFromSiblingTab } from './vaultHandoff'
 
 export type RememberDays = 0 | 1 | 7
-export type TabSessionRestore = 'restored' | 'missing' | 'unavailable'
+export type TabSessionRestore = 'restored' | 'missing' | 'unavailable' | 'expired'
 export interface RestoredDeviceAccount { userId: string; googleSub: string }
 
 const LEGACY_TAB_KEY = 'linger_tab_session_v1'
@@ -27,6 +27,8 @@ interface StoredDeviceUnlock {
   id: string
   userId: string
   expiresAt: number
+  // Kept so the passkey gate can re-offer the same window after expiry.
+  days?: 1 | 7
   encrypted: { iv: string; ciphertext: string } | null
 }
 
@@ -225,10 +227,24 @@ function validExpiry(expiresAt: unknown, now = Date.now()): expiresAt is number 
     expiresAt > now && expiresAt <= now + MAX_LIFETIME_MS + CLOCK_SKEW_MS
 }
 
+function validDays(days: unknown): days is 1 | 7 | undefined {
+  return days === undefined || days === 1 || days === 7
+}
+
 function isCurrentRecord(record: StoredDeviceUnlock): boolean {
   return record.version === 2 && validId(record.id) && typeof record.userId === 'string' &&
-    validExpiry(record.expiresAt) && (record.encrypted === null ||
+    validExpiry(record.expiresAt) && validDays(record.days) && (record.encrypted === null ||
       (typeof record.encrypted?.iv === 'string' && typeof record.encrypted.ciphertext === 'string'))
+}
+
+// A record we wrote ourselves that has aged past its server deadline. It is
+// safe to announce to the user (it explains why the passkey is being asked
+// again) and then discard.
+function isExpiredRecord(record: StoredDeviceUnlock, now = Date.now()): boolean {
+  return record.version === 2 && validId(record.id) && typeof record.userId === 'string' &&
+    Boolean(record.encrypted) && validDays(record.days) &&
+    typeof record.expiresAt === 'number' && Number.isSafeInteger(record.expiresAt) &&
+    record.expiresAt > 0 && record.expiresAt <= now
 }
 
 async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promise<
@@ -293,13 +309,14 @@ async function revokeDeviceGrant(id: string): Promise<boolean> {
 export interface DeviceSessionStatus {
   id: string
   expiresAt: number
+  days: 1 | 7 | null
   revocationPending: boolean
 }
 
 export async function readDeviceSession(userId: string): Promise<DeviceSessionStatus | null> {
   const record = await readStoredRecord()
   if (!record || record.userId !== userId || !isCurrentRecord(record)) return null
-  return { id: record.id, expiresAt: record.expiresAt, revocationPending: record.encrypted === null }
+  return { id: record.id, expiresAt: record.expiresAt, days: record.days ?? null, revocationPending: record.encrypted === null }
 }
 
 export function forgetDeviceSession(userId?: string, expectedId?: string): Promise<'revoked' | 'pending' | 'changed'> {
@@ -378,7 +395,7 @@ export function enableTabSession(
 
       const encrypted = await encryptVaultKeyForDevice(rawKey, payload.secretBytes, id, userId, payload.expiresAt)
       requireCurrent()
-      record = { version: 2, id, userId, expiresAt: payload.expiresAt, encrypted }
+      record = { version: 2, id, userId, expiresAt: payload.expiresAt, days, encrypted }
       await writeStoredRecord(record)
       requireCurrent()
       disableVaultHandoff(userId)
@@ -397,9 +414,15 @@ export function enableTabSession(
   })
 }
 
-async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => boolean, onAccountRestored?: (account: RestoredDeviceAccount) => void): Promise<TabSessionRestore> {
+async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => boolean, onAccountRestored?: (account: RestoredDeviceAccount) => void, onDeviceUnlockExpired?: (days: 1 | 7 | null) => void): Promise<TabSessionRestore> {
   if (!isCurrentRecord(record)) {
     // v1 records lack a server-bound grant. Discard them without restoring.
+    const days = record.days ?? null
+    if (isExpiredRecord(record)) {
+      await updateStoredRecord(record)
+      onDeviceUnlockExpired?.(days)
+      return 'expired'
+    }
     await updateStoredRecord(record)
     return 'missing'
   }
@@ -459,7 +482,11 @@ async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => 
   }
 }
 
-export function restoreTabSession(stillCurrent: () => boolean = () => true, onDeviceAccountRestored?: (account: RestoredDeviceAccount) => void): Promise<TabSessionRestore> {
+export function restoreTabSession(
+  stillCurrent: () => boolean = () => true,
+  onDeviceAccountRestored?: (account: RestoredDeviceAccount) => void,
+  onDeviceUnlockExpired?: (days: 1 | 7 | null) => void,
+): Promise<TabSessionRestore> {
   removeLegacyStorage()
   const generation = sessionGeneration
   const revision = getVaultRevision()
@@ -468,7 +495,7 @@ export function restoreTabSession(stillCurrent: () => boolean = () => true, onDe
     if (!isCurrent() || getVaultUserId()) return 'missing'
     const record = await readStoredRecord()
     if (!isCurrent()) return 'missing'
-    if (record) return restoreDeviceRecord(record, isCurrent, onDeviceAccountRestored)
+    if (record) return restoreDeviceRecord(record, isCurrent, onDeviceAccountRestored, onDeviceUnlockExpired)
 
     const handoff = await requestVaultKeyFromSiblingTab()
     if (!handoff) return 'missing'

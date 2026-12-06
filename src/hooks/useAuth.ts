@@ -58,6 +58,7 @@ export interface AuthState {
   retrySavedSession: () => void
   rememberDeviceRetry: 1 | 7 | null
   dismissRememberDevice: () => void
+  deviceUnlockExpired: 1 | 7 | null
   setupPasskey: (remember?: RememberDays, recovery?: boolean, token?: string) => Promise<void>
   setupEmail: string | null
   beginSetup: (recovery?: boolean) => void
@@ -110,6 +111,9 @@ export function useAuth(startupDate?: string): AuthState {
   const dismissRememberDevice = useCallback(() => {
     setRememberDeviceRetry(null)
   }, [])
+  // Set when automatic unlock aged out, so the gate can explain the re-prompt
+  // and re-offer the same window instead of looking like it forgot the choice.
+  const [deviceUnlockExpired, setDeviceUnlockExpired] = useState<1 | 7 | null>(null)
   const googleRetryInFlight = useRef(false)
   const vaultRevision = useRef(0)
   const vaultOperation = useRef<AbortController | null>(null)
@@ -121,6 +125,7 @@ export function useAuth(startupDate?: string): AuthState {
   const lockVaultLocal = useCallback(() => {
     setStartupPreview(null)
     setRememberDeviceRetry(null)
+    setDeviceUnlockExpired(null)
     setGoogleConnection('idle')
     setSavedSessionConnection('idle')
     setVaultPhase(null)
@@ -295,7 +300,9 @@ export function useAuth(startupDate?: string): AuthState {
         if (entry && canShowPreview()) setStartupPreview({ ...account, ...entry, date: startupDate })
       }).catch(() => {})
     }
-    restoreTabSession(isCurrent, showCachedEntry).then(async restored => {
+    restoreTabSession(isCurrent, showCachedEntry, days => {
+      if (isCurrent()) setDeviceUnlockExpired(days)
+    }).then(async restored => {
       if (!isCurrent() || restored === 'unavailable') return null
       if (restored === 'restored') {
         try {
@@ -471,6 +478,7 @@ export function useAuth(startupDate?: string): AuthState {
       restoring.current = false
       setSavedSessionConnection('idle')
       setRememberDeviceRetry(null)
+      setDeviceUnlockExpired(null)
       setStatus(current => current === 'initializing' ? 'signedOut' : current)
     }
     const revision = ++vaultRevision.current
@@ -707,5 +715,5 @@ export function useAuth(startupDate?: string): AuthState {
     signIn({ selectAccount, expectedGoogleSub: googleSub })
   }, [googleSub, signIn])
 
-  return { status, tokenExpired, expiryRecovering, hadSession, startupPreview, dismissStartupPreview, email, googleSub, googleClientId, authError, signingIn, clearAuthError, signIn, signOut, handleExpired, retryAfterExpired, vaultStatus, vaultBusy, vaultError, vaultUserId, vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, addPasskey, lockVault, clearVaultError }
+  return { status, tokenExpired, expiryRecovering, hadSession, startupPreview, dismissStartupPreview, email, googleSub, googleClientId, authError, signingIn, clearAuthError, signIn, signOut, handleExpired, retryAfterExpired, vaultStatus, vaultBusy, vaultError, vaultUserId, vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice, deviceUnlockExpired, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, addPasskey, lockVault, clearVaultError }
 }

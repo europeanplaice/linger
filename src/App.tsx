@@ -108,7 +108,7 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
     signIn,
     retryAfterExpired,
     vaultStatus, vaultBusy, vaultError, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, lockVault, clearVaultError,
-    vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice,
+    vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice, deviceUnlockExpired,
   } = auth
   const theme = useTheme()
   const accent = useAccentColor()
@@ -147,7 +147,7 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   const passkeyGate = vaultStatus !== 'unlocked' ? (
     <PasskeyGate phase={vaultPhase} busy={vaultBusy} error={vaultError} setupEmail={setupEmail} onBeginSetup={beginSetup} onCancelSetup={cancelSetup}
       onSetup={(remember, recovery, token) => { void setupPasskey(remember, recovery, token) }} onUnlock={(remember, preferImmediate, token) => { void unlockPasskey(remember, preferImmediate, token) }}
-      onClearError={clearVaultError} savedSessionConnection={savedSessionConnection} onRetrySavedSession={retrySavedSession} />
+      onClearError={clearVaultError} savedSessionConnection={savedSessionConnection} onRetrySavedSession={retrySavedSession} deviceUnlockExpired={deviceUnlockExpired} />
   ) : undefined
   const restoringScreen = <RestoringScreen selectedDate={restoringDate} cachedContent={startupPreview?.date === restoringDate ? startupPreview.content : undefined} />
   const authResolved = status === 'signedOut'

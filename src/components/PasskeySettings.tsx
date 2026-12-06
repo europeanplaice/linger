@@ -184,6 +184,11 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
     return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(date)
   }
 
+  const formatRemaining = (expiresAt: number) => {
+    const hours = Math.max(1, Math.round((expiresAt - Date.now()) / 3_600_000))
+    return hours < 24 ? t.login.passkeyRememberRemainingHours(hours) : t.login.passkeyRememberRemainingDays(Math.round(hours / 24))
+  }
+
   return <section className="settings-section passkey-settings" aria-labelledby="passkey-settings-title">
     <h4 className="settings-section-title" id="passkey-settings-title">{t.login.passkeyTitle}</h4>
     <div className="passkey-settings-body">
@@ -217,7 +222,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       })}
     </ul>}
     {deviceSession && <>
-      {!deviceSession.revocationPending && <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(deviceSession.expiresAt)}</p>}
+      {!deviceSession.revocationPending && <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(deviceSession.expiresAt)} · {formatRemaining(deviceSession.expiresAt)}</p>}
       <button className="passkey-device-btn" type="button" disabled={busy || forgetting || choosingSignIn} onClick={() => { void forget() }}>
         {deviceSession.revocationPending ? t.login.passkeyForgetRetry : t.login.passkeyForgetDevice}
       </button>

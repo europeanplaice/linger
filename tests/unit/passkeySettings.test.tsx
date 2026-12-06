@@ -58,7 +58,7 @@ describe('PasskeySettings', () => {
     await screen.findByText('Current sign-in passkey')
     fireEvent.click(screen.getByRole('button', { name: 'Automatic diary unlock' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }))
-    fireEvent.click(screen.getByRole('radio', { name: '7 days' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Trust this device (7 days)' }))
     fireEvent.click(screen.getByRole('button', { name: 'Verify with a passkey and save' }))
 
     expect(await screen.findByText(/Automatic unlock until:/)).toBeTruthy()

@@ -24,9 +24,10 @@ interface Props {
   savedSessionConnection?: SavedSessionConnection
   onRetrySavedSession?: () => void
   staticPreview?: boolean
+  deviceUnlockExpired?: 1 | 7 | null
 }
 
-export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, onCancelSetup, onUnlock, onClearError, phase, savedSessionConnection = 'idle', onRetrySavedSession, staticPreview }: Props) {
+export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, onCancelSetup, onUnlock, onClearError, phase, savedSessionConnection = 'idle', onRetrySavedSession, staticPreview, deviceUnlockExpired = null }: Props) {
   const { t, language } = useI18n()
   const title = useRef<HTMLHeadingElement>(null)
   const [view, setView] = useState<'welcome' | 'options' | 'setup' | 'recovery'>('welcome')
@@ -43,7 +44,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   }, [staticPreview])
   const currentView = savedSessionConnection !== 'idle' ? 'saved-session' : error === 'already_registered' || (view === 'welcome' && error) ? 'options' : view
   const [recoveryConfirmed, setRecoveryConfirmed] = useState(false)
-  const [rememberDays, setRememberDays] = useState<RememberDays>(0)
+  const [rememberDays, setRememberDays] = useState<RememberDays>(deviceUnlockExpired ?? 0)
   const [token, setToken] = useState('')
   const [verificationFailed, setVerificationFailed] = useState(false)
   const pendingToken = useRef<{ resolve: (token: string) => void; reject: (error: Error) => void } | null>(null)
@@ -120,6 +121,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
           <button className="btn-signin-google passkey-primary" type="button" onClick={onRetrySavedSession} disabled={savedSessionConnection === 'restoring'}>{t.login.googleRetry}</button>
         </> : <>
           <p id="passkey-gate-description">{recovery ? t.login.passkeyRecoveryAccountHelp : setup ? t.login.passkeyDescription : options ? t.login.passkeyOptionsDescription : t.login.passkeySignInDescription}</p>
+          {!setup && deviceUnlockExpired && <p className="passkey-remember-expired notice notice-warning" role="status">{t.login.passkeyRememberExpired(deviceUnlockExpired)}</p>}
           {setup && <>
             <ol className="passkey-steps" aria-label={recovery ? t.login.passkeyRecoverySetupTitle : t.login.passkeySetupTitle}>
               {[t.login.passkeyStepGoogle, t.login.passkeyStepCreate, t.login.passkeyStepVerify].map((step, index) => <li key={step} aria-current={currentStep === index ? 'step' : undefined}>{step}</li>)}

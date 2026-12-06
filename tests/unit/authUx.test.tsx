@@ -100,24 +100,36 @@ describe('authentication guidance', () => {
     expect(screen.getByRole('button', { name: 'Sign in with a passkey' }).classList.contains('passkey-primary')).toBe(true)
   })
 
-  it('lets returning users opt in to skip passkey for 1 or 7 days from the sign-in screen', () => {
+  it('lets returning users skip the passkey for 1 or 7 days, defaulting to 7, and says the window does not renew', () => {
     seedReturningBrowser()
-    const oneDay = gate()
+    const sevenDays = gate()
     const remember = screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }) as HTMLInputElement
     fireEvent.click(remember)
     expect(remember.getAttribute('aria-describedby')).toBeTruthy()
     expect(screen.getByText(/Do not use on a shared device/)).toBeTruthy()
+    expect(screen.getByText(/does not renew by itself/)).toBeTruthy()
+    expect(screen.getByText(/^Opens automatically until /)).toBeTruthy()
     expect(screen.getByRole('radiogroup', { name: 'How long to open automatically' })).toBeTruthy()
-    expect((screen.getByRole('radio', { name: '1 day' }) as HTMLInputElement).checked).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
-    expect(oneDay.onUnlock).toHaveBeenCalledWith(1, true, 'test-token')
-    oneDay.unmount()
-
-    const sevenDays = gate()
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }))
-    fireEvent.click(screen.getByRole('radio', { name: '7 days' }))
+    expect((screen.getByRole('radio', { name: 'Trust this device (7 days)' }) as HTMLInputElement).checked).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
     expect(sevenDays.onUnlock).toHaveBeenCalledWith(7, true, 'test-token')
+    sevenDays.unmount()
+
+    const oneDay = gate()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Just 1 day' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
+    expect(oneDay.onUnlock).toHaveBeenCalledWith(1, true, 'test-token')
+  })
+
+  it('explains an expired automatic unlock and re-offers the same window', () => {
+    seedReturningBrowser()
+    const actions = gate({ deviceUnlockExpired: 7 })
+    expect(screen.getByText(/Automatic unlock on this browser \(7 days\) has ended/)).toBeTruthy()
+    expect((screen.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }) as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByRole('radio', { name: 'Trust this device (7 days)' }) as HTMLInputElement).checked).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with a passkey' }))
+    expect(actions.onUnlock).toHaveBeenCalledWith(7, true, 'test-token')
   })
 
   it('offers explicit alternatives after dismissal and retries with the full browser chooser', () => {
