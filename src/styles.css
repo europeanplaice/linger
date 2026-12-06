@@ -761,6 +761,8 @@ html.session-restoring .landing {
 .passkey-delete-dialog input { width: 100%; min-height: 44px; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: .4rem; padding: .5rem; }
 .passkey-delete-dialog form > p { margin-block: .75rem; }
 .passkey-device-btn { margin-top: 0.5rem; text-align: start; }
+.passkey-device-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.passkey-device-actions .passkey-device-btn { margin-top: 0; }
 .passkey-remove-btn:hover, .passkey-device-btn:hover { color: var(--text); border-color: var(--text-muted); }
 .passkey-settings button:disabled { cursor: default; opacity: 0.6; }
 .passkey-settings-body > p { margin-block: 0.75rem; }
@@ -878,28 +880,6 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   border-top: 1px solid var(--border);
   font-size: var(--font-size-ui-sm);
   color: var(--text-muted);
-}
-.landing-tech-details {
-  margin: 1rem 0 1.25rem;
-  padding: 0.25rem 0;
-  border: none;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  border-radius: 0;
-  background: transparent;
-}
-.landing-tech-details summary {
-  cursor: pointer;
-  min-height: 44px;
-  display: flex;
-  align-items: center;
-  font-size: 0.9rem;
-  font-weight: 500;
-  color: var(--text);
-}
-.landing-tech-details p {
-  margin-top: 0.25rem;
-  padding-bottom: 0.65rem;
 }
 .landing-faq {
   margin: 1rem 0 0;

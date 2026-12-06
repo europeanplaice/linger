@@ -106,19 +106,6 @@ export function Landing({ passkeyGate, onLockVault, onSignIn, onUseAnotherAccoun
         <section id="about">
           <h2>{l.whatIsTitle}</h2>
           <p>{l.whatIsBody1}</p>
-          <p>
-            {l.whatIsBody2ScopePrefix}
-            <code>drive.file</code>
-            {l.whatIsBody2ScopeMid1}
-            <code>openid</code>
-            {l.whatIsBody2ScopeMid2}
-            <code>email</code>
-            {l.whatIsBody2ScopeMid3}
-            <code>drive.file</code>
-            {l.whatIsBody2ScopeMid4}
-            <strong>{l.whatIsBody2ScopeStrong}</strong>
-            {l.whatIsBody2ScopeSuffix}
-          </p>
         </section>
 
         <section>
@@ -133,59 +120,11 @@ export function Landing({ passkeyGate, onLockVault, onSignIn, onUseAnotherAccoun
         <section>
           <h2>{l.privacyTitle}</h2>
           <p>{l.privacySummary}</p>
-          <details className="landing-tech-details">
-            <summary>{l.privacyTechSummary}</summary>
-            <p>
-              {l.privacyTechBody1Prefix}
-              <code>linger_diary/</code>
-              {l.privacyTechBody1Suffix}
-            </p>
-          </details>
           <p>
             {l.privacyPolicyPrefix}
             <a href="/privacy">{l.privacyPolicyLink}</a>
             {l.privacyPolicySuffix}
           </p>
-        </section>
-
-        <section>
-          <h2>{l.verifyTitle}</h2>
-          <p>{l.verifyIntro}</p>
-          <ol>
-            <li>
-              <strong>{l.verifyStep1Title}</strong> — {l.verifyStep1Before}
-              <a
-                href="https://myaccount.google.com/permissions"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {l.verifyStep1Link}
-              </a>
-              {l.verifyStep1Mid}
-              <code>drive.file</code>
-              {l.verifyStep1After}
-            </li>
-            <li>
-              <strong>{l.verifyStep2Title}</strong> — {l.verifyStep2Part1}
-              <code>/api/drive/…</code>
-              {l.verifyStep2Part2}
-              <code>accounts.google.com</code>
-              {l.verifyStep2Part3}
-              <code>api.github.com</code>
-              {l.verifyStep2Part4}
-            </li>
-            <li>
-              <strong>{l.verifyStep3Title}</strong> — {l.verifyStep3Before}
-              <a
-                href="https://github.com/europeanplaice/linger"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {l.verifyStep3Link}
-              </a>
-              {l.verifyStep3After}
-            </li>
-          </ol>
         </section>
 
         <section id="faq">

@@ -6,7 +6,7 @@ test('renderLanding produces HTML with key marketing sections', () => {
   expect(html).toContain('login-screen')
   expect(html).toContain('Features')
   expect(html).toContain('Data')
-  expect(html).toContain('drive.file')
+  expect(html).toContain('Google Drive')
 })
 
 test('renderLanding output is non-empty and contains the landing wrapper and landmarks', () => {
