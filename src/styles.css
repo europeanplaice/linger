@@ -6749,11 +6749,16 @@ dialog:not([open]) {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
 }
+.demo-settings-account .settings-item-description,
+.demo-settings-note .settings-item-description {
+  padding-inline: 1.35rem;
+}
 .demo-settings-account .demo-settings-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.75rem;
+  padding-inline: 1.35rem;
 }
 .demo-settings-note p {
   margin: 0;
