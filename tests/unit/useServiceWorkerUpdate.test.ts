@@ -3,8 +3,6 @@ import { renderHook, act } from '@testing-library/react'
 import { useServiceWorkerUpdate } from '../../src/hooks/useServiceWorkerUpdate'
 import { StrictMode, createElement } from 'react'
 
-const UPDATE_BANNER_DELAY = 30 * 60 * 1000 // 30 minutes
-
 interface MockWorkerOptions {
   deployVersion?: string | null
   cacheName?: string | null
@@ -57,7 +55,6 @@ let originalDEV: boolean
 beforeEach(() => {
   originalDEV = import.meta.env.DEV
   ;(import.meta.env as Record<string, unknown>).DEV = false
-  sessionStorage.clear()
   vi.stubGlobal('location', { reload: vi.fn() })
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
   vi.useFakeTimers()
@@ -118,12 +115,11 @@ describe('useServiceWorkerUpdate', () => {
     const reg = new MockRegistration()
     reg.waiting = new MockServiceWorker()
     Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: makeMockContainer(reg) })
-    const { result } = renderHook(() => useServiceWorkerUpdate(false, true))
+    renderHook(() => useServiceWorkerUpdate(false, true))
     await act(async () => {})
-    act(() => { document.dispatchEvent(new Event('visibilitychange')); vi.advanceTimersByTime(UPDATE_BANNER_DELAY) })
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
     expect(reg.waiting.postMessage).not.toHaveBeenCalledWith('SKIP_WAITING')
     expect(window.location.reload).not.toHaveBeenCalled()
-    expect(result.current.updatePending).toBe(true)
   })
 
   it('does not reload a page that becomes visible during activation', async () => {
@@ -377,140 +373,6 @@ describe('useServiceWorkerUpdate', () => {
     })
   })
 
-  describe('updatePending banner', () => {
-    it('shows a waiting update immediately', async () => {
-      const reg = new MockRegistration()
-      reg.waiting = new MockServiceWorker()
-      Object.defineProperty(navigator, 'serviceWorker', {
-        configurable: true,
-        value: makeMockContainer(reg),
-      })
-      const { result } = renderHook(() => useServiceWorkerUpdate(false))
-      await act(async () => {})
-
-      expect(result.current.updatePending).toBe(true)
-    })
-
-    it('sets updatePending=true after 30 minutes when a waiting SW is present', async () => {
-      const reg = new MockRegistration()
-      reg.waiting = new MockServiceWorker()
-      Object.defineProperty(navigator, 'serviceWorker', {
-        configurable: true,
-        value: makeMockContainer(reg),
-      })
-      const { result } = renderHook(() => useServiceWorkerUpdate(false))
-      await act(async () => {})
-
-      act(() => { vi.advanceTimersByTime(UPDATE_BANNER_DELAY) })
-
-      expect(result.current.updatePending).toBe(true)
-    })
-
-    it('does not set updatePending when no waiting SW after 30 minutes', async () => {
-      const reg = new MockRegistration()
-      // No waiting SW
-      Object.defineProperty(navigator, 'serviceWorker', {
-        configurable: true,
-        value: makeMockContainer(reg),
-      })
-      const { result } = renderHook(() => useServiceWorkerUpdate(false))
-      await act(async () => {})
-
-      act(() => { vi.advanceTimersByTime(UPDATE_BANNER_DELAY) })
-
-      expect(result.current.updatePending).toBe(false)
-    })
-
-    it('sets updatePending=true when a new SW arrives and 30 minutes pass', async () => {
-      const reg = new MockRegistration()
-      const installing = new MockServiceWorker()
-      const container = makeMockContainer(reg, true)
-      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: container })
-      const { result } = renderHook(() => useServiceWorkerUpdate(true))
-      await act(async () => {})
-
-      // New SW arrives while user is editing
-      act(() => {
-        reg.installing = installing
-        reg.dispatchEvent(new Event('updatefound'))
-      })
-      await act(async () => {
-        installing.state = 'installed'
-        reg.waiting = installing
-        installing.dispatchEvent(new Event('statechange'))
-      })
-
-      act(() => { vi.advanceTimersByTime(UPDATE_BANNER_DELAY) })
-
-      expect(result.current.updatePending).toBe(true)
-    })
-
-    it('ignores sw.ready resolution after unmount (cancelled flag)', async () => {
-      const reg = new MockRegistration()
-      reg.waiting = new MockServiceWorker()
-      let resolveReady!: (r: MockRegistration) => void
-      const readyPromise = new Promise<MockRegistration>((res) => { resolveReady = res })
-      const container = Object.assign(new EventTarget(), {
-        controller: {},
-        ready: readyPromise,
-      })
-      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: container })
-
-      const { result, unmount } = renderHook(() => useServiceWorkerUpdate(false))
-      unmount()
-
-      // sw.ready resolves after unmount
-      await act(async () => { resolveReady(reg) })
-      act(() => { vi.advanceTimersByTime(UPDATE_BANNER_DELAY) })
-
-      expect(result.current.updatePending).toBe(false)
-    })
-
-    it('dismissUpdate resets updatePending to false', async () => {
-      const reg = new MockRegistration()
-      reg.waiting = new MockServiceWorker()
-      Object.defineProperty(navigator, 'serviceWorker', {
-        configurable: true,
-        value: makeMockContainer(reg),
-      })
-      const { result } = renderHook(() => useServiceWorkerUpdate(false))
-      await act(async () => {})
-
-      act(() => { vi.advanceTimersByTime(UPDATE_BANNER_DELAY) })
-      expect(result.current.updatePending).toBe(true)
-
-      act(() => { result.current.dismissUpdate() })
-      expect(result.current.updatePending).toBe(false)
-    })
-  })
-
-  describe('manual update', () => {
-    it('activates and reloads a visible signed-in session when requested', async () => {
-      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
-      const reg = new MockRegistration()
-      reg.waiting = new MockServiceWorker()
-      const container = makeMockContainer(reg)
-      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: container })
-      const { result } = renderHook(() => useServiceWorkerUpdate(false, true))
-      await act(async () => {})
-      act(() => { result.current.applyUpdate() })
-      expect(reg.waiting.postMessage).toHaveBeenCalledWith('SKIP_WAITING')
-      act(() => { container.dispatchEvent(new Event('controllerchange')) })
-      expect(window.location.reload).toHaveBeenCalledOnce()
-    })
-
-    it('does not apply a manual update while edits are unsaved', async () => {
-      const reg = new MockRegistration()
-      reg.waiting = new MockServiceWorker()
-      Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: makeMockContainer(reg) })
-      const { result } = renderHook(() => useServiceWorkerUpdate(true, true))
-      await act(async () => {})
-      act(() => { result.current.applyUpdate() })
-      expect(reg.waiting.postMessage).not.toHaveBeenCalledWith('SKIP_WAITING')
-      expect(window.location.reload).not.toHaveBeenCalled()
-    })
-  })
-
   describe('reload safety', () => {
     it('reloads only once even if controllerchange fires multiple times', async () => {
       const reg = new MockRegistration()
@@ -558,39 +420,38 @@ describe('useServiceWorkerUpdate', () => {
     })
   })
 
-  describe('version filtering and dismissal persistence', () => {
-    it('suppresses updatePending and auto-apply when waiting SW has the same deployVersion', async () => {
+  describe('version filtering', () => {
+    it('suppresses auto-apply when waiting SW has the same deployVersion', async () => {
       const reg = new MockRegistration()
       reg.waiting = new MockServiceWorker({ deployVersion: 'test-version', cacheName: 'linger-same' })
       Object.defineProperty(navigator, 'serviceWorker', {
         configurable: true,
         value: makeMockContainer(reg),
       })
-      const { result } = renderHook(() => useServiceWorkerUpdate(false))
+      renderHook(() => useServiceWorkerUpdate(false))
       await act(async () => {})
 
-      expect(result.current.updatePending).toBe(false)
       expect(reg.waiting.postMessage).not.toHaveBeenCalledWith('SKIP_WAITING')
       expect(window.location.reload).not.toHaveBeenCalled()
     })
 
-    it('falls back to updatePending=true when waiting SW does not respond within timeout', async () => {
+    it('falls back to auto-apply when waiting SW does not respond within timeout', async () => {
       const reg = new MockRegistration()
       reg.waiting = new MockServiceWorker({ replyToVersion: false })
       Object.defineProperty(navigator, 'serviceWorker', {
         configurable: true,
         value: makeMockContainer(reg),
       })
-      const { result } = renderHook(() => useServiceWorkerUpdate(false, true))
+      renderHook(() => useServiceWorkerUpdate(false))
       await act(async () => {})
-      expect(result.current.updatePending).toBe(false)
+      expect(reg.waiting.postMessage).not.toHaveBeenCalledWith('SKIP_WAITING')
 
       await act(async () => { vi.advanceTimersByTime(500) })
-      expect(result.current.updatePending).toBe(true)
+      expect(reg.waiting.postMessage).toHaveBeenCalledWith('SKIP_WAITING')
     })
 
     it.each(['dev', '__DEPLOY_VERSION__'])(
-      'does not suppress update when waiting SW reports %s',
+      'does not suppress auto-apply when waiting SW reports %s',
       async (deployVersion) => {
         const reg = new MockRegistration()
         reg.waiting = new MockServiceWorker({ deployVersion, cacheName: 'linger-other' })
@@ -598,40 +459,14 @@ describe('useServiceWorkerUpdate', () => {
           configurable: true,
           value: makeMockContainer(reg),
         })
-        const { result } = renderHook(() => useServiceWorkerUpdate(false, true))
+        renderHook(() => useServiceWorkerUpdate(false))
         await act(async () => {})
 
-        expect(result.current.updatePending).toBe(true)
+        expect(reg.waiting.postMessage).toHaveBeenCalledWith('SKIP_WAITING')
       },
     )
 
-    it('persists dismissal in sessionStorage per version and re-shows for a newer version', async () => {
-      const reg = new MockRegistration()
-      reg.waiting = new MockServiceWorker({ deployVersion: 'v2', cacheName: 'linger-v2' })
-      Object.defineProperty(navigator, 'serviceWorker', {
-        configurable: true,
-        value: makeMockContainer(reg),
-      })
-      const first = renderHook(() => useServiceWorkerUpdate(false, true))
-      await act(async () => {})
-      expect(first.result.current.updatePending).toBe(true)
-
-      act(() => { first.result.current.dismissUpdate() })
-      expect(first.result.current.updatePending).toBe(false)
-      first.unmount()
-
-      const second = renderHook(() => useServiceWorkerUpdate(false, true))
-      await act(async () => {})
-      expect(second.result.current.updatePending).toBe(false)
-      second.unmount()
-
-      reg.waiting = new MockServiceWorker({ deployVersion: 'v3', cacheName: 'linger-v3' })
-      const third = renderHook(() => useServiceWorkerUpdate(false, true))
-      await act(async () => {})
-      expect(third.result.current.updatePending).toBe(true)
-    })
-
-    it('shows updatePending when a newer SW arrives after a same-version waiting SW was suppressed', async () => {
+    it('auto-applies when a newer SW arrives after a same-version waiting SW was suppressed', async () => {
       const reg = new MockRegistration()
       reg.waiting = new MockServiceWorker({ deployVersion: 'test-version', cacheName: 'linger-same' })
       const installing = new MockServiceWorker({ deployVersion: 'v2', cacheName: 'linger-v2' })
@@ -639,9 +474,9 @@ describe('useServiceWorkerUpdate', () => {
         configurable: true,
         value: makeMockContainer(reg),
       })
-      const { result } = renderHook(() => useServiceWorkerUpdate(false, true))
+      renderHook(() => useServiceWorkerUpdate(false))
       await act(async () => {})
-      expect(result.current.updatePending).toBe(false)
+      expect(reg.waiting.postMessage).not.toHaveBeenCalledWith('SKIP_WAITING')
 
       act(() => {
         reg.installing = installing
@@ -652,7 +487,7 @@ describe('useServiceWorkerUpdate', () => {
         reg.waiting = installing
         installing.dispatchEvent(new Event('statechange'))
       })
-      expect(result.current.updatePending).toBe(true)
+      expect(installing.postMessage).toHaveBeenCalledWith('SKIP_WAITING')
     })
   })
 })

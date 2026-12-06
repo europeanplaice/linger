@@ -49,8 +49,6 @@ export const ja: Dictionary = {
     legacyRecoveryError: '以前のデータを取り込めませんでした。端末内に保持しています。アカウントと保存領域を確認してください。',
     noEntriesHint: 'まだ日記がありません。今日から書き始めましょう！',
     loading: '読み込み中...',
-    updateAvailable: 'アップデートがあります。作業内容を保存してください。再ログインが必要になる場合があります。',
-    updateNow: '更新',
     conflictedDraftsNotice: (count: number) => `未解決の競合が${count}件あります:`,
     editingElsewhere: '別の端末またはタブでこの日付を編集中です。',
     remoteImporting: '別の端末で日記を取り込み中です…',

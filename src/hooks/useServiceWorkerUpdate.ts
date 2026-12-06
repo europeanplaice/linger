@@ -1,11 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import { useLatestRef } from './useEvent'
 
 export interface ServiceWorkerUpdateHandle {
   triggerUpdateCheck: () => void
-  updatePending: boolean
-  dismissUpdate: () => void
-  applyUpdate: () => void
 }
 
 interface WaitingVersionInfo {
@@ -13,24 +10,7 @@ interface WaitingVersionInfo {
   cacheName: string | null
 }
 
-const DISMISSED_SW_VERSION_KEY = 'linger_dismissed_sw_version'
 const VERSION_QUERY_TIMEOUT_MS = 500
-
-function readDismissedVersion(): string | null {
-  try {
-    return sessionStorage.getItem(DISMISSED_SW_VERSION_KEY)
-  } catch {
-    return null
-  }
-}
-
-function writeDismissedVersion(version: string): void {
-  try {
-    sessionStorage.setItem(DISMISSED_SW_VERSION_KEY, version)
-  } catch {
-    /* Ignore storage failures in restricted contexts. */
-  }
-}
 
 function readWaitingVersion(worker: ServiceWorker): Promise<WaitingVersionInfo | null> {
   if (typeof MessageChannel === 'undefined') return Promise.resolve(null)
@@ -77,10 +57,6 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
   const regRef = useRef<ServiceWorkerRegistration | null>(null)
   // Reloading discards in-memory credentials as well as unsaved edits.
   const reloadBlocked = useLatestRef(editorDirty || sessionActive)
-  const editorDirtyRef = useLatestRef(editorDirty)
-  const [updatePending, setUpdatePending] = useState(false)
-  const applyUpdateRef = useRef<() => void>(() => {})
-  const waitingVersionKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!('serviceWorker' in navigator) || import.meta.env.DEV) return
@@ -91,13 +67,12 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
     let reloadReady = false
     let reloaded = false
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined
-    let manualUpdate = false
     let checkedWorker: ServiceWorker | null = null
     let updateAvailable = false
     const listeners: (() => void)[] = []
 
     function canReload() {
-      return !cancelled && (manualUpdate ? !editorDirtyRef.current : !reloadBlocked.current && document.visibilityState === 'hidden')
+      return !cancelled && !reloadBlocked.current && document.visibilityState === 'hidden'
     }
 
     function finishActivation() {
@@ -130,21 +105,9 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
       if (cancelled || checkedWorker !== worker) return
       if (isSameDeployVersion(info?.deployVersion ?? null)) {
         updateAvailable = false
-        waitingVersionKeyRef.current = null
-        setUpdatePending(false)
         return
       }
       updateAvailable = true
-      const versionKey = info?.cacheName || info?.deployVersion || null
-      waitingVersionKeyRef.current = versionKey
-      const dismissed = versionKey !== null && readDismissedVersion() === versionKey
-      setUpdatePending(!dismissed)
-      maybeApply()
-    }
-
-    applyUpdateRef.current = () => {
-      if (editorDirtyRef.current) return
-      manualUpdate = true
       maybeApply()
     }
 
@@ -182,21 +145,13 @@ export function useServiceWorkerUpdate(editorDirty: boolean, sessionActive = fal
     return () => {
       cancelled = true
       regRef.current = null
-      waitingVersionKeyRef.current = null
       document.removeEventListener('visibilitychange', handleVisibility)
       listeners.forEach(remove => remove())
-      applyUpdateRef.current = () => {}
       clearTimeout(fallbackTimer)
     }
-  }, [reloadBlocked, editorDirtyRef])
+  }, [reloadBlocked])
 
   return {
     triggerUpdateCheck: () => regRef.current?.update(),
-    updatePending,
-    dismissUpdate: () => {
-      if (waitingVersionKeyRef.current) writeDismissedVersion(waitingVersionKeyRef.current)
-      setUpdatePending(false)
-    },
-    applyUpdate: () => applyUpdateRef.current(),
   }
 }

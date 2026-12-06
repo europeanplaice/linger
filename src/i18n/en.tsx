@@ -48,8 +48,6 @@ export const en = {
     legacyRecoveryError: 'The older data could not be imported. It has been kept on this device; check the account and available storage.',
     noEntriesHint: 'No entries yet. Start by writing today\'s diary.',
     loading: 'Loading…',
-    updateAvailable: 'An update is available. Save your work first; you may need to sign in again.',
-    updateNow: 'Update',
     conflictedDraftsNotice: (count: number) => `${count} ${count === 1 ? 'entry has' : 'entries have'} an unresolved conflict:`,
     editingElsewhere: 'Another device or tab is currently editing this date.',
     remoteImporting: 'Importing entries on another device…',

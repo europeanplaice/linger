@@ -93,9 +93,6 @@ export interface AuthenticatedAppProps {
   fontSizeControl: ReturnType<typeof useFontSize>
   editorDirty: boolean
   onEditorDirtyChange: (dirty: boolean) => void
-  updatePending: boolean
-  dismissUpdate: () => void
-  applyUpdate: () => void
 }
 
 export function AuthenticatedApp({
@@ -106,9 +103,6 @@ export function AuthenticatedApp({
   fontSizeControl,
   editorDirty,
   onEditorDirtyChange,
-  updatePending,
-  dismissUpdate,
-  applyUpdate,
 }: AuthenticatedAppProps) {
   const { t } = useI18n()
   const {
@@ -430,10 +424,10 @@ export function AuthenticatedApp({
   }, [socket.connected, socket.send, editorDirty, selectedDate])
 
   useEffect(() => {
-    if (!socketToast || remoteBulkOperation || updatePending) return
+    if (!socketToast || remoteBulkOperation) return
     const timer = setTimeout(() => setSocketToast(null), 6_000)
     return () => clearTimeout(timer)
-  }, [socketToast, remoteBulkOperation, updatePending])
+  }, [socketToast, remoteBulkOperation])
 
   useEffect(() => {
     if (!isSignedIn) {
@@ -939,21 +933,12 @@ export function AuthenticatedApp({
           </div>
         </div>
       )}
-      {!bgSaveAlert && updatePending && (
-        <div className="update-banner notice notice-info" role="status">
-          <span>{t.app.updateAvailable}</span>
-          <div className="notice-actions">
-            <button className="notice-action" onClick={applyUpdate} disabled={editorDirty || hasBackgroundSaves}>{t.app.updateNow}</button>
-            <button className="update-banner-dismiss" onClick={dismissUpdate} aria-label={t.common.close}>✕</button>
-          </div>
-        </div>
-      )}
-      {!bgSaveAlert && !updatePending && remoteBulkOperation && (
+      {!bgSaveAlert && remoteBulkOperation && (
         <div className="update-banner notice notice-info" role="status">
           <span>{remoteBulkOperation === 'import' ? t.app.remoteImporting : t.app.remoteMigrating}</span>
         </div>
       )}
-      {!bgSaveAlert && !updatePending && !remoteBulkOperation && socketToast && (
+      {!bgSaveAlert && !remoteBulkOperation && socketToast && (
         <div className="update-banner notice notice-info" role="status">
           <span>{socketToast.message}</span>
           <div className="notice-actions">

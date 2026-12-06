@@ -131,9 +131,6 @@ interface AppContentProps {
   fontSizeControl: ReturnType<typeof useFontSize>
   editorDirty: boolean
   onEditorDirtyChange: (dirty: boolean) => void
-  updatePending: boolean
-  dismissUpdate: () => void
-  applyUpdate: () => void
   restoringDate: string
   inDemo: boolean
   showLanding: boolean
@@ -152,9 +149,6 @@ function AppContent({
   fontSizeControl,
   editorDirty,
   onEditorDirtyChange,
-  updatePending,
-  dismissUpdate,
-  applyUpdate,
   restoringDate,
   inDemo,
   showLanding,
@@ -241,9 +235,6 @@ function AppContent({
           fontSizeControl={fontSizeControl}
           editorDirty={editorDirty}
           onEditorDirtyChange={onEditorDirtyChange}
-          updatePending={updatePending}
-          dismissUpdate={dismissUpdate}
-          applyUpdate={applyUpdate}
         />
       </Suspense>
     )
@@ -278,7 +269,7 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   const [passkeyInitialView, setPasskeyInitialView] = useState<'welcome' | 'setup'>('welcome')
   const inDemo = demoMode && status !== 'signedIn' && !tokenExpired && !(status === 'initializing' && hadSession)
 
-  const { triggerUpdateCheck, updatePending, dismissUpdate, applyUpdate } = useServiceWorkerUpdate(
+  const { triggerUpdateCheck } = useServiceWorkerUpdate(
     editorDirty,
     inDemo || status !== 'signedOut' || vaultStatus === 'unlocked' || vaultBusy || signingIn || setupEmail !== null,
   )
@@ -368,9 +359,6 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
         fontSizeControl={fontSizeControl}
         editorDirty={editorDirty}
         onEditorDirtyChange={setEditorDirty}
-        updatePending={updatePending}
-        dismissUpdate={dismissUpdate}
-        applyUpdate={applyUpdate}
         restoringDate={restoringDate}
         inDemo={inDemo}
         showLanding={showLanding}
