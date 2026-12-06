@@ -6,9 +6,9 @@ import { enableTabSession } from '../lib/tabSession'
 import type { RememberDays } from '../lib/tabSession'
 import { RememberDeviceChoice } from './RememberDeviceChoice'
 
-export function RememberDevicePrompt({ onClose, retryDays, onSaved }: { onClose: () => void; retryDays?: 1 | 7; onSaved?: () => void }) {
+export function RememberDevicePrompt({ onClose, retryDays, initialDays, onSaved }: { onClose: () => void; retryDays?: 1 | 7; initialDays?: 1 | 7; onSaved?: () => void }) {
   const { t } = useI18n()
-  const [days, setDays] = useState<RememberDays>(retryDays ?? 0)
+  const [days, setDays] = useState<RememberDays>(retryDays ?? initialDays ?? 0)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<'save' | 'cancelled' | null>(retryDays ? 'save' : null)
   const titleId = useId()

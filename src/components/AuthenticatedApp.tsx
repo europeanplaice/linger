@@ -20,6 +20,7 @@ import { useLatestRef } from '../hooks/useEvent'
 import { useS3Backfill } from '../hooks/useS3Backfill'
 import { Keyboard } from 'lucide-react'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
+import { DeviceUnlockNotice } from './DeviceUnlockNotice'
 import { PasskeySettings } from './PasskeySettings'
 import { SessionExpiredModal } from './SessionExpiredModal'
 import type { AccountSwitchAvailability } from './SessionExpiredModal'
@@ -1158,6 +1159,7 @@ export function AuthenticatedApp({
       </AnimatePresence>
       <main className="main" id="main-content" tabIndex={-1}>
         {rememberDeviceRetry && <RememberDevicePrompt retryDays={rememberDeviceRetry} onClose={dismissRememberDevice} />}
+        <DeviceUnlockNotice userId={vaultUserId} />
         <EntryEditor
           key={`account:${googleSub ?? email ?? 'unknown'}`}
           date={selectedDate}

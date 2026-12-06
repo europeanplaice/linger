@@ -147,7 +147,7 @@ describe('split-key device unlock and cross-tab handoff', () => {
     unlockVaultWithKey(userId, rawKey)
     const savedExpiry = await enableTabSession(7)
     expect(savedExpiry).toBe(expiresAt)
-    expect(await readDeviceSession(userId)).toMatchObject({ expiresAt, revocationPending: false })
+    expect(await readDeviceSession(userId)).toMatchObject({ expiresAt, days: 7, revocationPending: false })
 
     const idbRecord = await readIdbRecord()
     expect(idbRecord).toMatchObject({ version: 2, userId, expiresAt })
@@ -172,8 +172,24 @@ describe('split-key device unlock and cross-tab handoff', () => {
     expect(getVaultHandoffKey(userId)).toBeNull()
     clearVaultKey()
     fetchMock.mockClear()
-    expect(await restoreTabSession()).toBe('missing')
+    const onExpired = vi.fn()
+    expect(await restoreTabSession(() => true, undefined, onExpired)).toBe('expired')
+    expect(onExpired).toHaveBeenCalledWith(7)
+    expect(await readDeviceSession(userId)).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
+
+    // Legacy v2 record written without a stored `days` field still reports expiry.
+    await writeIdbRecord({
+      version: 2,
+      id: crypto.randomUUID(),
+      userId,
+      expiresAt: Date.now() - 1000,
+      encrypted: { iv: 'iv', ciphertext: 'ciphertext' },
+    })
+    const onLegacyExpired = vi.fn()
+    expect(await restoreTabSession(() => true, undefined, onLegacyExpired)).toBe('expired')
+    expect(onLegacyExpired).toHaveBeenCalledWith(null)
+    expect(await readDeviceSession(userId)).toBeNull()
   })
 
   it('rejects a tampered IndexedDB record whose expiresAt or userId fails AAD verification', async () => {

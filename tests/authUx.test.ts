@@ -152,7 +152,7 @@ test('opts in to skip passkey on this browser and restores after reload', async 
 
   await page.goto(baseUrl)
   await page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }).check()
-  await page.getByRole('radio', { name: '7 days' }).check()
+  await page.getByRole('radio', { name: 'Trust this device (7 days)' }).check()
   await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click()
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
   expect(await page.evaluate(() => (window as unknown as { __loginCalls?: number }).__loginCalls ?? 0)).toBe(1)

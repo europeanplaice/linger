@@ -9,6 +9,7 @@ import type { PasskeyPhase } from '../lib/authFeedback'
 import { forgetDeviceSession, readDeviceSession } from '../lib/tabSession'
 import type { DeviceSessionStatus } from '../lib/tabSession'
 import { subscribeVaultHandoff } from '../lib/vaultHandoff'
+import { formatDeviceUnlockRemaining } from './RememberDeviceChoice'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
 
 export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSignal = 0, connectedSessionsCount = null }: { userId: string | null; busy: boolean; error: string | null; onAdd: () => Promise<void>; phase?: PasskeyPhase | null; refreshSignal?: number; connectedSessionsCount?: number | null }) {
@@ -217,14 +218,17 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       })}
     </ul>}
     {deviceSession && <>
-      {!deviceSession.revocationPending && <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(deviceSession.expiresAt)}</p>}
+      {!deviceSession.revocationPending && (() => {
+        const remaining = formatDeviceUnlockRemaining(deviceSession.expiresAt, t.login)
+        return <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(deviceSession.expiresAt)}{remaining ? ` · ${remaining}` : ''}</p>
+      })()}
       <button className="passkey-device-btn" type="button" disabled={busy || forgetting || choosingSignIn} onClick={() => { void forget() }}>
         {deviceSession.revocationPending ? t.login.passkeyForgetRetry : t.login.passkeyForgetDevice}
       </button>
     </>}
     {(forgetError || deviceSession?.revocationPending) && <p className={`notice ${forgetError ? 'notice-error' : 'notice-warning'}`} role="alert">{forgetError ? t.login.passkeyForgetError : t.login.passkeyForgetPending}</p>}
     <button ref={signInChoiceButton} className="passkey-device-btn" type="button" disabled={busy || !userId || forgetting} aria-expanded={choosingSignIn} onClick={() => setChoosingSignIn(value => !value)}>{t.login.passkeyRememberPrompt}</button>
-    {choosingSignIn && <RememberDevicePrompt onSaved={() => {
+    {choosingSignIn && <RememberDevicePrompt initialDays={deviceSession && !deviceSession.revocationPending ? (deviceSession.days ?? 7) : undefined} onSaved={() => {
       setForgetError(false)
       setStatus(t.login.passkeyRememberSaved)
     }} onClose={() => {

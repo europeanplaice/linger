@@ -152,7 +152,7 @@ function AppContent({
     signIn,
     retryAfterExpired,
     vaultStatus, vaultBusy, vaultError, setupPasskey, setupEmail, beginSetup, cancelSetup, unlockPasskey, lockVault, clearVaultError,
-    vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice,
+    vaultPhase, googleConnection, retryGoogleConnection, savedSessionConnection, retrySavedSession, rememberDeviceRetry, dismissRememberDevice, deviceUnlockExpired,
   } = auth
 
   const initialDemoLangAppliedRef = useRef(false)
@@ -174,7 +174,7 @@ function AppContent({
     <PasskeyGate phase={vaultPhase} busy={vaultBusy} error={vaultError} setupEmail={setupEmail} onBeginSetup={beginSetup} onCancelSetup={cancelSetup}
       onSetup={(remember, recovery, token) => { void setupPasskey(remember, recovery, token) }} onUnlock={(remember, preferImmediate, token) => { void unlockPasskey(remember, preferImmediate, token) }}
       onClearError={clearVaultError} savedSessionConnection={savedSessionConnection} onRetrySavedSession={retrySavedSession}
-      onTryDemo={handleEnterDemo} initialView={passkeyInitialView} />
+      onTryDemo={handleEnterDemo} initialView={passkeyInitialView} deviceUnlockExpired={deviceUnlockExpired} />
   ) : undefined
   const restoringScreen = <RestoringScreen selectedDate={restoringDate} cachedContent={startupPreview?.date === restoringDate ? startupPreview.content : undefined} />
   const authResolved = status === 'signedOut'

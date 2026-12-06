@@ -695,6 +695,10 @@ html.session-restoring .landing {
 .passkey-duration { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-block: .5rem; }
 .passkey-duration select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: .4rem; min-height: 44px; padding: .4rem; }
 .passkey-remember-prompt { margin: 1rem auto; padding: 1rem; width: min(calc(100% - 2rem), 36rem); max-height: 45dvh; overflow-y: auto; flex-shrink: 0; border: 1px solid var(--border); border-radius: .75rem; background: var(--bg); }
+.passkey-remember-note.passkey-remember-until { color: var(--text); }
+.device-unlock-notice { margin: 0.75rem auto; padding: 0.75rem 1rem; width: min(calc(100% - 2rem), 42rem); flex-shrink: 0; border: 1px solid var(--border); border-radius: .75rem; background: var(--bg); }
+.device-unlock-notice p { margin: 0 0 .5rem; font-size: .85rem; line-height: 1.6; color: var(--text-muted); }
+.device-unlock-notice-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .passkey-remember-prompt h2 { font-size: 1rem; }
 .passkey-remember-prompt p:not(.notice) { font-size: .85rem; color: var(--text-muted); line-height: 1.6; }
 .login-account { overflow-wrap: anywhere; }
