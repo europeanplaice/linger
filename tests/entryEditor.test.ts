@@ -389,6 +389,12 @@ test.describe('EntryEditor — date header', () => {
     await renderEditor(page, { date: '2024-09-30', initialContent: 'past year content', version: '1' })
     await expect(page.locator('button.btn-menu')).toBeVisible()
 
+    // The date text slides in after navigation; measure only once it has settled.
+    await expect.poll(() => page.evaluate(() => {
+      const el = document.querySelector('.entry-date-text')
+      return el ? getComputedStyle(el).transform : null
+    })).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/)
+
     const longDate = await measureHeader()
     expect(longDate.prevLeft - longDate.menuRight).toBeGreaterThanOrEqual(16)
     expect(longDate.monthDayLeft).not.toBeNull()
