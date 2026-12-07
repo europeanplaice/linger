@@ -3902,6 +3902,56 @@ test.describe('EntryEditor — fast-forward entry navigation', () => {
     expect(await page.evaluate(() => window.editorHarness.prevDayCount())).toBe(0)
   })
 
+  test.describe('touch input', () => {
+    test.use({ hasTouch: true })
+
+    test('touch long-pressing prev day button does not double-navigate on release', async ({ page }) => {
+      await loadHarness(page)
+      await renderEditor(page, {
+        date: '2026-05-10',
+        initialContent: 'mid',
+        version: '1',
+        knownDates: ['2026-04-20', '2026-05-10'],
+        diaryListLoaded: true,
+      })
+
+      const prevBtn = page.locator('.editor-date-group button.btn-day-nav:not(.btn-day-jump)').first()
+      const box = await prevBtn.boundingBox()
+      if (!box) throw new Error('missing prev day button bounding box')
+      const x = Math.round(box.x + box.width / 2)
+      const y = Math.round(box.y + box.height / 2)
+
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x, y, id: 1 }],
+      })
+      await expect.poll(() => page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual(['2026-04-20'])
+
+      // Simulate parent updating date prop immediately before finger release
+      await page.evaluate(() => window.editorHarness.setDate('2026-04-20'))
+      await expect(page.locator('.entry-date-text')).toContainText('April 20')
+
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await page.waitForTimeout(50)
+      expect(await page.evaluate(() => window.editorHarness.prevDayCount())).toBe(0)
+
+      // Subsequent quick touch tap should still trigger normal day navigation
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x, y, id: 1 }],
+      })
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      })
+      await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
+    })
+  })
+
   test('deep swipe jumps to adjacent entry only when neighbor day has no entry', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, {

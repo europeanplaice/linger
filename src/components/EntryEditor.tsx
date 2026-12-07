@@ -2188,11 +2188,6 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
   }, [cancelDayNavLongPress])
 
-  const handleDayNavPointerExit = useCallback(() => {
-    cancelDayNavLongPress()
-    longPressFiredRef.current = false
-  }, [cancelDayNavLongPress])
-
   const handleDayNavClick = useCallback((fallback: () => void) => {
     cancelDayNavLongPress()
     if (longPressFiredRef.current) {
@@ -2508,8 +2503,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             onPointerDown={e => handleDayNavPointerDown('prev', e)}
             onPointerMove={handleDayNavPointerMove}
             onPointerUp={cancelDayNavLongPress}
-            onPointerCancel={handleDayNavPointerExit}
-            onPointerLeave={handleDayNavPointerExit}
+            onPointerCancel={cancelDayNavLongPress}
+            onPointerLeave={cancelDayNavLongPress}
             onKeyDown={() => { longPressFiredRef.current = false }}
             onContextMenu={e => e.preventDefault()}
             onClick={() => handleDayNavClick(onPrevDay)}
@@ -2562,8 +2557,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             onPointerDown={e => handleDayNavPointerDown('next', e)}
             onPointerMove={handleDayNavPointerMove}
             onPointerUp={cancelDayNavLongPress}
-            onPointerCancel={handleDayNavPointerExit}
-            onPointerLeave={handleDayNavPointerExit}
+            onPointerCancel={cancelDayNavLongPress}
+            onPointerLeave={cancelDayNavLongPress}
             onKeyDown={() => { longPressFiredRef.current = false }}
             onContextMenu={e => e.preventDefault()}
             onClick={() => handleDayNavClick(onNextDay)}
