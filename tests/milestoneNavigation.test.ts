@@ -65,18 +65,19 @@ test('a confirmed milestone appears in another tab through the shared encrypted 
 
 test('clicking a milestone badge opens its entry', async ({ page }) => {
   await page.goto(`${baseUrl}/#${currentDate}`)
-  await expect(page.locator('.editor-textarea')).toHaveValue('Current entry')
+  const editor = page.locator('textarea.editor-textarea')
+  await expect(editor).toHaveValue('Current entry')
 
   await page.getByRole('button', { name: `Open Birthday entry for ${milestoneDate}` }).click()
 
   await expect(page).toHaveURL(new RegExp(`#${milestoneDate}$`))
-  await expect.poll(() => page.locator('.editor-textarea').count()).toBe(1)
-  await expect(page.locator('.editor-textarea')).toHaveValue('Milestone entry')
+  await expect(editor).toHaveCount(1)
+  await expect(editor).toHaveValue('Milestone entry')
 })
 
 test('milestone navigation uses the unsaved-changes guard', async ({ page }) => {
   await page.goto(`${baseUrl}/#${currentDate}`)
-  const editor = page.locator('.editor-textarea')
+  const editor = page.locator('textarea.editor-textarea')
   await expect(editor).toHaveValue('Current entry')
   await editor.fill('Unsaved current entry')
 
@@ -88,6 +89,6 @@ test('milestone navigation uses the unsaved-changes guard', async ({ page }) => 
   await banner.getByRole('button', { name: 'Discard' }).click()
 
   await expect(page).toHaveURL(new RegExp(`#${milestoneDate}$`))
-  await expect.poll(() => page.locator('.editor-textarea').count()).toBe(1)
-  await expect(page.locator('.editor-textarea')).toHaveValue('Milestone entry')
+  await expect(editor).toHaveCount(1)
+  await expect(editor).toHaveValue('Milestone entry')
 })
