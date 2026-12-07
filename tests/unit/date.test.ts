@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { todayYmd, yesterdayYmd, ymd, parseYmd, dateFromYmd, weekdayLabel, diaryDateLabel, diaryDateParts, daysInMonth, addMonths, formatRevisionTime, sameMonthDayInPastYears, nearestEntryWithin, nearestWithDistance, consecutiveWeekStreak, consecutiveMonthStreak, milestonesNearEntry } from '../../src/utils/date'
+import { todayYmd, yesterdayYmd, ymd, parseYmd, dateFromYmd, weekdayLabel, diaryDateLabel, diaryDateParts, daysInMonth, addMonths, formatRevisionTime, sameMonthDayInPastYears, nearestEntryWithin, nearestWithDistance, consecutiveWeekStreak, consecutiveMonthStreak, milestonesNearEntry, findAdjacentEntryDate } from '../../src/utils/date'
 
 describe('date utils', () => {
   describe('todayYmd', () => {
@@ -516,6 +516,34 @@ describe('date utils', () => {
 
     it('returns 0 for no entries', () => {
       expect(consecutiveWeekStreak([])).toBe(0)
+    })
+  })
+
+  describe('findAdjacentEntryDate', () => {
+    const sample = new Set(['2026-05-01', '2026-05-10', '2026-05-15', '2026-06-02'])
+
+    it('finds the closest previous and next entry from a date with an entry', () => {
+      expect(findAdjacentEntryDate(sample, '2026-05-10', 'prev')).toBe('2026-05-01')
+      expect(findAdjacentEntryDate(sample, '2026-05-10', 'next')).toBe('2026-05-15')
+    })
+
+    it('finds the closest previous and next entry from an empty date', () => {
+      expect(findAdjacentEntryDate(sample, '2026-05-12', 'prev')).toBe('2026-05-10')
+      expect(findAdjacentEntryDate(sample, '2026-05-12', 'next')).toBe('2026-05-15')
+    })
+
+    it('returns null at the boundaries', () => {
+      expect(findAdjacentEntryDate(sample, '2026-05-01', 'prev')).toBeNull()
+      expect(findAdjacentEntryDate(sample, '2026-04-20', 'prev')).toBeNull()
+      expect(findAdjacentEntryDate(sample, '2026-06-02', 'next')).toBeNull()
+      expect(findAdjacentEntryDate(sample, '2026-06-10', 'next')).toBeNull()
+    })
+
+    it('handles unsorted array inputs and empty iterables', () => {
+      const unsorted = ['2026-06-02', '2026-05-01', '2026-05-15']
+      expect(findAdjacentEntryDate(unsorted, '2026-05-10', 'prev')).toBe('2026-05-01')
+      expect(findAdjacentEntryDate(unsorted, '2026-05-10', 'next')).toBe('2026-05-15')
+      expect(findAdjacentEntryDate([], '2026-05-10', 'prev')).toBeNull()
     })
   })
 })

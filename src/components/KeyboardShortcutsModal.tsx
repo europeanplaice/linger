@@ -28,6 +28,7 @@ export function KeyboardShortcutsModal({ onClose }: KeyboardShortcutsModalProps)
       keys: isMac ? <><kbd>⌘</kbd><kbd>S</kbd></> : <><kbd>Ctrl</kbd><span>+</span><kbd>S</kbd></>,
     },
     { desc: t.settings.previousNextDay, keys: <><kbd>Alt</kbd><span>+</span><kbd>←</kbd><span>/</span><kbd>→</kbd></> },
+    { desc: t.settings.previousNextEntry, keys: <><kbd>Alt</kbd><span>+</span><kbd>Shift</kbd><span>+</span><kbd>←</kbd><span>/</span><kbd>→</kbd></> },
     { desc: t.settings.goToToday, keys: <><kbd>Alt</kbd><span>+</span><kbd>↑</kbd></> },
     { desc: t.settings.toggleDarkTheme, keys: <><kbd>Ctrl</kbd><span>+</span><kbd>Shift</kbd><span>+</span><kbd>D</kbd></> },
     { desc: t.settings.toggleSerifFont, keys: <><kbd>Ctrl</kbd><span>+</span><kbd>Shift</kbd><span>+</span><kbd>F</kbd></> },

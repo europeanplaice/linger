@@ -290,3 +290,23 @@ export function formatRevisionTime(iso: string, locale = DEFAULT_DATE_LOCALE, la
   const date = d.toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })
   return `${date}, ${time}`
 }
+
+/**
+ * Find the closest YYYY-MM-DD entry date strictly before (`prev`) or after (`next`)
+ * `currentDate`, or `null` if none exists.
+ */
+export function findAdjacentEntryDate(
+  dates: Iterable<string>,
+  currentDate: string,
+  direction: 'prev' | 'next',
+): string | null {
+  let best: string | null = null
+  for (const d of dates) {
+    if (direction === 'prev') {
+      if (d < currentDate && (best === null || d > best)) best = d
+    } else {
+      if (d > currentDate && (best === null || d < best)) best = d
+    }
+  }
+  return best
+}

@@ -332,7 +332,7 @@ test.describe('EntryEditor — date header', () => {
       const header = document.querySelector('.editor-header')
       const menu = document.querySelector('button.btn-menu')
       const dateGroup = document.querySelector('.editor-date-group')
-      const navButtons = document.querySelectorAll('.editor-date-group button.btn-day-nav')
+      const navButtons = document.querySelectorAll('.editor-date-group button.btn-day-nav:not(.btn-day-jump)')
       const prev = navButtons[0]
       const next = navButtons[1]
       const more = document.querySelector('button.btn-more')
@@ -914,7 +914,7 @@ test.describe('EntryEditor — toolbar focus retention', () => {
     await page.locator('textarea.editor-textarea').focus()
     await expect(page.locator('textarea.editor-textarea')).toBeFocused()
 
-    await page.locator('button.btn-day-nav').first().click()
+    await page.locator('button.btn-day-nav:not(.btn-day-jump)').first().click()
 
     await expect(page.locator('textarea.editor-textarea')).toBeFocused()
   })
@@ -3840,6 +3840,126 @@ test.describe('EntryEditor — swipe day navigation', () => {
     ])
 
     expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
+  })
+})
+
+test.describe('EntryEditor — fast-forward entry navigation', () => {
+  test('jump buttons navigate to adjacent entries and disable at boundaries', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-10',
+      initialContent: 'mid',
+      version: '1',
+      knownDates: ['2026-05-01', '2026-05-10', '2026-05-20'],
+      diaryListLoaded: true,
+    })
+
+    const jumpButtons = page.locator('.editor-date-group button.btn-day-jump')
+    const prevJump = jumpButtons.nth(0)
+    const nextJump = jumpButtons.nth(1)
+
+    await expect(prevJump).toBeEnabled()
+    await expect(nextJump).toBeEnabled()
+    await prevJump.click()
+    await nextJump.click()
+    expect(await page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual(['2026-05-01', '2026-05-20'])
+
+    await page.evaluate(() => {
+      window.editorHarness.clearCalls()
+      window.editorHarness.setDate('2026-05-01')
+    })
+    await expect(prevJump).toBeDisabled()
+    await expect(nextJump).toBeEnabled()
+
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-20'))
+    await expect(prevJump).toBeEnabled()
+    await expect(nextJump).toBeDisabled()
+  })
+
+  test('long-pressing prev day button does not double-navigate after date updates before release', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-10',
+      initialContent: 'mid',
+      version: '1',
+      knownDates: ['2026-04-20', '2026-05-10'],
+      diaryListLoaded: true,
+    })
+
+    const prevBtn = page.locator('.editor-date-group button.btn-day-nav:not(.btn-day-jump)').first()
+    const box = await prevBtn.boundingBox()
+    if (!box) throw new Error('missing prev day button bounding box')
+
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await expect.poll(() => page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual(['2026-04-20'])
+
+    // Simulate parent updating date prop immediately before pointer release
+    await page.evaluate(() => window.editorHarness.setDate('2026-04-20'))
+    await expect(page.locator('.entry-date-text')).toContainText('April 20')
+
+    await page.mouse.up()
+    expect(await page.evaluate(() => window.editorHarness.prevDayCount())).toBe(0)
+  })
+
+  test('deep swipe jumps to adjacent entry only when neighbor day has no entry', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-10',
+      initialContent: 'hello',
+      version: '1',
+      knownDates: ['2026-05-01', '2026-05-10', '2026-05-11'],
+      diaryListLoaded: true,
+    })
+
+    const dragBody = async (startX: number, endX: number) => {
+      await page.evaluate(({ x }) => {
+        const el = document.querySelector('textarea.editor-textarea')!
+        const e = new Event('touchstart', { bubbles: true })
+        const point = { clientX: x, clientY: 240 }
+        Object.defineProperty(e, 'touches', { value: [point] })
+        Object.defineProperty(e, 'changedTouches', { value: [point] })
+        el.dispatchEvent(e)
+      }, { x: startX })
+      await page.waitForTimeout(180)
+      await page.evaluate(({ x }) => {
+        const el = document.querySelector('textarea.editor-textarea')!
+        const e = new Event('touchmove', { bubbles: true })
+        const point = { clientX: x, clientY: 240 }
+        Object.defineProperty(e, 'touches', { value: [point] })
+        Object.defineProperty(e, 'changedTouches', { value: [point] })
+        el.dispatchEvent(e)
+      }, { x: endX })
+    }
+
+    const releaseBody = async (endX: number) => {
+      await page.evaluate(({ x }) => {
+        const el = document.querySelector('textarea.editor-textarea')!
+        const e = new Event('touchend', { bubbles: true })
+        const point = { clientX: x, clientY: 240 }
+        Object.defineProperty(e, 'touches', { value: [] })
+        Object.defineProperty(e, 'changedTouches', { value: [point] })
+        el.dispatchEvent(e)
+      }, { x: endX })
+    }
+
+    // Right swipe (prev): 2026-05-09 has no entry -> deep swipe to 2026-05-01
+    await dragBody(100, 260)
+    const peek = page.locator('.editor-swipe-peek')
+    await expect(peek).toHaveClass(/is-deep-reached/)
+    await expect(peek).toContainText('May 1')
+    await releaseBody(260)
+
+    await expect.poll(() => page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual(['2026-05-01'])
+    expect(await page.evaluate(() => window.editorHarness.prevDayCount())).toBe(0)
+
+    // Left swipe (next): 2026-05-11 already has an entry -> normal next-day swipe
+    await dragBody(300, 140)
+    await expect(peek).toHaveClass(/is-reached/)
+    await expect(peek).not.toHaveClass(/is-deep-reached/)
+    await releaseBody(140)
+
+    await expect.poll(() => page.evaluate(() => window.editorHarness.nextDayCount())).toBe(1)
   })
 })
 

@@ -64,7 +64,7 @@ describe('useSwipeNav', () => {
     }
   })
 
-  function render(opts: { disabled?: boolean; withDrag?: boolean } = {}) {
+  function render(opts: { disabled?: boolean; withDrag?: boolean; onDeepSwipeLeft?: () => void; onDeepSwipeRight?: () => void } = {}) {
     const ref = { current: el }
     return renderHook(
       ({ disabled }: { disabled?: boolean }) =>
@@ -73,6 +73,8 @@ describe('useSwipeNav', () => {
           {
             onSwipeLeft,
             onSwipeRight,
+            onDeepSwipeLeft: opts.onDeepSwipeLeft,
+            onDeepSwipeRight: opts.onDeepSwipeRight,
             disabled,
             ...(opts.withDrag ? { onDragMove, onDragEnd } : {}),
           },
@@ -285,6 +287,7 @@ describe('useSwipeNav', () => {
       threshold: 70,
       progress: 0.5,
       reached: false,
+      deepReached: false,
       direction: 'left',
     })
     dispatchTouch(el, { type: 'touchmove', x: 220, y: 200, timeStamp: 1100 })
@@ -293,6 +296,7 @@ describe('useSwipeNav', () => {
       threshold: 70,
       progress: 1,
       reached: true,
+      deepReached: false,
       direction: 'left',
     })
     dispatchTouch(el, { type: 'touchend', x: 210, y: 200, timeStamp: 1200 })
@@ -324,6 +328,97 @@ describe('useSwipeNav', () => {
     dispatchTouch(el, { type: 'touchend', x: 300, y: 200, timeStamp: 1100 })
     expect(onSwipeLeft).not.toHaveBeenCalled()
     expect(onSwipeRight).not.toHaveBeenCalled()
+  })
+
+  it('triggers deep swipe when pulled past the deep threshold', () => {
+    const onDeepSwipeLeft = vi.fn<() => void>()
+    const onDeepSwipeRight = vi.fn<() => void>()
+    render({ withDrag: true, onDeepSwipeLeft, onDeepSwipeRight })
+
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 150, y: 200, timeStamp: 1150 })
+    expect(onDragMove).toHaveBeenLastCalledWith({
+      dx: -150,
+      threshold: 70,
+      progress: 1,
+      reached: true,
+      deepReached: true,
+      direction: 'left',
+    })
+    dispatchTouch(el, { type: 'touchend', x: 150, y: 200, timeStamp: 1300 })
+    expect(onDeepSwipeLeft).toHaveBeenCalledTimes(1)
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+
+    swipe(el, 100, 260, 200, { durationMs: 300 })
+    expect(onDeepSwipeRight).toHaveBeenCalledTimes(1)
+    expect(onSwipeRight).not.toHaveBeenCalled()
+  })
+
+  it('keeps deepReached false and fires normal swipe when deep handlers are omitted', () => {
+    render({ withDrag: true })
+
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 140, y: 200, timeStamp: 1200 })
+    expect(onDragMove).toHaveBeenLastCalledWith({
+      dx: -160,
+      threshold: 70,
+      progress: 1,
+      reached: true,
+      deepReached: false,
+      direction: 'left',
+    })
+    dispatchTouch(el, { type: 'touchend', x: 140, y: 200, timeStamp: 1300 })
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to normal swipe on fast flicks even past the deep distance', () => {
+    const onDeepSwipeLeft = vi.fn<() => void>()
+    render({ withDrag: true, onDeepSwipeLeft })
+
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 140, y: 200, timeStamp: 1060 })
+    expect(onDragMove).toHaveBeenLastCalledWith({
+      dx: -160,
+      threshold: 70,
+      progress: 1,
+      reached: true,
+      deepReached: false,
+      direction: 'left',
+    })
+    dispatchTouch(el, { type: 'touchend', x: 140, y: 200, timeStamp: 1080 })
+    expect(onDeepSwipeLeft).not.toHaveBeenCalled()
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1)
+  })
+
+  it('enforces minimum deep swipe distance on narrow containers', () => {
+    Object.defineProperty(el, 'clientWidth', { value: 240, configurable: true })
+    const onDeepSwipeLeft = vi.fn<() => void>()
+    render({ withDrag: true, onDeepSwipeLeft })
+
+    // clientWidth 240 -> threshold 48, 48 * 1.9 = 91px, still below 135px minimum
+    swipe(el, 300, 200, 200, { durationMs: 300 })
+    expect(onDeepSwipeLeft).not.toHaveBeenCalled()
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears deepReached and cancels navigation when pulled back', () => {
+    const onDeepSwipeLeft = vi.fn<() => void>()
+    render({ withDrag: true, onDeepSwipeLeft })
+
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 140, y: 200, timeStamp: 1200 })
+    expect(onDragMove).toHaveBeenLastCalledWith(expect.objectContaining({
+      reached: true,
+      deepReached: true,
+    }))
+    dispatchTouch(el, { type: 'touchmove', x: 165, y: 200, timeStamp: 1260 })
+    expect(onDragMove).toHaveBeenLastCalledWith(expect.objectContaining({
+      reached: false,
+      deepReached: false,
+    }))
+    dispatchTouch(el, { type: 'touchend', x: 165, y: 200, timeStamp: 1320 })
+    expect(onDeepSwipeLeft).not.toHaveBeenCalled()
+    expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
   it('removes listeners on unmount', () => {

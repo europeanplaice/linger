@@ -31,7 +31,7 @@ import { SearchBar } from './SearchBar'
 import type { SearchBarHandle } from './SearchBar'
 import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal } from './lazy'
 import { AppIcon } from './AppIcon'
-import { dateFromHash, initialDiaryDate, todayYmd, shiftDate } from '../utils/date'
+import { dateFromHash, initialDiaryDate, todayYmd, shiftDate, findAdjacentEntryDate } from '../utils/date'
 import { recollectionDatesToPrefetch, recollectionRandomCandidates } from '../utils/recollectionDates'
 import { recollectionHint } from '../utils/recollectionHint'
 import { weightedOrder } from '../utils/serendipityWeights'
@@ -45,6 +45,7 @@ import { useI18n } from '../i18n'
 
 const MOBILE_MEDIA_QUERY = '(max-width: 640px)'
 const FOCUS_REFRESH_MIN_MS = 1000
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 interface SidebarHistoryState {
   grassPufferSidebar?: boolean
@@ -759,15 +760,26 @@ export function AuthenticatedApp({
           return
         }
       }
-      if (!e.altKey || e.repeat) return
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return
       if (document.activeElement instanceof HTMLInputElement) return
+      if (isMac && e.shiftKey && document.activeElement instanceof HTMLTextAreaElement) return
 
       if (e.key === 'ArrowLeft') {
         e.preventDefault()
-        selectDate(shiftDate(selectedDateRef.current, -1))
+        if (e.shiftKey) {
+          const prev = findAdjacentEntryDate(diaryDatesRef.current, selectedDateRef.current, 'prev')
+          if (prev) selectDate(prev)
+        } else {
+          selectDate(shiftDate(selectedDateRef.current, -1))
+        }
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
-        selectDate(shiftDate(selectedDateRef.current, 1))
+        if (e.shiftKey) {
+          const next = findAdjacentEntryDate(diaryDatesRef.current, selectedDateRef.current, 'next')
+          if (next) selectDate(next)
+        } else {
+          selectDate(shiftDate(selectedDateRef.current, 1))
+        }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault()
         selectDate(todayYmd())
@@ -780,6 +792,14 @@ export function AuthenticatedApp({
   const datesSet = useMemo(() => new Set(diary.dates), [diary.dates])
   const conflictedDatesSet = useMemo(() => new Set(diary.conflictedDates), [diary.conflictedDates])
   const hint = useMemo(() => recollectionHint(diary.dates), [diary.dates])
+  const prevEntryDate = useMemo(() => findAdjacentEntryDate(diary.dates, selectedDate, 'prev'), [diary.dates, selectedDate])
+  const nextEntryDate = useMemo(() => findAdjacentEntryDate(diary.dates, selectedDate, 'next'), [diary.dates, selectedDate])
+
+  useEffect(() => {
+    if (!diary.freshListLoaded) return
+    if (prevEntryDate) prefetchEntry(prevEntryDate)
+    if (nextEntryDate) prefetchEntry(nextEntryDate)
+  }, [diary.freshListLoaded, prevEntryDate, nextEntryDate, prefetchEntry])
 
   const handleSave = useCallback(async (
     date: string,

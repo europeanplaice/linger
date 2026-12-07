@@ -52,6 +52,7 @@ function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string
           <div className="editor-header">
             <span className="btn-menu restoring-header-placeholder" aria-hidden="true">☰</span>
             <div className="editor-date-group">
+              <span className="btn-day-nav btn-day-jump restoring-header-placeholder" aria-hidden="true">«</span>
               <span className="btn-day-nav restoring-header-placeholder" aria-hidden="true">‹</span>
               <h2>
                 <span
@@ -73,6 +74,7 @@ function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string
                 </span>
               </h2>
               <span className="btn-day-nav restoring-header-placeholder" aria-hidden="true">›</span>
+              <span className="btn-day-nav btn-day-jump restoring-header-placeholder" aria-hidden="true">»</span>
             </div>
             <div className="editor-actions">
               <span className="btn-more restoring-header-placeholder" aria-hidden="true">···</span>

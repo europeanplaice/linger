@@ -1306,14 +1306,28 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
 }
 /* Hover + :active styles only apply to devices with a real pointer (mouse).
    Touch devices use motion scale only; color/background animations can leave
    inline styles behind when a date-change render interrupts pointerup. */
 @media (hover: hover) and (pointer: fine) {
-  .btn-day-nav:hover { background: var(--border); color: var(--text); }
-  .btn-day-nav:active { background: var(--border); color: var(--text); }
+  .btn-day-nav:not(:disabled):hover { background: var(--border); color: var(--text); opacity: 1; }
+  .btn-day-nav:not(:disabled):active { background: var(--border); color: var(--text); opacity: 1; }
+}
+.btn-day-jump {
+  font-size: 1.2rem;
+  min-width: 2rem;
+  padding: 0.5rem 0.35rem;
+  opacity: 0.72;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.btn-day-jump:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 /* ── Button icon / text helpers ── */
@@ -4887,6 +4901,9 @@ dialog.milestone-form-dialog::backdrop {
   .editor-date-group .btn-day-nav:first-of-type {
     margin-left: -0.75rem;
   }
+  .editor-date-group .btn-day-jump:first-of-type {
+    margin-left: -0.35rem;
+  }
   .editor-meta,
   .editor-meta-end {
     flex-wrap: nowrap;
@@ -5552,6 +5569,13 @@ dialog.session-expired-dialog::backdrop {
   background: var(--card-bg);
 }
 
+.editor-swipe-peek.is-deep-reached {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--card-bg));
+  box-shadow: 0 6px 20px var(--shadow-heavy);
+}
+
 .editor-swipe-peek-arrow {
   font-size: 1.05em;
   line-height: 1;
@@ -6044,6 +6068,9 @@ dialog.history-dialog::backdrop {
     min-width: 2.75rem;
     min-height: 2.75rem;
     padding: 0.3rem 0.5rem;
+  }
+  .btn-day-jump {
+    display: none;
   }
 
   .editor-date-group.is-swiping,

@@ -8,7 +8,7 @@ import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
 import type { DraftEntry } from '../lib/diaryCache'
 import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry, type S3EntrySyncStatus, type S3EntryStatusResult } from '../types'
 import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
-import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearEntry, shiftDate } from '../utils/date'
+import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearEntry, shiftDate, findAdjacentEntryDate } from '../utils/date'
 import { diffConflictLines, mergeConflictTexts } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
 import { HistoryModal, MilestoneFormModal } from './lazy'
@@ -31,6 +31,8 @@ import { Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, Search, Share2
 
 const dayNavWhileTap = { scale: 0.82 }
 const dayNavTransition = { type: 'spring' as const, stiffness: 600, damping: 25 }
+const DAY_NAV_LONG_PRESS_MS = 380
+const DAY_NAV_LONG_PRESS_MOVE_PX = 10
 
 // Backoff schedule for polling AWS S3 mirror status after a save (~27s total —
 // deliberately longer than the server's PENDING_GRACE_MS, ~20s in
@@ -452,8 +454,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const swipePeekRef = useRef<HTMLDivElement>(null)
   const swipeProgressRef = useRef(0)
   const swipeReachedRef = useRef(false)
+  const swipeDeepReachedRef = useRef(false)
   const swipeTrackCleanupRef = useRef<number | null>(null)
-  const [swipePeek, setSwipePeek] = useState<{ direction: 'left' | 'right'; reached: boolean } | null>(null)
+  const [swipePeek, setSwipePeek] = useState<{ direction: 'left' | 'right'; reached: boolean; deepReached: boolean } | null>(null)
+  const longPressTimerRef = useRef<number | null>(null)
+  const longPressFiredRef = useRef(false)
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null)
   const reducedMotion = useReducedMotion()
   const footerRef = useRef<HTMLDivElement>(null)
   const deleteDialogRef = useRef<HTMLDialogElement>(null)
@@ -2128,7 +2134,76 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const swipeDisabled = isComposing || hasConflict || pendingNavDate !== null
 
+  const prevEntryDate = useMemo(
+    () => (knownDates ? findAdjacentEntryDate(knownDates, date, 'prev') : null),
+    [knownDates, date],
+  )
+  const nextEntryDate = useMemo(
+    () => (knownDates ? findAdjacentEntryDate(knownDates, date, 'next') : null),
+    [knownDates, date],
+  )
+  const deepPrevDate = useMemo(() => {
+    const prevDay = shiftDate(date, -1)
+    return prevEntryDate && prevEntryDate !== prevDay ? prevEntryDate : null
+  }, [prevEntryDate, date])
+  const deepNextDate = useMemo(() => {
+    const nextDay = shiftDate(date, 1)
+    return nextEntryDate && nextEntryDate !== nextDay ? nextEntryDate : null
+  }, [nextEntryDate, date])
+
+  const cancelDayNavLongPress = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current)
+      longPressTimerRef.current = null
+    }
+    longPressStartRef.current = null
+  }, [])
+
+  useEffect(() => {
+    return cancelDayNavLongPress
+  }, [date, cancelDayNavLongPress])
+
+  const handleDayNavPointerDown = useCallback((direction: 'prev' | 'next', e: ReactPointerEvent) => {
+    preventFocusSteal(e)
+    if (e.button !== 0) return
+    cancelDayNavLongPress()
+    longPressFiredRef.current = false
+    const target = direction === 'prev' ? prevEntryDate : nextEntryDate
+    if (!target) return
+    longPressStartRef.current = { x: e.clientX, y: e.clientY }
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null
+      longPressStartRef.current = null
+      longPressFiredRef.current = true
+      haptics.tap()
+      onSelectDate(target)
+    }, DAY_NAV_LONG_PRESS_MS)
+  }, [cancelDayNavLongPress, prevEntryDate, nextEntryDate, onSelectDate])
+
+  const handleDayNavPointerMove = useCallback((e: ReactPointerEvent) => {
+    const start = longPressStartRef.current
+    if (!start || longPressTimerRef.current === null) return
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) >= DAY_NAV_LONG_PRESS_MOVE_PX) {
+      cancelDayNavLongPress()
+    }
+  }, [cancelDayNavLongPress])
+
+  const handleDayNavPointerExit = useCallback(() => {
+    cancelDayNavLongPress()
+    longPressFiredRef.current = false
+  }, [cancelDayNavLongPress])
+
+  const handleDayNavClick = useCallback((fallback: () => void) => {
+    cancelDayNavLongPress()
+    if (longPressFiredRef.current) {
+      longPressFiredRef.current = false
+      return
+    }
+    fallback()
+  }, [cancelDayNavLongPress])
+
   const handleSwipeDragMove = useCallback((state: SwipeDragState) => {
+    cancelDayNavLongPress()
     pendingSwipeCommitRef.current = false
     setDateTransitionMaskCycle(0)
     if (swipeTrackCleanupRef.current) {
@@ -2147,16 +2222,20 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       }
     }
     swipePeekRef.current?.style.setProperty('--swipe-progress', String(state.progress))
-    if (state.reached && !swipeReachedRef.current) {
+    if (
+      (state.reached && !swipeReachedRef.current) ||
+      (state.reached && state.deepReached !== swipeDeepReachedRef.current)
+    ) {
       haptics.tap()
     }
     swipeReachedRef.current = state.reached
+    swipeDeepReachedRef.current = state.deepReached
     setSwipePeek(prev =>
-      prev && prev.direction === state.direction && prev.reached === state.reached
+      prev && prev.direction === state.direction && prev.reached === state.reached && prev.deepReached === state.deepReached
         ? prev
-        : { direction: state.direction, reached: state.reached },
+        : { direction: state.direction, reached: state.reached, deepReached: state.deepReached },
     )
-  }, [reducedMotion])
+  }, [cancelDayNavLongPress, reducedMotion])
 
   const handleSwipeDragEnd = useCallback(({ committed }: { committed: boolean }) => {
     if (committed) {
@@ -2168,6 +2247,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       haptics.tap()
     }
     swipeReachedRef.current = false
+    swipeDeepReachedRef.current = false
     swipeProgressRef.current = 0
     setSwipePeek(null)
     const track = swipeTrackRef.current
@@ -2197,10 +2277,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const swipeNavHandlers = useMemo(() => ({
     onSwipeLeft: onNextDay,
     onSwipeRight: onPrevDay,
+    onDeepSwipeLeft: deepNextDate ? () => onSelectDate(deepNextDate) : undefined,
+    onDeepSwipeRight: deepPrevDate ? () => onSelectDate(deepPrevDate) : undefined,
     disabled: swipeDisabled,
     onDragMove: handleSwipeDragMove,
     onDragEnd: handleSwipeDragEnd,
-  }), [onNextDay, onPrevDay, swipeDisabled, handleSwipeDragMove, handleSwipeDragEnd])
+  }), [onNextDay, onPrevDay, deepNextDate, deepPrevDate, onSelectDate, swipeDisabled, handleSwipeDragMove, handleSwipeDragEnd])
 
   useSwipeNav(scrollWrapRef, swipeNavHandlers)
   useSwipeNav(dateHeaderRef, swipeNavHandlers)
@@ -2411,8 +2493,29 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       <div className="editor-header">
         <button className="btn-menu" onPointerDown={preventFocusSteal} onClick={onMenuClick} title={t.entry.openMenu} aria-label={t.entry.openMenu}>☰</button>
         <div ref={dateHeaderRef} className={`editor-date-group${isSwiping ? ' is-swiping' : ''}`}>
-          <motion.button className="btn-day-nav" onPointerDown={preventFocusSteal} onClick={onPrevDay} aria-label={t.entry.previousDay}
-            whileTap={dayNavWhileTap} transition={dayNavTransition}
+          <motion.button
+            className="btn-day-nav btn-day-jump"
+            onPointerDown={preventFocusSteal}
+            onClick={() => prevEntryDate && onSelectDate(prevEntryDate)}
+            disabled={!prevEntryDate}
+            aria-label={prevEntryDate ? t.entry.previousEntryWithDate(diaryDateLabel(prevEntryDate, true, 'short', locale, true)) : t.entry.noPreviousEntry}
+            title={prevEntryDate ? t.entry.previousEntryWithDate(diaryDateLabel(prevEntryDate, true, 'short', locale, true)) : t.entry.noPreviousEntry}
+            whileTap={prevEntryDate ? dayNavWhileTap : undefined}
+            transition={dayNavTransition}
+          >«</motion.button>
+          <motion.button
+            className="btn-day-nav"
+            onPointerDown={e => handleDayNavPointerDown('prev', e)}
+            onPointerMove={handleDayNavPointerMove}
+            onPointerUp={cancelDayNavLongPress}
+            onPointerCancel={handleDayNavPointerExit}
+            onPointerLeave={handleDayNavPointerExit}
+            onKeyDown={() => { longPressFiredRef.current = false }}
+            onContextMenu={e => e.preventDefault()}
+            onClick={() => handleDayNavClick(onPrevDay)}
+            aria-label={t.entry.previousDay}
+            whileTap={dayNavWhileTap}
+            transition={dayNavTransition}
           >‹</motion.button>
           <h2 className="entry-date-heading">
             <span className="entry-date-sizer" aria-hidden="true">
@@ -2454,9 +2557,30 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               )}
             </motion.span>
           </h2>
-          <motion.button className="btn-day-nav" onPointerDown={preventFocusSteal} onClick={onNextDay} aria-label={t.entry.nextDay}
-            whileTap={dayNavWhileTap} transition={dayNavTransition}
+          <motion.button
+            className="btn-day-nav"
+            onPointerDown={e => handleDayNavPointerDown('next', e)}
+            onPointerMove={handleDayNavPointerMove}
+            onPointerUp={cancelDayNavLongPress}
+            onPointerCancel={handleDayNavPointerExit}
+            onPointerLeave={handleDayNavPointerExit}
+            onKeyDown={() => { longPressFiredRef.current = false }}
+            onContextMenu={e => e.preventDefault()}
+            onClick={() => handleDayNavClick(onNextDay)}
+            aria-label={t.entry.nextDay}
+            whileTap={dayNavWhileTap}
+            transition={dayNavTransition}
           >›</motion.button>
+          <motion.button
+            className="btn-day-nav btn-day-jump"
+            onPointerDown={preventFocusSteal}
+            onClick={() => nextEntryDate && onSelectDate(nextEntryDate)}
+            disabled={!nextEntryDate}
+            aria-label={nextEntryDate ? t.entry.nextEntryWithDate(diaryDateLabel(nextEntryDate, true, 'short', locale, true)) : t.entry.noNextEntry}
+            title={nextEntryDate ? t.entry.nextEntryWithDate(diaryDateLabel(nextEntryDate, true, 'short', locale, true)) : t.entry.noNextEntry}
+            whileTap={nextEntryDate ? dayNavWhileTap : undefined}
+            transition={dayNavTransition}
+          >»</motion.button>
         </div>
         <div className="editor-actions">
           {canReturnToSearch && onReturnToSearch && (
@@ -3051,20 +3175,23 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       </div>
       {swipePeek && (() => {
         const isPrev = swipePeek.direction === 'right'
-        const targetDate = shiftDate(date, isPrev ? -1 : 1)
+        const deepTarget = isPrev ? deepPrevDate : deepNextDate
+        const isDeep = swipePeek.deepReached && Boolean(deepTarget)
+        const targetDate = isDeep ? deepTarget! : shiftDate(date, isPrev ? -1 : 1)
         const targetLabel = diaryDateLabel(targetDate, true, 'short', locale, true)
-        const hasEntry = knownDates?.has(targetDate) ?? false
+        const hasEntry = isDeep || (knownDates?.has(targetDate) ?? false)
+        const arrow = isDeep ? (isPrev ? '«' : '»') : (isPrev ? '‹' : '›')
         return (
           <div
             ref={swipePeekRef}
-            className={`editor-swipe-peek editor-swipe-peek--${isPrev ? 'prev' : 'next'}${swipePeek.reached ? ' is-reached' : ''}`}
+            className={`editor-swipe-peek editor-swipe-peek--${isPrev ? 'prev' : 'next'}${swipePeek.reached ? ' is-reached' : ''}${isDeep ? ' is-deep-reached' : ''}`}
             aria-hidden="true"
             style={{ '--swipe-progress': String(swipeProgressRef.current) } as CSSProperties}
           >
-            {isPrev && <span className="editor-swipe-peek-arrow">‹</span>}
+            {isPrev && <span className="editor-swipe-peek-arrow">{arrow}</span>}
             <span>{targetLabel}</span>
             {hasEntry && <span className="editor-swipe-peek-dot" />}
-            {!isPrev && <span className="editor-swipe-peek-arrow">›</span>}
+            {!isPrev && <span className="editor-swipe-peek-arrow">{arrow}</span>}
           </div>
         )
       })()}

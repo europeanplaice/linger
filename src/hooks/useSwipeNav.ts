@@ -22,12 +22,16 @@ const LONG_PRESS_MS = 350
 // Pulling back from the furthest drag point cancels an accidental swipe.
 const REVERSE_CANCEL_PX = 16
 const PINCH_ZOOM_THRESHOLD = 1.05
+const DEEP_SWIPE_MULTIPLIER = 1.9
+const DEEP_SWIPE_MIN_DISTANCE_PX = 135
+const DEEP_SWIPE_MIN_DURATION_MS = 150
 
 export interface SwipeDragState {
   dx: number
   threshold: number
   progress: number
   reached: boolean
+  deepReached: boolean
   direction: 'left' | 'right'
 }
 
@@ -39,6 +43,8 @@ export interface SwipeDragEnd {
 export interface SwipeNavHandlers {
   onSwipeLeft: () => void
   onSwipeRight: () => void
+  onDeepSwipeLeft?: () => void
+  onDeepSwipeRight?: () => void
   disabled?: boolean
   onDragMove?: (state: SwipeDragState) => void
   onDragEnd?: (result: SwipeDragEnd) => void
@@ -50,6 +56,10 @@ function swipeDistanceThreshold(el: HTMLElement): number {
     SWIPE_MAX_DISTANCE_PX,
     Math.max(SWIPE_MIN_DISTANCE_PX, Math.round(el.clientWidth * SWIPE_WIDTH_RATIO)),
   )
+}
+
+function deepSwipeDistanceThreshold(threshold: number): number {
+  return Math.max(DEEP_SWIPE_MIN_DISTANCE_PX, Math.round(threshold * DEEP_SWIPE_MULTIPLIER))
 }
 
 function isPinchZoomed(): boolean {
@@ -160,12 +170,20 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       const direction: 'left' | 'right' = rawDx < 0 ? 'left' : rawDx > 0 ? 'right' : (lastDirection ?? 'left')
       lastDirection = direction
       const pullback = rawDx < 0 ? rawDx - minDx : rawDx > 0 ? maxDx - rawDx : 0
+      const canDeep = direction === 'left'
+        ? Boolean(handlersRef.current.onDeepSwipeLeft)
+        : Boolean(handlersRef.current.onDeepSwipeRight)
+      const reached = absDx >= threshold && pullback < REVERSE_CANCEL_PX
+      const elapsed = e.timeStamp - startTime
+      const deepThreshold = deepSwipeDistanceThreshold(threshold)
+      const deepReached = canDeep && reached && absDx >= deepThreshold && elapsed >= DEEP_SWIPE_MIN_DURATION_MS
       dragNotified = true
       handlersRef.current.onDragMove?.({
         dx: rawDx,
         threshold,
         progress: Math.min(1, absDx / threshold),
-        reached: absDx >= threshold && pullback < REVERSE_CANCEL_PX,
+        reached,
+        deepReached,
         direction,
       })
     }
@@ -214,9 +232,18 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
         return
       }
 
+      const deepHandler = dx < 0 ? handlersRef.current.onDeepSwipeLeft : handlersRef.current.onDeepSwipeRight
+      const elapsed = e.timeStamp - startTime
+      const deepThreshold = deepSwipeDistanceThreshold(threshold)
+      const isDeepSwipe = Boolean(deepHandler) && absDx >= deepThreshold && elapsed >= DEEP_SWIPE_MIN_DURATION_MS
       finishDrag(true, direction)
-      if (dx < 0) handlersRef.current.onSwipeLeft()
-      else handlersRef.current.onSwipeRight()
+      if (isDeepSwipe && deepHandler) {
+        deepHandler()
+      } else if (dx < 0) {
+        handlersRef.current.onSwipeLeft()
+      } else {
+        handlersRef.current.onSwipeRight()
+      }
     }
 
     const onTouchCancel = () => { cancelDrag() }
