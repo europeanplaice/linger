@@ -32,6 +32,9 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
       if (found[FILE_NAME] && session.milestones_file_id !== found[FILE_NAME]) {
         session.milestones_file_id = found[FILE_NAME]
         persistSession()
+      } else if (!found[FILE_NAME] && session.milestones_file_id) {
+        session.milestones_file_id = undefined
+        persistSession()
       }
       return jsonResponse({
         folderId,
