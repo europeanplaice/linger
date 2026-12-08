@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { baseUrl } from './baseUrl'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
+import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 
 test('imports unattributed milestones only after a user decision and stores them encrypted', async ({ page }) => {
   await installMockOAuthCredentials(page)
@@ -13,9 +14,15 @@ test('imports unattributed milestones only after a user decision and stores them
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
   await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404 }))
-  await page.route('/api/drive/milestones', route => {
-    if (route.request().method() === 'PUT') { saves++; return route.fulfill({ json: {} }) }
-    return route.fulfill({ json: [] })
+  await mockGoogleDrive(page, {
+    createFile: () => {
+      saves++
+      return { id: 'milestones-file', name: 'milestones.json', version: '1' }
+    },
+  })
+  await page.route('/api/drive/milestones**', route => {
+    if (route.request().method() === 'POST') { return route.fulfill({ json: { ok: true } }) }
+    return route.fulfill({ json: { folderId: 'folder-1', fileId: null, isLegacy: false } })
   })
   await page.goto(baseUrl)
   const button = page.getByRole('button', { name: 'Import older milestones' })
@@ -53,7 +60,7 @@ test('requires a user decision before importing older cache, diary copies, and q
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
   await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404 }))
-  await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
+  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
   await page.goto(baseUrl)
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
   const cacheNotice = page.locator('.sidebar-status').filter({ hasText: 'Older cached diary data' })

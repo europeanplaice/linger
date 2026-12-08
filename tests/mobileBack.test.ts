@@ -27,8 +27,8 @@ test.beforeEach(async ({ page }) => {
   await page.route('/api/drive/entry/**', async route => {
     await route.fulfill({ status: 404, body: '' })
   })
-  await page.route('/api/drive/milestones', async route => {
-    await route.fulfill({ json: [] })
+  await page.route('/api/drive/milestones**', async route => {
+    await route.fulfill({ json: { folderId: 'folder-1', fileId: null } })
   })
 })
 

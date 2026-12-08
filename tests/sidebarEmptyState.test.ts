@@ -55,8 +55,8 @@ test.describe('sidebar empty state', () => {
         ? { uploadUrl: mockUploadUrl(operationId) }
         : { meta: { id: 'file-1', name: 'diary-2026-05-15.json', version: '1' } } })
     })
-    await page.route('/api/drive/milestones', route =>
-      route.fulfill({ json: [] }),
+    await page.route('/api/drive/milestones**', route =>
+      route.fulfill({ json: { folderId: 'folder-1', fileId: null } }),
     )
 
     await page.goto(baseUrl)
@@ -76,7 +76,7 @@ test.describe('sidebar error state', () => {
     })
     await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
     await page.route('/api/drive/entries', route => route.abort())
-    await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
+    await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
   })
 
   test('shows error message when entries fail to load', async ({ page }) => {

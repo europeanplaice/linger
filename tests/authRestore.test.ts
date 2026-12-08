@@ -90,7 +90,7 @@ async function checkStartupEntry(page: Page, failure?: 401 | 404 | 503) {
     if (reloading && failure !== undefined) await entryList.promise
     await route.fulfill({ json: { files: [reloading ? freshMeta : meta] } })
   })
-  await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
+  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
   await page.route('/api/drive/entry/**', async route => {
     const url = new URL(route.request().url())
     if (!url.pathname.endsWith(`/${date}`)) return route.fulfill({ status: 404 })
@@ -385,7 +385,7 @@ test('popup sign-in accepts exact-origin credentials in memory and a reload requ
   }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
   await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404, body: '' }))
-  await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
+  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
 
   await page.goto(baseUrl)
   await expect(page.locator('.login-screen')).toBeVisible()
@@ -447,7 +447,7 @@ test('loads the selected entry and shows its content', async ({ page }) => {
     ['file-older', 'older entry content'],
   ])
   await mockGoogleDrive(page, { read: id => driveContent.get(id) })
-  await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
+  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
   await page.route('/api/drive/entry/**', async route => {
     const date = new URL(route.request().url()).pathname.split('/').pop()
     if (date === selectedDate) {

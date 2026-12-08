@@ -11,7 +11,7 @@ test.describe('code splitting', () => {
     await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
     await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
     await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404, json: { error: 'Not found' } }))
-    await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
+    await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
   })
 
   test('SettingsModal is only fetched after the user opens settings', async ({ page }) => {

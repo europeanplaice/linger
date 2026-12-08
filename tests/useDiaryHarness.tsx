@@ -71,6 +71,9 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     contentById.set(loaded.meta.id, loaded.entry.content)
     return Response.json({ meta: loaded.meta })
   }
+  if (resp.status === 200 && url === '/api/drive/entries' && resp.body && typeof resp.body === 'object' && !('folderId' in resp.body)) {
+    return Response.json({ folderId: 'folder-1', ...(resp.body as Record<string, unknown>) })
+  }
   if (resp.status === 304) return new Response(null, { status: 304 })
   return Response.json(resp.body ?? null, { status: resp.status })
 }
