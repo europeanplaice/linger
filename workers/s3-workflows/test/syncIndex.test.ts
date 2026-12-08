@@ -1,6 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it } from 'vitest'
 import type { S3SyncIndex } from '../src/syncIndex'
+import { sealVaultValue, vaultLookupKey } from '../../../functions/_shared/vaultCrypto'
 import { vaultKey } from './auth'
 
 function stubFor(name: string) {
@@ -185,6 +186,61 @@ describe('S3SyncIndex backfill jobs', () => {
       instance.markRunning('live-job')
       expect(instance.getJob('live-job')?.state).toBe('running')
     })
+  })
+})
+
+describe('S3SyncIndex superseded-key envelopes', () => {
+  it('reads a finished job whose protected dates and error were sealed with a superseded key', async () => {
+    const accountKey = 'superseded-key-job'
+    const auth = { accountKey, sessionId: 'session', vaultKey: vaultKey() }
+    const supersededKey = vaultKey()
+    const stub = stubFor(accountKey)
+    await runInDurableObject(stub, async (instance: S3SyncIndex, state) => {
+      instance.setBackupEnabled(true)
+      instance.startJob('req-stale', 'job-stale', 'wf-stale', true, '2026-01-01T00:00:00.000Z')
+      instance.markRunning('job-stale')
+      instance.finishJob('job-stale', '2026-01-01T00:00:01.000Z')
+      const staleDates = await sealVaultValue(supersededKey, accountKey, 's3-job-dates:job-stale:0', ['2026-01-01'])
+      const staleError = await sealVaultValue(supersededKey, accountKey, 's3-job-error:job-stale', 'stale failure')
+      state.storage.sql.exec('INSERT INTO protected_job_dates (job_id, chunk, envelope) VALUES (?, ?, ?)', 'job-stale', 0, staleDates)
+      state.storage.sql.exec('INSERT INTO protected_job_errors (job_id, envelope) VALUES (?, ?)', 'job-stale', staleError)
+    })
+
+    // The vault domain migration could not reset the index while this job
+    // was running, so its protected rows stayed sealed with the old key.
+    // Status reads must drop them instead of throwing forever — but only
+    // while the refused reset is marked pending (see the tamper-rejection
+    // privacy test for the fail-closed default).
+    await stub.markVaultResetPending()
+    const job = await stub.getProtectedJob(auth, 'job-stale')
+    expect(job?.jobId).toBe('job-stale')
+    expect(job?.failedDates).toEqual([])
+    expect(job?.error).toBeUndefined()
+    await runInDurableObject(stub, async (_instance: S3SyncIndex, state) => {
+      expect(state.storage.sql.exec('SELECT COUNT(*) AS count FROM protected_job_dates').toArray()).toEqual([{ count: 0 }])
+      expect(state.storage.sql.exec('SELECT COUNT(*) AS count FROM protected_job_errors').toArray()).toEqual([{ count: 0 }])
+    })
+    await expect(stub.getProtectedJob(auth, 'job-stale')).resolves.toMatchObject({ jobId: 'job-stale', failedDates: [] })
+  })
+
+  it('treats a protected entry sealed with a superseded key as missing and rewrites it', async () => {
+    const accountKey = 'superseded-key-entry'
+    const auth = { accountKey, sessionId: 'session', vaultKey: vaultKey() }
+    const supersededKey = vaultKey()
+    const stub = stubFor(accountKey)
+    const date = '2026-01-01'
+    const lookup = await vaultLookupKey(auth.vaultKey, accountKey, 's3-sync-date', date)
+    const stale = await sealVaultValue(supersededKey, accountKey, `s3-sync-entry:${lookup}`, {
+      date, state: 'synced', updatedAt: '2026-01-01T00:00:00.000Z', syncedVersion: '999',
+    })
+    await runInDurableObject(stub, async (_instance: S3SyncIndex, state) => {
+      state.storage.sql.exec('INSERT INTO protected_entries (lookup_key, envelope) VALUES (?, ?)', lookup, stale)
+    })
+    await stub.markVaultResetPending()
+
+    expect(await stub.getProtectedEntry(auth, date)).toBeNull()
+    await stub.updateProtectedEntry(auth, date, 'synced', '100', '2026-01-01T00:00:00.000Z')
+    expect(await stub.getProtectedEntry(auth, date)).toMatchObject({ state: 'synced', syncedVersion: '100' })
   })
 })
 

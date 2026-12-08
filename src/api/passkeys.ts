@@ -246,6 +246,11 @@ export async function migrateLegacyVaultKey(userId: string, rawMasterKey: Uint8A
   }
 }
 
+// Best-effort repair detection for the rare v2 row still sealed with the
+// legacy key. Unlike the mandatory v1 migration, a failed check here does
+// not fail the login: most v2 rows are healthy, and a genuinely mis-sealed
+// row is retried on the next login or tab restore. Cancellation is the one
+// failure that must propagate instead of being swallowed as "not needed".
 async function vaultKeyNeedsMigration(userId: string, signal?: AbortSignal): Promise<boolean> {
   try {
     const headers = new Headers()
@@ -262,6 +267,7 @@ async function vaultKeyNeedsMigration(userId: string, signal?: AbortSignal): Pro
     const payload = await response.json().catch(() => null) as { code?: unknown } | null
     return payload?.code === 'vault_key_migration_required' || payload?.code === 'vault_key_mismatch'
   } catch {
+    if (signal?.aborted) throw new DOMException('Passkey operation cancelled', 'AbortError')
     return false
   }
 }

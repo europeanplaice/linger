@@ -827,6 +827,53 @@ describe('passkey handlers', () => {
     }
   })
 
+  it('does not overwrite a refresh token rotated while migration is in flight', async () => {
+    const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
+    const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+    try {
+      db.prepare('UPDATE passkey_users SET key_domain_version = 1 WHERE id = ?').run(userId)
+      const originalEnvelope = await sealVaultValue(legacyKey, userId, 'google-refresh-token', { token: 'original' })
+      db.prepare('INSERT INTO google_refresh_vault (user_id, envelope, updated_at) VALUES (?, ?, ?)').run(userId, originalEnvelope, Date.now())
+      const rotatedEnvelope = await sealVaultValue(legacyKey, userId, 'google-refresh-token', { token: 'rotated' })
+
+      // Simulate /auth/refresh rotating the token after migration has read
+      // the row but before its batch commits: the reseal must not overwrite
+      // the newer envelope with the stale one.
+      const originalPrepare = env.AUTH_DB!.prepare.bind(env.AUTH_DB)
+      let rotated = false
+      env.AUTH_DB = {
+        ...env.AUTH_DB,
+        prepare(sql: string) {
+          const statement = originalPrepare(sql)
+          if (!rotated && sql.includes('SELECT envelope FROM google_refresh_vault')) {
+            const mutable = statement as unknown as { first: (...args: unknown[]) => Promise<unknown> }
+            const readRow = mutable.first.bind(mutable)
+            mutable.first = async (...args: unknown[]) => {
+              const row = await readRow(...args)
+              rotated = true
+              db.prepare('UPDATE google_refresh_vault SET envelope = ? WHERE user_id = ?').run(rotatedEnvelope, userId)
+              return row
+            }
+          }
+          return statement
+        },
+      } as typeof env.AUTH_DB
+
+      const serverHeaders = { ...headers, 'X-Linger-Vault-Key': serverKey }
+      const migrated = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, serverHeaders), env)
+      expect(rotated).toBe(true)
+      expect(migrated.status).toBe(200)
+      expect(await migrated.json()).toEqual({ ok: true, migrated: true })
+
+      const refreshRow = db.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').get(userId) as { envelope: string }
+      expect(refreshRow.envelope).toBe(rotatedEnvelope)
+      await expect(openVaultValue(legacyKey, userId, 'google-refresh-token', refreshRow.envelope)).resolves.toEqual({ token: 'rotated' })
+    } finally {
+      db.close()
+    }
+  })
+
   it('repairs a v2 row still sealed with the legacy key via migration', async () => {
     const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
     const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')

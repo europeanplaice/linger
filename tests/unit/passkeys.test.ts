@@ -146,6 +146,50 @@ it.each(['supported', 'unsupported', 'missing', 'failed'])('opens the vault usin
   expect(vault.getVaultKey(userId)).not.toBeNull()
 })
 
+it('migrates a legacy v1 vault during passkey login', async () => {
+  const { userId, credentialId, wrapper, fetchMock, controller } = await cancellableLogin()
+  fetchMock.mockResolvedValueOnce(Response.json({ options: { challenge: 'AQ' }, prfInput: 'Ag' }))
+    .mockResolvedValueOnce(Response.json({ userId, credentialId, wrapper, vaultKeyDomain: 1 }))
+    .mockResolvedValueOnce(Response.json({ ok: true, migrated: true }))
+  await expect(loginWithPasskey(controller.signal)).resolves.toEqual({ userId })
+  expect(fetchMock).toHaveBeenCalledTimes(3)
+  const [url, init] = fetchMock.mock.calls[2]
+  expect(url).toBe('/auth/passkey/migrate-vault-key')
+  const masterKey = vault.getVaultKey(userId)!
+  const headers = init?.headers as Headers
+  const expectedServerKey = btoa(String.fromCharCode(...await vault.deriveServerMetadataKey(masterKey))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  const expectedLegacyKey = btoa(String.fromCharCode(...masterKey)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  expect(headers.get('X-Linger-Vault-Key')).toBe(expectedServerKey)
+  expect(headers.get('X-Linger-Vault-Key')).not.toBe(expectedLegacyKey)
+  expect(headers.get('X-Linger-Vault-User')).toBe(userId)
+  expect(JSON.parse(String(init?.body))).toEqual({ legacyVaultKey: expectedLegacyKey })
+  masterKey.fill(0)
+})
+
+it('repairs a v2 vault still sealed with the legacy key during passkey login', async () => {
+  const { userId, credentialId, wrapper, fetchMock, controller } = await cancellableLogin()
+  fetchMock.mockResolvedValueOnce(Response.json({ options: { challenge: 'AQ' }, prfInput: 'Ag' }))
+    .mockResolvedValueOnce(Response.json({ userId, credentialId, wrapper, vaultKeyDomain: 2 }))
+    .mockResolvedValueOnce(Response.json({ error: 'Unauthorized', code: 'vault_key_mismatch' }, { status: 401 }))
+    .mockResolvedValueOnce(Response.json({ ok: true, migrated: true }))
+  await expect(loginWithPasskey(controller.signal)).resolves.toEqual({ userId })
+  expect(fetchMock).toHaveBeenCalledTimes(4)
+  expect(fetchMock.mock.calls[2][0]).toBe('/auth/passkey/session')
+  expect(fetchMock.mock.calls[3][0]).toBe('/auth/passkey/migrate-vault-key')
+})
+
+it('does not swallow cancellation during the v2 migration check', async () => {
+  const { userId, credentialId, wrapper, fetchMock, controller } = await cancellableLogin()
+  fetchMock.mockResolvedValueOnce(Response.json({ options: { challenge: 'AQ' }, prfInput: 'Ag' }))
+    .mockResolvedValueOnce(Response.json({ userId, credentialId, wrapper, vaultKeyDomain: 2 }))
+  fetchMock.mockImplementationOnce(async () => {
+    controller.abort()
+    throw new DOMException('Aborted', 'AbortError')
+  })
+  await expect(loginWithPasskey(controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(fetchMock).toHaveBeenCalledTimes(3)
+})
+
 it('returns dismissal to the caller without verifying or creating a passkey', async () => {
   const { get, fetchMock, controller } = await cancellableLogin()
   Object.assign(PublicKeyCredential, { getClientCapabilities: async () => ({ immediateGet: true }) })

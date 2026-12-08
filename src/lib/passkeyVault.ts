@@ -245,12 +245,20 @@ export async function setVaultHeadersForKey(headers: Headers, internalUserId: st
   }
 }
 
-export function unlockVaultWithKey(internalUserId: string, rawKey: Uint8Array, allowHandoff = true): Promise<void> {
+/**
+ * Unlocks with an externally supplied raw key (device unlock, sibling-tab
+ * handoff). The vault is usable for local derivation immediately, but the
+ * derived server metadata key is installed asynchronously — callers must
+ * await this promise before sending vault headers or sealing server-bound
+ * metadata, otherwise those operations see no server key.
+ */
+export async function unlockVaultWithKey(internalUserId: string, rawKey: Uint8Array, allowHandoff = true): Promise<void> {
   if (!internalUserId || rawKey.length !== 32) throw new Error('Invalid recovery key')
   unlockVault(internalUserId, rawKey, null, allowHandoff)
   const expectedRevision = vaultRevision
   const snapshot = new Uint8Array(rawKey)
-  return deriveServerMetadataKey(snapshot).then(serverKey => {
+  try {
+    const serverKey = await deriveServerMetadataKey(snapshot)
     try {
       if (vaultRevision === expectedRevision && current?.internalUserId === internalUserId) {
         current.serverKey = new Uint8Array(serverKey)
@@ -258,9 +266,9 @@ export function unlockVaultWithKey(internalUserId: string, rawKey: Uint8Array, a
     } finally {
       serverKey.fill(0)
     }
-  }).finally(() => {
+  } finally {
     snapshot.fill(0)
-  })
+  }
 }
 
 export async function encryptVaultValue<T>(internalUserId: string, recordType: string, value: T): Promise<EncryptedVaultValue> {

@@ -562,12 +562,20 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     return this.serialize(async () => {
       // A live S3 backfill makes resetAllData refuse; delete the writer
       // caches regardless so a failed S3 reset cannot leave every cached
-      // envelope sealed with the superseded key. The S3 reset is retried
-      // on the next (idempotent) migration call.
+      // envelope sealed with the superseded key. Mark the index reset as
+      // pending so it drops superseded-key envelopes on read (and only
+      // then — undecryptable rows remain fail-closed otherwise) while
+      // entry state is rebuilt through reconciliation.
+      const index = this.env.S3_SYNC_INDEX.getByName(accountKey)
       try {
-        await this.env.S3_SYNC_INDEX.getByName(accountKey).resetAllData()
+        await index.resetAllData()
       } catch {
         console.warn('S3 sync index reset failed during vault metadata reset')
+        try {
+          await index.markVaultResetPending()
+        } catch {
+          console.warn('S3 sync index vault reset pending marker failed')
+        }
       }
       const [files, creates, receipts, pending] = await Promise.all([
         this.ctx.storage.list({ prefix: 'file:' }),

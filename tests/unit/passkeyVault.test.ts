@@ -10,6 +10,7 @@ import {
   parseWrappedMasterKey,
   serializeWrappedMasterKey,
   setVaultKeyHeader,
+  unlockVaultWithKey,
   unlockWrappedMasterKey,
   wrapExistingMasterKey,
 } from '../../src/lib/passkeyVault'
@@ -113,6 +114,20 @@ describe('passkey vault crypto', () => {
     await expect(decryptLocalData('user-a', 'draft', '2026-01-01', localEncrypted)).rejects.toThrow()
     masterKey.fill(0)
     serverKey.fill(0)
+  })
+
+  it('unlockVaultWithKey rejects invalid key material and derives the server key before resolving', async () => {
+    await expect(unlockVaultWithKey('user-a', new Uint8Array(31))).rejects.toThrow('Invalid recovery key')
+    const rawKey = crypto.getRandomValues(new Uint8Array(32))
+    await unlockVaultWithKey('user-a', rawKey)
+    const headers = new Headers()
+    setVaultKeyHeader(headers, 'user-a')
+    const headerKey = headers.get('X-Linger-Vault-Key')!
+    const expected = btoa(String.fromCharCode(...await deriveServerMetadataKey(rawKey))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const rawEncoded = btoa(String.fromCharCode(...rawKey)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    expect(headerKey).toBe(expected)
+    expect(headerKey).not.toBe(rawEncoded)
+    rawKey.fill(0)
   })
 
 })

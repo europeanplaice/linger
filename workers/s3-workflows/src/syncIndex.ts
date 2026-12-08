@@ -400,6 +400,22 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
     return row ? this.jobFromRow(row) : null
   }
 
+  // Set by DiaryWriter.resetVaultMetadata when the vault domain migration's
+  // resetAllData is refused because a backfill is still running. While set,
+  // envelopes sealed with the superseded key are expected and may be dropped
+  // on read; without it, an undecryptable envelope is corruption/tampering
+  // and reads must keep failing closed. Cleared by the next successful
+  // resetAllData.
+  markVaultResetPending(): void {
+    this.ctx.storage.sql.exec(
+      "INSERT INTO account_config (key, value) VALUES ('vault_reset_pending', '1') ON CONFLICT(key) DO UPDATE SET value = '1'",
+    )
+  }
+
+  private vaultResetPending(): boolean {
+    return this.configValue('vault_reset_pending') === '1'
+  }
+
   // Guards against a concurrent in-flight job: without this, a caller that resets
   // right before starting a fresh backfill (see resync.ts) could delete an active
   // job's row out from under it, and startJob's own "already running" check
@@ -423,6 +439,7 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
     this.ctx.storage.sql.exec('DELETE FROM protected_job_dates')
     this.ctx.storage.sql.exec('DELETE FROM protected_job_errors')
     this.ctx.storage.sql.exec('DELETE FROM processed_batches')
+    this.ctx.storage.sql.exec("DELETE FROM account_config WHERE key = 'vault_reset_pending'")
   }
 
   setBackupEnabled(enabled: boolean, resetEntries = false): void {
@@ -488,7 +505,17 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
       }
       const envelope = await sealVaultValue(auth.vaultKey, auth.accountKey, `s3-sync-entry:${lookup}`, value)
       const existing = this.ctx.storage.sql.exec<{ envelope: string }>('SELECT envelope FROM protected_entries WHERE lookup_key = ?', lookup).toArray()[0]
-      if (existing) await openVaultValue<EntrySyncStatus>(auth.vaultKey, auth.accountKey, `s3-sync-entry:${lookup}`, existing.envelope)
+      if (existing) {
+        try {
+          await openVaultValue<EntrySyncStatus>(auth.vaultKey, auth.accountKey, `s3-sync-entry:${lookup}`, existing.envelope)
+        } catch (error) {
+          if (!this.vaultResetPending()) throw error
+          // Sealed with a superseded key (the vault domain migration's reset
+          // was refused while a backfill was running): drop the stale row so
+          // the fresh envelope below can be stored instead.
+          this.ctx.storage.sql.exec('DELETE FROM protected_entries WHERE lookup_key = ?', lookup)
+        }
+      }
       if (generation !== this.entryGeneration) throw new Error('Sync metadata was reset')
       this.ctx.storage.transactionSync(() => {
         this.ctx.storage.sql.exec('INSERT OR IGNORE INTO protected_entries (lookup_key, envelope) VALUES (?, ?)', lookup, envelope)
@@ -508,7 +535,17 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
       const prior = this.ctx.storage.sql.exec<{ chunk: number; envelope: string }>('SELECT chunk, envelope FROM protected_job_dates WHERE job_id = ? ORDER BY chunk', row.job_id).toArray()
       const merged = new Set<string>(dates)
       for (const part of prior) {
-        const previous = await openVaultValue<unknown>(auth.vaultKey, auth.accountKey, `s3-job-dates:${row.job_id}:${part.chunk}`, part.envelope)
+        let previous: unknown
+        try {
+          previous = await openVaultValue<unknown>(auth.vaultKey, auth.accountKey, `s3-job-dates:${row.job_id}:${part.chunk}`, part.envelope)
+        } catch (error) {
+          if (!this.vaultResetPending()) throw error
+          // Sealed with a superseded key: the chunk's dates cannot be
+          // recovered, but they must not block migration or job reads. The
+          // transaction below deletes every protected chunk for this job and
+          // re-seals the surviving plaintext dates.
+          continue
+        }
         if (!Array.isArray(previous) || !previous.every(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date))) throw new Error('Invalid protected failed-date list')
         for (const date of previous) merged.add(date)
       }
@@ -556,10 +593,29 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
       const chunks = this.ctx.storage.sql.exec<{ chunk: number; envelope: string }>('SELECT chunk, envelope FROM protected_job_dates WHERE job_id = ? ORDER BY chunk', job.jobId).toArray()
       const dates: string[] = []
       for (const row of chunks) {
-        dates.push(...await openVaultValue<string[]>(auth.vaultKey, auth.accountKey, `s3-job-dates:${job.jobId}:${row.chunk}`, row.envelope))
+        try {
+          dates.push(...await openVaultValue<string[]>(auth.vaultKey, auth.accountKey, `s3-job-dates:${job.jobId}:${row.chunk}`, row.envelope))
+        } catch (error) {
+          if (!this.vaultResetPending()) throw error
+          // Sealed with a superseded key (the vault domain migration's S3
+          // reset was refused while this job was running): drop the stale
+          // chunk and report the job without those dates instead of failing
+          // every status read for the job. Reconciliation re-derives entry
+          // state on the next backup.
+          this.ctx.storage.sql.exec('DELETE FROM protected_job_dates WHERE job_id = ? AND chunk = ?', job.jobId, row.chunk)
+        }
       }
       const errorRow = this.ctx.storage.sql.exec<{ envelope: string }>('SELECT envelope FROM protected_job_errors WHERE job_id = ?', job.jobId).toArray()[0]
-      const error = errorRow ? await openVaultValue<string>(auth.vaultKey, auth.accountKey, `s3-job-error:${job.jobId}`, errorRow.envelope) : job.error
+      let error = job.error
+      if (errorRow) {
+        try {
+          error = await openVaultValue<string>(auth.vaultKey, auth.accountKey, `s3-job-error:${job.jobId}`, errorRow.envelope)
+        } catch (caught) {
+          if (!this.vaultResetPending()) throw caught
+          this.ctx.storage.sql.exec('DELETE FROM protected_job_errors WHERE job_id = ?', job.jobId)
+          error = undefined
+        }
+      }
       return { ...job, failedDates: dates, ...(error ? { error } : {}) }
     })
   }
@@ -572,7 +628,17 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
       await this.migrateEntries(auth)
       const lookup = await vaultLookupKey(key, auth.accountKey, 's3-sync-date', date)
       const row = this.ctx.storage.sql.exec<{ envelope: string }>('SELECT envelope FROM protected_entries WHERE lookup_key = ?', lookup).toArray()[0]
-      const current = row ? await openVaultValue<EntrySyncStatus>(key, auth.accountKey, `s3-sync-entry:${lookup}`, row.envelope) : null
+      let current: EntrySyncStatus | null = null
+      if (row) {
+        try {
+          current = await openVaultValue<EntrySyncStatus>(key, auth.accountKey, `s3-sync-entry:${lookup}`, row.envelope)
+        } catch (error) {
+          if (!this.vaultResetPending()) throw error
+          // Sealed with a superseded key: treat the entry as never synced.
+          // Reads return null; writes replace the row via ON CONFLICT.
+          current = null
+        }
+      }
       if (generation !== this.entryGeneration) throw new Error('Sync metadata was reset')
       return fn(current)
     })

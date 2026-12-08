@@ -189,6 +189,12 @@ describe('account-scoped diary mutations', () => {
     }))
     expect(stored.folder).toBeUndefined()
     expect(stored.pool).toBeUndefined()
+    // The refused S3 reset is marked pending on the index so superseded-key
+    // envelopes there are dropped on read instead of failing closed.
+    const pending = await runInDurableObject(index, (_instance: S3SyncIndex, state) => state.storage.sql.exec(
+      "SELECT value FROM account_config WHERE key = 'vault_reset_pending'",
+    ).toArray())
+    expect(pending).toEqual([{ value: '1' }])
   })
 
   it('drops a folder cache sealed with a superseded key and rebuilds it', async () => {

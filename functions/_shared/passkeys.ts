@@ -844,9 +844,12 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
     try {
       const refreshValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, 'google-refresh-token', refreshRow.envelope)
       const newRefreshEnvelope = await sealVaultValue(serverKey, session.userId, 'google-refresh-token', refreshValue)
+      // Envelope-guarded so a token rotated between the read above and this
+      // batch (see the CAS in auth/refresh) is never overwritten with the
+      // stale resealed value; a 0-row match here is a successful no-op.
       statements.push(
-        env.AUTH_DB.prepare('UPDATE google_refresh_vault SET envelope = ? WHERE user_id = ?')
-          .bind(newRefreshEnvelope, session.userId),
+        env.AUTH_DB.prepare('UPDATE google_refresh_vault SET envelope = ? WHERE user_id = ? AND envelope = ?')
+          .bind(newRefreshEnvelope, session.userId, refreshRow.envelope),
       )
     } catch {
       try {
@@ -855,8 +858,11 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
       } catch {
         // Unreadable under either key: drop the row so re-consent can
         // replace it instead of blocking migration (and login) forever.
+        // Guarded by the envelope that was read so a token rotated in the
+        // meantime is not deleted out from under the new value.
         statements.push(
-          env.AUTH_DB.prepare('DELETE FROM google_refresh_vault WHERE user_id = ?').bind(session.userId),
+          env.AUTH_DB.prepare('DELETE FROM google_refresh_vault WHERE user_id = ? AND envelope = ?')
+            .bind(session.userId, refreshRow.envelope),
         )
       }
     }
@@ -871,8 +877,8 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
       const nameValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, purpose, cred.name_envelope)
       const newNameEnvelope = await sealVaultValue(serverKey, session.userId, purpose, nameValue)
       statements.push(
-        env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = ? WHERE credential_id = ? AND user_id = ?')
-          .bind(newNameEnvelope, cred.credential_id, session.userId),
+        env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = ? WHERE credential_id = ? AND user_id = ? AND name_envelope = ?')
+          .bind(newNameEnvelope, cred.credential_id, session.userId, cred.name_envelope),
       )
     } catch {
       try {
@@ -882,8 +888,8 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
         // A damaged label must not block migration; credential listing
         // already tolerates a missing name.
         statements.push(
-          env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = NULL WHERE credential_id = ? AND user_id = ?')
-            .bind(cred.credential_id, session.userId),
+          env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = NULL WHERE credential_id = ? AND user_id = ? AND name_envelope = ?')
+            .bind(cred.credential_id, session.userId, cred.name_envelope),
         )
       }
     }
