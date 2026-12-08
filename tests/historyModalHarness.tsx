@@ -31,7 +31,10 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input)
   fetchCalls.push({ url, method: String(init?.method ?? 'GET') })
 
-  if (url.endsWith('?metadata=1')) return Response.json({ ok: true })
+  if (url === '/api/drive/revisions' && typeof init?.body === 'string') {
+    const payload = JSON.parse(init.body) as { metadata?: boolean }
+    if (payload.metadata) return Response.json({ ok: true })
+  }
   const match = url.match(CONTENT_RE)
   const resp = match ? contentResponses.get(match[1]) : listResponse
 

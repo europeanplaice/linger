@@ -27,6 +27,11 @@ function datedEntryResponse(date: string, content: string, version = '1') {
   }
 }
 
+function entryCallDate(call: { url: string; body?: string }): string | undefined {
+  if (call.url !== '/api/drive/entry' || !call.body) return undefined
+  return (JSON.parse(call.body) as { date?: string }).date
+}
+
 async function loadHarness(page: import('@playwright/test').Page) {
   await page.goto(`${baseUrl}/tests/useDiaryHarness.html`)
   // Clear IndexedDB between tests so cached data from one test never leaks into the next
@@ -218,12 +223,12 @@ test.describe('useDiary prefetch on initial load', () => {
     await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length).toBe(5)
 
     const calls = await page.evaluate(() => window.diaryHarness.calls())
-    const prefetchUrls = calls.slice(2).map((c: { url: string }) => c.url)
-    expect(prefetchUrls.some((u: string) => u.includes('2026-05-05'))).toBe(true)
-    expect(prefetchUrls.some((u: string) => u.includes('2026-05-04'))).toBe(true)
-    expect(prefetchUrls.some((u: string) => u.includes('2026-05-03'))).toBe(true)
-    expect(prefetchUrls.some((u: string) => u.includes('2026-05-02'))).toBe(false)
-    expect(prefetchUrls.some((u: string) => u.includes('2026-05-01'))).toBe(false)
+    const prefetchedDates = calls.slice(2).map(entryCallDate)
+    expect(prefetchedDates).toContain('2026-05-05')
+    expect(prefetchedDates).toContain('2026-05-04')
+    expect(prefetchedDates).toContain('2026-05-03')
+    expect(prefetchedDates).not.toContain('2026-05-02')
+    expect(prefetchedDates).not.toContain('2026-05-01')
   })
 })
 
@@ -245,8 +250,8 @@ test.describe('useDiary adjacent-day prefetch', () => {
     await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 1000 }).toBe(2)
 
     const calls = await page.evaluate(() => window.diaryHarness.calls())
-    expect(calls.some((c: { url: string }) => c.url.includes('2026-05-01'))).toBe(true)
-    expect(calls.some((c: { url: string }) => c.url.includes('2026-05-03'))).toBe(true)
+    expect(calls.some(c => entryCallDate(c) === '2026-05-01')).toBe(true)
+    expect(calls.some(c => entryCallDate(c) === '2026-05-03')).toBe(true)
   })
 
   test('prefetches entries two days out in both directions', async ({ page }) => {
@@ -266,10 +271,10 @@ test.describe('useDiary adjacent-day prefetch', () => {
 
     const calls = await page.evaluate(() => window.diaryHarness.calls())
     for (const d of ['2026-05-01', '2026-05-02', '2026-05-04', '2026-05-05']) {
-      expect(calls.some((c: { url: string }) => c.url.includes(d))).toBe(true)
+      expect(calls.some(c => entryCallDate(c) === d)).toBe(true)
     }
     // 05-06 is three days out — outside the ±2 window
-    expect(calls.some((c: { url: string }) => c.url.includes('2026-05-06'))).toBe(false)
+    expect(calls.some(c => entryCallDate(c) === '2026-05-06')).toBe(false)
   })
 
   test('skips dates that have no diary entry', async ({ page }) => {
@@ -315,10 +320,10 @@ test.describe('useDiary adjacent-day prefetch', () => {
 
     const calls = await page.evaluate(() => window.diaryHarness.calls())
     for (const d of finalNeighbours) {
-      expect(calls.some((c: { url: string }) => c.url.includes(d))).toBe(true)
+      expect(calls.some(c => entryCallDate(c) === d)).toBe(true)
     }
     for (const d of intermediateNeighbours) {
-      expect(calls.some((c: { url: string }) => c.url.includes(d))).toBe(false)
+      expect(calls.some(c => entryCallDate(c) === d)).toBe(false)
     }
   })
 
@@ -345,7 +350,7 @@ test.describe('useDiary adjacent-day prefetch', () => {
     await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 1000 }).toBe(1)
 
     const calls = await page.evaluate(() => window.diaryHarness.calls())
-    expect(calls[0].url).toContain('2026-05-03')
+    expect(entryCallDate(calls[0])).toBe('2026-05-03')
   })
 })
 
@@ -372,7 +377,7 @@ test.describe('useDiary background prefetch scheduling', () => {
     await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 2000 }).toBe(4)
     const calls = await page.evaluate(() => window.diaryHarness.calls())
     for (const d of dates) {
-      expect(calls.some(c => c.url.includes(d))).toBe(true)
+      expect(calls.some(c => entryCallDate(c) === d)).toBe(true)
     }
   })
 
@@ -406,7 +411,7 @@ test.describe('useDiary background prefetch scheduling', () => {
     // The promoted fetch reused the queued request — no duplicate call for 05-03
     await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 2000 }).toBe(3)
     const calls = await page.evaluate(() => window.diaryHarness.calls())
-    expect(calls.filter(c => c.url.includes('2026-05-03'))).toHaveLength(1)
+    expect(calls.filter(c => entryCallDate(c) === '2026-05-03')).toHaveLength(1)
   })
 
   test('background prefetches wait while a user-initiated load is in flight', async ({ page }) => {
@@ -428,12 +433,12 @@ test.describe('useDiary background prefetch scheduling', () => {
     await page.waitForTimeout(100)
     const early = await page.evaluate(() => window.diaryHarness.calls())
     expect(early).toHaveLength(1)
-    expect(early[0].url).toContain('2026-05-01')
+    expect(entryCallDate(early[0])).toBe('2026-05-01')
 
     // Once the foreground load resolves, the queued prefetch runs
     await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 2000 }).toBe(2)
     const calls = await page.evaluate(() => window.diaryHarness.calls())
-    expect(calls[1].url).toContain('2026-05-02')
+    expect(entryCallDate(calls[1])).toBe('2026-05-02')
   })
 })
 

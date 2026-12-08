@@ -48,12 +48,20 @@ async function setup(context: BrowserContext, options: { blockFirstNotifications
     const url = new URL(route.request().url())
     if (url.pathname.endsWith('/entries')) { await route.fulfill({ json: { files: [] } }); return }
     if (url.pathname.endsWith('/changes')) { await route.fulfill({ json: { changes: [], newStartPageToken: 'x' } }); return }
-    const requestDate = url.pathname.split('/').pop()!
+    const payload = route.request().method() === 'POST'
+      ? (route.request().postDataJSON() ?? {}) as { action?: string; date?: string; operationId?: string }
+      : {}
+    const requestDate = payload.date ?? url.pathname.split('/').pop()!
     const meta = { id: `file-account-${account}-${requestDate}`, name: `diary-${requestDate}.txt`, version: '1' }
     if (route.request().method() === 'POST') {
-      const { action, operationId } = route.request().postDataJSON()
-      if (action === 'prepare') uploads.set(operationId, account)
-      await route.fulfill({ json: action === 'prepare' ? { uploadUrl: mockUploadUrl(operationId) } : { meta } }); return
+      if (url.pathname.endsWith('/entry')) {
+        if (payload.action === 'delete') { deletions.push(requestDate); await route.fulfill({ status: 204 }); return }
+        if (requestDate !== date) { await route.fulfill({ status: 404, json: {} }); return }
+        await route.fulfill({ json: { meta } }); return
+      }
+      const { action, operationId } = payload
+      if (action === 'prepare' && operationId) uploads.set(operationId, account)
+      await route.fulfill({ json: action === 'prepare' ? { uploadUrl: mockUploadUrl(operationId!) } : { meta } }); return
     }
     if (route.request().method() === 'DELETE') { deletions.push(requestDate); await route.fulfill({ status: 204 }); return }
     if (requestDate !== date) { await route.fulfill({ status: 404, json: {} }); return }
