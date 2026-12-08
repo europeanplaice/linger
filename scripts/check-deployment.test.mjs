@@ -9,7 +9,7 @@ const origin = 'https://linger.example'
 const options = { attempts: 1, retryDelayMs: 0 }
 
 function healthyResponse(path) {
-  if (path === '/') return new Response('<title>Linger — Private diary in your own Google Drive</title>', { headers: { 'Content-Type': 'text/html' } })
+  if (path === '/') return new Response('<title>Private Daily Diary &amp; Journal App in Google Drive | Linger</title>', { headers: { 'Content-Type': 'text/html' } })
   if (path === '/sw.js') return new Response('// service worker', { headers: {
     'Content-Type': 'application/javascript', 'Cache-Control': 'no-cache, no-store, must-revalidate',
   } })

@@ -107,7 +107,7 @@ export async function checkDeployment(baseUrl, { attempts = 6, retryDelayMs = 50
   const checks = [
     async () => {
       const { response, body } = await checkResponse(origin, '/', 200, timeoutMs, assets ? 'default' : 'no-store')
-      requireCondition(response.headers.get('content-type')?.includes('text/html') && /<title>\s*Linger(?:\s[^<]*)?<\/title>/i.test(body), '/: expected the Linger HTML page')
+      requireCondition(response.headers.get('content-type')?.includes('text/html') && /<title>[^<]*\bLinger\b[^<]*<\/title>/i.test(body), '/: expected the Linger HTML page')
       if (assets) await checkEntryAssets(origin, body, assets, timeoutMs)
     },
     async () => {
