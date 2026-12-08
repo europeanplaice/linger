@@ -52,7 +52,7 @@ describe('API auth middleware', () => {
   })
 
   it('rejects cross-site mutation requests before resolving the session', async () => {
-    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/entry/2026-05-01', {
+    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/entry', {
       method: 'POST', headers: {
         Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at',
         Origin: 'https://attacker.example', 'Sec-Fetch-Site': 'cross-site',

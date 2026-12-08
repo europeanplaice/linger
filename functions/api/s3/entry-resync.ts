@@ -4,6 +4,8 @@ import { jsonResponse } from '../../_shared/session'
 import { readBoundedJson } from '../../_shared/requestBody'
 
 export const onRequestPost: PagesFunction<Env, string, Data> = async context => {
+  if (!context.data?.session) return jsonResponse({ error: 'Unauthorized' }, 401)
+
   const parsed = await readBoundedJson(context.request, 4 * 1024)
   if (!parsed.ok) {
     return jsonResponse(

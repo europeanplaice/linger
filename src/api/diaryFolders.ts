@@ -35,7 +35,12 @@ export async function listDiaryFolders(signal?: AbortSignal): Promise<DiaryFolde
 }
 
 export async function inspectDiaryFolder(folderId: string, signal?: AbortSignal): Promise<DiaryFolderInspection> {
-  return folderRequest<DiaryFolderInspection>(`/api/drive/folders?folderId=${encodeURIComponent(folderId)}`, { signal })
+  return folderRequest<DiaryFolderInspection>('/api/drive/folders', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'inspect', folderId }),
+    signal,
+  })
 }
 
 export async function getCurrentDiaryFolderSharing(signal: AbortSignal): Promise<DiaryFolderSharing | null> {

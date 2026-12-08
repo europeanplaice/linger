@@ -8,7 +8,8 @@ import { createSession, getSession } from '../../functions/_shared/session'
 import { clearOAuthCredentials, getAccessToken, getIdToken, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { apiFetch, checkEntryMetadata, deleteEntry, getEntryByDate, saveEntry, searchEntries } from '../../src/api/driveEntries'
 import { getRevisionContent, listRevisions } from '../../src/api/driveRevisions'
-import { getS3EntryStatus, retryS3EntrySync } from '../../src/api/s3Settings'
+import { continueS3Backfill, getS3EntryStatus, restoreS3Entry, retryS3EntrySync } from '../../src/api/s3Settings'
+import { inspectDiaryFolder } from '../../src/api/diaryFolders'
 import { jsonResponse } from '../../functions/_shared/session'
 import { describeDriveError, DriveError } from '../../functions/_shared/drive'
 import { describeError, S3Error } from '../../functions/_shared/s3'
@@ -376,14 +377,18 @@ describe('browser credential lifetime', () => {
     setOAuthCredentials({ accessToken, idToken, expiresAt: Date.now() + 60_000 })
     const secretDate = '2026-05-01'
     const secretFileId = 'secretFileId123456'
+    const secretFolderId = 'secretFolderId654321'
     const secretRevisionId = 'secretRevId789'
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
       if (url === '/api/drive/entry') return new Response(JSON.stringify({ meta: { id: secretFileId, name: `diary-${secretDate}.txt`, version: '1' } }), { status: 200 })
       if (url === '/api/drive/upload') return new Response(JSON.stringify({ meta: { id: secretFileId, name: `diary-${secretDate}.txt`, version: '2' } }), { status: 200 })
       if (url === '/api/drive/revisions') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      if (url === '/api/drive/folders') return new Response(JSON.stringify({ id: secretFolderId, name: 'Diary', canAddChildren: true, sharing: 'private', entryCount: 1, firstEntryDate: secretDate, lastEntryDate: secretDate }), { status: 200 })
       if (url === '/api/s3/entry-status') return new Response(JSON.stringify({ status: 'synced' }), { status: 200 })
       if (url === '/api/s3/entry-resync') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      if (url === '/api/s3/restore') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      if (url === '/api/s3/backfill-continue') return new Response(JSON.stringify({ ok: true }), { status: 200 })
       return new Response('ok', { status: 200 })
     })
 
@@ -393,14 +398,18 @@ describe('browser credential lifetime', () => {
     await deleteEntry(secretDate, undefined, { fileId: secretFileId, baseVersion: '1' })
     await listRevisions(secretFileId)
     await getRevisionContent(secretFileId, secretRevisionId)
+    await inspectDiaryFolder(secretFolderId)
     await getS3EntryStatus(secretDate, '1', '2026-05-01T00:00:00.000Z')
     await retryS3EntrySync(secretDate)
+    await restoreS3Entry(secretDate)
+    await continueS3Backfill({ total: 10, done: 5, failed: [], updatedAt: '2026-05-01T00:00:00.000Z' })
 
     const appUrls = fetchSpy.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/'))
-    expect(appUrls.length).toBeGreaterThanOrEqual(8)
+    expect(appUrls.length).toBeGreaterThanOrEqual(11)
     for (const url of appUrls) {
       expect(url).not.toContain(secretDate)
       expect(url).not.toContain(secretFileId)
+      expect(url).not.toContain(secretFolderId)
       expect(url).not.toContain(secretRevisionId)
       expect(url).not.toContain('?')
     }

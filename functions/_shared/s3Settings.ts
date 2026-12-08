@@ -88,7 +88,7 @@ export interface S3SyncStatus {
   // The date this error was recorded for (see recordMirrorFailure) — absent for a
   // run-level failure not tied to one date (e.g. backfillAllEntries's own summary
   // error, or its own top-level catch-all) and for settings written before this
-  // field existed. entry-status/[date].ts only attributes a dated error to the
+  // field existed. entry-status.ts only attributes a dated error to the
   // exact date it names, so an unrelated date's error can no longer bleed into a
   // different entry's badge.
   lastSyncErrorDate?: string
@@ -417,7 +417,7 @@ async function clearBackfillFailedDate(token: string, record: S3SettingsRecord, 
 }
 
 // Re-mirrors exactly one date — the tap-to-retry action on a single entry's sync
-// badge (see api/s3/entry-resync/[date].ts), once entry-status has given up waiting
+// badge (see api/s3/entry-resync.ts), once entry-status has given up waiting
 // and reported 'unconfirmed'/'failed'. Deliberately does *not* reuse
 // backfillAllEntries: that function's chunk/finish bookkeeping (total/done/remaining/
 // finishedAt) belongs to whichever chunked run is actually driving it, and this is

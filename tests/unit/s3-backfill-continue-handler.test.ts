@@ -22,4 +22,21 @@ describe('POST /api/s3/backfill-continue', () => {
     const res = await onRequestPost({ request, data: { session: { user_id: 'account' } }, env: { S3_WORKFLOW_SERVICE: { backup } } } as any)
     expect(res.status).toBe(409)
   })
+  it('forwards checkpoint fields from the POST body', async () => {
+    const backup = vi.fn(async () => new Response('{"ok":true}'))
+    const req = new Request('https://example.test/api/s3/backfill-continue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ done: 20, updatedAt: '2026-05-01T00:00:00.000Z' }),
+    })
+    const res = await onRequestPost({
+      request: req,
+      data: { accessToken: 'access', idToken: 'id', sessionId: 'sid', session: { user_id: 'account', vault_key: 'key', expires_at: 123 } },
+      env: { S3_WORKFLOW_SERVICE: { backup } },
+    } as any)
+    expect(res.status).toBe(200)
+    expect(backup).toHaveBeenCalledWith(expect.objectContaining({
+      operation: { kind: 'continue', checkpoint: { done: 20, updatedAt: '2026-05-01T00:00:00.000Z' } },
+    }))
+  })
 })

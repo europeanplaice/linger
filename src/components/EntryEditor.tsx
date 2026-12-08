@@ -36,7 +36,7 @@ const DAY_NAV_LONG_PRESS_MOVE_PX = 10
 
 // Backoff schedule for polling AWS S3 mirror status after a save (~27s total —
 // deliberately longer than the server's PENDING_GRACE_MS, ~20s in
-// functions/api/s3/entry-status/[date].ts, so the client's last poll always
+// functions/api/s3/entry-status.ts, so the client's last poll always
 // lands after the grace window expires. Otherwise a fast save's last poll can
 // land just inside the grace window, see 'pending', and stop — stranding the
 // badge on a spinner forever since 'pending' offers no retry).
@@ -713,7 +713,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
       // A since-less check (a plain open) getting a real, immediate 'unconfirmed'
       // straight from the server has no grace window to fall back on (see
-      // entry-status/[date].ts) — unlike a save-scoped check, it gets exactly one
+      // entry-status.ts) — unlike a save-scoped check, it gets exactly one
       // chance. A single stale/inconsistent read (e.g. a HEAD landing on a bucket
       // read replica a moment behind the mirror's write) would otherwise turn into
       // an alarming, permanent "not backed up" badge on nothing more than one

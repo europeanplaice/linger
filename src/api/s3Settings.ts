@@ -53,10 +53,13 @@ export async function retryS3Backfill(): Promise<void> {
 }
 
 export async function continueS3Backfill(progress: BackfillProgress): Promise<void> {
-  const query = progress.updatedAt
-    ? '?' + new URLSearchParams({ done: String(progress.done), updatedAt: progress.updatedAt })
-    : ''
-  await apiFetch('/api/s3/backfill-continue' + query, { method: 'POST' })
+  await apiFetch('/api/s3/backfill-continue', progress.updatedAt
+    ? {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ done: progress.done, updatedAt: progress.updatedAt }),
+      }
+    : { method: 'POST' })
 }
 
 // Re-mirrors every entry against S3, not just previously-failed ones — catches

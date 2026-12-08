@@ -1,9 +1,13 @@
+export type BoundedTextResult =
+  | { ok: true; text: string }
+  | { ok: false; reason: 'too_large' | 'invalid' }
+
 export type BoundedJsonResult =
   | { ok: true; value: unknown }
   | { ok: false; reason: 'too_large' | 'invalid' }
 
-/** Read and parse a JSON request body without exceeding maxBytes. */
-export async function readBoundedJson(request: Request, maxBytes: number): Promise<BoundedJsonResult> {
+/** Read a UTF-8 request body without exceeding maxBytes. */
+export async function readBoundedText(request: Request, maxBytes: number): Promise<BoundedTextResult> {
   const declared = Number(request.headers.get('Content-Length') ?? 0)
   if (Number.isFinite(declared) && declared > maxBytes) {
     return { ok: false, reason: 'too_large' }
@@ -32,8 +36,18 @@ export async function readBoundedJson(request: Request, maxBytes: number): Promi
       bytes.set(chunk, offset)
       offset += chunk.byteLength
     }
-    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
-    return { ok: true, value: JSON.parse(raw) }
+    return { ok: true, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes) }
+  } catch {
+    return { ok: false, reason: 'invalid' }
+  }
+}
+
+/** Read and parse a JSON request body without exceeding maxBytes. */
+export async function readBoundedJson(request: Request, maxBytes: number): Promise<BoundedJsonResult> {
+  const raw = await readBoundedText(request, maxBytes)
+  if (!raw.ok) return raw
+  try {
+    return { ok: true, value: JSON.parse(raw.text) }
   } catch {
     return { ok: false, reason: 'invalid' }
   }

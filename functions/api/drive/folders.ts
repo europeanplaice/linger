@@ -1,6 +1,7 @@
 import type { Data, Env } from '../../_shared/session'
 import { DriveError, ensureFolder, getDriveFolderSharing, inspectDriveFolder, listDriveFolders } from '../../_shared/drive'
 import { jsonResponse } from '../../_shared/session'
+import { readBoundedJson } from '../../_shared/requestBody'
 
 function folderError(error: unknown): Response {
   const message = error instanceof Error ? error.message : ''
@@ -32,11 +33,6 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async context => {
     if (searchParams.get('sharing') === '1') {
       return jsonResponse({ sharing: session.folder_id ? await getDriveFolderSharing(accessToken, session.folder_id) : null })
     }
-    const folderId = searchParams.get('folderId')
-    if (folderId !== null) {
-      if (!folderId || folderId.length > 256) return jsonResponse({ error: 'Invalid folder', code: 'unavailable' }, 400)
-      return jsonResponse(await inspectDriveFolder(accessToken, folderId))
-    }
     return jsonResponse({ folders: await listDriveFolders(accessToken), selectedFolderId: session.folder_id ?? null })
   } catch (error) {
     console.error('folders.ts: Failed to list Drive folders')
@@ -47,33 +43,36 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async context => {
 export const onRequestPost: PagesFunction<Env, string, Data> = async context => {
   const { accessToken, sessionId, session, idToken } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
-  const reader = context.request.body?.getReader()
-  if (!reader) return jsonResponse({ error: 'Invalid JSON' }, 400)
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    let result: ReadableStreamReadResult<Uint8Array>
-    try { result = await reader.read() }
-    catch { return jsonResponse({ error: 'Invalid JSON' }, 400) }
-    if (result.done) break
-    size += result.value.byteLength
-    if (size > 2048) {
-      await reader.cancel()
-      return jsonResponse({ error: 'Folder selection request is too large' }, 413)
-    }
-    chunks.push(result.value)
+  const parsed = await readBoundedJson(context.request, 2048)
+  if (!parsed.ok) {
+    return jsonResponse(
+      { error: parsed.reason === 'too_large' ? 'Folder selection request is too large' : 'Invalid JSON' },
+      parsed.reason === 'too_large' ? 413 : 400,
+    )
   }
-  const bytes = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
-  let body: unknown
-  try { body = JSON.parse(new TextDecoder().decode(bytes)) }
-  catch { return jsonResponse({ error: 'Invalid JSON' }, 400) }
-  if (!body || typeof body !== 'object' || !('folderId' in body) || typeof body.folderId !== 'string' || !body.folderId || body.folderId.length > 256) {
-    return jsonResponse({ error: 'A Drive folder must be selected' }, 400)
+  if (!parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
+    return jsonResponse({ error: 'Invalid JSON' }, 400)
+  }
+  const body = parsed.value as Record<string, unknown>
+  const action = body.action
+  if (action !== undefined && action !== 'inspect' && action !== 'select') {
+    return jsonResponse({ error: 'Invalid action', code: 'unavailable' }, 400)
+  }
+  if (typeof body.folderId !== 'string' || !body.folderId || body.folderId.length > 256) {
+    return jsonResponse({ error: 'A Drive folder must be selected', code: 'unavailable' }, 400)
   }
   const folderId = body.folderId
-  if ('allowEmpty' in body && typeof body.allowEmpty !== 'boolean') {
+
+  if (action === 'inspect') {
+    try {
+      return jsonResponse(await inspectDriveFolder(accessToken, folderId))
+    } catch (error) {
+      console.error('folders.ts: Failed to inspect Drive folder')
+      return folderError(error)
+    }
+  }
+
+  if ('allowEmpty' in body && body.allowEmpty !== undefined && typeof body.allowEmpty !== 'boolean') {
     return jsonResponse({ error: 'Invalid empty folder confirmation' }, 400)
   }
   const acknowledgeSharing = 'acknowledgeSharing' in body ? body.acknowledgeSharing : undefined
@@ -89,7 +88,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async context => 
       sessionId, accountKey, vaultKey: session.vault_key,
       accessToken, expiresAt: session.expires_at ?? 0, idToken,
       folderId,
-      allowEmpty: 'allowEmpty' in body && body.allowEmpty === true,
+      allowEmpty: body.allowEmpty === true,
       ...(acknowledgeSharing ? { acknowledgeSharing } : {}),
     })
     return jsonResponse({ selectedFolderId })

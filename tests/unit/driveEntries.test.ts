@@ -188,7 +188,7 @@ test.describe('driveEntries proxy API', () => {
     const meta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '3' }
     let resolveAuth!: (res: unknown) => void
     let resolveContent!: (res: unknown) => void
-    const fetch = vi.fn((url: string, _init?: RequestInit) => {
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>((url) => {
       if (url === '/api/drive/entry') return new Promise(r => { resolveAuth = r })
       return new Promise(r => { resolveContent = r })
     })

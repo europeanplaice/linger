@@ -66,13 +66,29 @@ describe('Drive diary folder recovery route', () => {
     }), selectDiaryFolder)
     expect((await onRequestPost(busy as never)).status).toBe(409)
   })
-  it('inspects a candidate without selecting or creating a folder', async () => {
+  it('inspects a candidate via POST without selecting or creating a folder', async () => {
     const inspection = { id: 'candidate', name: 'Diary', canAddChildren: true, sharing: 'private' as const, entryCount: 3, firstEntryDate: '2026-01-01', lastEntryDate: '2026-11-01' }
     vi.mocked(drive.inspectDriveFolder).mockResolvedValue(inspection)
-    const ctx = context(new Request('https://example.test/api/drive/folders?folderId=candidate'))
-    const response = await onRequestGet(ctx as never)
+    const ctx = context(new Request('https://example.test/api/drive/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'inspect', folderId: 'candidate' }),
+    }))
+    const response = await onRequestPost(ctx as never)
+    expect(response.status).toBe(200)
     expect(await response.json()).toEqual(inspection)
     expect(drive.inspectDriveFolder).toHaveBeenCalledWith('validated-access-token', 'candidate')
+    expect(ctx.selectDiaryFolder).not.toHaveBeenCalled()
+  })
+
+  it('rejects unknown actions on POST /api/drive/folders', async () => {
+    const ctx = context(new Request('https://example.test/api/drive/folders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'unknown', folderId: 'candidate' }),
+    }))
+    expect((await onRequestPost(ctx as never)).status).toBe(400)
+    expect(drive.inspectDriveFolder).not.toHaveBeenCalled()
     expect(ctx.selectDiaryFolder).not.toHaveBeenCalled()
   })
 

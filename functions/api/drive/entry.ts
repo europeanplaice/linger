@@ -1,29 +1,9 @@
 import type { Env, Data } from '../../_shared/session'
 import { jsonResponse } from '../../_shared/session'
 import { findCurrentEntryMeta, findEntryMeta, getDiaryFileMeta, describeDriveError, DriveError } from '../../_shared/drive'
+import { readBoundedText } from '../../_shared/requestBody'
 
 const MAX_ENTRY_REQUEST_BYTES = 1_000_000
-
-async function readBoundedText(request: Request, maxBytes: number): Promise<{ ok: true; text: string } | { ok: false; reason: 'invalid' | 'too_large' }> {
-  const reader = request.body?.getReader()
-  if (!reader) return { ok: false, reason: 'invalid' }
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > maxBytes) {
-      await reader.cancel()
-      return { ok: false, reason: 'too_large' }
-    }
-    chunks.push(value)
-  }
-  const bytes = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
-  return { ok: true, text: new TextDecoder().decode(bytes) }
-}
 
 export const onRequestPost: PagesFunction<Env, string, Data> = async (context) => {
   const { accessToken, sessionId, session } = context.data
@@ -56,7 +36,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   if (action === 'metadata') {
     try {
       const fileIdParam = typeof body.fileId === 'string' ? body.fileId : null
-      const trustedFileId = fileIdParam && /^[a-zA-Z0-9_-]{10,60}$/.test(fileIdParam) ? fileIdParam : null
+      const trustedFileId = fileIdParam && /^[a-zA-Z0-9_-]{10,200}$/.test(fileIdParam) ? fileIdParam : null
 
       let meta = null
       if (body.current === true) {
@@ -85,19 +65,34 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
     }
   }
 
+  if (action !== undefined && action !== 'delete' && action !== 'save') {
+    return jsonResponse({ error: 'Invalid action' }, 400)
+  }
+
   const accountKey = session.user_id
   if (!accountKey) return jsonResponse({ error: 'Please sign in again' }, 401)
   const writer = context.env.S3_WORKFLOW_SERVICE
   if (!writer) return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
 
-  const fileId = typeof body.fileId === 'string'
-    ? body.fileId
-    : context.request.headers.get('X-Linger-File-Id') ?? undefined
-  const baseVersion = typeof body.baseVersion === 'string'
-    ? body.baseVersion
-    : context.request.headers.get('If-Match') ?? undefined
-
   if (action === 'delete') {
+    if (body.fileId !== undefined && typeof body.fileId !== 'string') {
+      return jsonResponse({ error: 'Invalid file ID' }, 400)
+    }
+    if (body.baseVersion !== undefined && body.baseVersion !== null && typeof body.baseVersion !== 'string') {
+      return jsonResponse({ error: 'Invalid baseVersion' }, 400)
+    }
+    const fileId = typeof body.fileId === 'string'
+      ? body.fileId
+      : context.request.headers.get('X-Linger-File-Id') ?? undefined
+    const baseVersion = typeof body.baseVersion === 'string'
+      ? body.baseVersion
+      : context.request.headers.get('If-Match') ?? undefined
+    if (fileId !== undefined && !/^[a-zA-Z0-9_-]{1,200}$/.test(fileId)) {
+      return jsonResponse({ error: 'Invalid file ID' }, 400)
+    }
+    if (baseVersion !== undefined && baseVersion.length > 64) {
+      return jsonResponse({ error: 'Invalid baseVersion' }, 400)
+    }
     try {
       return await writer.mutateDiaryEntry({
         sessionId,
@@ -115,6 +110,13 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
       return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
     }
   }
+
+  const fileId = typeof body.fileId === 'string'
+    ? body.fileId
+    : context.request.headers.get('X-Linger-File-Id') ?? undefined
+  const baseVersion = typeof body.baseVersion === 'string'
+    ? body.baseVersion
+    : context.request.headers.get('If-Match') ?? undefined
 
   try {
     return await writer.mutateDiaryEntry({

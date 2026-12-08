@@ -50,6 +50,34 @@ describe('Pages to coordinated diary writer', () => {
     expect((await onRequestPost(ctx as never)).status).toBe(400)
     expect(ctx.mutateDiaryEntry).not.toHaveBeenCalled()
   })
+
+  it('rejects an unknown action before contacting the coordinator', async () => {
+    const ctx = context('POST', JSON.stringify({ action: 'unknown', date: '2026-10-31', content: 'private' }))
+    expect((await onRequestPost(ctx as never)).status).toBe(400)
+    expect(ctx.mutateDiaryEntry).not.toHaveBeenCalled()
+  })
+
+  it('rejects a malformed fileId on delete before contacting the coordinator', async () => {
+    const ctx = context('POST', JSON.stringify({ action: 'delete', date: '2026-10-31', fileId: '../bad', baseVersion: '7' }))
+    expect((await onRequestPost(ctx as never)).status).toBe(400)
+    expect(ctx.mutateDiaryEntry).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 when reading the request stream fails', async () => {
+    const failingStream = new ReadableStream({
+      pull() {
+        return Promise.reject(new Error('stream aborted'))
+      },
+    })
+    const ctx = context('POST')
+    ctx.request = new Request('https://example.com/api/drive/entry', {
+      method: 'POST',
+      body: failingStream,
+      duplex: 'half',
+    } as RequestInit)
+    expect((await onRequestPost(ctx as never)).status).toBe(400)
+    expect(ctx.mutateDiaryEntry).not.toHaveBeenCalled()
+  })
 })
 
 describe('direct upload instructions', () => {

@@ -1,4 +1,3 @@
-import type { Data, Env } from './session'
 import { jsonResponse } from './session'
 import type { DriveFileMeta } from './drive'
 import type { DiaryFolderSharing, DiarySyncChange } from '../../src/types'
@@ -75,52 +74,4 @@ export interface DiaryWriterService {
   uploadDiaryEntry(input: DiaryUploadInput): Promise<DiaryUploadResult>
   issueWsTicket(input: DiaryWriterAuth): Promise<string>
   notifySyncEvent(input: DiaryWriterAuth & { event: DiarySyncChange }): Promise<void>
-}
-
-// Never fall back to an uncoordinated write when the service is unavailable.
-export const forwardDiaryMutation: PagesFunction<Env, 'date', Data> = async context => {
-  const date = context.params.date as string
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return jsonResponse({ error: 'Invalid date' }, 400)
-  const accountKey = context.data.session?.user_id
-  if (!accountKey) return jsonResponse({ error: 'Please sign in again' }, 401)
-  const writer = context.env.S3_WORKFLOW_SERVICE
-  if (!writer) return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
-
-  let body: string | undefined
-  if (context.request.method === 'POST') {
-    // Bound the actual streamed body, including requests without Content-Length.
-    const reader = context.request.body?.getReader()
-    if (!reader) return jsonResponse({ error: 'Invalid JSON body' }, 400)
-    const chunks: Uint8Array[] = []
-    let size = 0
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > 1_000_000) {
-        await reader.cancel()
-        return jsonResponse({ error: 'Entry is too large' }, 413)
-      }
-      chunks.push(value)
-    }
-    const bytes = new Uint8Array(size)
-    let offset = 0
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
-    body = new TextDecoder().decode(bytes)
-  }
-  try {
-    return await writer.mutateDiaryEntry({
-      sessionId: context.data.sessionId, accountKey,
-      vaultKey: context.data.session.vault_key,
-      accessToken: context.data.accessToken,
-      expiresAt: context.data.session.expires_at ?? 0,
-      idToken: context.data.idToken,
-      date,
-      method: context.request.method === 'DELETE' ? 'DELETE' : 'POST', body,
-      fileId: context.request.headers.get('X-Linger-File-Id') ?? undefined,
-      baseVersion: context.request.headers.get('If-Match') ?? undefined,
-    })
-  } catch {
-    return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
-  }
 }
