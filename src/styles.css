@@ -1476,6 +1476,10 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
 
 /* ── Calendar ── */
 .calendar { padding: 0.5rem 1rem 0; }
+.calendar-swipe-stage {
+  position: relative;
+  overflow: hidden;
+}
 .calendar-grid-wrap {
   display: grid;
   position: relative;
@@ -1491,17 +1495,28 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   justify-content: space-between;
   margin-bottom: 0.4rem;
   font-size: 0.85rem;
+  touch-action: pan-y pinch-zoom;
 }
 .calendar-nav > button {
   background: none;
   border: none;
+  border-radius: 6px;
   font-size: 1.5rem;
   cursor: pointer;
   color: var(--text-muted);
-  padding: 0.2rem 0.5rem;
+  min-width: 34px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
   line-height: 1;
+  transition: color 0.12s, background-color 0.12s;
 }
-.calendar-nav > button:hover { color: var(--text); }
+.calendar-nav > button:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--selected-bg);
+}
 .calendar-nav > button:disabled {
   cursor: default;
   opacity: 0.35;
@@ -1511,7 +1526,8 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 11.6rem;
+  flex: 1;
+  min-width: 0;
   position: relative;
 }
 
@@ -5540,7 +5556,8 @@ dialog.session-expired-dialog::backdrop {
   inset: 0;
 }
 
-.editor-swipe-peek {
+.editor-swipe-peek,
+.calendar-swipe-peek {
   --swipe-progress: 0;
   position: absolute;
   top: 50%;
@@ -5565,6 +5582,10 @@ dialog.session-expired-dialog::backdrop {
   transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
 }
 
+.calendar-swipe-peek {
+  padding: 0.28rem 0.55rem;
+}
+
 .editor-swipe-peek--prev {
   left: 0.5rem;
   transform: translate3d(calc((var(--swipe-progress) - 1) * 14px), -50%, 0) scale(calc(0.92 + var(--swipe-progress) * 0.08));
@@ -5575,7 +5596,18 @@ dialog.session-expired-dialog::backdrop {
   transform: translate3d(calc((1 - var(--swipe-progress)) * 14px), -50%, 0) scale(calc(0.92 + var(--swipe-progress) * 0.08));
 }
 
-.editor-swipe-peek.is-reached {
+.calendar-swipe-peek--prev {
+  left: 0.25rem;
+  transform: translate3d(calc((var(--swipe-progress) - 1) * 14px), -50%, 0) scale(calc(0.92 + var(--swipe-progress) * 0.08));
+}
+
+.calendar-swipe-peek--next {
+  right: 0.25rem;
+  transform: translate3d(calc((1 - var(--swipe-progress)) * 14px), -50%, 0) scale(calc(0.92 + var(--swipe-progress) * 0.08));
+}
+
+.editor-swipe-peek.is-reached,
+.calendar-swipe-peek.is-reached {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: var(--card-bg);
@@ -5588,12 +5620,14 @@ dialog.session-expired-dialog::backdrop {
   box-shadow: 0 6px 20px var(--shadow-heavy);
 }
 
-.editor-swipe-peek-arrow {
+.editor-swipe-peek-arrow,
+.calendar-swipe-peek-arrow {
   font-size: 1.05em;
   line-height: 1;
 }
 
-.editor-swipe-peek-dot {
+.editor-swipe-peek-dot,
+.calendar-swipe-peek-dot {
   width: 5px;
   height: 5px;
   border-radius: 50%;
@@ -5974,6 +6008,7 @@ dialog.history-dialog::backdrop {
   }
 
   .infotip-btn,
+  .calendar-nav > button,
   .settings-milestone-badge-toggle,
   .settings-milestone-edit,
   .settings-milestone-remove {
@@ -6356,7 +6391,9 @@ dialog.history-dialog::backdrop {
   }
 
   .editor-swipe-peek--prev,
-  .editor-swipe-peek--next {
+  .editor-swipe-peek--next,
+  .calendar-swipe-peek--prev,
+  .calendar-swipe-peek--next {
     transform: translate3d(0, -50%, 0);
   }
 }

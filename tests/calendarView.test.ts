@@ -155,4 +155,72 @@ test.describe('CalendarView', () => {
       expect(Math.abs(h - initialHeight)).toBeLessThan(1)
     }
   })
+
+  test('shows swipe peek pill with entry dot while dragging and clears it on release', async ({ page }) => {
+    const month = page.getByLabel('Select month')
+    const gridCell = page.locator('.calendar-grid .cal-day:not(.cal-day-empty)').first()
+
+    const dispatchTouch = async (type: 'touchstart' | 'touchmove' | 'touchend', x: number, y = 200) => {
+      await gridCell.evaluate((el, { type, x, y }) => {
+        const event = new Event(type, { bubbles: true })
+        const touch = { clientX: x, clientY: y }
+        Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] })
+        Object.defineProperty(event, 'changedTouches', { value: [touch] })
+        el.dispatchEvent(event)
+      }, { type, x, y })
+    }
+
+    // Drag right from April 2026 -> previews March 2026 (which has 2026-03-10 entry)
+    await dispatchTouch('touchstart', 150)
+    await dispatchTouch('touchmove', 230)
+
+    const peek = page.locator('.calendar-swipe-peek')
+    await expect(peek).toBeVisible()
+    await expect(peek).toHaveClass(/calendar-swipe-peek--prev/)
+    await expect(peek).toHaveClass(/is-reached/)
+    await expect(peek).toContainText('Mar')
+    await expect(peek.locator('.calendar-swipe-peek-dot')).toBeVisible()
+
+    // Release commits prev month and removes the peek pill
+    await dispatchTouch('touchend', 230)
+    await expect(month).toHaveValue('2')
+    await expect(peek).toHaveCount(0)
+  })
+
+  test('supports swiping on calendar-nav except while MonthYearPicker is open, and PageUp/PageDown', async ({ page }) => {
+    const month = page.getByLabel('Select month')
+    const nav = page.locator('.calendar-nav')
+
+    const swipeNav = async (startX: number, endX: number) => {
+      await nav.evaluate((el, { startX, endX }) => {
+        for (const [type, x] of [['touchstart', startX], ['touchmove', endX], ['touchend', endX]] as const) {
+          const event = new Event(type, { bubbles: true })
+          const touch = { clientX: x, clientY: 20 }
+          Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] })
+          Object.defineProperty(event, 'changedTouches', { value: [touch] })
+          el.dispatchEvent(event)
+        }
+      }, { startX, endX })
+    }
+
+    await expect(month).toHaveValue('3')
+    await swipeNav(320, 200)
+    await expect(month).toHaveValue('4')
+
+    // Opening MonthYearPicker disables swipe on the calendar
+    await page.locator('.mypicker-trigger').click()
+    await expect(page.locator('.mypicker-popup')).toBeVisible()
+    await swipeNav(200, 320)
+    await expect(month).toHaveValue('4')
+
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.mypicker-popup')).toHaveCount(0)
+
+    // PageUp / PageDown inside calendar switches months
+    await page.getByRole('button', { name: 'Next month' }).focus()
+    await page.keyboard.press('PageUp')
+    await expect(month).toHaveValue('3')
+    await page.keyboard.press('PageDown')
+    await expect(month).toHaveValue('4')
+  })
 })

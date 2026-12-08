@@ -26,6 +26,10 @@ const DEEP_SWIPE_MULTIPLIER = 1.9
 const DEEP_SWIPE_MIN_DISTANCE_PX = 135
 const DEEP_SWIPE_MIN_DURATION_MS = 150
 
+export function rubberBandOffset(dx: number, maxOffset = 44): number {
+  return Math.sign(dx) * maxOffset * (1 - Math.exp(-Math.abs(dx) / 110))
+}
+
 export interface SwipeDragState {
   dx: number
   threshold: number

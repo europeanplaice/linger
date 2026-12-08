@@ -1,11 +1,12 @@
-import { memo, useEffect, useState, useRef, useMemo } from 'react'
-import { AnimatePresence, motion } from 'motion/react'
+import { memo, useCallback, useEffect, useState, useRef, useMemo, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ChevronDown } from 'lucide-react'
 
 import { todayYmd, ymd, daysInMonth as daysInMonthUtil, parseYmd } from '../utils/date'
 import { useI18n } from '../i18n'
 import { useHolidays } from '../hooks/useHolidays'
-import { useSwipeNav } from '../hooks/useSwipeNav'
+import { rubberBandOffset, useSwipeNav, type SwipeDragState } from '../hooks/useSwipeNav'
+import { haptics } from '../utils/haptics'
 import { getHolidayDisplayName, type HolidayCountry } from '../utils/holidays'
 import type { Milestone } from '../types'
 
@@ -26,21 +27,18 @@ interface MonthYearPickerProps {
   yearOptions: number[]
   months: string[]
   dates: Set<string>
+  entryMonths: Set<string>
   onSelect: (year: number, month: number) => void
+  onOpenChange?: (open: boolean) => void
 }
 
 const YEARS_PER_PAGE = 12
 
-function MonthYearPicker({ year, month, yearOptions, months, dates, onSelect }: MonthYearPickerProps) {
+function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths, onSelect, onOpenChange }: MonthYearPickerProps) {
   const [open, setOpen] = useState(false)
   const [pickerYear, setPickerYear] = useState(year)
   const [view, setView] = useState<'months' | 'years'>('months')
 
-  const entryMonths = useMemo(() => {
-    const s = new Set<string>()
-    for (const d of dates) s.add(d.slice(0, 7))
-    return s
-  }, [dates])
   const entryYears = useMemo(() => {
     const s = new Set<string>()
     for (const d of dates) s.add(d.slice(0, 4))
@@ -55,6 +53,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, onSelect }: 
   const lastPageStart = minYear + Math.floor((maxYear - minYear) / YEARS_PER_PAGE) * YEARS_PER_PAGE
 
   useEffect(() => { setPickerYear(year) }, [year])
+  useEffect(() => { onOpenChange?.(open) }, [open, onOpenChange])
 
   useEffect(() => {
     if (!open) { setView('months'); return }
@@ -218,18 +217,26 @@ const yearPickerVariants = {
 }
 
 const gridVariants = {
-  enter: (dir: number) => ({ x: dir * 16, opacity: 0 }),
+  enter: (dir: number) => ({ x: dir * 24, opacity: 0 }),
   center: { x: 0, opacity: 1 },
-  exit: (dir: number) => ({ x: dir * -16, opacity: 0 }),
+  exit: (dir: number) => ({ x: dir * -24, opacity: 0 }),
 }
 
 export const CalendarView = memo(function CalendarView({ dates, selectedDate, onSelect, onPrefetch, onMonthChange, holidayCountry = 'off', milestones = [], conflictedDates }: Props) {
   const { t, language } = useI18n()
+  const reducedMotion = useReducedMotion()
   const [todayStr, setTodayStr] = useState(todayYmd)
   const todayRef = useRef(todayStr)
   todayRef.current = todayStr
   const directionRef = useRef(0)
+  const navRef = useRef<HTMLDivElement>(null)
   const gridWrapRef = useRef<HTMLDivElement>(null)
+  const swipeTrackCleanupRef = useRef<number | null>(null)
+  const swipeReachedRef = useRef(false)
+  const swipeProgressRef = useRef(0)
+  const swipePeekRef = useRef<HTMLDivElement>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [swipePeek, setSwipePeek] = useState<{ direction: 'left' | 'right'; reached: boolean } | null>(null)
 
   useEffect(() => {
     const tick = () => {
@@ -310,17 +317,104 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
     return Array.from({ length: maxYear - minYear + 1 }, (_, index) => minYear + index)
   })()
 
-  const prev = () => {
+  const entryMonths = useMemo(() => {
+    const s = new Set<string>()
+    for (const d of dates) s.add(d.slice(0, 7))
+    return s
+  }, [dates])
+
+  const prev = useCallback(() => {
+    const { month: curM } = yearMonthRef.current
     directionRef.current = -1
-    if (month === 0) { setYear(y => y - 1); setMonth(11) }
+    if (curM === 0) { setYear(y => y - 1); setMonth(11) }
     else setMonth(m => m - 1)
-  }
-  const next = () => {
+  }, [])
+  const next = useCallback(() => {
+    const { month: curM } = yearMonthRef.current
     directionRef.current = 1
-    if (month === 11) { setYear(y => y + 1); setMonth(0) }
+    if (curM === 11) { setYear(y => y + 1); setMonth(0) }
     else setMonth(m => m + 1)
+  }, [])
+
+  const handleSwipeDragMove = useCallback((state: SwipeDragState) => {
+    if (swipeTrackCleanupRef.current) {
+      window.clearTimeout(swipeTrackCleanupRef.current)
+      swipeTrackCleanupRef.current = null
+    }
+    swipeProgressRef.current = state.progress
+    const track = gridWrapRef.current
+    if (track) {
+      if (reducedMotion) {
+        track.style.transition = ''
+        track.style.transform = ''
+      } else {
+        track.style.transition = 'none'
+        track.style.transform = `translate3d(${rubberBandOffset(state.dx, 28)}px, 0, 0)`
+      }
+    }
+    swipePeekRef.current?.style.setProperty('--swipe-progress', String(state.progress))
+    if (state.reached && !swipeReachedRef.current) {
+      haptics.tap()
+    }
+    swipeReachedRef.current = state.reached
+    setSwipePeek(prevPeek =>
+      prevPeek && prevPeek.direction === state.direction && prevPeek.reached === state.reached
+        ? prevPeek
+        : { direction: state.direction, reached: state.reached },
+    )
+  }, [reducedMotion])
+
+  const handleSwipeDragEnd = useCallback(({ committed }: { committed: boolean }) => {
+    if (committed && !swipeReachedRef.current) {
+      haptics.tap()
+    }
+    swipeReachedRef.current = false
+    swipeProgressRef.current = 0
+    setSwipePeek(null)
+    const track = gridWrapRef.current
+    if (!track) return
+    if (reducedMotion) {
+      track.style.transition = ''
+      track.style.transform = ''
+      return
+    }
+    track.style.transition = 'transform 220ms cubic-bezier(0.22, 0.72, 0.28, 1)'
+    track.style.transform = 'translate3d(0, 0, 0)'
+    if (swipeTrackCleanupRef.current) window.clearTimeout(swipeTrackCleanupRef.current)
+    swipeTrackCleanupRef.current = window.setTimeout(() => {
+      swipeTrackCleanupRef.current = null
+      if (gridWrapRef.current) {
+        gridWrapRef.current.style.transition = ''
+        gridWrapRef.current.style.transform = ''
+      }
+    }, 240)
+  }, [reducedMotion])
+
+  useEffect(() => () => {
+    if (swipeTrackCleanupRef.current) window.clearTimeout(swipeTrackCleanupRef.current)
+  }, [])
+
+  const swipeNavHandlers = useMemo(() => ({
+    onSwipeLeft: next,
+    onSwipeRight: prev,
+    disabled: pickerOpen,
+    onDragMove: handleSwipeDragMove,
+    onDragEnd: handleSwipeDragEnd,
+  }), [next, prev, pickerOpen, handleSwipeDragMove, handleSwipeDragEnd])
+
+  useSwipeNav(gridWrapRef, swipeNavHandlers)
+  useSwipeNav(navRef, swipeNavHandlers)
+
+  const handleCalendarKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (pickerOpen || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+    if (e.key === 'PageUp') {
+      e.preventDefault()
+      prev()
+    } else if (e.key === 'PageDown') {
+      e.preventDefault()
+      next()
+    }
   }
-  useSwipeNav(gridWrapRef, { onSwipeLeft: next, onSwipeRight: prev })
   const goToToday = () => {
     if (todayParsed) {
       setDirectionFor(todayParsed.y, todayParsed.m - 1)
@@ -335,8 +429,8 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
   while (cells.length < 42) cells.push(null)
 
   return (
-    <div className="calendar">
-      <div className="calendar-nav">
+    <div className="calendar" onKeyDown={handleCalendarKeyDown}>
+      <div className="calendar-nav" ref={navRef}>
         <button type="button" onClick={prev} aria-label={t.calendar.previousMonth}>‹</button>
         <div className="calendar-title">
           <MonthYearPicker
@@ -345,6 +439,8 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
             yearOptions={yearOptions}
             months={t.calendar.months}
             dates={dates}
+            entryMonths={entryMonths}
+            onOpenChange={setPickerOpen}
             onSelect={(newYear, newMonth) => {
               setDirectionFor(newYear, newMonth)
               setYear(newYear)
@@ -357,6 +453,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
       <div className="calendar-today-row">
         <button type="button" className="today-btn" onClick={goToToday}>{t.common.today}</button>
       </div>
+      <div className="calendar-swipe-stage">
       <div className="calendar-grid-wrap" ref={gridWrapRef}>
         <AnimatePresence custom={directionRef.current} initial={false}>
           <motion.div
@@ -402,7 +499,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
                   onClick={() => onSelect(dateStr)}
                   onPointerEnter={hasEntry && !isSelected ? () => onPrefetch?.(dateStr) : undefined}
                   onPointerDown={hasEntry && !isSelected ? () => onPrefetch?.(dateStr) : undefined}
-                  whileTap={{ scale: 0.92 }}
+                  whileTap={swipePeek ? undefined : { scale: 0.92 }}
                   transition={{ type: 'spring', stiffness: 600, damping: 25 }}
                 >
                   {day}
@@ -418,6 +515,31 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
             })}
           </motion.div>
         </AnimatePresence>
+      </div>
+      {swipePeek && (() => {
+        const isPrev = swipePeek.direction === 'right'
+        const targetYear = isPrev ? (month === 0 ? year - 1 : year) : (month === 11 ? year + 1 : year)
+        const targetMonth = isPrev ? (month === 0 ? 11 : month - 1) : (month === 11 ? 0 : month + 1)
+        const shortMonth = (t.calendar.months.at(targetMonth) ?? '').slice(0, 3)
+        const targetLabel = targetYear !== year
+          ? (language === 'ja' ? `${targetYear}年${shortMonth}` : `${shortMonth} ${targetYear}`)
+          : shortMonth
+        const targetYm = `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}`
+        const hasEntry = entryMonths.has(targetYm)
+        return (
+          <div
+            ref={swipePeekRef}
+            className={`calendar-swipe-peek calendar-swipe-peek--${isPrev ? 'prev' : 'next'}${swipePeek.reached ? ' is-reached' : ''}`}
+            aria-hidden="true"
+            style={{ '--swipe-progress': String(swipeProgressRef.current) } as CSSProperties}
+          >
+            {isPrev && <span className="calendar-swipe-peek-arrow">‹</span>}
+            <span>{targetLabel}</span>
+            {hasEntry && <span className="calendar-swipe-peek-dot" />}
+            {!isPrev && <span className="calendar-swipe-peek-arrow">›</span>}
+          </div>
+        )
+      })()}
       </div>
       <select
         aria-label="Select month"

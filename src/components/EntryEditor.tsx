@@ -23,7 +23,7 @@ import { useKeyboardInset } from '../hooks/useKeyboardInset'
 import { useFooterInset } from '../hooks/useFooterInset'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useDismissOnOutside } from '../hooks/useDismissOnOutside'
-import { useSwipeNav, type SwipeDragState } from '../hooks/useSwipeNav'
+import { rubberBandOffset, useSwipeNav, type SwipeDragState } from '../hooks/useSwipeNav'
 import { useHolidays } from '../hooks/useHolidays'
 import type { HolidayCountry } from '../utils/holidays'
 import { haptics } from '../utils/haptics'
@@ -227,10 +227,6 @@ function EntrySlidePane({
       )}
     </motion.div>
   )
-}
-
-function rubberBandOffset(dx: number, maxOffset = 44): number {
-  return Math.sign(dx) * maxOffset * (1 - Math.exp(-Math.abs(dx) / 110))
 }
 
 const SAVED_STATUS_VISIBLE_MS = 1600
