@@ -487,6 +487,180 @@ test.describe('EntryEditor — date header', () => {
     })
   })
 
+  test('hides editor meta and footer on mobile while textarea is focused unless save action is present', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-12-31',
+      initialContent: 'saved content',
+      version: '1',
+      autoSave: true,
+      relatedDates: ['2026-12-30'],
+    })
+
+    const meta = page.locator('.editor-meta')
+    const footerMeta = page.locator('.editor-footer-meta')
+    const related = page.locator('.editor-related')
+    const textarea = page.locator('textarea.editor-textarea')
+
+    await expect(meta).toBeVisible()
+    await expect(footerMeta).toBeVisible()
+    await expect(related).toBeVisible()
+
+    const initialHeight = await textarea.evaluate(el => el.getBoundingClientRect().height)
+
+    // Focusing textarea on mobile visually collapses meta and hides footer to expand typing space,
+    // while keeping the sr-only aria-live save-status region exposed to assistive tech.
+    await textarea.focus()
+    await expect(meta).toBeHidden()
+    await expect(footerMeta).toBeHidden()
+    await expect(related).toBeHidden()
+    await expect.poll(() =>
+      page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--editor-footer-inset').trim())
+    ).toBe('0px')
+
+    const liveRegionInfo = await page.evaluate(() => {
+      const time = document.querySelector('.editor-meta-time')
+      const sync = document.querySelector('.editor-meta-sync')
+      const status = document.querySelector('.editor-save-status')
+      if (!time || !sync || !status) return null
+      let ancestorHidden = false
+      for (let el: HTMLElement | null = status as HTMLElement; el; el = el.parentElement) {
+        const style = getComputedStyle(el)
+        if (style.display === 'none' || style.visibility === 'hidden') {
+          ancestorHidden = true
+          break
+        }
+      }
+      return {
+        timeDisplay: getComputedStyle(time).display,
+        syncDisplay: getComputedStyle(sync).display,
+        role: status.getAttribute('role'),
+        ariaLive: status.getAttribute('aria-live'),
+        ancestorHidden,
+      }
+    })
+    expect(liveRegionInfo).toEqual({
+      timeDisplay: 'none',
+      syncDisplay: 'none',
+      role: 'status',
+      ariaLive: 'polite',
+      ancestorHidden: false,
+    })
+
+    const focusedHeight = await textarea.evaluate(el => el.getBoundingClientRect().height)
+    expect(focusedHeight).toBeGreaterThan(initialHeight)
+
+    const headerBorderBottomWidth = await page.locator('.editor-header').evaluate(el => getComputedStyle(el).borderBottomWidth)
+    expect(headerBorderBottomWidth).toBe('1px')
+
+    // Focusing a readonly textarea does not collapse meta or footer
+    await textarea.blur()
+    await textarea.evaluate(el => { (el as HTMLTextAreaElement).readOnly = true })
+    await textarea.focus()
+    await expect(meta).toBeVisible()
+    await expect(footerMeta).toBeVisible()
+    await expect(related).toBeVisible()
+    expect(await page.locator('.editor-header').evaluate(el => getComputedStyle(el).borderBottomWidth)).toBe('0px')
+    await textarea.blur()
+    await textarea.evaluate(el => { (el as HTMLTextAreaElement).readOnly = false })
+
+    // Blurring restores meta and footer
+    await textarea.focus()
+    await expect(meta).toBeHidden()
+    await textarea.blur()
+    await expect(meta).toBeVisible()
+    await expect(footerMeta).toBeVisible()
+    await expect(related).toBeVisible()
+
+    // On desktop, focusing textarea keeps meta and footer visible
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await textarea.focus()
+    await expect(meta).toBeVisible()
+    await expect(footerMeta).toBeVisible()
+    await expect(related).toBeVisible()
+  })
+
+  test('keeps editor meta visible on mobile in manual-save mode without vertical layout jump', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-12-31',
+      initialContent: 'saved content',
+      version: '1',
+      autoSave: false,
+      relatedDates: ['2026-12-30'],
+    })
+
+    const meta = page.locator('.editor-meta')
+    const footerMeta = page.locator('.editor-footer-meta')
+    const related = page.locator('.editor-related')
+    const textarea = page.locator('textarea.editor-textarea')
+
+    const initialTop = await textarea.evaluate(el => el.getBoundingClientRect().top)
+
+    await textarea.focus()
+    await expect(meta).toBeVisible()
+    await expect(footerMeta).toBeHidden()
+    await expect(related).toBeHidden()
+    expect(await page.locator('.editor-header').evaluate(el => getComputedStyle(el).borderBottomWidth)).toBe('0px')
+    const focusedTop = await textarea.evaluate(el => el.getBoundingClientRect().top)
+    expect(Math.abs(focusedTop - initialTop)).toBeLessThanOrEqual(1)
+
+    await textarea.fill('edited content')
+    await expect(meta).toBeVisible()
+    await expect(page.locator('.editor-meta button.btn-save')).toBeVisible()
+    const dirtyTop = await textarea.evaluate(el => el.getBoundingClientRect().top)
+    expect(Math.abs(dirtyTop - initialTop)).toBeLessThanOrEqual(1)
+  })
+
+  test('keeps editor meta visible on mobile when offline or save fails and keeps footer notice visible', async ({ page }) => {
+    await page.clock.install({ time: 0 })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-12-31',
+      initialContent: 'saved content',
+      version: '1',
+      autoSave: true,
+      saveReject: 'error',
+      relatedDates: ['2026-12-30'],
+    })
+
+    const meta = page.locator('.editor-meta')
+    const header = page.locator('.editor-header')
+    const textarea = page.locator('textarea.editor-textarea')
+
+    // Offline state keeps meta and offline indicator visible while focused
+    await page.evaluate(() => window.editorHarness.setOnline(false))
+    await textarea.focus()
+    await expect(meta).toBeVisible()
+    await expect(page.locator('.editor-meta-offline')).toBeVisible()
+    expect(await header.evaluate(el => getComputedStyle(el).borderBottomWidth)).toBe('0px')
+
+    // Back online while clean collapses meta; save error restores meta and Retry while still focused
+    await page.evaluate(() => window.editorHarness.setOnline(true))
+    await expect(meta).toBeHidden()
+
+    await textarea.fill('edited content')
+    await page.clock.fastForward(2501)
+    await expect(page.locator('.editor-save-status--error')).toBeVisible()
+    await expect(page.locator('.editor-meta').getByRole('button', { name: 'Retry' })).toBeVisible()
+    await expect(meta).toBeVisible()
+    expect(await header.evaluate(el => getComputedStyle(el).borderBottomWidth)).toBe('0px')
+
+    // Footer error notice remains visible and retains footer inset while focused
+    await page.evaluate(() => window.dispatchEvent(new Event('linger-draft-storage-error')))
+    await textarea.focus()
+    await expect(page.locator('.editor-footer .editor-notice')).toBeVisible()
+    await expect(page.locator('.editor-footer-meta')).toBeHidden()
+    await expect(page.locator('.editor-related')).toBeHidden()
+    await expect.poll(async () => {
+      const val = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--editor-footer-inset').trim())
+      return parseFloat(val)
+    }).toBeGreaterThan(0)
+  })
+
   test('keeps the native scrollbar and only shows shadows where the entry continues', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 520 })
     await loadHarness(page)

@@ -6207,6 +6207,33 @@ dialog.history-dialog::backdrop {
     scroll-padding-bottom: calc(1rem + var(--mobile-save-action-space));
   }
 
+  /* Reclaim vertical space while actively typing on mobile. Keep .editor-meta
+     visible in manual-save mode or whenever a save action, visible save status,
+     or offline state needs attention; collapse visually (rather than display: none)
+     so the sr-only aria-live save-status region remains exposed to screen readers. */
+  .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-header:has(+ .editor-meta) {
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    padding-bottom: 0.35rem;
+  }
+  .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-meta {
+    background: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-bottom: 0;
+    height: 0;
+    min-height: 0;
+    overflow: hidden;
+    padding: 0;
+    pointer-events: none;
+  }
+  .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-meta > :not(.editor-meta-end),
+  .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-meta-end > :not(.editor-save-status) {
+    display: none;
+  }
+  .editor:has(.editor-textarea:focus:not([readonly])) .editor-footer > :not(.editor-notice) {
+    display: none;
+  }
+
   /* Icon-only action buttons on mobile */
   .btn-text { display: none; }
   .editor-actions .btn-delete {
