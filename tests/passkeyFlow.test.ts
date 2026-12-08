@@ -98,14 +98,14 @@ test('registers, unlocks, adds, and revokes PRF passkeys with real WebAuthn sign
   let authenticatorId = authenticator.authenticatorId
   try {
     await page.goto(origin)
-    await expect(page.getByRole('heading', { name: 'Linger', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Private Daily Diary in Google Drive', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Create my first Linger passkey', exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: 'Get started with a Google account', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Start using Linger' })).toBeFocused()
     expect(registrationRequests).toBe(0)
     await page.getByRole('button', { name: 'Back to sign in', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Linger', exact: true })).toBeFocused()
+    await expect(page.getByRole('heading', { name: 'Private Daily Diary in Google Drive', exact: true })).toBeFocused()
     await page.getByRole('button', { name: 'Get started with a Google account', exact: true }).click()
     await expect(page.getByRole('checkbox')).toHaveCount(0)
     await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()

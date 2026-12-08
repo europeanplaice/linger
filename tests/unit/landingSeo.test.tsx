@@ -19,7 +19,7 @@ describe('Landing SEO metadata', () => {
     }
 
     const { rerender, unmount } = render(<Shell showLanding={true} />)
-    expect(document.title).toBe('Linger — Private Daily Diary & Journaling App in Google Drive')
+    expect(document.title).toBe('Private Daily Diary & Journal App in Google Drive | Linger')
     expect(meta.getAttribute('content')).toContain('journaling')
 
     rerender(<Shell showLanding={false} />)

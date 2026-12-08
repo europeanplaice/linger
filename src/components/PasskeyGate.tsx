@@ -124,7 +124,8 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
     <section id="top" className="login-screen passkey-gate" aria-labelledby="passkey-gate-title">
       <div className="login-card passkey-gate-card">
         {!restoringSession && <AppIcon className="login-logo passkey-gate-logo" fetchPriority="high" />}
-        <h1 ref={title} tabIndex={-1} id="passkey-gate-title">{restoringSession ? t.login.savedSessionTitle : recovery ? t.login.passkeyRecoverySetupTitle : setup ? t.login.passkeySetupTitle : options ? t.login.passkeyOptionsTitle : t.documentTitle}</h1>
+        {!restoringSession && !recovery && !setup && !options && <p className="login-brand">{t.documentTitle}</p>}
+        <h1 ref={title} tabIndex={-1} id="passkey-gate-title">{restoringSession ? t.login.savedSessionTitle : recovery ? t.login.passkeyRecoverySetupTitle : setup ? t.login.passkeySetupTitle : options ? t.login.passkeyOptionsTitle : t.login.landingHeading}</h1>
         {restoringSession ? <>
           <p role="status">{savedSessionConnection === 'restoring' ? t.login.savedSessionRestoring : t.login.savedSessionUnavailable}</p>
           <button className="btn-signin-google passkey-primary" type="button" onClick={onRetrySavedSession} disabled={savedSessionConnection === 'restoring'}>{t.login.googleRetry}</button>

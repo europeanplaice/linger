@@ -26,7 +26,8 @@ export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetr
   const cardBody = (
     <>
         <AppIcon className="login-logo" fetchPriority="high" />
-        <h1>{t.documentTitle}</h1>
+        <p className="login-brand">{t.documentTitle}</p>
+        <h1>{t.login.landingHeading}</h1>
         {authError === 'sign_in_failed' && <p className="session-expired-msg notice notice-error" role="alert">{t.login.signInFailed}</p>}
         {authError && authError !== 'sign_in_failed' && <p className={`session-expired-msg notice ${authError === 'cancelled' ? '' : 'notice-error'}`} role={authError === 'cancelled' ? 'status' : 'alert'}>{authFeedback(authError, t.login)}</p>}
         <p>{t.login.privateDiary}</p>
