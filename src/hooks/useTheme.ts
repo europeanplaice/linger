@@ -17,6 +17,23 @@ function readStoredTheme(): ThemeMode {
 function applyTheme(mode: ThemeMode) {
   const effective = mode === 'system' ? getSystemTheme() : mode
   document.documentElement.setAttribute('data-theme', effective)
+
+  const colorSchemeMeta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+  if (colorSchemeMeta) {
+    colorSchemeMeta.content = mode === 'system' ? 'light dark' : mode
+  }
+
+  const lightThemeMeta = document.querySelector<HTMLMetaElement>('meta[data-theme-color="light"]')
+  const darkThemeMeta = document.querySelector<HTMLMetaElement>('meta[data-theme-color="dark"]')
+  if (lightThemeMeta && darkThemeMeta) {
+    if (mode === 'system') {
+      lightThemeMeta.media = '(prefers-color-scheme: light)'
+      darkThemeMeta.media = '(prefers-color-scheme: dark)'
+    } else {
+      lightThemeMeta.media = mode === 'light' ? 'all' : 'not all'
+      darkThemeMeta.media = mode === 'dark' ? 'all' : 'not all'
+    }
+  }
 }
 
 export function useTheme() {
@@ -25,6 +42,15 @@ export function useTheme() {
   useEffect(() => {
     applyTheme(mode)
   }, [mode])
+
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== STORAGE_KEY) return
+      setModeState(readStoredTheme())
+    }
+    window.addEventListener('storage', handleStorage)
+    return () => window.removeEventListener('storage', handleStorage)
+  }, [])
 
   useEffect(() => {
     if (mode !== 'system') return

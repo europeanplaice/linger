@@ -1,5 +1,5 @@
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
   --bg: #f8f6f1;
   --sidebar-bg: #f1efe9;
   --border: #e0dcd3;
@@ -73,6 +73,10 @@
   transition: background-color 0.25s ease, color 0.2s ease, border-color 0.2s ease;
 }
 
+[data-theme="light"] {
+  color-scheme: light;
+}
+
 [data-theme="dark"] {
   color-scheme: dark;
   --bg: #191816;
@@ -119,7 +123,7 @@
   --draft-text: #8fb4d6;
   --expired-bg: #361e1e;
   --expired-border: #b85249;
-  --danger-hover: #be5046;
+  --danger-hover: #eb858d;
   --save-success-flash: #8faac6;
   --save-progress: #d4a359;
   --save-glow: rgba(143,170,198,0.35);
@@ -156,7 +160,7 @@
   --accent: #98c379;
   --accent-hover: #7dbd5f;
   --dot: #98c379;
-  --selected-bg: #323842;
+  --selected-bg: #232c24;
   --save-glow: rgba(152,195,121,0.5);
   --save-success-flash: #98c379;
 }
@@ -180,7 +184,7 @@
   --accent: #d89a92;
   --accent-hover: #cf8b82;
   --dot: #d89a92;
-  --selected-bg: #3a3230;
+  --selected-bg: #2d2523;
   --save-glow: rgba(216,154,146,0.5);
   --save-success-flash: #d89a92;
 }
@@ -2675,7 +2679,7 @@ dialog.settings-dialog::backdrop {
   width: 1.1rem;
   height: 1.1rem;
   border-radius: 50%;
-  border: 1.5px solid rgba(0,0,0,0.12);
+  border: 1.5px solid color-mix(in oklab, var(--text) 20%, transparent);
 }
 .settings-color-swatch[data-accent="indigo"] { background: #5c5fa8; }
 .settings-color-swatch[data-accent="sage"] { background: #4a6a4a; }
@@ -3498,7 +3502,7 @@ dialog.settings-dialog::backdrop {
   max-height: 200px;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: var(--border) transparent;
+  scrollbar-color: var(--text-muted) transparent;
 }
 .emoji-picker-btn {
   width: 100%;

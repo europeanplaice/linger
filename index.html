@@ -29,8 +29,9 @@
     <meta name="twitter:image" content="https://linger.europeanplaice.com/screenshots/editor.png" />
     <meta name="twitter:image:alt" content="Linger private diary and journaling editor showing a dated entry alongside a monthly calendar" />
     <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f8f6f1" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#191816" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f8f6f1" media="(prefers-color-scheme: light)" data-theme-color="light" />
+    <meta name="theme-color" content="#191816" media="(prefers-color-scheme: dark)" data-theme-color="dark" />
+    <script>try{var t=localStorage.getItem('linger_theme'),m=(t==='light'||t==='dark')?t:'system',e=m==='system'?(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):m;document.documentElement.setAttribute('data-theme',e);var c=document.querySelector('meta[name="color-scheme"]');if(c)c.content=m==='system'?'light dark':m;var l=document.querySelector('meta[data-theme-color="light"]'),d=document.querySelector('meta[data-theme-color="dark"]');if(l&&d&&m!=='system'){l.media=m==='light'?'all':'not all';d.media=m==='dark'?'all':'not all'}}catch(e){}</script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Linger" />
