@@ -557,7 +557,7 @@ describe('useDiary HTTP and storage integration', () => {
     expect(result.current.dates).toEqual(['2026-05-03', '2026-05-02', date])
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/changes')
-    expect((await getAllCached()).map(cached => cached.date).sort()).toEqual([date, '2026-05-02', '2026-05-03'])
+    await waitFor(async () => expect((await getAllCached()).map(cached => cached.date).sort()).toEqual([date, '2026-05-02', '2026-05-03']))
   })
 
   it('preserves entries when the Changes API returns no changes', async () => {
@@ -574,11 +574,11 @@ describe('useDiary HTTP and storage integration', () => {
     await act(async () => { await result.current.refreshSocketEntries(date) })
     expect(result.current.dates).toEqual([date])
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`/api/drive/entry/${date}?metadata=1&current=1`])
-    expect((await getAllCached())[0]?.meta.version).toBe('2')
+    await waitFor(async () => expect((await getAllCached())[0]?.meta.version).toBe('2'))
 
     await act(async () => { await result.current.refreshSocketEntries(date) })
     expect(result.current.dates).toEqual([])
-    expect(await getAllCached()).toEqual([])
+    await waitFor(async () => expect(await getAllCached()).toEqual([]))
   })
 
   it('reconciles missed notifications with a snapshot that leaves the shared cursor alone', async () => {
@@ -615,7 +615,7 @@ describe('useDiary HTTP and storage integration', () => {
     else expect(onEvicted).toHaveBeenCalledExactlyOnceWith([date])
     if (kind === 'removed') {
       expect(result.current.dates).toEqual(['2026-05-02'])
-      expect((await getAllCached()).map(cached => cached.date)).toEqual(['2026-05-02'])
+      await waitFor(async () => expect((await getAllCached()).map(cached => cached.date)).toEqual(['2026-05-02']))
     } else {
       read.mockClear()
       read.mockResolvedValueOnce(json(entry(date, '2', 'updated')))
