@@ -487,6 +487,57 @@ test.describe('EntryEditor — date header', () => {
     })
   })
 
+  test('hides editor meta and footer on mobile while textarea is focused unless save action is present', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-12-31',
+      initialContent: 'saved content',
+      version: '1',
+      autoSave: true,
+      relatedDates: ['2026-12-30'],
+    })
+
+    const meta = page.locator('.editor-meta')
+    const footerMeta = page.locator('.editor-footer-meta')
+    const related = page.locator('.editor-related')
+    const textarea = page.locator('textarea.editor-textarea')
+
+    await expect(meta).toBeVisible()
+    await expect(footerMeta).toBeVisible()
+    await expect(related).toBeVisible()
+
+    const initialHeight = await textarea.evaluate(el => el.getBoundingClientRect().height)
+
+    // Focusing textarea on mobile hides meta and footer to expand typing space
+    await textarea.focus()
+    await expect(meta).toBeHidden()
+    await expect(footerMeta).toBeHidden()
+    await expect(related).toBeHidden()
+    await expect.poll(() =>
+      page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--editor-footer-inset').trim())
+    ).toBe('0px')
+
+    const focusedHeight = await textarea.evaluate(el => el.getBoundingClientRect().height)
+    expect(focusedHeight).toBeGreaterThan(initialHeight)
+
+    const headerBorderBottomWidth = await page.locator('.editor-header').evaluate(el => getComputedStyle(el).borderBottomWidth)
+    expect(headerBorderBottomWidth).toBe('1px')
+
+    // Blurring restores meta and footer
+    await textarea.blur()
+    await expect(meta).toBeVisible()
+    await expect(footerMeta).toBeVisible()
+    await expect(related).toBeVisible()
+
+    // On desktop, focusing textarea keeps meta and footer visible
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await textarea.focus()
+    await expect(meta).toBeVisible()
+    await expect(footerMeta).toBeVisible()
+    await expect(related).toBeVisible()
+  })
+
   test('keeps the native scrollbar and only shows shadows where the entry continues', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 520 })
     await loadHarness(page)

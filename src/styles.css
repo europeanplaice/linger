@@ -6207,6 +6207,19 @@ dialog.history-dialog::backdrop {
     scroll-padding-bottom: calc(1rem + var(--mobile-save-action-space));
   }
 
+  /* Reclaim vertical space while actively typing on mobile, except when an
+     explicit save/retry action or error alert needs attention. */
+  .editor:has(.editor-textarea:focus):not(:has(.editor-meta .editor-save-retry, .editor-meta .editor-save-status--error)) .editor-header:has(+ .editor-meta) {
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+    padding-bottom: 0.35rem;
+  }
+  .editor:has(.editor-textarea:focus) .editor-meta:not(:has(.editor-save-retry, .editor-save-status--error)) {
+    display: none;
+  }
+  .editor:has(.editor-textarea:focus) .editor-footer > :not(.editor-notice) {
+    display: none;
+  }
+
   /* Icon-only action buttons on mobile */
   .btn-text { display: none; }
   .editor-actions .btn-delete {
