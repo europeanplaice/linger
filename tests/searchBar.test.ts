@@ -16,7 +16,7 @@ async function setupSearchApp(page: Page, options: { manyResults?: boolean } = {
   const metaByDate = new Map(metas.map(meta => [meta.name.slice(6, 16), meta]))
   const metaById = new Map(metas.map(meta => [meta.id, meta]))
   await page.route('/api/**', route => route.fulfill({ status: 404, json: {} }))
-  await page.route('/api/s3/entry-status/**', route => route.fulfill({ json: { status: 'disabled' } }))
+  await page.route('/api/s3/entry-status', route => route.fulfill({ json: { status: 'disabled' } }))
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: metas, folderId: 'folder-1' } }))
   await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
@@ -24,8 +24,8 @@ async function setupSearchApp(page: Page, options: { manyResults?: boolean } = {
     read: id => metaById.has(id) ? `alpha diary from April ${metaById.get(id)!.name.slice(6, 16)}` : undefined,
     search: () => metas,
   })
-  await page.route('/api/drive/entry/**', route => {
-    const requestedDate = new URL(route.request().url()).pathname.split('/').pop()
+  await page.route('/api/drive/entry', route => {
+    const requestedDate = (route.request().postDataJSON() as { date?: string } | null)?.date
     const meta = requestedDate ? metaByDate.get(requestedDate) : undefined
     return meta
       ? route.fulfill({ json: { meta } })

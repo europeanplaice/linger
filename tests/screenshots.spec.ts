@@ -52,9 +52,8 @@ async function mockBackend(page: import('@playwright/test').Page) {
         .map(([d]) => fileMeta(d))
     },
   })
-  await page.route('**/api/drive/entry/**', r => {
-    const m = r.request().url().match(/entry\/(\d{4}-\d{2}-\d{2})/)
-    const date = m?.[1]
+  await page.route('**/api/drive/entry', r => {
+    const date = (r.request().postDataJSON() as { date?: string } | null)?.date
     if (!date || !entries[date]) return r.fulfill({ status: 404, body: '' })
     return r.fulfill({ json: { meta: fileMeta(date) } })
   })

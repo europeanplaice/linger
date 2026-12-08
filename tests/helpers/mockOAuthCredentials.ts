@@ -84,7 +84,7 @@ export async function installMockOAuthCredentials(
     if (pathname === '/api/s3/settings' && route.request().method() === 'GET') {
       return route.fulfill({ json: null })
     }
-    if (pathname.startsWith('/api/s3/entry-status/')) {
+    if (pathname === '/api/s3/entry-status') {
       return route.fulfill({ json: { status: 'disabled' } })
     }
     if (pathname === '/api/s3/restore' && route.request().method() === 'GET') {

@@ -48,8 +48,8 @@ test.describe('sidebar empty state', () => {
       }),
     )
     await mockGoogleDrive(page, { save: () => { entryExists = true } })
-    await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404 }))
-    await page.route('/api/drive/upload/**', route => {
+    await page.route('/api/drive/entry', route => route.fulfill({ status: 404 }))
+    await page.route('/api/drive/upload', route => {
       const { action, operationId } = route.request().postDataJSON()
       return route.fulfill({ json: action === 'prepare'
         ? { uploadUrl: mockUploadUrl(operationId) }

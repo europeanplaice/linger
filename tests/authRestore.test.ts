@@ -23,7 +23,7 @@ test('valid session skips login screen and shows diary directly', async ({ page 
   await page.route('/api/drive/entries', async route => {
     await route.fulfill({ json: { files: [] } })
   })
-  await page.route('/api/drive/entry/**', async route => {
+  await page.route('/api/drive/entry', async route => {
     await route.fulfill({ status: 404, body: '' })
   })
 
@@ -91,14 +91,14 @@ async function checkStartupEntry(page: Page, failure?: 401 | 404 | 503) {
     await route.fulfill({ json: { files: [reloading ? freshMeta : meta] } })
   })
   await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
-  await page.route('/api/drive/entry/**', async route => {
-    const url = new URL(route.request().url())
-    if (!url.pathname.endsWith(`/${date}`)) return route.fulfill({ status: 404 })
+  await page.route('/api/drive/entry', async route => {
+    const payload = route.request().postDataJSON() as { date?: string; fileId?: string } | null
+    if (payload?.date !== date) return route.fulfill({ status: 404 })
     if (!reloading) return route.fulfill({ json: { meta } })
 
     requestedEntry.resolve()
     await entryLookup.promise
-    if (failure === 404 && url.searchParams.get('fileId') === meta.id) {
+    if (failure === 404 && payload?.fileId === meta.id) {
       return route.fulfill({ status: 404 })
     }
     if (failure === 401 && route.request().headers().authorization !== 'Bearer recovered-access') {
@@ -199,7 +199,7 @@ test('asks the user to close older tabs before upgrading legacy draft storage', 
   }))
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
-  await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404, body: '' }))
+  await page.route('/api/drive/entry', route => route.fulfill({ status: 404, body: '' }))
   await page.goto(baseUrl)
   await expect(page.getByRole('alert')).toContainText('close every other Linger tab')
   await page.getByRole('button', { name: 'I closed the other tabs' }).click()
@@ -250,7 +250,7 @@ test('reload requires fresh auth while preserving the cached draft', async ({ pa
     await gate
     await route.fulfill({ json: { files: [{ id: 'cached-file', name: `diary-${date}.txt`, version: '1' }] } })
   })
-  await page.route('/api/drive/entry/**', async route => {
+  await page.route('/api/drive/entry', async route => {
     await gate
     await route.fulfill({ json: { meta: { id: 'cached-file', name: `diary-${date}.txt`, version: '1' } } })
   })
@@ -300,7 +300,7 @@ test('keeps editor header typography stable between skeleton and loaded states',
   await page.route('/api/drive/entries', async route => {
     await route.fulfill({ json: { files: [] } })
   })
-  await page.route('/api/drive/entry/**', async route => {
+  await page.route('/api/drive/entry', async route => {
     await entryGate
     await route.fulfill({ status: 404, body: '' })
   })
@@ -384,7 +384,7 @@ test('popup sign-in accepts exact-origin credentials in memory and a reload requ
     </script>`,
   }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
-  await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404, body: '' }))
+  await page.route('/api/drive/entry', route => route.fulfill({ status: 404, body: '' }))
   await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
 
   await page.goto(baseUrl)
@@ -448,8 +448,8 @@ test('loads the selected entry and shows its content', async ({ page }) => {
   ])
   await mockGoogleDrive(page, { read: id => driveContent.get(id) })
   await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
-  await page.route('/api/drive/entry/**', async route => {
-    const date = new URL(route.request().url()).pathname.split('/').pop()
+  await page.route('/api/drive/entry', async route => {
+    const date = (route.request().postDataJSON() as { date?: string } | null)?.date
     if (date === selectedDate) {
       requestLog.push('selected')
       await selectedEntryGate

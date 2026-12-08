@@ -67,13 +67,15 @@ beforeEach(async () => {
     if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/files') return json({ files })
     if (url.pathname === '/api/drive/changes') return json({ changes, newStartPageToken: 'tok-2' })
     const day = url.pathname.split('/').pop()!
-    if (url.pathname.startsWith('/api/drive/entry/')) {
-      const requestedFileId = url.searchParams.get('fileId')
+    if (url.pathname === '/api/drive/entry') {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { date?: string; fileId?: string }
+      const entryDate = payload.date ?? ''
+      const requestedFileId = payload.fileId ?? null
       let releaseRead!: () => void
       const readGate = new Promise<void>(resolve => { releaseRead = resolve })
       if (requestedFileId) pendingReads.set(requestedFileId, readGate)
       try {
-        const response = await read(day)
+        const response = await read(entryDate)
         if (!response.ok) return response
         const loaded = await response.json() as LoadedDiaryEntry
         contents.set(loaded.meta.id, loaded.entry.content)
@@ -87,12 +89,12 @@ beforeEach(async () => {
       await pendingReads.get(day)
       return new Response(contents.get(day))
     }
-    if (url.pathname.startsWith('/api/drive/upload/')) {
-      const { action, operationId, ...metadata } = JSON.parse(String(init?.body))
+    if (url.pathname === '/api/drive/upload') {
+      const { action, date: uploadDate, operationId, ...metadata } = JSON.parse(String(init?.body))
       if (action === 'prepare') {
         // The feature tests exercise the hook's storage and replay semantics.
         // Drive's body transfer itself is asserted in driveEntries.test.ts.
-        uploads.set(operationId, write(day, metadata))
+        uploads.set(operationId, write(uploadDate, metadata))
         const response = await uploads.get(operationId)!
         if (response.status === 409) {
           const { conflict } = await response.json() as { conflict: LoadedDiaryEntry | null }
@@ -315,7 +317,8 @@ describe('useDiary HTTP and storage integration', () => {
       expect(await result.current.getContent(date, { forceNetwork: true })).toEqual(entry(date, '2', 'fresh text'))
     })
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock.mock.calls[0][0]).toBe(`/api/drive/entry/${date}?metadata=1&fileId=${meta().id}`)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/entry')
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ action: 'metadata', date, fileId: meta().id })
     fetchMock.mockClear()
     await act(async () => {
       expect((await result.current.getContent(date))?.entry.content).toBe('fresh text')
@@ -342,7 +345,10 @@ describe('useDiary HTTP and storage integration', () => {
       hintedLookup.resolve(json(null, 404))
       expect(await reading).toEqual(replacement)
     })
-    expect(fetchMock).toHaveBeenCalledWith(`/api/drive/entry/${date}?metadata=1`, expect.anything())
+    expect(fetchMock).toHaveBeenCalledWith('/api/drive/entry', expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ action: 'metadata', date }),
+    }))
     expect(await result.current.getContent(date)).toEqual(replacement)
   })
 
@@ -573,7 +579,9 @@ describe('useDiary HTTP and storage integration', () => {
     read.mockResolvedValueOnce(json(entry(date, '2')))
     await act(async () => { await result.current.refreshSocketEntries(date) })
     expect(result.current.dates).toEqual([date])
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`/api/drive/entry/${date}?metadata=1&current=1`])
+    expect(fetchMock.mock.calls.map(([url, init]) => ({ url, body: JSON.parse(String(init?.body)) }))).toEqual([
+      { url: '/api/drive/entry', body: { action: 'metadata', date, current: true } },
+    ])
     await waitFor(async () => expect((await getAllCached())[0]?.meta.version).toBe('2'))
 
     await act(async () => { await result.current.refreshSocketEntries(date) })

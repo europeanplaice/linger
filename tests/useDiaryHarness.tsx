@@ -36,7 +36,8 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Response(text, { status: text === undefined ? 404 : 200 })
   }
   if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files')) return new Response(null, { status: 200 })
-  const upload = url.startsWith('/api/drive/upload/') ? JSON.parse(body ?? '{}') : undefined
+  const upload = url === '/api/drive/upload' ? JSON.parse(body ?? '{}') : undefined
+  const entryPayload = url === '/api/drive/entry' ? JSON.parse(body ?? '{}') as { date?: string } : undefined
   if (upload?.action === 'complete') {
     const meta = uploadById.get(upload.operationId)
     uploadById.delete(upload.operationId)
@@ -47,7 +48,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url === '/api/drive/entries' && startupList) {
     resp = startupList
     startupList = undefined
-  } else if (url.startsWith(`/api/drive/entry/${todayYmd()}`) && startupToday) {
+  } else if (entryPayload?.date === todayYmd() && startupToday) {
     resp = startupToday
     startupToday = undefined
   } else resp = queue.shift()
@@ -66,7 +67,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       return Response.json({ conflict: conflict?.meta ?? null }, { status: 409 })
     }
   }
-  if (resp.status === 200 && url.startsWith('/api/drive/entry/')) {
+  if (resp.status === 200 && url === '/api/drive/entry') {
     const loaded = resp.body as LoadedDiaryEntry
     contentById.set(loaded.meta.id, loaded.entry.content)
     return Response.json({ meta: loaded.meta })

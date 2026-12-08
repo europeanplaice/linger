@@ -26,13 +26,15 @@ test.describe('listRevisions', () => {
     expect(revisions[2].id).toBe('rev-1')
   })
 
-  test('calls /api/drive/revisions/:fileId with credentials', async () => {
+  test('calls /api/drive/revisions with credentials and fileId in body', async () => {
     fetchMock.mock(jsonResponse([]))
 
     await listRevisions('file-abc')
 
     expect(fetchMock.calls).toHaveLength(1)
-    expect(fetchMock.calls[0].url).toBe('/api/drive/revisions/file-abc')
+    expect(fetchMock.calls[0].url).toBe('/api/drive/revisions')
+    expect(fetchMock.calls[0].init?.method).toBe('POST')
+    expect(JSON.parse(String(fetchMock.calls[0].init?.body))).toEqual({ fileId: 'file-abc' })
     expect(fetchMock.calls[0].init?.credentials).toBe('include')
   })
 
@@ -74,7 +76,9 @@ test.describe('getRevisionContent', () => {
 
     await getRevisionContent('file-abc', 'rev-xyz')
 
-    expect(fetchMock.calls[0].url).toBe('/api/drive/revisions/file-abc/rev-xyz?metadata=1')
+    expect(fetchMock.calls[0].url).toBe('/api/drive/revisions')
+    expect(fetchMock.calls[0].init?.method).toBe('POST')
+    expect(JSON.parse(String(fetchMock.calls[0].init?.body))).toEqual({ fileId: 'file-abc', revisionId: 'rev-xyz', metadata: true })
     expect(fetchMock.calls[0].init?.credentials).toBe('include')
     expect(fetchMock.calls[1].url).toBe('https://www.googleapis.com/drive/v3/files/file-abc/revisions/rev-xyz?alt=media')
     expect(fetchMock.calls[1].init?.credentials).toBe('omit')
@@ -100,14 +104,15 @@ test.describe('getRevisionContent', () => {
     let resolveAuth!: (res: Response) => void
     let resolveContent!: (res: Response) => void
     const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url) => {
-      if (url.startsWith('/api/drive/revisions/')) return new Promise<Response>(r => { resolveAuth = r })
+      if (url === '/api/drive/revisions') return new Promise<Response>(r => { resolveAuth = r })
       return new Promise<Response>(r => { resolveContent = r })
     })
     vi.stubGlobal('fetch', fetch)
 
     const pending = getRevisionContent('file-1', 'rev-2', { priority: 'high' })
     expect(fetch).toHaveBeenCalledTimes(2)
-    expect(fetch.mock.calls[0][0]).toBe('/api/drive/revisions/file-1/rev-2?metadata=1')
+    expect(fetch.mock.calls[0][0]).toBe('/api/drive/revisions')
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ fileId: 'file-1', revisionId: 'rev-2', metadata: true })
     expect((fetch.mock.calls[0][1] as (RequestInit & { priority?: RequestPriority }) | undefined)?.priority).toBe('high')
     expect(fetch.mock.calls[1][0]).toBe('https://www.googleapis.com/drive/v3/files/file-1/revisions/rev-2?alt=media')
     expect((fetch.mock.calls[1][1] as (RequestInit & { priority?: RequestPriority }) | undefined)?.priority).toBe('high')
@@ -122,7 +127,7 @@ test.describe('getRevisionContent', () => {
     setOAuthCredentials({ accessToken: 'test-access-token', idToken: 'test-id', expiresAt: Date.now() + 120_000 })
     let contentSignal: AbortSignal | undefined
     const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
-      if (url.startsWith('/api/drive/revisions/')) {
+      if (url === '/api/drive/revisions') {
         return Promise.resolve(jsonResponse({ error: 'failed' }, status) as unknown as Response)
       }
       contentSignal = init?.signal ?? undefined

@@ -2,9 +2,8 @@ import * as sessionStore from '../../functions/_shared/session'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { onRequestPost as onSearch } from '../../functions/api/drive/search'
 import { onRequestGet as onListEntries } from '../../functions/api/drive/entries'
-import { onRequestGet as onGetEntry } from '../../functions/api/drive/entry/[date]'
-import { onRequestGet as onListRevisions } from '../../functions/api/drive/revisions/[fileId]'
-import { onRequestGet as onGetRevision } from '../../functions/api/drive/revisions/[fileId]/[revisionId]'
+import { onRequestPost as onGetEntry } from '../../functions/api/drive/entry'
+import { onRequestPost as onRevisions } from '../../functions/api/drive/revisions'
 import { onRequestGet as onChanges } from '../../functions/api/drive/changes'
 import { onRequestGet as onGetMilestones, onRequestPost as onPostMilestones, onRequestPut as onPutMilestones } from '../../functions/api/drive/milestones'
 import { saveDiaryEntry as onPostEntry, removeDiaryEntry as onDeleteEntry } from '../../functions/_shared/entryMutation'
@@ -423,7 +422,13 @@ describe('milestones handler', () => {
 
 describe('get entry handler', () => {
   it('returns the meta from the date lookup without an extra Drive metadata fetch', async () => {
-    const ctx = makeContext({ request: new Request('http://localhost/api/drive/entry/2026-05-01?metadata=1'), params: { date: '2026-05-01' } })
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/entry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'metadata', date: '2026-05-01' }),
+      }),
+    })
     const res = await onGetEntry(ctx as any)
 
     expect(res.status).toBe(200)
@@ -435,8 +440,14 @@ describe('get entry handler', () => {
     expect(drive.getEntryMeta).not.toHaveBeenCalled()
   })
 
-  it('rejects entry GET requests without metadata=1', async () => {
-    const ctx = makeContext({ params: { date: '2026-05-01' } })
+  it('rejects entry requests without a valid date', async () => {
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/entry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'metadata' }),
+      }),
+    })
     const res = await onGetEntry(ctx as any)
     expect(res.status).toBe(400)
     expect(drive.getEntryContent).not.toHaveBeenCalled()
@@ -444,7 +455,13 @@ describe('get entry handler', () => {
 
   it('sanitizes raw DriveError upstream response bodies before returning to clients', async () => {
     vi.mocked(drive.findEntryMeta).mockRejectedValueOnce(new drive.DriveError(403, '{"error":"raw-upstream-secret"}'))
-    const ctx = makeContext({ request: new Request('http://localhost/api/drive/entry/2026-05-01?metadata=1'), params: { date: '2026-05-01' } })
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/entry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'metadata', date: '2026-05-01' }),
+      }),
+    })
     const res = await onGetEntry(ctx as any)
     expect(res.status).toBe(403)
     const body = await res.json()
@@ -454,8 +471,11 @@ describe('get entry handler', () => {
 
   it('validates a provided fileId against the diary folder and date before reading', async () => {
     const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/entry/2026-05-01?metadata=1&fileId=validFileId1234567890'),
-      params: { date: '2026-05-01' },
+      request: new Request('http://localhost/api/drive/entry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'metadata', date: '2026-05-01', fileId: 'validFileId1234567890' }),
+      }),
     })
     const res = await onGetEntry(ctx as any)
 
@@ -711,15 +731,27 @@ describe('delete entry handler', () => {
 
 describe('list revisions handler', () => {
   it('rejects fileId shorter than 10 characters', async () => {
-    const ctx = makeContext({ params: { fileId: 'short' } })
-    const res = await onListRevisions(ctx as any)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/revisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: 'short' }),
+      }),
+    })
+    const res = await onRevisions(ctx as any)
     expect(res.status).toBe(400)
     expect(await res.json()).toMatchObject({ error: 'Invalid file ID' })
   })
 
   it('rejects fileId with invalid characters', async () => {
-    const ctx = makeContext({ params: { fileId: 'invalid/file/id!!' } })
-    const res = await onListRevisions(ctx as any)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/revisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: 'invalid/file/id!!' }),
+      }),
+    })
+    const res = await onRevisions(ctx as any)
     expect(res.status).toBe(400)
   })
 
@@ -737,11 +769,19 @@ describe('list revisions handler', () => {
       return new Promise(resolve => { resolveRev = () => resolve([{ id: 'rev-1', modifiedTime: '2026-05-01T00:00:00Z' }]) })
     })
 
-    const ctx = makeContext({ params: { fileId: 'validFileId1234567890' } })
-    const resPromise = onListRevisions(ctx as any)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/revisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: 'validFileId1234567890' }),
+      }),
+    })
+    const resPromise = onRevisions(ctx as any)
 
-    expect(metaStarted).toHaveBeenCalledOnce()
-    expect(revStarted).toHaveBeenCalledOnce()
+    await vi.waitFor(() => {
+      expect(metaStarted).toHaveBeenCalledOnce()
+      expect(revStarted).toHaveBeenCalledOnce()
+    })
     resolveMeta()
     resolveRev()
 
@@ -814,22 +854,40 @@ describe('changes handler', () => {
 
 describe('get revision content handler', () => {
   it('rejects fileId shorter than 10 characters', async () => {
-    const ctx = makeContext({ params: { fileId: 'short', revisionId: 'rev1' } })
-    const res = await onGetRevision(ctx as any)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/revisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: 'short', revisionId: 'rev1' }),
+      }),
+    })
+    const res = await onRevisions(ctx as any)
     expect(res.status).toBe(400)
     expect(await res.json()).toMatchObject({ error: 'Invalid file ID' })
   })
 
   it('rejects revisionId with invalid characters', async () => {
-    const ctx = makeContext({ params: { fileId: 'validFileId1234567890', revisionId: 'bad/rev' } })
-    const res = await onGetRevision(ctx as any)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/revisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'bad/rev' }),
+      }),
+    })
+    const res = await onRevisions(ctx as any)
     expect(res.status).toBe(400)
     expect(await res.json()).toMatchObject({ error: 'Invalid revision ID' })
   })
 
   it('accepts valid fileId and revisionId', async () => {
-    const ctx = makeContext({ params: { fileId: 'validFileId1234567890', revisionId: 'rev-1' } })
-    const res = await onGetRevision(ctx as any)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/revisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'rev-1' }),
+      }),
+    })
+    const res = await onRevisions(ctx as any)
     expect(res.status).toBe(200)
   })
 })

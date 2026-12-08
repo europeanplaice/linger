@@ -487,7 +487,8 @@ test.describe('HistoryModal — API calls', () => {
     await renderModal(page, { fileId: 'my-file-id' })
 
     const calls = await page.evaluate(() => window.historyHarness.calls())
-    expect(calls[0].url).toBe('/api/drive/revisions/my-file-id')
+    expect(calls[0].url).toBe('/api/drive/revisions')
+    expect(calls[0].method).toBe('POST')
     const urls = calls.map(c => c.url)
     expect(urls).toContain('https://www.googleapis.com/drive/v3/files/my-file-id/revisions/rev-3?alt=media')
   })

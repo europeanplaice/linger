@@ -1,9 +1,10 @@
-import type { Env, Data, SessionData } from '../../../_shared/session'
-import { jsonResponse, getValidIdToken } from '../../../_shared/session'
-import { headObject, isAtLeast, describeError } from '../../../_shared/s3'
-import { findCurrentEntryMeta } from '../../../_shared/drive'
-import { sessionStorageId } from '../../../_shared/authStore'
-import { getS3Settings, entryKey, getAssumedCredentials, type S3Settings } from '../../../_shared/s3Settings'
+import type { Env, Data, SessionData } from '../../_shared/session'
+import { jsonResponse, getValidIdToken } from '../../_shared/session'
+import { headObject, isAtLeast, describeError } from '../../_shared/s3'
+import { findCurrentEntryMeta } from '../../_shared/drive'
+import { sessionStorageId } from '../../_shared/authStore'
+import { getS3Settings, entryKey, getAssumedCredentials, type S3Settings } from '../../_shared/s3Settings'
+import { readBoundedJson } from '../../_shared/requestBody'
 
 // A single save schedules up to 7 status polls (S3_POLL_DELAYS_MS in
 // EntryEditor.tsx), each of which otherwise calls getS3Settings — and thus
@@ -69,16 +70,28 @@ const PENDING_GRACE_MS = 20_000
 // object (see s3.ts), the account-wide lastSyncError/lastSyncErrorAt already
 // recorded by the mirror, and the per-date backfillProgress recorded by
 // backfillAllEntries.
-export const onRequestGet: PagesFunction<Env, 'date', Data> = async (context) => {
+export const onRequestPost: PagesFunction<Env, string, Data> = async (context) => {
   const { accessToken, sessionId, session } = context.data
-  const date = context.params.date as string
-
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return jsonResponse({ error: 'Invalid date' }, 400)
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  const url = new URL(context.request.url)
-  const version = url.searchParams.get('version')
-  const since = url.searchParams.get('since')
+  const parsed = await readBoundedJson(context.request, 4 * 1024)
+  if (!parsed.ok) {
+    return jsonResponse(
+      { error: parsed.reason === 'too_large' ? 'Request too large' : 'Invalid JSON' },
+      parsed.reason === 'too_large' ? 413 : 400,
+    )
+  }
+  if (!parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
+    return jsonResponse({ error: 'Invalid JSON' }, 400)
+  }
+  const body = parsed.value as Record<string, unknown>
+
+  const date = body.date
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return jsonResponse({ error: 'Invalid date' }, 400)
+  }
+  const version = typeof body.version === 'string' ? body.version : ''
+  const since = typeof body.since === 'string' ? body.since : null
   if (!version) return jsonResponse({ error: 'version is required' }, 400)
 
   try {

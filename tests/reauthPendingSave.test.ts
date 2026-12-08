@@ -31,11 +31,11 @@ async function setUpExpiredSave(
     await route.fulfill({ json: { signedIn: true, email: `${googleSub}@example.com`, googleSub } })
   })
   await page.route('/api/**', route => route.fulfill({ status: 404, body: '{}' }))
-  await page.route('/api/s3/entry-status/**', route => route.fulfill({ json: { status: 'disabled' } }))
+  await page.route('/api/s3/entry-status', route => route.fulfill({ json: { status: 'disabled' } }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
   await mockGoogleDrive(page, { save: () => {} })
-  await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404 }))
-  await page.route('/api/drive/upload/**', async route => {
+  await page.route('/api/drive/entry', route => route.fulfill({ status: 404 }))
+  await page.route('/api/drive/upload', async route => {
     const { action, operationId } = route.request().postDataJSON()
     if (action === 'complete') {
       return route.fulfill({ json: { meta: { id: 'saved-entry', name: 'diary-entry.txt', version: '2' } } })

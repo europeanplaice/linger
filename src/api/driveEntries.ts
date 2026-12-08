@@ -392,11 +392,18 @@ export async function readDriveEntry(fileId: string, date: string, auth: DriveRe
 }
 
 export async function checkEntryMetadata(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal, current = false): Promise<DriveFileMeta | null | 'not-modified'> {
-  const headers: Record<string, string> = cachedVersion ? { 'If-None-Match': cachedVersion } : {}
-  const params = `?metadata=1${current ? '&current=1' : ''}${fileId ? `&fileId=${encodeURIComponent(fileId)}` : ''}`
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(cachedVersion ? { 'If-None-Match': cachedVersion } : {}),
+  }
   const { data, status } = await apiFetch<{ meta: DriveFileMeta }>(
-    `${BASE}/entry/${encodeURIComponent(date)}${params}`,
-    { headers, signal },
+    `${BASE}/entry`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'metadata', date, ...(current ? { current: true } : {}), ...(fileId ? { fileId } : {}) }),
+      signal,
+    },
   )
   if (status === 304) return 'not-modified'
   if (status === 404 || !data) return null
@@ -405,11 +412,19 @@ export async function checkEntryMetadata(date: string, cachedVersion?: string, f
 
 export async function getEntryByDate(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal, priority?: RequestPriority): Promise<LoadedDiaryEntry | null | 'not-modified'> {
   const account = accountRequest({ signal })
-  const headers: Record<string, string> = cachedVersion ? { 'If-None-Match': cachedVersion } : {}
-  const params = `?metadata=1${fileId ? `&fileId=${encodeURIComponent(fileId)}` : ''}`
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(cachedVersion ? { 'If-None-Match': cachedVersion } : {}),
+  }
   const authorize = () => apiFetch<{ meta: DriveFileMeta }>(
-    `${BASE}/entry/${encodeURIComponent(date)}${params}`,
-    { headers, signal, ...(priority ? { priority } : {}) },
+    `${BASE}/entry`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'metadata', date, ...(fileId ? { fileId } : {}) }),
+      signal,
+      ...(priority ? { priority } : {}),
+    },
   )
 
   const initialToken = fileId && !cachedVersion ? getAccessToken() : null
@@ -486,13 +501,13 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   const bytes = new TextEncoder().encode(entry.content).byteLength
   if (entry.content.length > 500_000 || bytes > 1_000_000) throw new DriveHttpError(413, 'Entry is too large')
   const operationId = crypto.randomUUID()
-  const endpoint = `${BASE}/upload/${encodeURIComponent(date)}`
+  const endpoint = `${BASE}/upload`
   function requestUpload(body: object, keepalive: boolean) {
     account.assertCurrent()
     return apiFetch<UploadResponse>(endpoint, {
       method: 'POST', signal, keepalive,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, operationId }),
+      body: JSON.stringify({ ...body, date, operationId }),
     }, [409])
   }
   function prepare(fileId?: string, baseVersion?: string | null) {
@@ -507,7 +522,12 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
     const remote = conflict && await readDriveEntry(conflict.id, date, {
       accessToken: prepared.accessToken,
       verifyRefreshedToken: async () => (await apiFetch(
-        `${BASE}/entry/${encodeURIComponent(date)}?metadata=1&fileId=${encodeURIComponent(conflict.id)}`, { signal },
+        `${BASE}/entry`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'metadata', date, fileId: conflict.id }),
+          signal,
+        },
       )).accessToken,
     }, signal)
     account.assertCurrent()
@@ -553,9 +573,10 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
 }
 
 export async function deleteEntry(date: string, signal?: AbortSignal, target?: { fileId: string; baseVersion: string }): Promise<void> {
-  await apiFetchNoContent(`${BASE}/entry/${encodeURIComponent(date)}`, {
-    method: 'DELETE', signal,
-    headers: target ? { 'X-Linger-File-Id': target.fileId, 'If-Match': target.baseVersion } : undefined,
+  await apiFetchNoContent(`${BASE}/entry`, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'delete', date, ...(target ? { fileId: target.fileId, baseVersion: target.baseVersion } : {}) }),
   })
 }
 

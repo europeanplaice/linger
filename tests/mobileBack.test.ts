@@ -24,7 +24,7 @@ test.beforeEach(async ({ page }) => {
   await page.route('/api/drive/entries', async route => {
     await route.fulfill({ json: { files: [] } })
   })
-  await page.route('/api/drive/entry/**', async route => {
+  await page.route('/api/drive/entry', async route => {
     await route.fulfill({ status: 404, body: '' })
   })
   await page.route('/api/drive/milestones**', async route => {
@@ -143,7 +143,7 @@ test('mobile calendar switches dates immediately while auto-save completes in th
   const saveGate = new Promise<void>(resolve => { releaseSave = resolve })
   const saveRequested = new Promise<void>(resolve => { markSaveRequested = resolve })
   let saveCompleted = false
-  await page.route('/api/drive/upload/2026-05-01', async route => {
+  await page.route('/api/drive/upload', async route => {
     markSaveRequested()
     await saveGate
     await route.fulfill({ json: { meta: { id: 'saved-entry', name: 'diary-2026-05-01.txt', version: '1' } } })

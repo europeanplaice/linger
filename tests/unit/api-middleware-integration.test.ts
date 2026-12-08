@@ -3,7 +3,7 @@ import { getSession } from '../../functions/_shared/session'
 import { getPasskeySessionUserId } from '../../functions/_shared/authStore'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { onRequest as apiMiddleware } from '../../functions/api/_middleware'
-import { onRequestGet as onGetEntry, onRequestPost as onPostEntry } from '../../functions/api/drive/entry/[date]'
+import { onRequestPost as onPostEntry } from '../../functions/api/drive/entry'
 import { saveDiaryEntry } from '../../functions/_shared/entryMutation'
 import * as drive from '../../functions/_shared/drive'
 import { createFakeKV, type FakeKV } from '../helpers/fakeKV'
@@ -49,17 +49,17 @@ async function makeEnv(kv: FakeKV) {
   } }
 }
 
-// Chains api/_middleware.ts to the GET entry/[date] handler via a single shared
+// Chains api/_middleware.ts to the POST /api/drive/entry handler via a single shared
 // context, the same object both layers read/write in production.
-function makeChainedContext(request: Request, env: Awaited<ReturnType<typeof makeEnv>>, params: Record<string, string>) {
+function makeChainedContext(request: Request, env: Awaited<ReturnType<typeof makeEnv>>) {
   const context: Record<string, unknown> = {
     request,
     env,
-    params,
+    params: {},
     data: {},
     waitUntil: vi.fn(),
   }
-  context.next = vi.fn(() => onGetEntry(context as never))
+  context.next = vi.fn(() => onPostEntry(context as never))
   return context as { next: ReturnType<typeof vi.fn> } & Record<string, unknown>
 }
 
@@ -78,7 +78,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('api/_middleware.ts + drive/entry/[date].ts — real wiring', () => {
+describe('api/_middleware.ts + drive/entry.ts — real wiring', () => {
   it.each([
     { force: true },
     {},
@@ -97,13 +97,12 @@ describe('api/_middleware.ts + drive/entry/[date].ts — real wiring', () => {
       })))
     })
     vi.stubGlobal('fetch', fetchMock)
-    const request = new Request('https://example.com/api/drive/entry/2026-05-01', {
+    const request = new Request('https://example.com/api/drive/entry', {
       method: 'POST',
-      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at-123', Origin: 'https://example.com' },
-      body: JSON.stringify({ content: 'overwrite', fileId: 'externalFile12345678', ...options }),
+      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at-123', Origin: 'https://example.com', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: '2026-05-01', content: 'overwrite', fileId: 'externalFile12345678', ...options }),
     })
-    const context = makeChainedContext(request, env, { date: '2026-05-01' })
-    context.next = vi.fn(() => onPostEntry(context as never))
+    const context = makeChainedContext(request, env)
 
     const response = await apiMiddleware(context as never)
 
@@ -120,10 +119,12 @@ describe('api/_middleware.ts + drive/entry/[date].ts — real wiring', () => {
   it('threads sessionId/accessToken from middleware into the handler and returns the entry', async () => {
     const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession()) })
     const env = await makeEnv(kv)
-    const request = new Request('http://localhost/api/drive/entry/2026-05-01?metadata=1', {
-      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at-123' },
+    const request = new Request('https://example.com/api/drive/entry', {
+      method: 'POST',
+      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at-123', Origin: 'https://example.com', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'metadata', date: '2026-05-01' }),
     })
-    const context = makeChainedContext(request, env, { date: '2026-05-01' })
+    const context = makeChainedContext(request, env)
 
     const response = await apiMiddleware(context as never)
 
@@ -147,8 +148,12 @@ describe('api/_middleware.ts + drive/entry/[date].ts — real wiring', () => {
   it('blocks the handler entirely when there is no session cookie', async () => {
     const kv = createFakeKV()
     const env = await makeEnv(kv)
-    const request = new Request('http://localhost/api/drive/entry/2026-05-01')
-    const context = makeChainedContext(request, env, { date: '2026-05-01' })
+    const request = new Request('https://example.com/api/drive/entry', {
+      method: 'POST',
+      headers: { Origin: 'https://example.com', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'metadata', date: '2026-05-01' }),
+    })
+    const context = makeChainedContext(request, env)
 
     const response = await apiMiddleware(context as never)
 
@@ -164,10 +169,12 @@ describe('api/_middleware.ts + drive/entry/[date].ts — real wiring', () => {
       aud: 'client-id', sub: 'account-a', expires_in: 0,
       scope: 'openid email https://www.googleapis.com/auth/drive.file',
     }), { status: 200 })))
-    const request = new Request('http://localhost/api/drive/entry/2026-05-01', {
-      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer expired' },
+    const request = new Request('https://example.com/api/drive/entry', {
+      method: 'POST',
+      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer expired', Origin: 'https://example.com', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'metadata', date: '2026-05-01' }),
     })
-    const context = makeChainedContext(request, env, { date: '2026-05-01' })
+    const context = makeChainedContext(request, env)
 
     const response = await apiMiddleware(context as never)
 

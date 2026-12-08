@@ -31,8 +31,8 @@ test.beforeEach(async ({ context }) => {
       return id === `${milestoneDate}-file` ? 'Milestone entry' : 'Current entry'
     },
   })
-  await context.route('/api/drive/entry/**', route => {
-    const date = new URL(route.request().url()).pathname.split('/').pop()
+  await context.route('/api/drive/entry', route => {
+    const date = (route.request().postDataJSON() as { date?: string } | null)?.date
     return route.fulfill({
       json: {
         meta: { id: `${date}-file`, name: `diary-${date}.txt`, version: '1' },

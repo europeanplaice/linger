@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { legacyAuthEnabled, sanitizeSession, sessionStorageId } from '../../functions/_shared/authStore'
 import { createSession, getSession } from '../../functions/_shared/session'
 import { clearOAuthCredentials, getAccessToken, getIdToken, setOAuthCredentials } from '../../src/lib/oauthCredentials'
-import { apiFetch, searchEntries } from '../../src/api/driveEntries'
+import { apiFetch, checkEntryMetadata, deleteEntry, getEntryByDate, saveEntry, searchEntries } from '../../src/api/driveEntries'
+import { getRevisionContent, listRevisions } from '../../src/api/driveRevisions'
+import { getS3EntryStatus, retryS3EntrySync } from '../../src/api/s3Settings'
 import { jsonResponse } from '../../functions/_shared/session'
 import { describeDriveError, DriveError } from '../../functions/_shared/drive'
 import { describeError, S3Error } from '../../functions/_shared/s3'
@@ -367,6 +369,41 @@ describe('browser credential lifetime', () => {
     expect(String(driveUrl)).toMatch(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files\?q=/)
     expect(driveOptions?.credentials).toBe('omit')
     expect(jsonResponse({ entry: diaryText }).headers.get('Cache-Control')).toBe('no-store')
+    fetchSpy.mockRestore()
+  })
+
+  it('never places diary dates, file IDs, or revision IDs in application API URLs', async () => {
+    setOAuthCredentials({ accessToken, idToken, expiresAt: Date.now() + 60_000 })
+    const secretDate = '2026-05-01'
+    const secretFileId = 'secretFileId123456'
+    const secretRevisionId = 'secretRevId789'
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url === '/api/drive/entry') return new Response(JSON.stringify({ meta: { id: secretFileId, name: `diary-${secretDate}.txt`, version: '1' } }), { status: 200 })
+      if (url === '/api/drive/upload') return new Response(JSON.stringify({ meta: { id: secretFileId, name: `diary-${secretDate}.txt`, version: '2' } }), { status: 200 })
+      if (url === '/api/drive/revisions') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      if (url === '/api/s3/entry-status') return new Response(JSON.stringify({ status: 'synced' }), { status: 200 })
+      if (url === '/api/s3/entry-resync') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      return new Response('ok', { status: 200 })
+    })
+
+    await checkEntryMetadata(secretDate, undefined, secretFileId)
+    await getEntryByDate(secretDate, undefined, secretFileId)
+    await saveEntry(secretDate, { date: secretDate, content: 'text' }, { fileId: secretFileId, baseVersion: '1' })
+    await deleteEntry(secretDate, undefined, { fileId: secretFileId, baseVersion: '1' })
+    await listRevisions(secretFileId)
+    await getRevisionContent(secretFileId, secretRevisionId)
+    await getS3EntryStatus(secretDate, '1', '2026-05-01T00:00:00.000Z')
+    await retryS3EntrySync(secretDate)
+
+    const appUrls = fetchSpy.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/'))
+    expect(appUrls.length).toBeGreaterThanOrEqual(8)
+    for (const url of appUrls) {
+      expect(url).not.toContain(secretDate)
+      expect(url).not.toContain(secretFileId)
+      expect(url).not.toContain(secretRevisionId)
+      expect(url).not.toContain('?')
+    }
     fetchSpy.mockRestore()
   })
 

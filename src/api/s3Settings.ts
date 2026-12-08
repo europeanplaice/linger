@@ -68,9 +68,11 @@ export async function resyncS3Backfill(): Promise<void> {
 // Checked after a Drive save to learn whether the S3 mirror has caught up to
 // `version` yet. `since` scopes stale sync errors out (see the endpoint).
 export async function getS3EntryStatus(date: string, version: string, since: string): Promise<S3EntryStatusResult> {
-  const { data } = await apiFetch<S3EntryStatusResult>(
-    `/api/s3/entry-status/${date}?version=${encodeURIComponent(version)}&since=${encodeURIComponent(since)}`,
-  )
+  const { data } = await apiFetch<S3EntryStatusResult>('/api/s3/entry-status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date, version, since }),
+  })
   return data
 }
 
@@ -80,7 +82,11 @@ export async function getS3EntryStatus(date: string, version: string, since: str
 // resolves once the retry has actually landed rather than leaving the caller to
 // poll for it.
 export async function retryS3EntrySync(date: string): Promise<void> {
-  const { data, status } = await apiFetch<{ ok: boolean; error?: string }>(`/api/s3/entry-resync/${date}`, { method: 'POST' }, [502])
+  const { data, status } = await apiFetch<{ ok: boolean; error?: string }>('/api/s3/entry-resync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ date }),
+  }, [502])
   if (status === 502) throw new Error(data.error ?? 'S3 backup retry failed')
 }
 

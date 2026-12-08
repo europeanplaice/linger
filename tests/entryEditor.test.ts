@@ -2657,7 +2657,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
   // without a route it always fails against the Vite-only dev server — caught
   // and treated as 'pending' (see pollS3Status's .catch in EntryEditor.tsx).
   function routeS3Status(page: Page, status: 'disabled' | 'pending' | 'synced' | 'failed' | 'backfilling' | 'unconfirmed') {
-    return page.route('**/api/s3/entry-status/**', async route => {
+    return page.route('**/api/s3/entry-status', async route => {
       await route.fulfill({ json: { status } })
     })
   }
@@ -2707,7 +2707,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     let releaseStatus!: () => void
     const statusReady = new Promise<void>(resolve => { releaseStatus = resolve })
     await loadHarness(page)
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       await statusReady
       await route.fulfill({ json: { status: 'synced' } })
     })
@@ -2731,7 +2731,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     let releaseStatus!: () => void
     const statusReady = new Promise<void>(resolve => { releaseStatus = resolve })
     await loadHarness(page)
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       await statusReady
       await route.fulfill({ json: { status: 'disabled' } })
     })
@@ -2796,8 +2796,8 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     // status (e.g. still 'synced') even though the freshly-pulled version had never
     // actually been checked.
     await loadHarness(page)
-    await page.route('**/api/s3/entry-status/**', async route => {
-      const version = new URL(route.request().url()).searchParams.get('version')
+    await page.route('**/api/s3/entry-status', async route => {
+      const version = (route.request().postDataJSON() as { version?: string } | null)?.version ?? null
       await route.fulfill({ json: { status: version === '1' ? 'synced' : 'pending' } })
     })
     await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1' })
@@ -2815,8 +2815,8 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
 
   test('re-polls S3 status for the new version after auto-merging a conflicting remote entry', async ({ page }) => {
     await loadHarness(page)
-    await page.route('**/api/s3/entry-status/**', async route => {
-      const version = new URL(route.request().url()).searchParams.get('version')
+    await page.route('**/api/s3/entry-status', async route => {
+      const version = (route.request().postDataJSON() as { version?: string } | null)?.version ?? null
       await route.fulfill({ json: { status: version === '1' ? 'synced' : 'pending' } })
     })
     await renderEditor(page, { date: '2026-05-01', initialContent: 'base', version: '1', saveReject: 'conflict', autoSave: false })
@@ -2838,8 +2838,8 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     // but never re-polled S3 status, so the badge kept describing the pre-reauth
     // version even though a brand-new mirror had just been scheduled server-side.
     await loadHarness(page)
-    await page.route('**/api/s3/entry-status/**', async route => {
-      const version = new URL(route.request().url()).searchParams.get('version')
+    await page.route('**/api/s3/entry-status', async route => {
+      const version = (route.request().postDataJSON() as { version?: string } | null)?.version ?? null
       await route.fulfill({ json: { status: version === '1' ? 'synced' : 'pending' } })
     })
     await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1' })
@@ -2883,8 +2883,8 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await loadHarness(page)
 
     const sinceValues: (string | null)[] = []
-    await page.route('**/api/s3/entry-status/**', async route => {
-      sinceValues.push(new URL(route.request().url()).searchParams.get('since'))
+    await page.route('**/api/s3/entry-status', async route => {
+      sinceValues.push((route.request().postDataJSON() as { since?: string } | null)?.since ?? null)
       await route.fulfill({ json: { status: 'pending' } })
     })
     await renderEditor(page, { date: '2026-05-01', initialContent: 'draft', version: null, autoSave: false })
@@ -2908,9 +2908,9 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     // of how recently the mirror was kicked off.
     await loadHarness(page)
     let requestCount = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       requestCount++
-      const since = new URL(route.request().url()).searchParams.get('since')
+      const since = (route.request().postDataJSON() as { since?: string } | null)?.since ?? null
       await route.fulfill({ json: { status: since ? 'pending' : 'unconfirmed' } })
     })
     await renderEditor(page, {
@@ -2962,10 +2962,10 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     let backedUp = false
     let resolveResync: (() => void) | undefined
     const resyncGate = new Promise<void>(resolve => { resolveResync = resolve })
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       await route.fulfill({ json: { status: backedUp ? 'synced' : 'failed', error: backedUp ? undefined : 'boom' } })
     })
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       expect(route.request().method()).toBe('POST')
       resyncRequests++
       await resyncGate
@@ -2997,14 +2997,14 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     const resyncGate = new Promise<void>(resolve => { resolveResync = resolve })
     let resyncDate: string | null = null
 
-    await page.route('**/api/s3/entry-status/**', async route => {
-      const date = new URL(route.request().url()).pathname.split('/').pop()
+    await page.route('**/api/s3/entry-status', async route => {
+      const date = (route.request().postDataJSON() as { date?: string } | null)?.date
       statusRequestDates.push(date ?? '')
       // 05-01 is mid-retry throughout; 05-02 is already synced.
       await route.fulfill({ json: { status: date === '2026-05-02' ? 'synced' : 'failed' } })
     })
-    await page.route('**/api/s3/entry-resync/**', async route => {
-      resyncDate = new URL(route.request().url()).pathname.split('/').pop() ?? null
+    await page.route('**/api/s3/entry-resync', async route => {
+      resyncDate = (route.request().postDataJSON() as { date?: string } | null)?.date ?? null
       await resyncGate
       await route.fulfill({ json: { ok: true } })
     })
@@ -3057,7 +3057,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     let requestCount = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       requestCount++
       await route.fulfill({ json: { status: requestCount < 4 ? 'backfilling' : 'synced' } })
     })
@@ -3093,12 +3093,12 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     let resyncRequests = 0
     let resolveResync: (() => void) | undefined
     const resyncGate = new Promise<void>(resolve => { resolveResync = resolve })
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       resyncRequests++
       await resyncGate
       await route.fulfill({ json: { ok: true } })
     })
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       requestCount++
       // The old schedule's 5th (and final) request landed at t=16500ms, still
       // inside the grace window — simulate that by staying 'pending' through
@@ -3150,7 +3150,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     // as terminal.
     await loadHarness(page)
     let requestCount = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       requestCount++
       await route.fulfill({ json: { status: requestCount === 1 ? 'unconfirmed' : 'synced' } })
     })
@@ -3164,7 +3164,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
   test('a since-less open check still lands on a terminal unconfirmed badge after its one retry also comes back unconfirmed', async ({ page }) => {
     await loadHarness(page)
     let requestCount = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       requestCount++
       await route.fulfill({ json: { status: 'unconfirmed' } })
     })
@@ -3192,10 +3192,10 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     let backedUp = false
     let resolveResync: (() => void) | undefined
     const resyncGate = new Promise<void>(resolve => { resolveResync = resolve })
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       await route.fulfill({ json: { status: backedUp ? 'synced' : 'unconfirmed' } })
     })
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       expect(route.request().method()).toBe('POST')
       resyncRequests++
       if (resyncRequests === 1) {
@@ -3228,10 +3228,10 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await loadHarness(page)
     let backedUp = false
     let retries = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       await route.fulfill({ json: { status: backedUp ? 'synced' : 'unconfirmed' } })
     })
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       retries++
       backedUp = true
       await route.fulfill({ json: { ok: true } })
@@ -3247,10 +3247,10 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     let backedUp = false
     let resolveResync: (() => void) | undefined
     const resyncGate = new Promise<void>(resolve => { resolveResync = resolve })
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       await route.fulfill({ json: { status: backedUp ? 'synced' : 'unconfirmed' } })
     })
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       expect(route.request().method()).toBe('POST')
       resyncRequests++
       await resyncGate
@@ -3278,10 +3278,10 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
   test('does not fire a second automatic retry for a save that resolves to the same S3-mirrored version as a prior save', async ({ page }) => {
     await loadHarness(page)
     let resyncRequests = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       await route.fulfill({ json: { status: 'unconfirmed' } })
     })
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       resyncRequests++
       await route.fulfill({ json: { ok: true } })
     })
@@ -3314,11 +3314,11 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     // save/retry attempt at all.
     await loadHarness(page)
     let resyncRequests = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
-      const since = new URL(route.request().url()).searchParams.get('since')
+    await page.route('**/api/s3/entry-status', async route => {
+      const since = (route.request().postDataJSON() as { since?: string } | null)?.since ?? null
       await route.fulfill({ json: { status: since || resyncRequests > 0 ? 'unconfirmed' : 'synced' } })
     })
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       resyncRequests++
       await route.fulfill({ status: 502, json: { ok: false, error: 'Temporary failure' } })
     })
@@ -3338,14 +3338,14 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
   test('a failed manual retry does not fire a plain-open stale-entry signal either', async ({ page }) => {
     await loadHarness(page)
     let statusRequests = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       statusRequests++
       await route.fulfill({ json: { status: 'unconfirmed' } })
     })
     let resyncRequests = 0
     let resolveResync!: () => void
     const resyncGate = new Promise<void>(resolve => { resolveResync = resolve })
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       resyncRequests++
       if (resyncRequests === 2) await resyncGate
       await route.fulfill({ status: 502, json: { ok: false, error: 'Temporary failure' } })
@@ -3370,7 +3370,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await loadHarness(page)
     await routeS3Status(page, 'unconfirmed')
     let resyncRequests = 0
-    await page.route('**/api/s3/entry-resync/**', async route => {
+    await page.route('**/api/s3/entry-resync', async route => {
       resyncRequests++
       await route.fulfill({ status: 502, json: { ok: false, error: 'Temporary failure' } })
     })
@@ -3385,7 +3385,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     let requestCount = 0
-    await page.route('**/api/s3/entry-status/**', async route => {
+    await page.route('**/api/s3/entry-status', async route => {
       requestCount++
       // Genuinely, persistently 'pending' — the server never actually says
       // 'unconfirmed'; only the client's own bounded schedule gives up.

@@ -123,7 +123,9 @@ test.describe('driveEntries proxy API', () => {
     fetchMock.mock(jsonResponse({ meta }), textResponse('today', 200))
 
     expect(await getEntryByDate('2026-04-29')).toEqual({ entry, meta })
-    expect(fetchMock.calls[0].url).toBe('/api/drive/entry/2026-04-29?metadata=1')
+    expect(fetchMock.calls[0].url).toBe('/api/drive/entry')
+    expect(fetchMock.calls[0].init?.method).toBe('POST')
+    expect(JSON.parse(String(fetchMock.calls[0].init?.body))).toEqual({ action: 'metadata', date: '2026-04-29' })
     expect(fetchMock.calls[0].init?.credentials).toBe('include')
     expect(fetchMock.calls[1].url).toBe('https://www.googleapis.com/drive/v3/files/entry-1?alt=media')
     expect(fetchMock.calls[1].init).toMatchObject({
@@ -162,7 +164,8 @@ test.describe('driveEntries proxy API', () => {
     vi.stubGlobal('fetch', fetch)
 
     await expect(getEntryByDate('2026-04-29')).resolves.toMatchObject({ entry: { content: 'today' } })
-    expect(fetch.mock.calls[2][0]).toBe('/api/drive/entry/2026-04-29?metadata=1')
+    expect(fetch.mock.calls[2][0]).toBe('/api/drive/entry')
+    expect(JSON.parse(String(fetch.mock.calls[2][1].body))).toEqual({ action: 'metadata', date: '2026-04-29' })
     expect(new Headers(fetch.mock.calls[3][1].headers).get('Authorization')).toBe('Bearer new')
   })
 
@@ -185,15 +188,16 @@ test.describe('driveEntries proxy API', () => {
     const meta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '3' }
     let resolveAuth!: (res: unknown) => void
     let resolveContent!: (res: unknown) => void
-    const fetch = vi.fn((url: string) => {
-      if (url.startsWith('/api/drive/entry/')) return new Promise(r => { resolveAuth = r })
+    const fetch = vi.fn((url: string, _init?: RequestInit) => {
+      if (url === '/api/drive/entry') return new Promise(r => { resolveAuth = r })
       return new Promise(r => { resolveContent = r })
     })
     vi.stubGlobal('fetch', fetch)
 
     const pending = getEntryByDate('2026-04-29', undefined, 'entry-1')
     expect(fetch).toHaveBeenCalledTimes(2)
-    expect(fetch.mock.calls[0][0]).toBe('/api/drive/entry/2026-04-29?metadata=1&fileId=entry-1')
+    expect(fetch.mock.calls[0][0]).toBe('/api/drive/entry')
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ action: 'metadata', date: '2026-04-29', fileId: 'entry-1' })
     expect(fetch.mock.calls[1][0]).toBe('https://www.googleapis.com/drive/v3/files/entry-1?alt=media')
 
     resolveAuth(jsonResponse({ meta }))
@@ -205,7 +209,7 @@ test.describe('driveEntries proxy API', () => {
     setOAuthCredentials({ accessToken: 'test-access-token', idToken: 'test-id', expiresAt: Date.now() + 120_000 })
     let contentSignal: AbortSignal | undefined
     const fetch = vi.fn((url: string, init?: RequestInit) => {
-      if (url.startsWith('/api/drive/entry/')) return Promise.resolve(jsonResponse(null, 404))
+      if (url === '/api/drive/entry') return Promise.resolve(jsonResponse(null, 404))
       contentSignal = init?.signal ?? undefined
       return new Promise<Response>(() => {})
     })
@@ -238,13 +242,13 @@ test.describe('driveEntries proxy API', () => {
     expect(await saveEntry(entry.date, entry, { fileId: 'entry-1', baseVersion: '1', baseContent: 'private base' })).toEqual(meta)
 
     const [prepare, upload, complete] = fetchMock.calls
-    expect(prepare.url).toBe('/api/drive/upload/2026-04-29')
+    expect(prepare.url).toBe('/api/drive/upload')
     expect(complete.url).toBe(prepare.url)
     const prepareBody = JSON.parse(String(prepare.init?.body))
-    expect(prepareBody).toEqual({ action: 'prepare', bytes: 6, fileId: 'entry-1', baseVersion: '1', operationId: expect.any(String) })
+    expect(prepareBody).toEqual({ action: 'prepare', date: '2026-04-29', bytes: 6, fileId: 'entry-1', baseVersion: '1', operationId: expect.any(String) })
     expect(upload).toMatchObject({ url: uploadUrl, init: { method: 'PUT', credentials: 'omit', body: '日記' } })
     expect(new Headers(upload.init?.headers).has('Authorization')).toBe(false)
-    expect(JSON.parse(String(complete.init?.body))).toEqual({ action: 'complete', operationId: prepareBody.operationId })
+    expect(JSON.parse(String(complete.init?.body))).toEqual({ action: 'complete', date: '2026-04-29', operationId: prepareBody.operationId })
   })
 
   test('rejects an upload session on an unexpected origin before sending text', async () => {
@@ -337,17 +341,20 @@ test.describe('driveEntries proxy API', () => {
     await expect(getChanges()).rejects.toBeInstanceOf(TokenExpiredError)
   })
 
-  test('deleteEntry sends DELETE to /api/drive/entry/:date', async () => {
+  test('deleteEntry sends POST action: delete to /api/drive/entry', async () => {
     fetchMock.mock(textResponse('', 204))
 
     await expect(deleteEntry('2026-04-29', undefined, { fileId: 'original-file', baseVersion: '7' })).resolves.toBeUndefined()
 
-    expect(fetchMock.calls[0].url).toBe('/api/drive/entry/2026-04-29')
-    expect(fetchMock.calls[0].init?.method).toBe('DELETE')
+    expect(fetchMock.calls[0].url).toBe('/api/drive/entry')
+    expect(fetchMock.calls[0].init?.method).toBe('POST')
     expect(fetchMock.calls[0].init?.credentials).toBe('include')
-    const headers = new Headers(fetchMock.calls[0].init?.headers)
-    expect(headers.get('X-Linger-File-Id')).toBe('original-file')
-    expect(headers.get('If-Match')).toBe('7')
+    expect(JSON.parse(String(fetchMock.calls[0].init?.body))).toEqual({
+      action: 'delete',
+      date: '2026-04-29',
+      fileId: 'original-file',
+      baseVersion: '7',
+    })
   })
 
   test('deleteEntry reports a version conflict without retrying the deletion', async () => {

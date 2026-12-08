@@ -27,8 +27,8 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('account binding before private handlers', () => {
   it.each([
-    ['GET', '/api/drive/entries'], ['POST', '/api/drive/entry/2026-05-01'],
-    ['DELETE', '/api/drive/entry/2026-05-01'], ['PUT', '/api/drive/milestones'],
+    ['GET', '/api/drive/entries'], ['POST', '/api/drive/entry'],
+    ['POST', '/api/drive/upload'], ['PUT', '/api/drive/milestones'],
     ['PUT', '/api/s3/settings'], ['POST', '/api/s3/restore'],
   ])('rejects account A intent with account B cookies for %s %s', async (method, path) => {
     const ctx = await context(path, method, 'sub:account-A')
@@ -41,7 +41,7 @@ describe('account binding before private handlers', () => {
   })
 
   it('fails closed for an older client that omits the account binding', async () => {
-    const ctx = await context('/api/drive/entry/2026-05-01', 'POST')
+    const ctx = await context('/api/drive/entry', 'POST')
     expect((await middleware(ctx as never)).status).toBe(401)
     expect(ctx.next).not.toHaveBeenCalled()
   })

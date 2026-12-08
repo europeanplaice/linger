@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { onRequestGet, __clearEntryStatusSettingsCacheForTests, __getEntryStatusSettingsCacheKeysForTests } from '../../functions/api/s3/entry-status/[date]'
+import { onRequestPost, __clearEntryStatusSettingsCacheForTests, __getEntryStatusSettingsCacheKeysForTests } from '../../functions/api/s3/entry-status'
 import * as s3Settings from '../../functions/_shared/s3Settings'
 import * as session from '../../functions/_shared/session'
 import * as s3 from '../../functions/_shared/s3'
@@ -30,13 +30,18 @@ const enabledSettings = { enabled: true, roleArn: 'arn:aws:iam::123456789012:rol
 
 const SINCE = '2026-05-01T00:00:00.000Z'
 
-function makeContext(overrides: Record<string, unknown> = {}) {
+function makeContext(overrides: Record<string, unknown> & { body?: Record<string, unknown> } = {}) {
+  const { body, ...rest } = overrides
   return {
-    request: new Request(`http://localhost/api/s3/entry-status/2026-05-01?version=5&since=${encodeURIComponent(SINCE)}`),
-    params: { date: '2026-05-01' },
+    request: new Request('http://localhost/api/s3/entry-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body ?? { date: '2026-05-01', version: '5', since: SINCE }),
+    }),
+    params: {},
     data: { accessToken: 'tok', sessionId: 'sid', session: {} },
     env: {},
-    ...overrides,
+    ...rest,
   }
 }
 
@@ -62,15 +67,15 @@ beforeEach(() => {
   vi.mocked(drive.findCurrentEntryMeta).mockResolvedValue({ id: 'file-1', name: 'diary-2026-05-01.txt', version: '5' })
 })
 
-describe('GET /api/s3/entry-status/[date]', () => {
+describe('POST /api/s3/entry-status', () => {
   it('rejects an invalid date', async () => {
-    const res = await onRequestGet(makeContext({ params: { date: 'not-a-date' } }) as any)
+    const res = await onRequestPost(makeContext({ body: { date: 'not-a-date', version: '5' } }) as any)
     expect(res.status).toBe(400)
   })
 
-  it('requires a version query param', async () => {
-    const res = await onRequestGet(makeContext({
-      request: new Request('http://localhost/api/s3/entry-status/2026-05-01'),
+  it('requires a version field', async () => {
+    const res = await onRequestPost(makeContext({
+      body: { date: '2026-05-01' },
     }) as any)
     expect(res.status).toBe(400)
   })
@@ -78,7 +83,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
   it('reports disabled when no settings are configured', async () => {
     vi.mocked(s3Settings.getS3Settings).mockResolvedValue(null)
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'disabled' })
     expect(s3.assumeRoleWithWebIdentity).not.toHaveBeenCalled()
@@ -87,7 +92,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
   it('reports disabled when backup is configured but turned off', async () => {
     vi.mocked(s3Settings.getS3Settings).mockResolvedValue({ ...enabledSettings, enabled: false })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'disabled' })
   })
@@ -95,13 +100,13 @@ describe('GET /api/s3/entry-status/[date]', () => {
   it('reports synced when the bucket object version is at least the requested one', async () => {
     vi.mocked(s3.headObject).mockResolvedValue({ fileId: 'file-1', version: '5', etag: '"etag"' })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'synced' })
   })
 
   it('obtains request-scoped AWS credentials without a cache key', async () => {
-    const res = await onRequestGet(makeContext({ data: { accessToken: 'tok', sessionId: 'sid', session: { google_sub: '112233' } } }) as any)
+    const res = await onRequestPost(makeContext({ data: { accessToken: 'tok', sessionId: 'sid', session: { google_sub: '112233' } } }) as any)
     await res.json()
 
     expect(s3.assumeRoleWithWebIdentity).toHaveBeenCalledWith('id-token', enabledSettings.roleArn, enabledSettings.region)
@@ -112,7 +117,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
     const dateSpy = withinGraceWindow()
 
     try {
-      const res = await onRequestGet(makeContext() as any)
+      const res = await onRequestPost(makeContext() as any)
       expect(await res.json()).toEqual({ status: 'pending' })
     } finally {
       dateSpy.mockRestore()
@@ -125,7 +130,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
     const dateSpy = pastGraceWindow()
 
     try {
-      const res = await onRequestGet(makeContext() as any)
+      const res = await onRequestPost(makeContext() as any)
       expect(await res.json()).toEqual({ status: 'unconfirmed' })
     } finally {
       dateSpy.mockRestore()
@@ -133,8 +138,8 @@ describe('GET /api/s3/entry-status/[date]', () => {
   })
 
   it('reports unconfirmed immediately (no grace window) when the entry is simply opened with no `since`', async () => {
-    const res = await onRequestGet(makeContext({
-      request: new Request('http://localhost/api/s3/entry-status/2026-05-01?version=5'),
+    const res = await onRequestPost(makeContext({
+      body: { date: '2026-05-01', version: '5' },
     }) as any)
 
     expect(await res.json()).toEqual({ status: 'unconfirmed' })
@@ -149,7 +154,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       backfillProgress: { total: 10, done: 10, failed: ['2026-05-01'], finishedAt: '2026-05-01T00:00:05.000Z' },
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'failed', error: 'Backfill failed for this entry — retry from Settings.' })
   })
@@ -162,7 +167,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
     const dateSpy = withinGraceWindow()
 
     try {
-      const res = await onRequestGet(makeContext() as any)
+      const res = await onRequestPost(makeContext() as any)
       expect(await res.json()).toEqual({ status: 'pending' })
     } finally {
       dateSpy.mockRestore()
@@ -175,7 +180,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       backfillProgress: { total: 10, done: 4, failed: ['2026-05-01'] },
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'backfilling' })
   })
@@ -188,7 +193,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
     const dateSpy = pastGraceWindow()
 
     try {
-      const res = await onRequestGet(makeContext() as any)
+      const res = await onRequestPost(makeContext() as any)
       expect(await res.json()).toEqual({ status: 'backfilling' })
     } finally {
       dateSpy.mockRestore()
@@ -209,8 +214,8 @@ describe('GET /api/s3/entry-status/[date]', () => {
       lastSyncErrorAt: '2026-04-30T00:00:00.000Z',
     })
 
-    const res = await onRequestGet(makeContext({
-      request: new Request('http://localhost/api/s3/entry-status/2026-05-01?version=5'),
+    const res = await onRequestPost(makeContext({
+      body: { date: '2026-05-01', version: '5' },
     }) as any)
 
     expect(await res.json()).toEqual({ status: 'backfilling' })
@@ -223,7 +228,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       backfillProgress: { total: 10, done: 4, failed: [] },
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'failed', error: 'Error occurred' })
   })
@@ -238,7 +243,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       lastSyncErrorAt: '2026-05-01T00:00:05.000Z', // after SINCE
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'failed', error: 'AccessDenied' })
   })
@@ -250,7 +255,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       lastSyncErrorAt: '2026-05-01T00:00:05.000Z',
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'failed', error: 'AccessDenied' })
   })
@@ -264,7 +269,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
     const dateSpy = withinGraceWindow()
 
     try {
-      const res = await onRequestGet(makeContext() as any)
+      const res = await onRequestPost(makeContext() as any)
       expect(await res.json()).toEqual({ status: 'pending' })
     } finally {
       dateSpy.mockRestore()
@@ -284,7 +289,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
     const dateSpy = withinGraceWindow()
 
     try {
-      const res = await onRequestGet(makeContext() as any)
+      const res = await onRequestPost(makeContext() as any)
       expect(await res.json()).toEqual({ status: 'failed', error: 'AccessDenied' })
     } finally {
       dateSpy.mockRestore()
@@ -301,7 +306,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
     const dateSpy = pastGraceWindow()
 
     try {
-      const res = await onRequestGet(makeContext() as any)
+      const res = await onRequestPost(makeContext() as any)
       expect(await res.json()).toEqual({ status: 'unconfirmed' })
     } finally {
       dateSpy.mockRestore()
@@ -317,7 +322,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       lastSyncErrorDate: '2026-05-02', // a different date than makeContext's
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'backfilling' })
   })
@@ -329,7 +334,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       lastSyncErrorAt: '2026-05-01T00:00:05.000Z', // after SINCE
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'failed', error: 'AccessDenied' })
   })
@@ -337,7 +342,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
   it('reports failed (re-auth needed) without calling AWS when there is no valid Google ID token and no error is already recorded', async () => {
     vi.mocked(session.getValidIdToken).mockResolvedValue(null)
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({
       status: 'failed',
@@ -357,7 +362,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       lastSyncErrorAt: '2026-05-01T00:00:05.000Z',
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'failed', error: 'AccessDenied' })
     expect(s3.assumeRoleWithWebIdentity).not.toHaveBeenCalled()
@@ -366,7 +371,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
   it('reports failed when the STS/S3 call fails and no sync error was recorded', async () => {
     vi.mocked(s3.assumeRoleWithWebIdentity).mockRejectedValue(new Error('network blip'))
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'failed', error: 'Error occurred' })
   })
@@ -376,7 +381,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       new Error('STS AssumeRoleWithWebIdentity failed: {"Error":{"Code":"InvalidIdentityToken","Message":"The web identity token provided could not be validated."}}')
     )
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     const body = await res.json() as { status: string; error: string }
     expect(body.status).toBe('failed')
@@ -391,7 +396,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
       lastSyncErrorAt: '2026-05-01T00:00:05.000Z',
     })
 
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
 
     expect(await res.json()).toEqual({ status: 'failed', error: 'AccessDenied' })
   })
@@ -410,7 +415,7 @@ describe('GET /api/s3/entry-status/[date]', () => {
     const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(mockNow)
 
     try {
-      const res = await onRequestGet(makeContext() as any)
+      const res = await onRequestPost(makeContext() as any)
       expect(await res.json()).toEqual({ status: 'failed', error: 'AccessDenied' })
     } finally {
       dateSpy.mockRestore()
@@ -418,15 +423,15 @@ describe('GET /api/s3/entry-status/[date]', () => {
   })
 })
 
-describe('GET /api/s3/entry-status/[date] — settings lookup caching', () => {
+describe('POST /api/s3/entry-status — settings lookup caching', () => {
   // A save schedules up to 7 poll attempts (S3_POLL_DELAYS_MS in EntryEditor.tsx),
   // each of which used to call getS3Settings — and thus loadS3SettingsRecord's Drive
   // reads — independently. Caching the settings lookup briefly (module-scope, keyed
   // by session, read-only-path-only) cuts that down without affecting the actual
   // "has it landed" signal, which is always the live headObject check below.
   it('reuses a cached settings lookup across polls for the same session within the TTL', async () => {
-    await (await onRequestGet(makeContext() as any)).json()
-    await (await onRequestGet(makeContext() as any)).json()
+    await (await onRequestPost(makeContext() as any)).json()
+    await (await onRequestPost(makeContext() as any)).json()
 
     expect(s3Settings.getS3Settings).toHaveBeenCalledTimes(1)
     // The live "has it landed" check is never cached — every poll still checks S3 directly.
@@ -436,9 +441,9 @@ describe('GET /api/s3/entry-status/[date] — settings lookup caching', () => {
   it('re-fetches settings once the cache entry has expired', async () => {
     const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(new Date('2026-05-01T00:00:00.000Z').getTime())
     try {
-      await (await onRequestGet(makeContext() as any)).json()
+      await (await onRequestPost(makeContext() as any)).json()
       dateSpy.mockReturnValue(new Date('2026-05-01T00:00:06.000Z').getTime()) // past a short TTL
-      await (await onRequestGet(makeContext() as any)).json()
+      await (await onRequestPost(makeContext() as any)).json()
 
       expect(s3Settings.getS3Settings).toHaveBeenCalledTimes(2)
     } finally {
@@ -450,8 +455,8 @@ describe('GET /api/s3/entry-status/[date] — settings lookup caching', () => {
     vi.mocked(s3Settings.getS3Settings).mockResolvedValueOnce(enabledSettings)
     vi.mocked(s3Settings.getS3Settings).mockResolvedValueOnce({ ...enabledSettings, enabled: false })
 
-    await (await onRequestGet(makeContext() as any)).json()
-    const res2 = await onRequestGet(makeContext({ data: { accessToken: 'tok2', sessionId: 'sid-2', session: {} } }) as any)
+    await (await onRequestPost(makeContext() as any)).json()
+    const res2 = await onRequestPost(makeContext({ data: { accessToken: 'tok2', sessionId: 'sid-2', session: {} } }) as any)
 
     expect(await res2.json()).toEqual({ status: 'disabled' })
     expect(s3Settings.getS3Settings).toHaveBeenCalledTimes(2)
@@ -461,7 +466,7 @@ describe('GET /api/s3/entry-status/[date] — settings lookup caching', () => {
     vi.mocked(s3Settings.getS3Settings).mockResolvedValue(enabledSettings)
     const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(new Date('2026-05-01T00:00:00.000Z').getTime())
     try {
-      await (await onRequestGet(makeContext({ data: { accessToken: 'tok', sessionId: 'raw-secret-sid', session: {} } }) as any)).json()
+      await (await onRequestPost(makeContext({ data: { accessToken: 'tok', sessionId: 'raw-secret-sid', session: {} } }) as any)).json()
       const keys = __getEntryStatusSettingsCacheKeysForTests()
       expect(keys).toHaveLength(1)
       expect(keys[0]).not.toContain('raw-secret-sid')
@@ -469,7 +474,7 @@ describe('GET /api/s3/entry-status/[date] — settings lookup caching', () => {
 
       dateSpy.mockReturnValue(new Date('2026-05-01T00:00:06.000Z').getTime())
       for (let i = 0; i < 105; i++) {
-        await (await onRequestGet(makeContext({ data: { accessToken: 'tok', sessionId: `sid-${i}`, session: {} } }) as any)).json()
+        await (await onRequestPost(makeContext({ data: { accessToken: 'tok', sessionId: `sid-${i}`, session: {} } }) as any)).json()
       }
       const boundedKeys = __getEntryStatusSettingsCacheKeysForTests()
       expect(boundedKeys.length).toBeLessThanOrEqual(100)
@@ -484,12 +489,12 @@ describe('GET /api/s3/entry-status/[date] — settings lookup caching', () => {
 describe('entry status file identity', () => {
   it('does not trust an old file version after the date was recreated', async () => {
     vi.mocked(s3.headObject).mockResolvedValue({ fileId: 'old-file', version: '100', etag: 'etag' })
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
     expect(await res.json()).toEqual({ status: 'unconfirmed' })
   })
   it('requires identity metadata before declaring legacy objects synced', async () => {
     vi.mocked(s3.headObject).mockResolvedValue({ fileId: null, version: '100', etag: 'etag' })
-    const res = await onRequestGet(makeContext() as any)
+    const res = await onRequestPost(makeContext() as any)
     expect(await res.json()).toEqual({ status: 'unconfirmed' })
   })
 })

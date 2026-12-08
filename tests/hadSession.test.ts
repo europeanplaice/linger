@@ -42,7 +42,7 @@ test('app shell shown during auth check when prior session hint is set', async (
   await page.route('/api/drive/entries', async route => {
     await route.fulfill({ json: { files: [] } })
   })
-  await page.route('/api/drive/entry/**', async route => {
+  await page.route('/api/drive/entry', async route => {
     await route.fulfill({ status: 404, body: '' })
   })
   await page.route('/api/drive/milestones**', async route => {
@@ -65,7 +65,7 @@ test('sets linger_had_session to true after successful session check', async ({ 
   await page.route('/api/drive/entries', async route => {
     await route.fulfill({ json: { files: [] } })
   })
-  await page.route('/api/drive/entry/**', async route => {
+  await page.route('/api/drive/entry', async route => {
     await route.fulfill({ status: 404, body: '' })
   })
   await page.route('/api/drive/milestones**', async route => {
@@ -102,7 +102,7 @@ test('clears linger_had_session on sign-out', async ({ page }) => {
   await page.route('/api/drive/entries', async route => {
     await route.fulfill({ json: { files: [] } })
   })
-  await page.route('/api/drive/entry/**', async route => {
+  await page.route('/api/drive/entry', async route => {
     await route.fulfill({ status: 404, body: '' })
   })
   await page.route('/api/drive/milestones**', async route => {

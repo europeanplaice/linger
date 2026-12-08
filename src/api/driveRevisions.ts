@@ -10,7 +10,11 @@ const BASE = '/api/drive/revisions'
 type ListRevisionsResponse = DriveRevisionMeta[] | { revisions?: DriveRevisionMeta[] }
 
 export async function listRevisions(fileId: string): Promise<DriveRevisionMeta[]> {
-  const { data } = await apiFetch<ListRevisionsResponse>(`${BASE}/${fileId}`)
+  const { data } = await apiFetch<ListRevisionsResponse>(BASE, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fileId }),
+  })
   if (Array.isArray(data)) return data
   return data?.revisions ?? []
 }
@@ -24,8 +28,14 @@ export async function getRevisionContent(
   const priority = options?.priority
   const account = accountRequest({ signal })
   const authorize = () => apiFetch<{ ok: boolean }>(
-    `${BASE}/${encodeURIComponent(fileId)}/${encodeURIComponent(revisionId)}?metadata=1`,
-    { signal, ...(priority ? { priority } : {}) },
+    BASE,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileId, revisionId, metadata: true }),
+      signal,
+      ...(priority ? { priority } : {}),
+    },
   )
   const initialToken = getAccessToken()
   if (initialToken) {

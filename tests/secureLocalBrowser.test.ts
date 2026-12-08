@@ -13,7 +13,7 @@ test('imports unattributed milestones only after a user decision and stores them
   let saves = 0
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
-  await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404 }))
+  await page.route('/api/drive/entry', route => route.fulfill({ status: 404 }))
   await mockGoogleDrive(page, {
     createFile: () => {
       saves++
@@ -59,7 +59,7 @@ test('requires a user decision before importing older cache, diary copies, and q
   })
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
   await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
-  await page.route('/api/drive/entry/**', route => route.fulfill({ status: 404 }))
+  await page.route('/api/drive/entry', route => route.fulfill({ status: 404 }))
   await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
   await page.goto(baseUrl)
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
