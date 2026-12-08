@@ -14,6 +14,7 @@ import {
 import type { DiaryEntry, DriveFileMeta } from './drive'
 import { mirrorEntrySave, mirrorEntryDelete } from './s3Settings'
 
+import { readBoundedJson } from './requestBody'
 // Called only by the account-scoped DiaryWriter while holding its mutation queue.
 export interface EntryMutationContext {
   request: Request
@@ -44,17 +45,14 @@ export async function saveDiaryEntry(context: EntryMutationContext): Promise<Res
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return jsonResponse({ error: 'Invalid date' }, 400)
 
-  const contentLength = context.request.headers.get('Content-Length')
-  if (contentLength && Number(contentLength) > MAX_ENTRY_BODY_BYTES) {
-    return jsonResponse({ error: 'Entry is too large' }, 413)
+  const parsed = await readBoundedJson(context.request, MAX_ENTRY_BODY_BYTES)
+  if (!parsed.ok) {
+    return jsonResponse(
+      { error: parsed.reason === 'too_large' ? 'Entry is too large' : 'Invalid JSON body' },
+      parsed.reason === 'too_large' ? 413 : 400,
+    )
   }
-
-  let body: SaveRequestBody
-  try {
-    body = await context.request.json() as SaveRequestBody
-  } catch {
-    return jsonResponse({ error: 'Invalid JSON body' }, 400)
-  }
+  const body = parsed.value as SaveRequestBody
 
   if (!body || typeof body.content !== 'string') return jsonResponse({ error: 'content is required' }, 400)
   if (body.fileId !== undefined && (typeof body.fileId !== 'string' || !/^[a-zA-Z0-9_-]{10,200}$/.test(body.fileId))) {

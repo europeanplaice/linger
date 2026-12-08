@@ -18,10 +18,12 @@ async function setupSearchApp(page: Page, options: { manyResults?: boolean } = {
   await page.route('/api/**', route => route.fulfill({ status: 404, json: {} }))
   await page.route('/api/s3/entry-status/**', route => route.fulfill({ json: { status: 'disabled' } }))
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: metas } }))
-  await page.route('/api/drive/milestones', route => route.fulfill({ json: [] }))
-  await page.route('/api/drive/search', route => route.fulfill({ json: { files: metas } }))
-  await mockGoogleDrive(page, { read: id => metaById.has(id) ? `alpha diary from April ${metaById.get(id)!.name.slice(6, 16)}` : undefined })
+  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: metas, folderId: 'folder-1' } }))
+  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
+  await mockGoogleDrive(page, {
+    read: id => metaById.has(id) ? `alpha diary from April ${metaById.get(id)!.name.slice(6, 16)}` : undefined,
+    search: () => metas,
+  })
   await page.route('/api/drive/entry/**', route => {
     const requestedDate = new URL(route.request().url()).pathname.split('/').pop()
     const meta = requestedDate ? metaByDate.get(requestedDate) : undefined

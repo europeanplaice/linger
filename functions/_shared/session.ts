@@ -12,7 +12,10 @@ const OAUTH_STATE_COOKIE_NAME = 'linger_oauth_state'
 const HOST_OAUTH_STATE_COOKIE_NAME = '__Host-linger_oauth_state'
 const OAUTH_PKCE_COOKIE_NAME = 'linger_oauth_pkce'
 const SECURE_OAUTH_PKCE_COOKIE_NAME = '__Secure-linger_oauth_pkce'
+const PENDING_REFRESH_COOKIE_NAME = 'linger_oauth_refresh'
+const SECURE_PENDING_REFRESH_COOKIE_NAME = '__Secure-linger_oauth_refresh'
 export const OAUTH_STATE_TTL = 300
+export const PENDING_REFRESH_TTL = 300
 
 export interface Env {
   SESSIONS: KVNamespace
@@ -214,6 +217,80 @@ export function parseOAuthStateCookie(request: Request, state?: string): string 
     oauthCookieName(HOST_OAUTH_STATE_COOKIE_NAME, state),
     oauthCookieName(OAUTH_STATE_COOKIE_NAME, state),
   ])
+}
+
+const pendingRefreshEncoder = new TextEncoder()
+const pendingRefreshSalt = pendingRefreshEncoder.encode('linger/pending-oauth-refresh/salt/v1')
+const pendingRefreshInfo = pendingRefreshEncoder.encode('linger/pending-oauth-refresh/aes-gcm/v1')
+
+function encodeBase64UrlBytes(bytes: Uint8Array): string {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function decodeBase64UrlBytes(value: string): Uint8Array<ArrayBuffer> {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('Invalid encoding')
+  const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4))
+  return Uint8Array.from(binary, c => c.charCodeAt(0))
+}
+
+async function derivePendingRefreshKey(secret: string): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey('raw', pendingRefreshEncoder.encode(secret), 'HKDF', false, ['deriveKey'])
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: pendingRefreshSalt, info: pendingRefreshInfo },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+export async function sealPendingRefreshToken(refreshToken: string, googleSub: string, env: Env): Promise<string> {
+  if (!refreshToken || !googleSub || !env.GOOGLE_CLIENT_SECRET) {
+    throw new Error('Pending refresh token context required')
+  }
+  const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh', 1, googleSub]))
+  const plaintext = pendingRefreshEncoder.encode(JSON.stringify({ token: refreshToken }))
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plaintext))
+  return `v1.${encodeBase64UrlBytes(iv)}.${encodeBase64UrlBytes(ciphertext)}`
+}
+
+export async function openPendingRefreshToken(value: string, expectedSub: string, env: Env): Promise<string | null> {
+  if (!value || !expectedSub || !env.GOOGLE_CLIENT_SECRET || value.length > 8192) return null
+  const parts = value.split('.')
+  if (parts.length !== 3 || parts[0] !== 'v1') return null
+  try {
+    const iv = decodeBase64UrlBytes(parts[1])
+    const ciphertext = decodeBase64UrlBytes(parts[2])
+    if (iv.length !== 12 || ciphertext.length < 16) return null
+    const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
+    const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh', 1, expectedSub]))
+    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, ciphertext)
+    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plaintext)) as { token?: unknown }
+    return typeof parsed?.token === 'string' && parsed.token ? parsed.token : null
+  } catch {
+    return null
+  }
+}
+
+export function makePendingRefreshCookie(sealed: string, secure = true): string {
+  const secureFlag = secure ? '; Secure' : ''
+  const name = secure ? SECURE_PENDING_REFRESH_COOKIE_NAME : PENDING_REFRESH_COOKIE_NAME
+  return `${name}=${encodeURIComponent(sealed)}; HttpOnly${secureFlag}; SameSite=Strict; Path=/auth/refresh; Max-Age=${PENDING_REFRESH_TTL}`
+}
+
+export function clearPendingRefreshCookie(secure = true): string {
+  const secureFlag = secure ? '; Secure' : ''
+  const name = secure ? SECURE_PENDING_REFRESH_COOKIE_NAME : PENDING_REFRESH_COOKIE_NAME
+  return `${name}=; HttpOnly${secureFlag}; SameSite=Strict; Path=/auth/refresh; Max-Age=0`
+}
+
+export function parsePendingRefreshCookie(request: Request): string | null {
+  const header = request.headers.get('Cookie') ?? ''
+  return findCookieValue(header, [SECURE_PENDING_REFRESH_COOKIE_NAME, PENDING_REFRESH_COOKIE_NAME])
 }
 
 function normalizeEmail(email: string): string {

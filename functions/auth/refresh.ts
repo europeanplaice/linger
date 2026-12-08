@@ -1,8 +1,17 @@
 import type { Env } from '../_shared/session'
-import { getSession, isSessionRevoked, jsonResponse, parseSessionId, validateMutationOrigin } from '../_shared/session'
+import {
+  clearPendingRefreshCookie,
+  getSession,
+  isSessionRevoked,
+  jsonResponse,
+  openPendingRefreshToken,
+  parsePendingRefreshCookie,
+  parseSessionId,
+  validateMutationOrigin,
+} from '../_shared/session'
 import { openVaultValue, sealVaultValue } from '../_shared/vaultCrypto'
 import { verifyGoogleAccessToken, verifyGoogleIdToken } from '../_shared/google'
-import { sessionStorageId } from '../_shared/authStore'
+import { checkAuthRateLimit, sessionStorageId } from '../_shared/authStore'
 import { readBoundedJson } from '../_shared/requestBody'
 
 interface StoredRefresh { token: string }
@@ -11,6 +20,10 @@ interface StoredRefresh { token: string }
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const originError = validateMutationOrigin(request, env)
   if (originError) return originError
+  const rate = await checkAuthRateLimit(request, env, 'oauth-refresh', 30, 5 * 60_000)
+  if (!rate.allowed) {
+    return jsonResponse({ error: 'Too many requests' }, 429, { 'Retry-After': String(rate.retryAfter) })
+  }
   const id = parseSessionId(request)
   const key = request.headers.get('X-Linger-Vault-Key') ?? undefined
   const vaultUser = request.headers.get('X-Linger-Vault-User')
@@ -33,12 +46,24 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
   const body = parsed.value as { refreshToken?: unknown }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return jsonResponse({ error: 'Invalid request' }, 400)
-  const supplied = body.refreshToken
-  if (supplied !== undefined && (typeof supplied !== 'string' || !supplied || supplied.length > 4096)) return jsonResponse({ error: 'Invalid credential' }, 400)
+  if (body.refreshToken !== undefined) return jsonResponse({ error: 'Invalid credential' }, 400)
+
+  const secure = !env.SESSION_DOMAIN.startsWith('http://')
+  const pendingCookie = parsePendingRefreshCookie(request)
+  let pendingToken: string | null = null
+  if (pendingCookie) {
+    pendingToken = await openPendingRefreshToken(pendingCookie, session.google_sub, env)
+    if (!pendingToken) {
+      return jsonResponse({ error: 'Google authorization expired' }, 401, {
+        'Set-Cookie': clearPendingRefreshCookie(secure),
+      })
+    }
+  }
+
   let token: string
   let previousEnvelope: string | null = null
   try {
-    if (typeof supplied === 'string') token = supplied
+    if (pendingToken) token = pendingToken
     else {
       const row = await env.AUTH_DB.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').bind(session.user_id).first<{ envelope: string }>()
       if (!row) return jsonResponse({ error: 'Google authorization required' }, 401)
@@ -52,7 +77,11 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, refresh_token: token, grant_type: 'refresh_token' }),
       signal: AbortSignal.timeout(10_000),
     })
-    if (!response.ok) return jsonResponse({ error: 'Google authorization unavailable' }, response.status === 400 || response.status === 401 ? 401 : 503)
+    if (!response.ok) {
+      const permanent = response.status === 400 || response.status === 401
+      const extraHeaders = permanent && pendingCookie ? { 'Set-Cookie': clearPendingRefreshCookie(secure) } : undefined
+      return jsonResponse({ error: 'Google authorization unavailable' }, permanent ? 401 : 503, extraHeaders)
+    }
     const result = await response.json() as { access_token?: unknown; id_token?: unknown; expires_in?: unknown; refresh_token?: unknown }
     if (typeof result.access_token !== 'string' || typeof result.id_token !== 'string' || typeof result.expires_in !== 'number' || !Number.isFinite(result.expires_in) || result.expires_in <= 0) throw new Error('Invalid token response')
     // Both checks use the account already bound to the session, so they can
@@ -69,7 +98,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (!active && await isSessionRevoked(id, env)) return revoked()
     if (!active || active.user_id !== session.user_id || active.google_sub !== session.google_sub) return jsonResponse({ error: 'Session expired' }, 401)
     const nextToken = typeof result.refresh_token === 'string' && result.refresh_token ? result.refresh_token : token
-    if (typeof supplied === 'string' || nextToken !== token) {
+    if (pendingToken || nextToken !== token) {
       const envelope = await sealVaultValue(key, session.user_id, 'google-refresh-token', { token: nextToken })
       // Recheck the live session before committing credentials after network calls.
       const saved = await env.AUTH_DB.prepare(`INSERT INTO google_refresh_vault (user_id, envelope, updated_at)
@@ -80,7 +109,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         .bind(session.user_id, envelope, Date.now(), await sessionStorageId(id), session.user_id, Date.now(), previousEnvelope, previousEnvelope).first()
       if (!saved) return jsonResponse({ error: 'Session or credential changed; retry' }, 409)
     }
-    return jsonResponse({ accessToken: result.access_token, idToken: result.id_token, expiresAt: Date.now() + result.expires_in * 1000 }, 200, { 'Cache-Control': 'no-store' })
+    return jsonResponse(
+      { accessToken: result.access_token, idToken: result.id_token, expiresAt: Date.now() + result.expires_in * 1000 },
+      200,
+      pendingCookie
+        ? { 'Cache-Control': 'no-store', 'Set-Cookie': clearPendingRefreshCookie(secure) }
+        : { 'Cache-Control': 'no-store' },
+    )
   } catch {
     return jsonResponse({ error: 'Google authorization unavailable' }, 503, { 'Cache-Control': 'no-store' })
   }

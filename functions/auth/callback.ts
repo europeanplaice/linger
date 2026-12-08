@@ -1,5 +1,5 @@
 import type { Env } from '../_shared/session'
-import { clearOAuthStateCookie, clearOAuthPkceCookie, parseOAuthStateCookie, parseOAuthPkceCookie, jsonResponse } from '../_shared/session'
+import { clearOAuthStateCookie, clearOAuthPkceCookie, makePendingRefreshCookie, parseOAuthStateCookie, parseOAuthPkceCookie, sealPendingRefreshToken, jsonResponse } from '../_shared/session'
 import { authorizePasskeyRecovery, consumeOAuthState } from '../_shared/authStore'
 import { verifyGoogleIdToken } from '../_shared/google'
 
@@ -9,7 +9,7 @@ function base64url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-type PopupPayload = { accessToken: string; idToken: string; expiresAt: number; refreshToken?: string; email?: string }
+type PopupPayload = { accessToken: string; idToken: string; expiresAt: number; hasRefreshToken?: boolean; email?: string }
   | { recovery: 'ready' | 'account_mismatch' | 'unavailable' }
 
 function popupResponse(payload: PopupPayload, origin: string, channelId: string | undefined, secure: boolean, cookieState?: string): Response {
@@ -101,11 +101,14 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   let stateRecord: { codeVerifier?: string; nonce: string; popup: boolean; setup?: boolean; retirePrevious?: boolean; channelId?: string; userId?: string; sessionHandle?: string }
   try {
     const parsed = JSON.parse(stateRecordRaw) as Partial<typeof stateRecord>
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return consumedStateError({ error: 'Invalid or expired state' }, 400, secure, cookieState)
+    }
     stateRecord = {
       codeVerifier: parsed.codeVerifier,
       userId: parsed.userId,
       sessionHandle: parsed.sessionHandle,
-      nonce: parsed.nonce ?? '',
+      nonce: typeof parsed.nonce === 'string' ? parsed.nonce : '',
       popup: parsed.popup === true,
       setup: parsed.setup === true,
       retirePrevious: parsed.retirePrevious === true,
@@ -114,7 +117,11 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         : undefined,
     }
   } catch {
-    stateRecord = { codeVerifier: stateRecordRaw, nonce: '', popup: false }
+    return consumedStateError({ error: 'Invalid or expired state' }, 400, secure, cookieState)
+  }
+
+  if (!stateRecord.nonce) {
+    return consumedStateError({ error: 'Invalid or expired state' }, 400, secure, cookieState)
   }
 
   // The Strict session cookie is not sent on Google's cross-site callback.
@@ -180,7 +187,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   }
   let claims
   try {
-    claims = await verifyGoogleIdToken(tokens.id_token, env.GOOGLE_CLIENT_ID, stateRecord.nonce || undefined)
+    claims = await verifyGoogleIdToken(tokens.id_token, env.GOOGLE_CLIENT_ID, stateRecord.nonce)
   } catch {
     return consumedStateError({ error: 'Authentication failed. Please try again.' }, 500, secure, cookieState)
   }
@@ -189,11 +196,24 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   // request-scoped key; the OAuth callback has no key and writes no profile.
   void claims
 
+  const rawRefreshToken = typeof responseFields.refresh_token === 'string' && responseFields.refresh_token
+    ? responseFields.refresh_token
+    : null
+  let pendingRefreshCookie: string | null = null
+  if (rawRefreshToken && !stateRecord.retirePrevious) {
+    try {
+      const sealed = await sealPendingRefreshToken(rawRefreshToken, claims.sub, env)
+      pendingRefreshCookie = makePendingRefreshCookie(sealed, secure)
+    } catch {
+      return consumedStateError({ error: 'Authentication failed. Please try again.' }, 500, secure, cookieState)
+    }
+  }
+
   let payload: PopupPayload = {
     accessToken: tokens.access_token,
     expiresAt: Date.now() + tokens.expires_in * 1000,
     idToken: tokens.id_token,
-    ...(typeof responseFields.refresh_token === 'string' && responseFields.refresh_token ? { refreshToken: responseFields.refresh_token } : {}),
+    ...(pendingRefreshCookie ? { hasRefreshToken: true } : {}),
     ...(claims.email ? { email: claims.email } : {}),
   }
   if (stateRecord.retirePrevious) {
@@ -211,6 +231,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const response = popupResponse(payload, new URL(env.SESSION_DOMAIN).origin, stateRecord.channelId, secure, cookieState)
     const headers = new Headers(response.headers)
     headers.append('Set-Cookie', clearOAuthPkceCookie(secure, cookieState))
+    if (pendingRefreshCookie) headers.append('Set-Cookie', pendingRefreshCookie)
     return new Response(response.body, { status: response.status, headers })
   }
   return consumedStateError({ error: 'Popup sign-in required' }, 400, secure, cookieState)

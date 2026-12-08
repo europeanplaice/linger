@@ -677,13 +677,22 @@ describe('passkey handlers', () => {
     }
   })
 
-  it('revokes all other sessions for the user and notifies DIARY_WRITER', async () => {
+  it('requires a fresh revoke_sessions passkey grant and revokes all other sessions for the user and notifies DIARY_WRITER', async () => {
     const { env, db, headers, userId, sessionId } = await createPasskeyTestEnv()
     try {
       await createPasskeySession('other-session-1', userId, env)
       await createPasskeySession('other-session-2', userId, env)
       const revokeSocketSessions = vi.fn().mockResolvedValue(undefined)
       const getByName = vi.fn().mockReturnValue({ revokeSocketSessions })
+
+      const denied = await revokeOtherSessions(
+        request('/auth/passkey/sessions/revoke-others', {}, headers),
+        { ...env, DIARY_WRITER: { getByName } as never },
+      )
+      expect(denied.status).toBe(401)
+
+      db.prepare('INSERT INTO passkey_management_grants (session_id, action, expires_at) VALUES (?, ?, ?)')
+        .run(await sessionStorageId(sessionId), 'revoke_sessions', Date.now() + 60_000)
 
       const res = await revokeOtherSessions(
         request('/auth/passkey/sessions/revoke-others', {}, headers),

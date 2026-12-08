@@ -1,11 +1,44 @@
-import { setVaultKeyHeader } from '../lib/passkeyVault'
+import { getVaultRevision, setVaultKeyHeader } from '../lib/passkeyVault'
 import type { ChangesResult, DiaryEntry, DriveChange, DriveFileMeta, LoadedDiaryEntry } from '../types'
-import { accountRequest, invalidateAccount } from '../lib/accountSession'
+import { accountRequest, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
 import { getAccessToken, getIdToken } from '../lib/oauthCredentials'
 import { parseDriveEntry } from '../utils/parseDriveEntry'
 
 const BASE = '/api/drive'
 const GOOGLE_DRIVE = 'https://www.googleapis.com'
+const DRIVE_FILES_URL = `${GOOGLE_DRIVE}/drive/v3/files`
+const MAX_DRIVE_SEARCH_TERMS = 10
+const FILES_PAGE_SIZE = 1000
+
+let cachedFolder: { key: string; folderId: string } | null = null
+
+function folderCacheKey(): string {
+  return `${getAccountSnapshot().account ?? ''}:${getVaultRevision()}`
+}
+
+function setCachedFolderId(folderId: string | null | undefined): void {
+  if (typeof folderId === 'string' && folderId) {
+    cachedFolder = { key: folderCacheKey(), folderId }
+  }
+}
+
+export function clearCachedFolderId(): void {
+  cachedFolder = null
+}
+
+async function resolveCurrentFolderId(signal?: AbortSignal, refresh = false): Promise<string> {
+  const key = folderCacheKey()
+  if (!refresh && cachedFolder && cachedFolder.key === key) {
+    return cachedFolder.folderId
+  }
+  const url = `${BASE}/folders?current=1${refresh ? '&refresh=1' : ''}`
+  const { data } = await apiFetch<{ folderId?: string }>(url, { signal })
+  if (!data?.folderId) {
+    throw new DriveHttpError(500, 'Could not resolve diary folder')
+  }
+  cachedFolder = { key: folderCacheKey(), folderId: data.folderId }
+  return data.folderId
+}
 
 export class TokenExpiredError extends Error {
   constructor() {
@@ -196,15 +229,95 @@ export async function listEntries(signal?: AbortSignal, trackChanges = true, cur
   const headers = new Headers()
   if (!trackChanges) headers.set('X-Linger-Changes-Baseline', 'skip')
   if (currentFolder) headers.set('X-Linger-Current-Folder', '1')
-  const { data } = await apiFetch<{ files: DriveFileMeta[] }>(`${BASE}/entries`, { signal, headers })
+  const { data } = await apiFetch<{ files: DriveFileMeta[]; folderId?: string | null }>(`${BASE}/entries`, { signal, headers })
+  setCachedFolderId(data?.folderId)
   return data?.files ?? []
 }
 
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+}
+
 export async function searchEntries(query: string, signal?: AbortSignal): Promise<DriveFileMeta[]> {
-  const { data } = await apiFetch<{ files: DriveFileMeta[] }>(`${BASE}/search`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query }), signal,
-  })
-  return data?.files ?? []
+  const trimmed = query.trim()
+  if (!trimmed || query.length > 500) return []
+  const terms = Array.from(new Set(trimmed.split(/\s+/).filter(Boolean))).slice(0, MAX_DRIVE_SEARCH_TERMS)
+  if (terms.length === 0) return []
+
+  const account = accountRequest({ signal })
+  const fullTextClauses = terms
+    .map(term => `fullText contains '${escapeDriveQueryValue(term)}'`)
+    .join(' and ')
+  const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version)')
+
+  let refreshFolder = false
+  for (let folderAttempt = 0; folderAttempt < 2; folderAttempt++) {
+    const folderId = await resolveCurrentFolderId(signal, refreshFolder)
+    account.assertCurrent()
+    const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and mimeType='text/plain' and ${fullTextClauses}`)
+
+    const files: DriveFileMeta[] = []
+    let pageToken: string | undefined
+    let folderNotFound = false
+
+    do {
+      const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+      const url = `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&pageSize=${FILES_PAGE_SIZE}${pageParam}`
+      let token = getAccessToken()
+      let retriedCredentials = false
+      let pageData: { files?: DriveFileMeta[]; nextPageToken?: string } | null = null
+
+      for (let attempt = 0; ; attempt++) {
+        account.assertCurrent()
+        if (!token) throw new TokenExpiredError()
+        const timeout = AbortSignal.timeout(20_000)
+        const res = await fetch(url, {
+          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'omit',
+          cache: 'no-store',
+          redirect: 'error',
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        })
+        account.assertCurrent()
+        if (res.ok) {
+          pageData = await res.json() as { files?: DriveFileMeta[]; nextPageToken?: string }
+          break
+        }
+        await res.body?.cancel()
+        if (res.status === 404 && folderAttempt === 0) {
+          clearCachedFolderId()
+          refreshFolder = true
+          folderNotFound = true
+          break
+        }
+        if (res.status === 401) {
+          const freshToken = getAccessToken()
+          if (!retriedCredentials && freshToken && freshToken !== token) {
+            retriedCredentials = true
+            token = freshToken
+            continue
+          }
+          throw new TokenExpiredError()
+        }
+        if (shouldRetry(res.status) && attempt < MAX_RETRIES) {
+          let delay = retryDelay(attempt)
+          const ra = res.headers.get('Retry-After')
+          if (ra) { const s = parseFloat(ra); if (!isNaN(s)) delay = s * 1000 }
+          await waitForRetry(delay * (1 + 0.2 * (Math.random() * 2 - 1)), signal)
+          continue
+        }
+        throw new DriveHttpError(res.status, 'Could not search Google Drive')
+      }
+
+      if (folderNotFound) break
+      if (pageData?.files) files.push(...pageData.files)
+      pageToken = pageData?.nextPageToken
+    } while (pageToken)
+
+    if (!folderNotFound) return files
+  }
+
+  return []
 }
 
 export async function getChanges(signal?: AbortSignal): Promise<ChangesResult> {

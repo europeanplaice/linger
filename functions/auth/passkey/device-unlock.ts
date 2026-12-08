@@ -1,4 +1,4 @@
-import { sessionStorageId } from '../../_shared/authStore'
+import { checkAuthRateLimit, sessionStorageId } from '../../_shared/authStore'
 import {
   clearDeviceUnlockCookie,
   clearLegacyDeviceUnlockCookie,
@@ -48,6 +48,10 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   if (!isAllowedFetchSite(request, env)) {
     return jsonResponse({ error: 'Forbidden' }, 403)
   }
+  const rate = await checkAuthRateLimit(request, env, 'device-unlock', 30, 5 * 60_000)
+  if (!rate.allowed) {
+    return jsonResponse({ error: 'Too many requests' }, 429, { 'Retry-After': String(rate.retryAfter) })
+  }
 
   const unauthorized = () => jsonResponse({ error: 'Unauthorized' }, 401)
   const sessionId = parseSessionId(request)
@@ -77,6 +81,10 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const originError = validateMutationOrigin(request, env)
   if (originError) return originError
+  const rate = await checkAuthRateLimit(request, env, 'device-unlock', 30, 5 * 60_000)
+  if (!rate.allowed) {
+    return jsonResponse({ error: 'Too many requests' }, 429, { 'Retry-After': String(rate.retryAfter) })
+  }
 
   const sessionId = parseSessionId(request)
   const headerUserId = request.headers.get('X-Linger-Vault-User')
@@ -122,6 +130,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   const originError = validateMutationOrigin(request, env)
   if (originError) return originError
+  const rate = await checkAuthRateLimit(request, env, 'device-unlock', 30, 5 * 60_000)
+  if (!rate.allowed) {
+    return jsonResponse({ error: 'Too many requests' }, 429, { 'Retry-After': String(rate.retryAfter) })
+  }
 
   const sessionId = parseSessionId(request)
   const id = request.headers.get(DEVICE_UNLOCK_HEADER)

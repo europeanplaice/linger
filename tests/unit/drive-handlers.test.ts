@@ -6,7 +6,7 @@ import { onRequestGet as onGetEntry } from '../../functions/api/drive/entry/[dat
 import { onRequestGet as onListRevisions } from '../../functions/api/drive/revisions/[fileId]'
 import { onRequestGet as onGetRevision } from '../../functions/api/drive/revisions/[fileId]/[revisionId]'
 import { onRequestGet as onChanges } from '../../functions/api/drive/changes'
-import { onRequestGet as onGetMilestones, onRequestPut as onPutMilestones } from '../../functions/api/drive/milestones'
+import { onRequestGet as onGetMilestones, onRequestPost as onPostMilestones, onRequestPut as onPutMilestones } from '../../functions/api/drive/milestones'
 import { saveDiaryEntry as onPostEntry, removeDiaryEntry as onDeleteEntry } from '../../functions/_shared/entryMutation'
 import * as drive from '../../functions/_shared/drive'
 import * as s3Settings from '../../functions/_shared/s3Settings'
@@ -338,26 +338,77 @@ describe('milestones handler', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual([])
   })
+
+  it('returns only folderId and fileId when metadata=1 is requested', async () => {
+    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'milestones.json': 'milestones-file-123' })
+    const res = await onGetMilestones(makeContext({
+      request: new Request('http://localhost/api/drive/milestones?metadata=1'),
+    }) as any)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ folderId: 'folder-1', fileId: 'milestones-file-123', isLegacy: false })
+    expect(drive.readJsonFile).not.toHaveBeenCalled()
+  })
+
+  it('persists milestones_file_id and notifies sync on POST /api/drive/milestones', async () => {
+    const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/milestones', {
+        method: 'POST',
+        body: JSON.stringify({ fileId: 'milestonesFileId123' }),
+      }),
+      data: { accessToken: 'tok', sessionId: 'sid', session: { user_id: 'u1' } },
+      env: { S3_WORKFLOW_SERVICE: { notifySyncEvent } },
+    })
+    const res = await onPostMilestones(ctx as any)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ ok: true })
+    expect(sessionStore.saveSession).toHaveBeenCalledOnce()
+    expect(notifySyncEvent).toHaveBeenCalledWith(expect.objectContaining({ event: { type: 'MILESTONES_UPDATED' } }))
+  })
+
+  it('rejects oversized search and milestones PUT bodies with 413', async () => {
+    const bigSearch = await onSearch(makeContext({
+      request: new Request('http://localhost/api/drive/search', {
+        method: 'POST',
+        body: JSON.stringify({ query: 'x'.repeat(5000) }),
+      }),
+    }) as any)
+    expect(bigSearch.status).toBe(413)
+
+    const bigMilestones = await onPutMilestones(makeContext({
+      request: new Request('http://localhost/api/drive/milestones', {
+        method: 'PUT',
+        body: JSON.stringify([{ id: '1', label: 'x'.repeat(65 * 1024), date: '2026-01-01' }]),
+      }),
+    }) as any)
+    expect(bigMilestones.status).toBe(413)
+  })
 })
 
 describe('get entry handler', () => {
   it('returns the meta from the date lookup without an extra Drive metadata fetch', async () => {
-    const ctx = makeContext({ params: { date: '2026-05-01' } })
+    const ctx = makeContext({ request: new Request('http://localhost/api/drive/entry/2026-05-01?metadata=1'), params: { date: '2026-05-01' } })
     const res = await onGetEntry(ctx as any)
 
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({
-      entry: { content: 'hi' },
       meta: { id: 'entry-1', version: '7' },
     })
     expect(drive.findEntryMeta).toHaveBeenCalledOnce()
-    expect(drive.getEntryContent).toHaveBeenCalledWith('tok', 'entry-1', '2026-05-01')
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
     expect(drive.getEntryMeta).not.toHaveBeenCalled()
+  })
+
+  it('rejects entry GET requests without metadata=1', async () => {
+    const ctx = makeContext({ params: { date: '2026-05-01' } })
+    const res = await onGetEntry(ctx as any)
+    expect(res.status).toBe(400)
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
   })
 
   it('sanitizes raw DriveError upstream response bodies before returning to clients', async () => {
     vi.mocked(drive.findEntryMeta).mockRejectedValueOnce(new drive.DriveError(403, '{"error":"raw-upstream-secret"}'))
-    const ctx = makeContext({ params: { date: '2026-05-01' } })
+    const ctx = makeContext({ request: new Request('http://localhost/api/drive/entry/2026-05-01?metadata=1'), params: { date: '2026-05-01' } })
     const res = await onGetEntry(ctx as any)
     expect(res.status).toBe(403)
     const body = await res.json()
@@ -367,7 +418,7 @@ describe('get entry handler', () => {
 
   it('validates a provided fileId against the diary folder and date before reading', async () => {
     const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/entry/2026-05-01?fileId=validFileId1234567890'),
+      request: new Request('http://localhost/api/drive/entry/2026-05-01?metadata=1&fileId=validFileId1234567890'),
       params: { date: '2026-05-01' },
     })
     const res = await onGetEntry(ctx as any)
@@ -381,6 +432,7 @@ describe('get entry handler', () => {
       'validFileId1234567890',
       '2026-05-01',
     )
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
   })
 })
 

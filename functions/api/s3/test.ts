@@ -3,6 +3,7 @@ import { jsonResponse, getValidIdToken } from '../../_shared/session'
 import { assumeRoleWithWebIdentity, putObject, deleteObject, S3Error, describeError } from '../../_shared/s3'
 import { S3_ROLE_ARN_RE, S3_BUCKET_RE, S3_REGION_RE } from '../../_shared/s3Settings'
 import { readBoundedJson } from '../../_shared/requestBody'
+import { checkAuthRateLimit } from '../../_shared/authStore'
 
 // Writes and immediately deletes a small marker object — proves the role trust
 // policy and bucket permissions actually work end to end, not just that the
@@ -13,6 +14,11 @@ const TEST_KEY = '_linger_connection_test.txt'
 export const onRequestPost: PagesFunction<Env, string, Data> = async (context) => {
   const { sessionId, session } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
+
+  const rate = await checkAuthRateLimit(context.request, context.env, 's3-probe', 15, 5 * 60_000)
+  if (!rate.allowed) {
+    return jsonResponse({ ok: false, error: 'Too many requests' }, 429, { 'Retry-After': String(rate.retryAfter) })
+  }
 
   const parsed = await readBoundedJson(context.request, 8 * 1024)
   if (!parsed.ok) {

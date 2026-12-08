@@ -7,27 +7,27 @@ import { rememberPasskeyRegistration } from '../lib/passkeyRegistrationHistory'
 let signInGeneration = 0
 let cancelPendingSignIn: ((error: Error) => void) | null = null
 const PENDING_REFRESH_TTL_MS = 5 * 60_000
-let pendingRefreshToken: { token: string; userId: string | null; expiresAt: number } | null = null
+let pendingRefresh: { userId: string | null; expiresAt: number } | null = null
 let pendingRefreshTimer: number | null = null
 
 export function clearPendingGoogleCredential(): void {
-  pendingRefreshToken = null
+  pendingRefresh = null
   if (pendingRefreshTimer !== null) window.clearTimeout(pendingRefreshTimer)
   pendingRefreshTimer = null
 }
 
-function setPendingGoogleCredential(token: string | null, userId: string | null): void {
+function setPendingGoogleCredential(hasRefresh: boolean, userId: string | null): void {
   clearPendingGoogleCredential()
-  if (!token) return
-  const pending = { token, userId, expiresAt: Date.now() + PENDING_REFRESH_TTL_MS }
-  pendingRefreshToken = pending
+  if (!hasRefresh) return
+  const pending = { userId, expiresAt: Date.now() + PENDING_REFRESH_TTL_MS }
+  pendingRefresh = pending
   pendingRefreshTimer = window.setTimeout(() => {
-    if (pendingRefreshToken === pending) clearPendingGoogleCredential()
+    if (pendingRefresh === pending) clearPendingGoogleCredential()
   }, PENDING_REFRESH_TTL_MS)
 }
 
 function getPendingGoogleCredential() {
-  const pending = pendingRefreshToken
+  const pending = pendingRefresh
   if (pending && Date.now() >= pending.expiresAt) {
     clearPendingGoogleCredential()
     return null
@@ -116,7 +116,7 @@ function googlePopup(options: GoogleSignInOptions, retirePrevious = false): Prom
       if (message?.type !== 'linger-oauth-complete' || !message.credential || typeof message.credential !== 'object') return
       if (requireChannelId && message.channelId !== channelId) return
       if (message.channelId !== undefined && message.channelId !== channelId) return
-      const credential = message.credential as { accessToken?: unknown; idToken?: unknown; expiresAt?: unknown; refreshToken?: unknown; email?: unknown }
+      const credential = message.credential as { accessToken?: unknown; idToken?: unknown; expiresAt?: unknown; hasRefreshToken?: unknown; email?: unknown }
       if (typeof credential.accessToken !== 'string' || typeof credential.idToken !== 'string' || typeof credential.expiresAt !== 'number') {
         finish(new Error('Google sign-in returned an invalid response'))
         return
@@ -125,7 +125,7 @@ function googlePopup(options: GoogleSignInOptions, retirePrevious = false): Prom
       receivedCredential = true
       try { setOAuthCredentials({ accessToken: credential.accessToken, idToken: credential.idToken, expiresAt: credential.expiresAt }) }
       catch (error) { finish(error instanceof Error ? error : new Error('Google sign-in failed')); return }
-      setPendingGoogleCredential(typeof credential.refreshToken === 'string' ? credential.refreshToken : null, options.setup ? null : getVaultUserId())
+      setPendingGoogleCredential(credential.hasRefreshToken === true, options.setup ? null : getVaultUserId())
       if (options.setup) {
         if (typeof credential.email !== 'string' || !credential.email) { finish(new Error('Google did not return a verified email')); return }
         try { channel?.postMessage({ type: 'linger-oauth-ack', channelId }) } catch { /* Optional acknowledgement. */ }
@@ -194,12 +194,12 @@ export async function refreshGoogleCredentials(storePending = false): Promise<bo
   // Bind Google-first setup's credential on its first authenticated save.
   if (pending && pending.userId === null) pending.userId = userId
   if (pending && pending.userId !== userId) {
-    if (pendingRefreshToken === pending) clearPendingGoogleCredential()
+    if (pendingRefresh === pending) clearPendingGoogleCredential()
     return false
   }
   const response = await fetch('/auth/refresh', {
     method: 'POST', credentials: 'include', cache: 'no-store', redirect: 'error', headers,
-    body: JSON.stringify(pending ? { refreshToken: pending.token } : {}),
+    body: JSON.stringify({}),
   })
   if (!response.ok) {
     if (response.headers.get('X-Linger-Session-Revoked') === '1'
@@ -211,14 +211,14 @@ export async function refreshGoogleCredentials(storePending = false): Promise<bo
     if (response.status === 408 || response.status === 409 || response.status === 429 || response.status >= 500) {
       throw new Error('Google authorization temporarily unavailable')
     }
-    if (generation === signInGeneration && pendingRefreshToken === pending) clearPendingGoogleCredential()
+    if (generation === signInGeneration && pendingRefresh === pending) clearPendingGoogleCredential()
     return false
   }
   const credentials = await response.json() as { accessToken: string; idToken: string; expiresAt: number }
   if (generation !== signInGeneration || userId !== getVaultUserId()) return false
   if (pending && getPendingGoogleCredential() !== pending) return false
   setOAuthCredentials(credentials)
-  if (pendingRefreshToken === pending) clearPendingGoogleCredential()
+  if (pendingRefresh === pending) clearPendingGoogleCredential()
   return true
 }
 

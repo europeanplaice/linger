@@ -79,7 +79,7 @@ async function setup() {
     window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: popup, data: {
       type: 'linger-oauth-complete', credential: {
         accessToken: 'initial-access', idToken: 'initial-id', expiresAt: Date.now() + 120_000,
-        refreshToken: 'pending-refresh', email: 'person@example.com',
+        hasRefreshToken: true, email: 'person@example.com',
       },
     } }))
   })
@@ -208,7 +208,7 @@ describe('Google credential recovery', () => {
     expect(hasPendingGoogleCredential()).toBe(true)
     await act(async () => vi.advanceTimersByTimeAsync(30_000))
     expect(refresh).toHaveBeenCalledTimes(2)
-    expect(JSON.parse(refresh.mock.calls[1][0].body)).toEqual({ refreshToken: 'pending-refresh' })
+    expect(JSON.parse(refresh.mock.calls[1][0].body)).toEqual({})
     expect(hasPendingGoogleCredential()).toBe(false)
     await act(async () => vi.advanceTimersByTimeAsync(60_000))
     expect(JSON.parse(refresh.mock.calls[2][0].body)).toEqual({})
@@ -233,7 +233,7 @@ describe('Google credential recovery', () => {
     window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: popup, data: {
       type: 'linger-oauth-complete', credential: {
         accessToken: 'initial-access', idToken: 'initial-id', expiresAt: Date.now() + 120_000,
-        refreshToken: 'pending-refresh',
+        hasRefreshToken: true,
       },
     } }))
 
@@ -265,7 +265,7 @@ describe('Google credential recovery', () => {
     window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: firstPopup, data: {
       type: 'linger-oauth-complete', credential: {
         accessToken: 'first-access', idToken: 'first-id', expiresAt: Date.now() + 120_000,
-        refreshToken: 'first-refresh',
+        hasRefreshToken: true,
       },
     } }))
 
@@ -275,7 +275,7 @@ describe('Google credential recovery', () => {
     window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: secondPopup, data: {
       type: 'linger-oauth-complete', credential: {
         accessToken: 'second-access', idToken: 'second-id', expiresAt: Date.now() + 120_000,
-        refreshToken: 'second-refresh', email: 'person@example.com',
+        hasRefreshToken: true, email: 'person@example.com',
       },
     } }))
     await expect(second).resolves.toMatchObject({ signedIn: false })

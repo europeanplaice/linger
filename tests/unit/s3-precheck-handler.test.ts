@@ -3,6 +3,7 @@ import { onRequestPost } from '../../functions/api/s3/precheck'
 import * as drive from '../../functions/_shared/drive'
 import * as session from '../../functions/_shared/session'
 import * as s3 from '../../functions/_shared/s3'
+import * as authStore from '../../functions/_shared/authStore'
 
 // A fixed value rather than Date.now()-derived so mock setup and toHaveBeenCalledWith
 // assertions always agree, instead of drifting by whatever milliseconds elapsed
@@ -112,5 +113,24 @@ describe('POST /api/s3/precheck', () => {
 
     expect(await res.json()).toMatchObject({ ok: false, error: expect.stringContaining('sign out') })
     expect(s3.assumeRoleWithWebIdentity).not.toHaveBeenCalled()
+  })
+
+  it('rejects oversized JSON bodies with 413', async () => {
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/s3/precheck', {
+        method: 'POST',
+        body: JSON.stringify({ ...validBody, extra: 'x'.repeat(9 * 1024) }),
+      }),
+    })
+    const res = await onRequestPost(ctx as any)
+    expect(res.status).toBe(413)
+  })
+
+  it('returns 429 when s3-probe rate limit is exceeded', async () => {
+    const spy = vi.spyOn(authStore, 'checkAuthRateLimit').mockResolvedValueOnce({ allowed: false, retryAfter: 42 })
+    const res = await onRequestPost(makeContext() as any)
+    expect(res.status).toBe(429)
+    expect(res.headers.get('Retry-After')).toBe('42')
+    spy.mockRestore()
   })
 })

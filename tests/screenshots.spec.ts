@@ -36,20 +36,22 @@ async function mockBackend(page: import('@playwright/test').Page) {
     r.fulfill({ json: { signedIn: true, email: 'sam@example.com' } }),
   )
   await page.route('**/api/drive/entries', r =>
-    r.fulfill({ json: { files: Object.keys(entries).map(fileMeta) } }),
+    r.fulfill({ json: { files: Object.keys(entries).map(fileMeta), folderId: 'folder-1' } }),
   )
   await page.route('**/api/drive/changes', r =>
     r.fulfill({ json: { changes: [], newStartPageToken: '1' } }),
   )
   await page.route('**/api/drive/migrate', r => r.fulfill({ json: { migrated: 0 } }))
-  await page.route('**/api/drive/search**', r => {
-    const q = new URL(r.request().url()).searchParams.get('q')?.toLowerCase() ?? ''
-    const files = Object.entries(entries)
-      .filter(([, c]) => c.toLowerCase().includes(q))
-      .map(([d]) => fileMeta(d))
-    r.fulfill({ json: { files } })
+  await mockGoogleDrive(page, {
+    read: id => entries[id.slice('file-'.length)],
+    search: q => {
+      const termMatch = q.match(/fullText contains '([^']*)'/)
+      const term = termMatch ? termMatch[1].toLowerCase() : ''
+      return Object.entries(entries)
+        .filter(([, c]) => c.toLowerCase().includes(term))
+        .map(([d]) => fileMeta(d))
+    },
   })
-  await mockGoogleDrive(page, { read: id => entries[id.slice('file-'.length)] })
   await page.route('**/api/drive/entry/**', r => {
     const m = r.request().url().match(/entry\/(\d{4}-\d{2}-\d{2})/)
     const date = m?.[1]

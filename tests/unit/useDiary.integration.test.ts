@@ -62,8 +62,9 @@ beforeEach(async () => {
   const uploads = new Map<string, Promise<Response>>()
   fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
     const url = new URL(String(input), window.location.origin)
-    if (url.pathname === '/api/drive/entries') return json({ files })
-    if (url.pathname === '/api/drive/search') return json({ files })
+    if (url.pathname === '/api/drive/entries') return json({ files, folderId: 'folder-1' })
+    if (url.pathname === '/api/drive/folders' && url.searchParams.get('current') === '1') return json({ folderId: 'folder-1' })
+    if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/files') return json({ files })
     if (url.pathname === '/api/drive/changes') return json({ changes, newStartPageToken: 'tok-2' })
     const day = url.pathname.split('/').pop()!
     if (url.pathname.startsWith('/api/drive/entry/')) {

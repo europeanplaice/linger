@@ -15,18 +15,22 @@ test.beforeEach(async ({ context }) => {
   await context.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
   await context.route('/api/drive/entries', route => route.fulfill({
     json: {
+      folderId: 'folder-1',
       files: [
         { id: `${currentDate}-file`, name: `diary-${currentDate}.txt`, version: '1' },
         { id: `${milestoneDate}-file`, name: `diary-${milestoneDate}.txt`, version: '1' },
       ],
     },
   }))
-  await context.route('/api/drive/milestones', route => route.fulfill({
-    json: [
-      { id: 'birthday', label: 'Birthday', date: milestoneDate },
-    ],
+  await context.route('/api/drive/milestones**', route => route.fulfill({
+    json: { folderId: 'folder-1', fileId: 'milestones-file', isLegacy: false },
   }))
-  await mockGoogleDrive(context, { read: id => id === `${milestoneDate}-file` ? 'Milestone entry' : 'Current entry' })
+  await mockGoogleDrive(context, {
+    read: id => {
+      if (id === 'milestones-file') return JSON.stringify([{ id: 'birthday', label: 'Birthday', date: milestoneDate }])
+      return id === `${milestoneDate}-file` ? 'Milestone entry' : 'Current entry'
+    },
+  })
   await context.route('/api/drive/entry/**', route => {
     const date = new URL(route.request().url()).pathname.split('/').pop()
     return route.fulfill({
@@ -39,10 +43,21 @@ test.beforeEach(async ({ context }) => {
 
 test('a confirmed milestone appears in another tab through the shared encrypted cache', async ({ page, context }) => {
   let saved = false
-  await context.route('/api/drive/milestones', route => {
-    if (route.request().method() === 'PUT') {
+  let milestonesJson = JSON.stringify([{ id: 'birthday', label: 'Birthday', date: milestoneDate }])
+  await mockGoogleDrive(context, {
+    read: id => {
+      if (id === 'milestones-file') return milestonesJson
+      return id === `${milestoneDate}-file` ? 'Milestone entry' : 'Current entry'
+    },
+    updateFile: (_fileId, body) => {
       saved = true
-      return route.fulfill({ json: { id: 'milestones-file', version: '2' } })
+      milestonesJson = body
+      return { id: 'milestones-file', name: 'milestones.json', version: '2' }
+    },
+  })
+  await context.route('/api/drive/milestones**', route => {
+    if (route.request().method() === 'POST') {
+      return route.fulfill({ json: { ok: true } })
     }
     if (saved) return route.fulfill({ status: 503, json: { error: 'Drive reread unavailable' } })
     return route.fallback()

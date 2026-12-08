@@ -120,7 +120,7 @@ describe('api/_middleware.ts + drive/entry/[date].ts — real wiring', () => {
   it('threads sessionId/accessToken from middleware into the handler and returns the entry', async () => {
     const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession()) })
     const env = await makeEnv(kv)
-    const request = new Request('http://localhost/api/drive/entry/2026-05-01', {
+    const request = new Request('http://localhost/api/drive/entry/2026-05-01?metadata=1', {
       headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at-123' },
     })
     const context = makeChainedContext(request, env, { date: '2026-05-01' })
@@ -135,8 +135,8 @@ describe('api/_middleware.ts + drive/entry/[date].ts — real wiring', () => {
     expect(vi.mocked(drive.findEntryMeta)).toHaveBeenCalledWith(
       'at-123', 'sid123', expect.objectContaining({ access_token: 'at-123' }), env, '2026-05-01',
     )
-    const body = await response.json() as { entry: { content: string } }
-    expect(body.entry.content).toBe('hello from Drive')
+    const body = await response.json() as { meta: { id: string } }
+    expect(body.meta.id).toBe('entry-1')
     // Middleware's own post-processing (cookie renewal) still ran on the response
     // the handler produced — the two layers' effects compose, not one replacing
     // the other.

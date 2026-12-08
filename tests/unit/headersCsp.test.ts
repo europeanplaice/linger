@@ -53,6 +53,15 @@ describe('public/_headers CSP', () => {
     expect(headersText).toMatch(/^\s*Cross-Origin-Resource-Policy:\s*same-origin\s*$/m)
   })
 
+  it('disables unused browser features in Permissions-Policy', () => {
+    const headersText = readFileSync('public/_headers', 'utf8')
+    const match = headersText.match(/^\s*Permissions-Policy:\s*(.+)$/m)
+    expect(match).toBeTruthy()
+    for (const feature of ['camera=()', 'microphone=()', 'geolocation=()', 'payment=()', 'usb=()', 'bluetooth=()', 'browsing-topics=()']) {
+      expect(match![1]).toContain(feature)
+    }
+  })
+
   it('keeps fonts same-origin while allowing inlined data: subsets', () => {
     const headersText = readFileSync('public/_headers', 'utf8')
     const fontSrc = parseCspDirectives(headersText).get('font-src') ?? []

@@ -1,5 +1,5 @@
 import type { Data, Env } from '../../_shared/session'
-import { DriveError, getDriveFolderSharing, inspectDriveFolder, listDriveFolders } from '../../_shared/drive'
+import { DriveError, ensureFolder, getDriveFolderSharing, inspectDriveFolder, listDriveFolders } from '../../_shared/drive'
 import { jsonResponse } from '../../_shared/session'
 
 function folderError(error: unknown): Response {
@@ -19,10 +19,16 @@ function folderError(error: unknown): Response {
 }
 
 export const onRequestGet: PagesFunction<Env, string, Data> = async context => {
-  const { accessToken, session } = context.data
+  const { accessToken, sessionId, session } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
   try {
     const { searchParams } = new URL(context.request.url)
+    if (searchParams.get('current') === '1') {
+      const folderId = await ensureFolder(accessToken, sessionId, session, context.env, {
+        allowCached: searchParams.get('refresh') !== '1',
+      })
+      return jsonResponse({ folderId })
+    }
     if (searchParams.get('sharing') === '1') {
       return jsonResponse({ sharing: session.folder_id ? await getDriveFolderSharing(accessToken, session.folder_id) : null })
     }

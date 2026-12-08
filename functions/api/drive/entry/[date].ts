@@ -1,6 +1,6 @@
 import type { Env, Data } from '../../../_shared/session'
 import { jsonResponse } from '../../../_shared/session'
-import { findCurrentEntryMeta, findEntryMeta, getEntryContent, getDiaryFileMeta, describeDriveError, DriveError } from '../../../_shared/drive'
+import { findCurrentEntryMeta, findEntryMeta, getDiaryFileMeta, describeDriveError, DriveError } from '../../../_shared/drive'
 import { forwardDiaryMutation } from '../../../_shared/diaryWriter'
 
 export const onRequestGet: PagesFunction<Env, 'date', Data> = async (context) => {
@@ -34,11 +34,10 @@ export const onRequestGet: PagesFunction<Env, 'date', Data> = async (context) =>
       return new Response(null, { status: 304 })
     }
 
-    if (params.get('metadata') === '1') {
-      return jsonResponse({ meta })
+    if (params.get('metadata') !== '1') {
+      return jsonResponse({ error: 'Direct Drive download required' }, 400)
     }
-    const entry = await getEntryContent(accessToken, meta.id, date)
-    return jsonResponse({ entry, meta }, 200, meta.version ? { ETag: meta.version } : undefined)
+    return jsonResponse({ meta })
   } catch (e) {
     if (e instanceof DriveError) {
       if (e.status === 404) return jsonResponse({ error: 'not_found' }, 404)

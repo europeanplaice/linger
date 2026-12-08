@@ -1,7 +1,7 @@
 import { clearDeviceUnlockCookie, clearLegacyDeviceUnlockCookie } from '../_shared/deviceUnlock'
 import type { Env } from '../_shared/session'
 import { getPasskeySessionUserId, sessionStorageId } from '../_shared/authStore'
-import { parseSessionId, getSession, validateRequestAccount, invalidateSession, clearSessionCookie, clearLegacySessionCookie, validateMutationOrigin, jsonResponse } from '../_shared/session'
+import { parseSessionId, getSession, validateRequestAccount, invalidateSession, clearSessionCookie, clearLegacySessionCookie, clearPendingRefreshCookie, validateMutationOrigin, jsonResponse } from '../_shared/session'
 
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   const { request, env } = context
@@ -37,6 +37,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   })
   headers.append('Set-Cookie', clearSessionCookie(secure))
   headers.append('Set-Cookie', clearDeviceUnlockCookie(secure))
+  headers.append('Set-Cookie', clearPendingRefreshCookie(secure))
   if (secure) {
     headers.append('Set-Cookie', clearLegacySessionCookie(true))
     headers.append('Set-Cookie', clearLegacyDeviceUnlockCookie(true))

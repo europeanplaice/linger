@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
 import { exportPortableHtml, generateDiaryCardHtml } from '../../src/utils/portableExport';
 
@@ -60,5 +61,16 @@ describe('portableExport utility', () => {
     const cardHtml = generateDiaryCardHtml(maliciousEntries[0]);
     expect(cardHtml).not.toContain('<script>');
     expect(cardHtml).toContain('&lt;script&gt;');
+  });
+
+  it('embeds a strict meta CSP matching the inline viewer script SHA-256', () => {
+    const html = exportPortableHtml(sampleEntries);
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+    const expectedHash = createHash('sha256').update(scriptMatch![1]).digest('base64');
+    const cspMatch = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
+    expect(cspMatch).toBeTruthy();
+    expect(cspMatch![1]).toContain(`script-src 'sha256-${expectedHash}'`);
+    expect(cspMatch![1]).toContain("connect-src 'none'");
   });
 });

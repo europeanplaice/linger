@@ -412,7 +412,7 @@ export async function loginVerify(request: Request, env: Env): Promise<Response>
   if (rejected) return rejected
   if (!hasAuthDb(env)) return jsonResponse({ error: 'Passkeys unavailable' }, 503)
   const body = await readJson(request)
-  const managementAction = body?.managementAction === 'add' || body?.managementAction === 'delete'
+  const managementAction = body?.managementAction === 'add' || body?.managementAction === 'delete' || body?.managementAction === 'revoke_sessions'
   const confirmingDeviceUnlock = body?.deviceUnlock === true
   if (!body || (managementAction && confirmingDeviceUnlock) || !validWebAuthnResponse(body.response, !managementAction && !confirmingDeviceUnlock)) {
     return withClearedChallengeCookie(jsonResponse({ error: 'Invalid passkey response' }, 400), env)
@@ -468,7 +468,7 @@ export async function loginVerify(request: Request, env: Env): Promise<Response>
       if (!confirmation.success || confirmation.meta.changes !== 1) throw new Error('Session changed')
       return withClearedChallengeCookie(jsonResponse({ ok: true }), env)
     }
-    if (body.managementAction === 'add' || body.managementAction === 'delete') {
+    if (body.managementAction === 'add' || body.managementAction === 'delete' || body.managementAction === 'revoke_sessions') {
       const currentId = parseSessionId(request)
       const current = currentId ? await getPasskeySessionInfo(currentId, env) : null
       if (!current || current.userId !== row.user_id || request.headers.get('X-Linger-Vault-User') !== row.user_id ||
@@ -681,7 +681,10 @@ export async function deleteCredential(
           ))
       ) RETURNING credential_id`).bind(body.credentialId, session.userId, session.userId,
         await sessionStorageId(sessionId!), session.userId, Date.now())
-  const revocation = env.AUTH_DB.prepare(`UPDATE auth_sessions SET user_id = NULL, credential_id = NULL, revoked = 1, data = NULL
+  const revocation = env.AUTH_DB.prepare(`UPDATE auth_sessions
+    SET user_id = NULL, credential_id = NULL, revoked = 1, data = NULL,
+        device_unlock_id = NULL, device_unlock_digest = NULL, device_unlock_expires_at = NULL,
+        device_unlock_confirmed_days = NULL, device_unlock_confirmed_until = NULL
     WHERE credential_id = ? AND user_id = ? AND NOT EXISTS (
       SELECT 1 FROM passkey_credentials c WHERE c.credential_id = ? AND c.user_id = ?
     ) RETURNING id`)
@@ -727,8 +730,14 @@ export async function revokeOtherSessions(
     return jsonResponse({ error: 'Vault unlock required' }, 401)
   }
   const currentHandle = await sessionStorageId(sessionId!)
+  const grant = await env.AUTH_DB.prepare("DELETE FROM passkey_management_grants WHERE session_id = ? AND action = 'revoke_sessions' AND expires_at > ? RETURNING session_id")
+    .bind(currentHandle, Date.now()).first()
+  if (!grant) return jsonResponse({ error: 'Passkey verification required' }, 401)
   const result = await env.AUTH_DB.prepare(
-    `UPDATE auth_sessions SET user_id = NULL, credential_id = NULL, revoked = 1, data = NULL
+    `UPDATE auth_sessions
+    SET user_id = NULL, credential_id = NULL, revoked = 1, data = NULL,
+        device_unlock_id = NULL, device_unlock_digest = NULL, device_unlock_expires_at = NULL,
+        device_unlock_confirmed_days = NULL, device_unlock_confirmed_until = NULL
     WHERE user_id = ? AND id != ? AND revoked = 0 AND EXISTS (
       SELECT 1 FROM auth_sessions s WHERE s.id = ? AND s.user_id = ? AND s.revoked = 0 AND s.expires_at > ?
         AND (s.credential_id IS NULL OR EXISTS (

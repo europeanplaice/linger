@@ -12,6 +12,37 @@ export interface PortableExportOptions {
   searchPlaceholder?: string;
 }
 
+const VIEWER_SCRIPT = `
+    const data = JSON.parse(document.getElementById('export-data').textContent || '[]');
+    function render(list) {
+      const container = document.getElementById('entries-container');
+      const fragment = document.createDocumentFragment();
+      for (const entry of list) {
+        const card = document.createElement('div');
+        card.className = 'entry-card';
+        const date = document.createElement('div');
+        date.className = 'entry-date';
+        date.textContent = String(entry.date);
+        const content = document.createElement('div');
+        content.className = 'entry-content';
+        content.dir = 'auto';
+        content.textContent = String(entry.content);
+        card.append(date, content);
+        fragment.append(card);
+      }
+      container.replaceChildren(fragment);
+    }
+    function filterEntries() {
+      const q = document.getElementById('search').value.toLowerCase();
+      const filtered = data.filter(e => e.date.includes(q) || e.content.toLowerCase().includes(q));
+      render(filtered);
+    }
+    document.getElementById('search').addEventListener('input', filterEntries);
+    render(data);
+  `;
+
+const VIEWER_SCRIPT_SHA256 = 'DPYEZlbrbm9HfEg46gy8sUB6SvQzTNoKLILtJ0sV+vA=';
+
 export function exportPortableHtml(entries: DiaryExportEntry[], options?: PortableExportOptions): string {
   // Serialize JSON safely so script tags or quotes within contents cannot break out of HTML
   const safeJson = JSON.stringify(entries)
@@ -28,6 +59,7 @@ export function exportPortableHtml(entries: DiaryExportEntry[], options?: Portab
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; img-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${VIEWER_SCRIPT_SHA256}'; base-uri 'none'; form-action 'none'">
   <title>${safeTitle}</title>
   <style>
     :root {
@@ -93,34 +125,7 @@ export function exportPortableHtml(entries: DiaryExportEntry[], options?: Portab
     <div id="entries-container"></div>
   </div>
   <script id="export-data" type="application/json">${safeJson}</script>
-  <script>
-    const data = JSON.parse(document.getElementById('export-data').textContent || '[]');
-    function render(list) {
-      const container = document.getElementById('entries-container');
-      const fragment = document.createDocumentFragment();
-      for (const entry of list) {
-        const card = document.createElement('div');
-        card.className = 'entry-card';
-        const date = document.createElement('div');
-        date.className = 'entry-date';
-        date.textContent = String(entry.date);
-        const content = document.createElement('div');
-        content.className = 'entry-content';
-        content.dir = 'auto';
-        content.textContent = String(entry.content);
-        card.append(date, content);
-        fragment.append(card);
-      }
-      container.replaceChildren(fragment);
-    }
-    function filterEntries() {
-      const q = document.getElementById('search').value.toLowerCase();
-      const filtered = data.filter(e => e.date.includes(q) || e.content.toLowerCase().includes(q));
-      render(filtered);
-    }
-    document.getElementById('search').addEventListener('input', filterEntries);
-    render(data);
-  </script>
+  <script>${VIEWER_SCRIPT}</script>
 </body>
 </html>`;
 }

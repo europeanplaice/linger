@@ -240,7 +240,7 @@ export async function loginWithPasskey(signal?: AbortSignal, preferImmediate = f
   } finally { prfOutput.fill(0) }
 }
 
-async function verifyExistingPasskey(userId: string, verification: { managementAction: 'add' | 'delete' } | { deviceUnlockDays: 1 | 7 }, signal?: AbortSignal): Promise<void> {
+async function verifyExistingPasskey(userId: string, verification: { managementAction: 'add' | 'delete' | 'revoke_sessions' } | { deviceUnlockDays: 1 | 7 }, signal?: AbortSignal): Promise<void> {
   requireWebAuthn()
   const forDeviceUnlock = 'deviceUnlockDays' in verification
   const envelope = await post<OptionsEnvelope>('login/options', forDeviceUnlock ? verification : undefined, userId, signal)
@@ -296,5 +296,6 @@ export async function deletePasskey(userId: string, credentialId: string, signal
 }
 
 export async function revokeOtherSessions(userId: string, signal?: AbortSignal): Promise<{ ok: boolean; revoked: number }> {
+  await verifyExistingPasskey(userId, { managementAction: 'revoke_sessions' }, signal)
   return post<{ ok: boolean; revoked: number }>('sessions/revoke-others', {}, userId, signal)
 }

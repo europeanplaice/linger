@@ -176,10 +176,31 @@ describe('OAuth callback popup flow', () => {
     const response = await onRequestGet({ request: callbackRequest({ code: 'abc', state: 'valid-state' }), env } as never)
     const html = await response.text()
     expect(response.status).toBe(200)
+    expect(html).not.toContain('secret-refresh')
     const encoded = html.match(/const encoded = '([^']+)'/)![1]
-    expect(JSON.parse(atob(encoded.replace(/-/g, '+').replace(/_/g, '/')))).toMatchObject({ email: 'user@example.com', refreshToken: 'secret-refresh' })
+    const payload = JSON.parse(atob(encoded.replace(/-/g, '+').replace(/_/g, '/')))
+    expect(payload).toMatchObject({ email: 'user@example.com', hasRefreshToken: true })
+    expect(payload.refreshToken).toBeUndefined()
+    const setCookies = response.headers.getSetCookie().join('\n')
+    expect(setCookies).toContain('__Secure-linger_oauth_refresh=')
+    expect(setCookies).toContain('Path=/auth/refresh')
     expect(db.prepare('SELECT COUNT(*) AS n FROM google_refresh_vault').get()).toEqual({ n: 0 })
     db.close()
+  })
+
+  it('rejects OAuth state missing a nonce or containing malformed JSON (fail-closed)', async () => {
+    mockTokenResponse()
+    const first = await makeEnv()
+    first.db.prepare('UPDATE auth_oauth_states SET data = ? WHERE id = ?').run(JSON.stringify({ popup: true, setup: true }), 'valid-state')
+    const missingNonce = await onRequestGet({ request: callbackRequest({ code: 'abc', state: 'valid-state' }), env: first.env } as never)
+    expect(missingNonce.status).toBe(400)
+    first.db.close()
+
+    const second = await makeEnv()
+    second.db.prepare('UPDATE auth_oauth_states SET data = ? WHERE id = ?').run('not-json', 'valid-state')
+    const malformed = await onRequestGet({ request: callbackRequest({ code: 'abc', state: 'valid-state' }), env: second.env } as never)
+    expect(malformed.status).toBe(400)
+    second.db.close()
   })
   it('returns verified Google credentials to the popup while leaving passkey session metadata opaque', async () => {
     mockTokenResponse()

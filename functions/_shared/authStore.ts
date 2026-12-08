@@ -208,7 +208,11 @@ export async function isD1SessionRevoked(id: string, env: AuthEnv): Promise<bool
 
 export async function revokeD1Session(id: string, env: AuthEnv): Promise<void> {
   if (id.startsWith(SESSION_ID_HASH_PREFIX)) throw new SessionRevokedError('Invalid session identifier')
-  await env.AUTH_DB.prepare('UPDATE auth_sessions SET data = NULL, user_id = NULL, revoked = 1 WHERE id = ?')
+  await env.AUTH_DB.prepare(`UPDATE auth_sessions
+    SET data = NULL, user_id = NULL, credential_id = NULL, revoked = 1,
+        device_unlock_id = NULL, device_unlock_digest = NULL, device_unlock_expires_at = NULL,
+        device_unlock_confirmed_days = NULL, device_unlock_confirmed_until = NULL
+    WHERE id = ?`)
     .bind(await sessionStorageId(id)).run()
 }
 
@@ -217,7 +221,9 @@ function accountRevocations(db: D1Database, target: string, args: (string | numb
     db.prepare(`DELETE FROM passkey_management_grants WHERE session_id IN (
       SELECT id FROM auth_sessions WHERE user_id IN (${target})
     )`).bind(...args),
-    db.prepare(`UPDATE auth_sessions SET data = NULL, user_id = NULL, credential_id = NULL, revoked = 1
+    db.prepare(`UPDATE auth_sessions SET data = NULL, user_id = NULL, credential_id = NULL, revoked = 1,
+        device_unlock_id = NULL, device_unlock_digest = NULL, device_unlock_expires_at = NULL,
+        device_unlock_confirmed_days = NULL, device_unlock_confirmed_until = NULL
       WHERE revoked = 0 AND user_id IN (${target})`).bind(...args),
     db.prepare(`DELETE FROM google_refresh_vault WHERE user_id IN (${target})`).bind(...args),
   ]
@@ -419,7 +425,7 @@ export function normalizeRateLimitIp(rawIp: string): string {
 export async function checkAuthRateLimit(
   request: Request,
   env: Env,
-  action: 'oauth-setup' | 'passkey-login-options',
+  action: 'oauth-setup' | 'passkey-login-options' | 'device-unlock' | 'oauth-refresh' | 's3-probe',
   limit: number,
   windowMs: number,
 ): Promise<{ allowed: true } | { allowed: false; retryAfter: number }> {

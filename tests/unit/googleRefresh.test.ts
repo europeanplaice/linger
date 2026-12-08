@@ -4,6 +4,7 @@ import { openVaultValue, sealVaultValue } from '../../functions/_shared/vaultCry
 import { createPasskeyTestEnv } from '../helpers/passkeyAuth'
 import { deferred } from '../helpers/deferred'
 import { applyRiscEvent, sessionStorageId } from '../../functions/_shared/authStore'
+import { makePendingRefreshCookie, sealPendingRefreshToken } from '../../functions/_shared/session'
 
 const mocks = vi.hoisted(() => ({ id: vi.fn(), access: vi.fn() }))
 vi.mock('../../functions/_shared/google', () => ({ verifyGoogleIdToken: mocks.id, verifyGoogleAccessToken: mocks.access }))
@@ -86,30 +87,45 @@ describe('encrypted Google refresh credential', () => {
     } finally { release.resolve(new Response('{}', { status: 503 })); db.close() }
   })
 
-  it('stores only encrypted credentials, then restores them after passkey unlock', async () => {
+  it('stores only encrypted credentials from HttpOnly cookie, then restores them after passkey unlock', async () => {
     const { env, db, headers, key, userId } = await createPasskeyTestEnv({ google_sub: 'google-user' })
     mocks.id.mockResolvedValue({ sub: 'google-user' })
     mocks.access.mockResolvedValue(3600)
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({ access_token: 'access', id_token: 'id', expires_in: 3600 }))))
-    const invoke = (body: object) => onRequestPost({ env, request: new Request('https://example.com/auth/refresh', {
-      method: 'POST', headers: { ...headers, Origin: 'https://example.com', 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    const sealed = await sealPendingRefreshToken('secret-refresh', 'google-user', env)
+    const cookieHeader = `${headers.Cookie}; ${makePendingRefreshCookie(sealed).split(';')[0]}`
+    const first = await onRequestPost({ env, request: new Request('https://example.com/auth/refresh', {
+      method: 'POST', headers: { ...headers, Cookie: cookieHeader, Origin: 'https://example.com', 'Content-Type': 'application/json' }, body: '{}',
     }) } as never)
-    expect((await invoke({ refreshToken: 'secret-refresh' })).status).toBe(200)
+    expect(first.status).toBe(200)
+    expect(first.headers.get('Set-Cookie')).toContain('__Secure-linger_oauth_refresh=;')
     const row = db.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').get(userId) as { envelope: string }
     expect(row.envelope).not.toContain('secret-refresh')
     expect(await openVaultValue(key, userId, 'google-refresh-token', row.envelope)).toEqual({ token: 'secret-refresh' })
-    const restored = await invoke({})
+    const restored = await onRequestPost({ env, request: new Request('https://example.com/auth/refresh', {
+      method: 'POST', headers: { ...headers, Origin: 'https://example.com', 'Content-Type': 'application/json' }, body: '{}',
+    }) } as never)
     expect(restored.status).toBe(200)
     expect(await restored.json()).toMatchObject({ accessToken: 'access', idToken: 'id' })
     db.close()
   })
 
-  it('rejects credentials belonging to a different Google account', async () => {
+  it('rejects raw refreshToken in JSON body and credentials belonging to a different Google account', async () => {
     const { env, db, headers } = await createPasskeyTestEnv({ google_sub: 'google-user' })
-    mocks.id.mockResolvedValue({ sub: 'other-user' })
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ access_token: 'access', id_token: 'id', expires_in: 3600 }))))
-    const request = new Request('https://example.com/auth/refresh', { method: 'POST', headers: { ...headers, Origin: 'https://example.com' }, body: JSON.stringify({ refreshToken: 'secret' }) })
-    expect((await onRequestPost({ env, request } as never)).status).toBe(401)
+    const rawBodyReq = new Request('https://example.com/auth/refresh', {
+      method: 'POST', headers: { ...headers, Origin: 'https://example.com' }, body: JSON.stringify({ refreshToken: 'secret' }),
+    })
+    expect((await onRequestPost({ env, request: rawBodyReq } as never)).status).toBe(400)
+
+    const sealedForOther = await sealPendingRefreshToken('secret', 'other-user', env)
+    const mismatchReq = new Request('https://example.com/auth/refresh', {
+      method: 'POST',
+      headers: { ...headers, Cookie: `${headers.Cookie}; ${makePendingRefreshCookie(sealedForOther).split(';')[0]}`, Origin: 'https://example.com' },
+      body: '{}',
+    })
+    const mismatchRes = await onRequestPost({ env, request: mismatchReq } as never)
+    expect(mismatchRes.status).toBe(401)
+    expect(mismatchRes.headers.get('Set-Cookie')).toContain('__Secure-linger_oauth_refresh=;')
     expect(db.prepare('SELECT COUNT(*) AS n FROM google_refresh_vault').get()).toEqual({ n: 0 })
     db.close()
   })
@@ -153,7 +169,12 @@ describe('encrypted Google refresh credential', () => {
       db.prepare('UPDATE auth_sessions SET revoked = 1 WHERE id = ?').run(await sessionStorageId(sessionId))
       return new Response(JSON.stringify({ access_token: 'access', id_token: 'id', expires_in: 3600 }))
     }))
-    const request = new Request('https://example.com/auth/refresh', { method: 'POST', headers: { ...headers, Origin: 'https://example.com' }, body: JSON.stringify({ refreshToken: 'secret' }) })
+    const sealed = await sealPendingRefreshToken('secret', 'google-user', env)
+    const request = new Request('https://example.com/auth/refresh', {
+      method: 'POST',
+      headers: { ...headers, Cookie: `${headers.Cookie}; ${makePendingRefreshCookie(sealed).split(';')[0]}`, Origin: 'https://example.com' },
+      body: '{}',
+    })
     expect((await onRequestPost({ env, request } as never)).status).toBe(401)
     expect(db.prepare('SELECT COUNT(*) AS n FROM google_refresh_vault').get()).toEqual({ n: 0 })
     db.close()

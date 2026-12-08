@@ -6,6 +6,7 @@ import {
   SaveConflictError,
   listEntries,
   searchEntries,
+  clearCachedFolderId,
   getEntryByDate,
   saveEntry,
   deleteEntry,
@@ -18,7 +19,7 @@ const fetchMock = new FetchMock()
 const uploadUrl = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=test'
 const prepared = () => jsonResponse({ uploadUrl })
 
-test.beforeEach(() => fetchMock.reset())
+test.beforeEach(() => { fetchMock.reset(); clearCachedFolderId() })
 test.afterEach(() => { fetchMock.restore(); vi.unstubAllGlobals(); clearOAuthCredentials() })
 
 test.describe('driveEntries proxy API', () => {
@@ -63,17 +64,21 @@ test.describe('driveEntries proxy API', () => {
     expect(result).toEqual([])
   })
 
-  test('searchEntries sends the query in the request body, not the URL', async () => {
-    const files: DriveFileMeta[] = [{ id: 'e-1', name: 'diary-2026-05-01.json', version: '1' }]
-    fetchMock.mock(jsonResponse({ files }))
+  test('searchEntries queries Google Drive directly without sending query text to /api/drive/search', async () => {
+    const files: DriveFileMeta[] = [{ id: 'e-1', name: 'diary-2026-05-01.txt', version: '1' }]
+    fetchMock.mock(jsonResponse({ folderId: 'folder-123' }), jsonResponse({ files }))
 
     const result = await searchEntries('hello world')
 
     expect(result).toEqual(files)
-    expect(fetchMock.calls[0].url).toBe('/api/drive/search')
-    expect(fetchMock.calls[0].init?.method).toBe('POST')
-    expect(JSON.parse(String(fetchMock.calls[0].init?.body))).toEqual({ query: 'hello world' })
-    expect(fetchMock.calls[0].init?.credentials).toBe('include')
+    expect(fetchMock.calls).toHaveLength(2)
+    expect(fetchMock.calls[0].url).toBe('/api/drive/folders?current=1')
+    expect(fetchMock.calls[1].url).toContain('https://www.googleapis.com/drive/v3/files?q=')
+    expect(decodeURIComponent(fetchMock.calls[1].url)).toContain("'folder-123' in parents")
+    expect(decodeURIComponent(fetchMock.calls[1].url)).toContain("fullText contains 'hello'")
+    expect(decodeURIComponent(fetchMock.calls[1].url)).toContain("fullText contains 'world'")
+    expect(fetchMock.calls[1].init?.credentials).toBe('omit')
+    expect((fetchMock.calls[1].init?.headers as Record<string, string>)?.Authorization).toBe('Bearer test-access-token')
   })
 
   test('loads metadata from Linger and downloads only with a Google access token', async () => {

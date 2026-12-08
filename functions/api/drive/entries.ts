@@ -10,7 +10,7 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
     const folderOptions = context.request.headers.get('X-Linger-Current-Folder') === '1' ? { allowCached: false } : undefined
     if (context.request.headers.get('X-Linger-Changes-Baseline') === 'skip') {
       const files = await listEntries(accessToken, sessionId, session, context.env, folderOptions)
-      return jsonResponse({ files })
+      return jsonResponse({ files, folderId: session.folder_id ?? null })
     }
     const [files, startPageToken] = await Promise.all([
       listEntries(accessToken, sessionId, session, context.env, folderOptions),
@@ -28,7 +28,7 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
       else await saving
     }
 
-    return jsonResponse({ files })
+    return jsonResponse({ files, folderId: session.folder_id ?? null })
   } catch (e) {
     const status = (e instanceof Error && 'status' in e) ? (e as { status: number }).status : 500
     console.error('entries.ts: Failed to list entries')

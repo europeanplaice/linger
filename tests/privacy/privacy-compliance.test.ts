@@ -355,16 +355,19 @@ describe('browser credential lifetime', () => {
     await expect(openVaultValue(key!, userId, 'account-metadata', envelope)).resolves.toEqual({ folder_id: diaryText })
   })
 
-  it('keeps diary search terms out of the request URL and forbids API response caching', async () => {
+  it('sends diary search terms directly to Google Drive and forbids API response caching', async () => {
     setOAuthCredentials({ accessToken, idToken, expiresAt: Date.now() + 60_000 })
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"files":[]}'))
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ folderId: 'folder-1' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('{"files":[]}', { status: 200 }))
     await searchEntries(diaryText)
-    const [url, options] = fetchSpy.mock.calls[0]
-    expect(String(url)).toBe('/api/drive/search')
-    expect(String(url)).not.toContain(diaryText)
-    expect(options?.method).toBe('POST')
-    expect(JSON.parse(String(options?.body))).toEqual({ query: diaryText })
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(String(fetchSpy.mock.calls[0][0])).toBe('/api/drive/folders?current=1')
+    const [driveUrl, driveOptions] = fetchSpy.mock.calls[1]
+    expect(String(driveUrl)).toMatch(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files\?q=/)
+    expect(driveOptions?.credentials).toBe('omit')
     expect(jsonResponse({ entry: diaryText }).headers.get('Cache-Control')).toBe('no-store')
+    fetchSpy.mockRestore()
   })
 
   it('accepts popup credentials only from the same-origin popup window', async () => {
