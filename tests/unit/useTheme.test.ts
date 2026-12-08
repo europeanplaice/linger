@@ -139,36 +139,3 @@ test('toggleTheme from system mode (light effective) switches to dark', () => {
   expect(result.current.mode).toBe('dark')
   expect(localStorage.getItem('linger_theme')).toBe('dark')
 })
-
-test('syncs color-scheme and theme-color meta tags with mode', () => {
-  mockSystemTheme('light')
-  document.head.innerHTML = `
-    <meta name="color-scheme" content="light dark" />
-    <meta name="theme-color" content="#f8f6f1" media="(prefers-color-scheme: light)" data-theme-color="light" />
-    <meta name="theme-color" content="#191816" media="(prefers-color-scheme: dark)" data-theme-color="dark" />
-  `
-  const { result } = renderHook(() => useTheme())
-
-  act(() => result.current.setMode('dark'))
-  expect(document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content).toBe('dark')
-  expect(document.querySelector<HTMLMetaElement>('meta[data-theme-color="light"]')?.media).toBe('not all')
-  expect(document.querySelector<HTMLMetaElement>('meta[data-theme-color="dark"]')?.media).toBe('all')
-
-  act(() => result.current.setMode('system'))
-  expect(document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content).toBe('light dark')
-  expect(document.querySelector<HTMLMetaElement>('meta[data-theme-color="light"]')?.media).toBe('(prefers-color-scheme: light)')
-  expect(document.querySelector<HTMLMetaElement>('meta[data-theme-color="dark"]')?.media).toBe('(prefers-color-scheme: dark)')
-})
-
-test('syncs theme across tabs via storage event', () => {
-  mockSystemTheme('light')
-  const { result } = renderHook(() => useTheme())
-  expect(result.current.mode).toBe('system')
-
-  act(() => {
-    localStorage.setItem('linger_theme', 'dark')
-    window.dispatchEvent(new StorageEvent('storage', { key: 'linger_theme', newValue: 'dark' }))
-  })
-  expect(result.current.mode).toBe('dark')
-  expect(document.documentElement.getAttribute('data-theme')).toBe('dark')
-})

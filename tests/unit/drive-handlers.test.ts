@@ -349,6 +349,22 @@ describe('milestones handler', () => {
     expect(drive.readJsonFile).not.toHaveBeenCalled()
   })
 
+  it('clears stale milestones_file_id when metadata=1&refresh=1 finds no milestones.json', async () => {
+    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({})
+    const session: { folder_id: string; milestones_file_id?: string } = {
+      folder_id: 'folder-1',
+      milestones_file_id: 'deleted-ms',
+    }
+    const res = await onGetMilestones(makeContext({
+      request: new Request('http://localhost/api/drive/milestones?metadata=1&refresh=1'),
+      data: { accessToken: 'tok', sessionId: 'sid', session },
+    }) as any)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ folderId: 'folder-1', fileId: null, isLegacy: false })
+    expect(session.milestones_file_id).toBeUndefined()
+    expect(sessionStore.saveSession).toHaveBeenCalledWith('sid', expect.objectContaining({ folder_id: 'folder-1', milestones_file_id: undefined }), expect.any(Object))
+  })
+
   it('validates and persists milestones_file_id and notifies sync on POST /api/drive/milestones', async () => {
     const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
     const ctx = makeContext({
