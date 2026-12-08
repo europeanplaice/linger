@@ -15,6 +15,12 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     if (userRow && userRow.key_domain_version < 2) {
       return jsonResponse({ error: 'Vault key migration required', code: 'vault_key_migration_required' }, 409, { 'Cache-Control': 'no-store' })
     }
+    if (userRow) {
+      // The session cookie is valid but the supplied key did not open the
+      // profile (e.g. a v2 row sealed with the legacy key by a client that
+      // predates domain separation). The client can repair via migration.
+      return jsonResponse({ error: 'Unauthorized', code: 'vault_key_mismatch' }, 401, { 'Cache-Control': 'no-store' })
+    }
   }
   return jsonResponse({ error: 'Unauthorized' }, 401, { 'Cache-Control': 'no-store' })
 }

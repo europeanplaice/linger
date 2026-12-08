@@ -77,7 +77,7 @@ test('requires a passkey again after registration and reload', async ({ page }) 
   await installMockOAuthCredentials(page, { seedOnModuleLoad: 0, seedVaultOnModuleLoad: 0 })
   await page.route('**/src/api/passkeys.ts*', route => route.fulfill({ contentType: 'application/javascript', body: `
     import { unlockVaultWithKey } from '/src/lib/passkeyVault.ts';
-    function unlock() { unlockVaultWithKey('${userId}', new Uint8Array(32).fill(7)); return { userId: '${userId}' }; }
+    async function unlock() { await unlockVaultWithKey('${userId}', new Uint8Array(32).fill(7)); return { userId: '${userId}' }; }
     export async function registerPasskey() { sessionStorage.setItem('test-passkey-registered', 'true'); localStorage.setItem('linger_passkey_registered_v1:' + '0'.repeat(64), '1'); return unlock(); }
     export async function loginWithPasskey() {
       if (sessionStorage.getItem('test-passkey-registered')) return unlock();
@@ -123,7 +123,7 @@ test('opts in to skip passkey on this browser and restores after reload', async 
   await installMockOAuthCredentials(page, { seedOnModuleLoad: 0, seedVaultOnModuleLoad: 0 })
   await page.route('**/src/api/passkeys.ts*', route => route.fulfill({ contentType: 'application/javascript', body: `
     import { unlockVaultWithKey } from '/src/lib/passkeyVault.ts';
-    function unlock() { unlockVaultWithKey('${userId}', new Uint8Array(32).fill(7)); return { userId: '${userId}' }; }
+    async function unlock() { await unlockVaultWithKey('${userId}', new Uint8Array(32).fill(7)); return { userId: '${userId}' }; }
     export async function registerPasskey() { return unlock(); }
     export async function loginWithPasskey() { window.__loginCalls = (window.__loginCalls || 0) + 1; return unlock(); }
     export async function addPasskey() {}

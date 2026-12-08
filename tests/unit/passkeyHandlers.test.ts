@@ -795,4 +795,64 @@ describe('passkey handlers', () => {
       db.close()
     }
   })
+
+  it('does not let damaged refresh or name envelopes block vault migration', async () => {
+    const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
+    const randomKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const serverKey = randomKey()
+    const otherKey = randomKey()
+
+    try {
+      db.prepare('UPDATE passkey_users SET key_domain_version = 1 WHERE id = ?').run(userId)
+      const badRefresh = await sealVaultValue(otherKey, userId, 'google-refresh-token', { token: 'unreadable' })
+      db.prepare('INSERT INTO google_refresh_vault (user_id, envelope, updated_at) VALUES (?, ?, ?)').run(userId, badRefresh, Date.now())
+      const badName = await sealVaultValue(otherKey, userId, `passkey-name:${credentialId}`, { name: 'unreadable' })
+      db.prepare(`INSERT INTO passkey_credentials (credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key, name_envelope, created_at)
+        VALUES (?, ?, ?, 1, '[]', ?, ?, ?, ?)`).run(credentialId, userId, new Uint8Array([1]), prfSalt, wrappedMasterKey, badName, Date.now())
+
+      const serverHeaders = { ...headers, 'X-Linger-Vault-Key': serverKey }
+      const migrated = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, serverHeaders), env)
+      expect(migrated.status).toBe(200)
+      expect(await migrated.json()).toEqual({ ok: true, migrated: true })
+
+      const userRow = db.prepare('SELECT key_domain_version, account_envelope FROM passkey_users WHERE id = ?').get(userId) as { key_domain_version: number; account_envelope: string }
+      expect(userRow.key_domain_version).toBe(2)
+      await expect(openVaultValue(serverKey, userId, 'account-metadata', userRow.account_envelope)).resolves.toBeDefined()
+      // The unreadable refresh token is dropped for re-consent and the
+      // unreadable label cleared, instead of bricking every later login.
+      expect(db.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').get(userId)).toBeUndefined()
+      expect(db.prepare('SELECT name_envelope FROM passkey_credentials WHERE credential_id = ?').get(credentialId)).toEqual({ name_envelope: null })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('repairs a v2 row still sealed with the legacy key via migration', async () => {
+    const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
+    const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+    try {
+      // Simulate a pre-upgrade client whose registration was recorded as
+      // v2 even though its profile was sealed with the raw master key.
+      db.prepare('UPDATE passkey_users SET key_domain_version = 2 WHERE id = ?').run(userId)
+      const serverHeaders = { ...headers, 'X-Linger-Vault-Key': serverKey }
+
+      const mismatch = await passkeySessionGet({ request: new Request(`${origin}/auth/passkey/session`, { headers: serverHeaders }), env } as unknown as Parameters<typeof passkeySessionGet>[0])
+      expect(mismatch.status).toBe(401)
+      expect(await mismatch.json()).toMatchObject({ code: 'vault_key_mismatch' })
+
+      const migrated = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, serverHeaders), env)
+      expect(migrated.status).toBe(200)
+      expect(await migrated.json()).toEqual({ ok: true, migrated: true })
+
+      const userRow = db.prepare('SELECT key_domain_version, account_envelope FROM passkey_users WHERE id = ?').get(userId) as { key_domain_version: number; account_envelope: string }
+      expect(userRow.key_domain_version).toBe(2)
+      await expect(openVaultValue(serverKey, userId, 'account-metadata', userRow.account_envelope)).resolves.toBeDefined()
+
+      const postCheck = await passkeySessionGet({ request: new Request(`${origin}/auth/passkey/session`, { headers: serverHeaders }), env } as unknown as Parameters<typeof passkeySessionGet>[0])
+      expect(postCheck.status).toBe(200)
+    } finally {
+      db.close()
+    }
+  })
 })

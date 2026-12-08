@@ -355,8 +355,12 @@ export async function registrationVerify(request: Request, env: Env): Promise<Re
     const transports = transportList((body.response as RegistrationResponseJSON).response.transports)
     const now = Date.now()
     const initialProfile = await sealVaultValue(vaultKey, challenge.user_id, 'account-metadata', {})
+    // Only a client that explicitly asserts the domain-separated protocol
+    // may be recorded as v2; a pre-upgrade client omits the field and its
+    // (raw-key-sealed) profile must stay v1 so it migrates on next login.
+    const keyDomainVersion = body.keyDomainVersion === 2 ? 2 : 1
     await env.AUTH_DB.batch([
-      env.AUTH_DB.prepare('INSERT INTO passkey_users (id, account_envelope, revision, key_domain_version, created_at) VALUES (?, ?, 0, 2, ?)').bind(challenge.user_id, initialProfile, now),
+      env.AUTH_DB.prepare('INSERT INTO passkey_users (id, account_envelope, revision, key_domain_version, created_at) VALUES (?, ?, 0, ?, ?)').bind(challenge.user_id, initialProfile, keyDomainVersion, now),
       env.AUTH_DB.prepare('INSERT INTO passkey_credentials (credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(credentialIdValue, challenge.user_id, credentialPublicKey, count, transports, challenge.prf_salt, body.wrappedMasterKey, now),
     ])
@@ -762,6 +766,17 @@ export async function revokeOtherSessions(
   return jsonResponse({ ok: true, revoked: handles.length })
 }
 
+async function resetDiaryWriterVaultMetadata(env: Env, userId: string): Promise<void> {
+  try {
+    // Optional call: a not-yet-redeployed Worker may not implement it yet.
+    // The writer also drops undecryptable caches on read, so a failed
+    // reset here is recoverable rather than fatal.
+    await env.DIARY_WRITER?.getByName(userId).resetVaultMetadata?.(userId)
+  } catch {
+    console.warn('DiaryWriter vault metadata reset failed')
+  }
+}
+
 export async function migrateVaultKeyDomain(request: Request, env: Env): Promise<Response> {
   const rejected = sameOrigin(request, env)
   if (rejected) return rejected
@@ -789,45 +804,62 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
   ).bind(session.userId).first<{ account_envelope: string | null; revision: number; key_domain_version: number }>()
   if (!userRow?.account_envelope) return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  if (userRow.key_domain_version >= 2) {
+  // The profile envelope proves which key currently seals it: the legacy
+  // master key (v1, or a v2 row misflagged by a client that predates domain
+  // separation) or the domain-separated server key (already migrated).
+  let profile: unknown
+  let profileSealedWithLegacy = false
+  try {
+    profile = await openVaultValue<unknown>(legacyVaultKey, session.userId, 'account-metadata', userRow.account_envelope)
+    profileSealedWithLegacy = true
+  } catch {
     try {
-      await openVaultValue<unknown>(serverKey, session.userId, 'account-metadata', userRow.account_envelope)
-      return jsonResponse({ ok: true, migrated: false })
+      profile = await openVaultValue<unknown>(serverKey, session.userId, 'account-metadata', userRow.account_envelope)
     } catch {
       return jsonResponse({ error: 'Unauthorized' }, 401)
     }
   }
 
-  let profile: unknown
-  try {
-    profile = await openVaultValue<unknown>(legacyVaultKey, session.userId, 'account-metadata', userRow.account_envelope)
-  } catch {
-    try {
-      await openVaultValue<unknown>(serverKey, session.userId, 'account-metadata', userRow.account_envelope)
-      return jsonResponse({ ok: true, migrated: false })
-    } catch {
-      return jsonResponse({ error: 'Unauthorized' }, 401)
-    }
+  if (!profileSealedWithLegacy && userRow.key_domain_version >= 2) {
+    // Already current. Retry the cache reset so a reset that failed during
+    // the original migration is not lost behind the version flag.
+    await resetDiaryWriterVaultMetadata(env, session.userId)
+    return jsonResponse({ ok: true, migrated: false })
   }
 
   const statements: D1PreparedStatement[] = []
-  const newAccountEnvelope = await sealVaultValue(serverKey, session.userId, 'account-metadata', profile)
+  const newAccountEnvelope = profileSealedWithLegacy
+    ? await sealVaultValue(serverKey, session.userId, 'account-metadata', profile)
+    : userRow.account_envelope
   statements.push(
     env.AUTH_DB.prepare(
-      'UPDATE passkey_users SET account_envelope = ?, revision = revision + 1, key_domain_version = 2 WHERE id = ? AND revision = ? AND key_domain_version = 1',
-    ).bind(newAccountEnvelope, session.userId, userRow.revision),
+      'UPDATE passkey_users SET account_envelope = ?, revision = revision + 1, key_domain_version = 2 WHERE id = ? AND revision = ? AND key_domain_version = ?',
+    ).bind(newAccountEnvelope, session.userId, userRow.revision, userRow.key_domain_version),
   )
 
   const refreshRow = await env.AUTH_DB.prepare(
     'SELECT envelope FROM google_refresh_vault WHERE user_id = ?',
   ).bind(session.userId).first<{ envelope: string | null }>()
   if (refreshRow?.envelope) {
-    const refreshValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, 'google-refresh-token', refreshRow.envelope)
-    const newRefreshEnvelope = await sealVaultValue(serverKey, session.userId, 'google-refresh-token', refreshValue)
-    statements.push(
-      env.AUTH_DB.prepare('UPDATE google_refresh_vault SET envelope = ? WHERE user_id = ?')
-        .bind(newRefreshEnvelope, session.userId),
-    )
+    try {
+      const refreshValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, 'google-refresh-token', refreshRow.envelope)
+      const newRefreshEnvelope = await sealVaultValue(serverKey, session.userId, 'google-refresh-token', refreshValue)
+      statements.push(
+        env.AUTH_DB.prepare('UPDATE google_refresh_vault SET envelope = ? WHERE user_id = ?')
+          .bind(newRefreshEnvelope, session.userId),
+      )
+    } catch {
+      try {
+        await openVaultValue<unknown>(serverKey, session.userId, 'google-refresh-token', refreshRow.envelope)
+        // Already sealed with the server key (partial earlier migration).
+      } catch {
+        // Unreadable under either key: drop the row so re-consent can
+        // replace it instead of blocking migration (and login) forever.
+        statements.push(
+          env.AUTH_DB.prepare('DELETE FROM google_refresh_vault WHERE user_id = ?').bind(session.userId),
+        )
+      }
+    }
   }
 
   const credRows = await env.AUTH_DB.prepare(
@@ -835,22 +867,46 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
   ).bind(session.userId).all<{ credential_id: string; name_envelope: string }>()
   for (const cred of credRows.results) {
     const purpose = `passkey-name:${cred.credential_id}`
-    const nameValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, purpose, cred.name_envelope)
-    const newNameEnvelope = await sealVaultValue(serverKey, session.userId, purpose, nameValue)
-    statements.push(
-      env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = ? WHERE credential_id = ? AND user_id = ?')
-        .bind(newNameEnvelope, cred.credential_id, session.userId),
-    )
+    try {
+      const nameValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, purpose, cred.name_envelope)
+      const newNameEnvelope = await sealVaultValue(serverKey, session.userId, purpose, nameValue)
+      statements.push(
+        env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = ? WHERE credential_id = ? AND user_id = ?')
+          .bind(newNameEnvelope, cred.credential_id, session.userId),
+      )
+    } catch {
+      try {
+        await openVaultValue<unknown>(serverKey, session.userId, purpose, cred.name_envelope)
+        // Already sealed with the server key.
+      } catch {
+        // A damaged label must not block migration; credential listing
+        // already tolerates a missing name.
+        statements.push(
+          env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = NULL WHERE credential_id = ? AND user_id = ?')
+            .bind(cred.credential_id, session.userId),
+        )
+      }
+    }
   }
 
   const results = await env.AUTH_DB.batch(statements)
   if (!results[0]?.success || results[0].meta.changes !== 1) {
+    // A concurrent login may have completed the migration first; if the
+    // server key now opens the profile, this attempt is already satisfied.
+    const current = await env.AUTH_DB.prepare(
+      'SELECT account_envelope, key_domain_version FROM passkey_users WHERE id = ?',
+    ).bind(session.userId).first<{ account_envelope: string | null; key_domain_version: number }>()
+    if (current?.account_envelope && current.key_domain_version >= 2) {
+      try {
+        await openVaultValue<unknown>(serverKey, session.userId, 'account-metadata', current.account_envelope)
+        await resetDiaryWriterVaultMetadata(env, session.userId)
+        return jsonResponse({ ok: true, migrated: false })
+      } catch { /* fall through to the conflict response */ }
+    }
     return jsonResponse({ error: 'Vault migration conflicted; please retry' }, 409)
   }
 
-  await env.DIARY_WRITER?.getByName(session.userId).resetVaultMetadata(session.userId).catch(() => {
-    console.warn('DiaryWriter vault metadata reset failed')
-  })
+  await resetDiaryWriterVaultMetadata(env, session.userId)
 
   return jsonResponse({ ok: true, migrated: true })
 }

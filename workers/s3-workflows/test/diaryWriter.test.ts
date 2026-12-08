@@ -145,6 +145,63 @@ describe('account-scoped diary mutations', () => {
     })
   })
 
+  it('resetVaultMetadata clears the folder, file-id pool and per-date caches', async () => {
+    const { auth, writer } = await account()
+    const dateKey = await vaultLookupKey(auth.vaultKey, auth.accountKey, 'diary-writer-date', date)
+    const folder = await sealVaultValue(auth.vaultKey, auth.accountKey, 'diary-writer:folder', 'folder-id')
+    const pool = await sealVaultValue(auth.vaultKey, auth.accountKey, 'diary-writer:file-id-pool:v1', ['pooled-1'])
+    const file = await sealVaultValue(auth.vaultKey, auth.accountKey, `diary-writer:file:v2:${dateKey}`, 'file-id')
+    await runInDurableObject(writer, (_instance: DiaryWriter, state) => state.storage.put({
+      folder,
+      'file-id-pool:v1': pool,
+      [`file:v2:${dateKey}`]: file,
+    }))
+
+    await writer.resetVaultMetadata(auth.accountKey)
+
+    const stored = await runInDurableObject(writer, async (_instance: DiaryWriter, state) => ({
+      folder: await state.storage.get('folder'),
+      pool: await state.storage.get('file-id-pool:v1'),
+      file: await state.storage.get(`file:v2:${dateKey}`),
+    }))
+    expect(stored.folder).toBeUndefined()
+    expect(stored.pool).toBeUndefined()
+    expect(stored.file).toBeUndefined()
+  })
+
+  it('resetVaultMetadata still clears writer caches when the S3 reset is refused', async () => {
+    const { auth, writer } = await account()
+    const index = env.S3_SYNC_INDEX.getByName(auth.accountKey)
+    await runInDurableObject(index, (_instance: S3SyncIndex, state) => state.storage.sql.exec(
+      "INSERT INTO jobs (job_id, request_id, state, started_at, workflow_id) VALUES ('job-1', 'req-1', 'running', ?, 'wf-1')",
+      new Date().toISOString(),
+    ))
+    await runInDurableObject(writer, (_instance: DiaryWriter, state) => state.storage.put({
+      folder: 'stale-folder',
+      'file-id-pool:v1': 'stale-pool',
+    }))
+
+    await writer.resetVaultMetadata(auth.accountKey)
+
+    const stored = await runInDurableObject(writer, async (_instance: DiaryWriter, state) => ({
+      folder: await state.storage.get('folder'),
+      pool: await state.storage.get('file-id-pool:v1'),
+    }))
+    expect(stored.folder).toBeUndefined()
+    expect(stored.pool).toBeUndefined()
+  })
+
+  it('drops a folder cache sealed with a superseded key and rebuilds it', async () => {
+    const { auth, service, writer } = await account()
+    const stale = await sealVaultValue(vaultKey(), auth.accountKey, 'diary-writer:folder', 'old-folder')
+    await runInDurableObject(writer, (_instance: DiaryWriter, state) => state.storage.put('folder', stale))
+
+    const folderId = await service.ensureDiaryFolder(auth)
+
+    const stored = await runInDurableObject(writer, async (_instance: DiaryWriter, state) => state.storage.get<string>('folder'))
+    expect(await openVaultValue<string>(auth.vaultKey, auth.accountKey, 'diary-writer:folder', stored!)).toBe(folderId)
+  })
+
   it('rejects a folder id that is not visible to the authenticated Google account', async () => {
     const { auth, service } = await account()
     vi.mocked(drive.listDriveFolders).mockResolvedValue([{ id: 'visible-folder', name: 'Diary' }])
@@ -259,12 +316,16 @@ describe('account-scoped diary mutations', () => {
     expect(reservation).not.toContain(auth.vaultKey)
   })
 
-  it('rejects a tampered versioned cache instead of treating it as a Drive ID', async () => {
+  it('drops a tampered versioned cache instead of treating it as a Drive ID', async () => {
     const { auth, service, writer } = await account()
     await runInDurableObject(writer, (_instance: DiaryWriter, state) => state.storage.put('folder', 'v1.invalid.invalid'))
 
-    await expect(service.ensureDiaryFolder(auth)).rejects.toThrow()
-    expect(drive.ensureFolder).not.toHaveBeenCalled()
+    // The undecryptable value is discarded (never used as a folder ID) and
+    // the folder is rebuilt and revalidated through Drive.
+    const folderId = await service.ensureDiaryFolder(auth)
+    expect(folderId).not.toBe('invalid')
+    const stored = await runInDurableObject(writer, async (_instance: DiaryWriter, state) => state.storage.get<string>('folder'))
+    expect(await openVaultValue<string>(auth.vaultKey, auth.accountKey, 'diary-writer:folder', stored!)).toBe(folderId)
   })
 
   it('allows one of two concurrent first saves and retains one Drive file despite listing lag', async () => {

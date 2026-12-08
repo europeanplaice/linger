@@ -46,26 +46,31 @@ export async function installMockOAuthCredentials(
       let revision = 0;
       const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
       export function getVaultKey(id) { return current && (!id || id === current.internalUserId) ? new Uint8Array(current.rawKey) : null; }
+      async function deriveServerKey(raw) { const material = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveBits']); const bits = await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new TextEncoder().encode('linger/vault-domain/hkdf-sha256/v1'), info: new TextEncoder().encode('linger/server-metadata/v1') }, material, 256); return new Uint8Array(bits); }
       export function getVaultLocalDerivationKey(id) { return current?.internalUserId === id ? current.localDerivationKey : null; }
       export function getVaultUserId() { return current?.internalUserId ?? null; }
       export const getVaultInternalUserId = getVaultUserId;
       export function getVaultRevision() { return revision; }
-      export function clearVaultKey() { revision++; current?.rawKey.fill(0); current = null; }
+      export function clearVaultKey() { revision++; current?.rawKey.fill(0); current?.serverKey?.fill(0); current = null; }
       export function disableVaultHandoff(id) { if (current?.internalUserId === id) current.allowHandoff = false; }
       export function getVaultHandoffKey(id) { return current?.allowHandoff ? getVaultKey(id) : null; }
-      export function vaultKeyHeader(id) { const key = getVaultKey(id); if (!key) return null; try { return b64(key); } finally { key.fill(0); } }
+      export function vaultKeyHeader(id) { if (!current || (id && id !== current.internalUserId) || !current.serverKey) return null; const key = new Uint8Array(current.serverKey); try { return b64(key); } finally { key.fill(0); } }
       export function setVaultKeyHeader(headers, id) { headers.delete('X-Linger-Vault-Key'); headers.delete('X-Linger-Vault-User'); const value = vaultKeyHeader(id); const user = id ?? current?.internalUserId; if (value && user) { headers.set('X-Linger-Vault-Key', value); headers.set('X-Linger-Vault-User', user); } }
-      export function setVaultHeadersForKey(headers, id, key) { headers.set('X-Linger-Vault-Key', b64(key)); headers.set('X-Linger-Vault-User', id); }
-      export function unlockVaultWithKey(id, key, allowHandoff = true) {
+      export async function setVaultHeadersForKey(headers, id, key) { headers.delete('X-Linger-Vault-Key'); headers.delete('X-Linger-Vault-User'); if (key.length !== 32 || !id) return; const serverKey = await deriveServerKey(new Uint8Array(key)); try { headers.set('X-Linger-Vault-Key', b64(serverKey)); headers.set('X-Linger-Vault-User', id); } finally { serverKey.fill(0); } }
+      export async function unlockVaultWithKey(id, key, allowHandoff = true) {
+        if (!id || key.length !== 32) throw new Error('Invalid recovery key');
         clearVaultKey();
         const rawKey = new Uint8Array(key);
         const localDerivationKey = crypto.subtle.importKey('raw', rawKey, 'HKDF', false, ['deriveKey']);
         void localDerivationKey.catch(() => {});
-        current = { internalUserId: id, rawKey, localDerivationKey, allowHandoff };
+        current = { internalUserId: id, rawKey, serverKey: null, localDerivationKey, allowHandoff };
+        const derivedRevision = revision;
+        const serverKey = await deriveServerKey(new Uint8Array(rawKey));
+        try { if (revision === derivedRevision && current?.internalUserId === id) current.serverKey = serverKey; else serverKey.fill(0); } catch { serverKey.fill(0); }
       }
-      ${seedVault ? `unlockVaultWithKey('${userId}', new Uint8Array(32).fill(43));` : ''}
-      export async function unlockWrappedMasterKey(_prf, id) { unlockVaultWithKey(id, new Uint8Array(32).fill(43)); }
-      export async function createWrappedMasterKey(_prf, id, credentialId) { unlockVaultWithKey(id, new Uint8Array(32).fill(43)); return { version: 1, credentialId, hkdfSalt: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }; }
+      ${seedVault ? `void unlockVaultWithKey('${userId}', new Uint8Array(32).fill(43));` : ''}
+      export async function unlockWrappedMasterKey(_prf, id) { await unlockVaultWithKey(id, new Uint8Array(32).fill(43)); }
+      export async function createWrappedMasterKey(_prf, id, credentialId) { await unlockVaultWithKey(id, new Uint8Array(32).fill(43)); return { version: 1, credentialId, hkdfSalt: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }; }
       export async function wrapExistingMasterKey(_prf, id, credentialId) { return { version: 1, credentialId, hkdfSalt: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=', iv: 'AAAAAAAAAAAAAAAA', ciphertext: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' }; }
       export function serializeWrappedMasterKey() { return { wrappedMasterKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', prfSalt: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }; }
       export function parseWrappedMasterKey(payload, credentialId) { return { version: 1, credentialId, hkdfSalt: payload.prfSalt, iv: payload.wrappedMasterKey.slice(0,16), ciphertext: payload.wrappedMasterKey.slice(16) }; }

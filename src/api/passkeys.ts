@@ -211,6 +211,7 @@ export async function registerPasskey(signal?: AbortSignal, email?: string, onPh
       response: serialized,
       assertion,
       rememberDays,
+      keyDomainVersion: 2,
       ...wrappedMasterKey,
     }, envelope.userId, signal)
     if (verified.userId !== envelope.userId) throw new Error('Passkey registration returned a mismatched account')
@@ -223,20 +224,45 @@ export async function registerPasskey(signal?: AbortSignal, email?: string, onPh
 }
 
 export async function migrateLegacyVaultKey(userId: string, rawMasterKey: Uint8Array, signal?: AbortSignal): Promise<void> {
-  const headers = new Headers({ 'Content-Type': 'application/json' })
-  await setVaultHeadersForKey(headers, userId, rawMasterKey)
-  const response = await fetch('/auth/passkey/migrate-vault-key', {
-    method: 'POST',
-    credentials: 'include',
-    cache: 'no-store',
-    redirect: 'error',
-    headers,
-    body: JSON.stringify({ legacyVaultKey: encodeBase64Url(rawMasterKey) }),
-    signal,
-  })
-  if (!response.ok) {
+  // A 409 means a concurrent login won the migration race; retrying once
+  // lets the (now idempotent) server endpoint confirm completion instead
+  // of failing this login.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const headers = new Headers({ 'Content-Type': 'application/json' })
+    await setVaultHeadersForKey(headers, userId, rawMasterKey)
+    const response = await fetch('/auth/passkey/migrate-vault-key', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      redirect: 'error',
+      headers,
+      body: JSON.stringify({ legacyVaultKey: encodeBase64Url(rawMasterKey) }),
+      signal,
+    })
+    if (response.ok) return
     const payload = await response.json().catch(() => null) as { error?: string } | null
+    if (response.status === 409 && attempt === 0) continue
     throw new Error(payload?.error || 'Could not upgrade passkey vault key')
+  }
+}
+
+async function vaultKeyNeedsMigration(userId: string, signal?: AbortSignal): Promise<boolean> {
+  try {
+    const headers = new Headers()
+    setVaultKeyHeader(headers, userId)
+    if (!headers.has('X-Linger-Vault-Key')) return false
+    const response = await fetch('/auth/passkey/session', {
+      headers,
+      credentials: 'include',
+      cache: 'no-store',
+      redirect: 'error',
+      signal,
+    })
+    if (response.ok) return false
+    const payload = await response.json().catch(() => null) as { code?: unknown } | null
+    return payload?.code === 'vault_key_migration_required' || payload?.code === 'vault_key_mismatch'
+  } catch {
+    return false
   }
 }
 
@@ -254,7 +280,10 @@ export async function loginWithPasskey(signal?: AbortSignal, preferImmediate = f
     throwIfAborted(signal)
     if (!verified.userId || !verified.credentialId || !verified.wrapper) throw new Error('Passkey sign-in returned an incomplete vault record')
     await unlockWrappedMasterKey(prfOutput, verified.userId, parseWrappedMasterKey(verified.wrapper, verified.credentialId), () => !signal?.aborted)
-    if (verified.vaultKeyDomain === 1) {
+    // The extra session check runs only when the server explicitly
+    // reported v2, so ordinary logins keep their previous request shape;
+    // it repairs the rare v2 row that is still sealed with the legacy key.
+    if (verified.vaultKeyDomain === 1 || (verified.vaultKeyDomain === 2 && await vaultKeyNeedsMigration(verified.userId, signal))) {
       const masterKey = getVaultKey(verified.userId)
       if (masterKey) {
         try {

@@ -559,17 +559,27 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   }
 
   async resetVaultMetadata(accountKey: string): Promise<void> {
-    await this.env.S3_SYNC_INDEX.getByName(accountKey).resetAllData()
-    const [files, creates, receipts, pending] = await Promise.all([
-      this.ctx.storage.list({ prefix: 'file:' }),
-      this.ctx.storage.list({ prefix: 'create:' }),
-      this.ctx.storage.list({ prefix: UPLOAD_RECEIPT_PREFIX }),
-      this.ctx.storage.list({ prefix: PENDING_UPLOAD_PREFIX }),
-    ])
-    const cacheKeys = ['folder', ...files.keys(), ...creates.keys(), ...receipts.keys(), ...pending.keys()]
-    for (let i = 0; i < cacheKeys.length; i += 128) {
-      await this.ctx.storage.delete(cacheKeys.slice(i, i + 128))
-    }
+    return this.serialize(async () => {
+      // A live S3 backfill makes resetAllData refuse; delete the writer
+      // caches regardless so a failed S3 reset cannot leave every cached
+      // envelope sealed with the superseded key. The S3 reset is retried
+      // on the next (idempotent) migration call.
+      try {
+        await this.env.S3_SYNC_INDEX.getByName(accountKey).resetAllData()
+      } catch {
+        console.warn('S3 sync index reset failed during vault metadata reset')
+      }
+      const [files, creates, receipts, pending] = await Promise.all([
+        this.ctx.storage.list({ prefix: 'file:' }),
+        this.ctx.storage.list({ prefix: 'create:' }),
+        this.ctx.storage.list({ prefix: UPLOAD_RECEIPT_PREFIX }),
+        this.ctx.storage.list({ prefix: PENDING_UPLOAD_PREFIX }),
+      ])
+      const cacheKeys = ['folder', FILE_ID_POOL_KEY, ...files.keys(), ...creates.keys(), ...receipts.keys(), ...pending.keys()]
+      for (let i = 0; i < cacheKeys.length; i += 128) {
+        await this.ctx.storage.delete(cacheKeys.slice(i, i + 128))
+      }
+    })
   }
 
   async mutate(input: DiaryMutationInput): Promise<Response> {
@@ -833,7 +843,15 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       await this.ctx.storage.delete(storageKey)
       return undefined
     }
-    return openVaultValue<T>(auth.vaultKey, auth.accountKey, `diary-writer:${storageKey}`, envelope)
+    try {
+      return await openVaultValue<T>(auth.vaultKey, auth.accountKey, `diary-writer:${storageKey}`, envelope)
+    } catch {
+      // Sealed with a superseded key (e.g. the vault domain migration ran
+      // while this reset was missed): drop it and let the caller rebuild
+      // the value from Drive instead of failing every operation.
+      await this.ctx.storage.delete(storageKey)
+      return undefined
+    }
   }
 
   private async migrateDateMetadata(oldKey: string, newKey: string, auth: DiaryWriterAuth): Promise<void> {

@@ -111,9 +111,9 @@ window.open = (url?: string | URL, target?: string) => {
   return null
 }
 
-function doRender() {
+async function doRender() {
   if (currentToken) {
-    if (getVaultUserId() !== 'editor-harness-vault') unlockVaultWithKey('editor-harness-vault', new Uint8Array(32).fill(23))
+    if (getVaultUserId() !== 'editor-harness-vault') await unlockVaultWithKey('editor-harness-vault', new Uint8Array(32).fill(23))
     if (getAccountSnapshot().verifiedEmail !== 'test@example.com') setActiveAccount('email:test@example.com', false, 'test@example.com')
   }
   root.render(

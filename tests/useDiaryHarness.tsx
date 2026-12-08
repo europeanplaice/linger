@@ -129,7 +129,7 @@ window.diaryHarness = {
   q: (...responses) => queue.push(...responses),
   calls: () => [...fetchCalls],
   clearCalls: () => fetchCalls.splice(0),
-  start: () => {
+  start: async () => {
     // The initial list and today read can arrive in either order, or today's
     // read can be served by cache. Keep their fixtures separate from the FIFO.
     if (queue[0]?.status === 404 && queue[1]?.status === 200) {
@@ -138,7 +138,7 @@ window.diaryHarness = {
     }
     if (currentEmail) {
       setOAuthCredentials({ accessToken: 'harness-token', idToken: 'harness-id', expiresAt: Date.now() + 60 * 60 * 1000 })
-      unlockVaultWithKey(`harness:${currentEmail}`, new Uint8Array(32).fill(17))
+      await unlockVaultWithKey(`harness:${currentEmail}`, new Uint8Array(32).fill(17))
       setActiveAccount(`email:${encodeURIComponent(currentEmail)}`, false, currentEmail)
     } else {
       clearVaultKey()

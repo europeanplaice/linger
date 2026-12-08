@@ -263,9 +263,9 @@ async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promis
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
     let response = await requestSession()
-    if (response.status === 409) {
+    if (response.status === 409 || response.status === 401) {
       const conflict = await response.json().catch(() => null) as { code?: unknown } | null
-      if (conflict?.code === 'vault_key_migration_required') {
+      if (conflict?.code === 'vault_key_migration_required' || conflict?.code === 'vault_key_mismatch') {
         await migrateLegacyVaultKey(userId, rawKey, AbortSignal.timeout(REQUEST_TIMEOUT_MS))
         response = await requestSession()
       }
