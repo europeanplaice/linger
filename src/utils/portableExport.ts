@@ -60,6 +60,7 @@ export function exportPortableHtml(entries: DiaryExportEntry[], options?: Portab
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; img-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-${VIEWER_SCRIPT_SHA256}'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
   <title>${safeTitle}</title>
   <style>
     :root {

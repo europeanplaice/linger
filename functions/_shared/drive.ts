@@ -518,6 +518,42 @@ export async function getDiaryFileMeta(
   return meta
 }
 
+function isExpectedJsonFile(meta: DriveFileMeta, folderId: string, expectedName: string): boolean {
+  return meta.name === expectedName
+    && meta.mimeType === 'application/json'
+    && meta.trashed !== true
+    && Array.isArray(meta.parents)
+    && meta.parents.includes(folderId)
+}
+
+export async function getJsonFileMeta(
+  token: string,
+  sessionId: string,
+  session: SessionData,
+  env: Env,
+  fileId: string,
+  expectedName: string,
+  folderOptions?: EnsureFolderOptions,
+): Promise<DriveFileMeta> {
+  const usedCachedFolder = Boolean(session.folder_id && !folderOptions?.discoverByName && !folderOptions?.withinCoordinator)
+  const [folderId, meta] = await Promise.all([
+    ensureFolder(token, sessionId, session, env, { ...folderOptions, allowCached: true }),
+    getEntryMeta(token, fileId),
+  ])
+
+  if (!isExpectedJsonFile(meta, folderId, expectedName)) {
+    if (usedCachedFolder) {
+      const freshFolderId = await ensureFolder(token, sessionId, session, env, { ...folderOptions, allowCached: false })
+      if (isExpectedJsonFile(meta, freshFolderId, expectedName)) {
+        return meta
+      }
+    }
+    throw new DriveError(404, 'not_found')
+  }
+
+  return meta
+}
+
 function serializeEntry(entry: DiaryEntry): string {
   return entry.content
 }

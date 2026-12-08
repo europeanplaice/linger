@@ -72,5 +72,6 @@ describe('portableExport utility', () => {
     expect(cspMatch).toBeTruthy();
     expect(cspMatch![1]).toContain(`script-src 'sha256-${expectedHash}'`);
     expect(cspMatch![1]).toContain("connect-src 'none'");
+    expect(html).toContain('<meta name="referrer" content="no-referrer">');
   });
 });

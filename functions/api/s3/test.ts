@@ -24,7 +24,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   if (!parsed.ok) {
     return parsed.reason === 'too_large'
       ? jsonResponse({ ok: false, error: 'Request too large' }, 413)
-      : jsonResponse({ ok: false, error: 'Invalid JSON' })
+      : jsonResponse({ ok: false, error: 'Invalid JSON' }, 400)
   }
   const body = parsed.value
 

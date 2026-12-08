@@ -49,14 +49,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (body.refreshToken !== undefined) return jsonResponse({ error: 'Invalid credential' }, 400)
 
   const secure = !env.SESSION_DOMAIN.startsWith('http://')
-  const pendingCookie = parsePendingRefreshCookie(request)
+  const pendingCookie = parsePendingRefreshCookie(request, secure)
   let pendingToken: string | null = null
+  let shouldClearPendingCookie = false
   if (pendingCookie) {
     pendingToken = await openPendingRefreshToken(pendingCookie, session.google_sub, env)
     if (!pendingToken) {
-      return jsonResponse({ error: 'Google authorization expired' }, 401, {
-        'Set-Cookie': clearPendingRefreshCookie(secure),
-      })
+      shouldClearPendingCookie = true
     }
   }
 
@@ -66,7 +65,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (pendingToken) token = pendingToken
     else {
       const row = await env.AUTH_DB.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').bind(session.user_id).first<{ envelope: string }>()
-      if (!row) return jsonResponse({ error: 'Google authorization required' }, 401)
+      if (!row) {
+        return jsonResponse(
+          { error: shouldClearPendingCookie ? 'Google authorization expired' : 'Google authorization required' },
+          401,
+          shouldClearPendingCookie ? { 'Set-Cookie': clearPendingRefreshCookie(secure) } : undefined,
+        )
+      }
       previousEnvelope = row.envelope
       const stored = await openVaultValue<StoredRefresh>(key, session.user_id, 'google-refresh-token', row.envelope)
       if (!stored || typeof stored.token !== 'string' || !stored.token) throw new Error('Invalid stored credential')
@@ -79,7 +84,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     })
     if (!response.ok) {
       const permanent = response.status === 400 || response.status === 401
-      const extraHeaders = permanent && pendingCookie ? { 'Set-Cookie': clearPendingRefreshCookie(secure) } : undefined
+      const extraHeaders = (shouldClearPendingCookie || (permanent && pendingToken))
+        ? { 'Set-Cookie': clearPendingRefreshCookie(secure) }
+        : undefined
       return jsonResponse({ error: 'Google authorization unavailable' }, permanent ? 401 : 503, extraHeaders)
     }
     const result = await response.json() as { access_token?: unknown; id_token?: unknown; expires_in?: unknown; refresh_token?: unknown }
@@ -92,7 +99,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     ])
     if (idCheck.status === 'rejected') throw idCheck.reason
     const claims = idCheck.value
-    if (claims.sub !== session.google_sub) return jsonResponse({ error: 'Google account mismatch' }, 401)
+    if (claims.sub !== session.google_sub) {
+      return jsonResponse(
+        { error: 'Google account mismatch' },
+        401,
+        (shouldClearPendingCookie || pendingToken) ? { 'Set-Cookie': clearPendingRefreshCookie(secure) } : undefined,
+      )
+    }
     if (accessCheck.status === 'rejected') throw accessCheck.reason
     const active = await getSession(id, env, key)
     if (!active && await isSessionRevoked(id, env)) return revoked()
@@ -112,11 +125,17 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return jsonResponse(
       { accessToken: result.access_token, idToken: result.id_token, expiresAt: Date.now() + result.expires_in * 1000 },
       200,
-      pendingCookie
+      (pendingCookie || shouldClearPendingCookie)
         ? { 'Cache-Control': 'no-store', 'Set-Cookie': clearPendingRefreshCookie(secure) }
         : { 'Cache-Control': 'no-store' },
     )
   } catch {
-    return jsonResponse({ error: 'Google authorization unavailable' }, 503, { 'Cache-Control': 'no-store' })
+    return jsonResponse(
+      { error: 'Google authorization unavailable' },
+      503,
+      shouldClearPendingCookie
+        ? { 'Cache-Control': 'no-store', 'Set-Cookie': clearPendingRefreshCookie(secure) }
+        : { 'Cache-Control': 'no-store' },
+    )
   }
 }

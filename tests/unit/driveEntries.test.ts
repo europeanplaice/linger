@@ -81,6 +81,42 @@ test.describe('driveEntries proxy API', () => {
     expect((fetchMock.calls[1].init?.headers as Record<string, string>)?.Authorization).toBe('Bearer test-access-token')
   })
 
+  test('searchEntries uses the token verified by folder resolution during a concurrent credential swap', async () => {
+    const credentials = (token: string) => ({ accessToken: token, idToken: `${token}-id`, expiresAt: Date.now() + 120_000 })
+    setOAuthCredentials(credentials('verified'))
+    const fetch = vi.fn()
+      .mockImplementationOnce(async () => {
+        setOAuthCredentials(credentials('different'))
+        return jsonResponse({ folderId: 'folder-123' })
+      })
+      .mockResolvedValueOnce(jsonResponse({ files: [{ id: 'e-1', name: 'diary-2026-05-01.txt', version: '1' }] }))
+    vi.stubGlobal('fetch', fetch)
+
+    await searchEntries('hello')
+
+    expect(new Headers(fetch.mock.calls[1][1].headers).get('Authorization')).toBe('Bearer verified')
+    expect(fetch.mock.calls[1][1].referrerPolicy).toBe('no-referrer')
+  })
+
+  test('searchEntries re-verifies refreshed credentials with Linger before retrying a Drive 401', async () => {
+    const credentials = (token: string) => ({ accessToken: token, idToken: `${token}-id`, expiresAt: Date.now() + 120_000 })
+    setOAuthCredentials(credentials('old'))
+    const files = [{ id: 'e-1', name: 'diary-2026-05-01.txt', version: '1' }]
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ folderId: 'folder-123' }))
+      .mockImplementationOnce(async () => {
+        setOAuthCredentials(credentials('new'))
+        return textResponse('', 401)
+      })
+      .mockResolvedValueOnce(jsonResponse({ folderId: 'folder-123' }))
+      .mockResolvedValueOnce(jsonResponse({ files }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(searchEntries('hello')).resolves.toEqual(files)
+    expect(fetch.mock.calls[2][0]).toBe('/api/drive/folders?current=1')
+    expect(new Headers(fetch.mock.calls[3][1].headers).get('Authorization')).toBe('Bearer new')
+  })
+
   test('loads metadata from Linger and downloads only with a Google access token', async () => {
     const entry = { date: '2026-04-29', content: 'today' }
     const meta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '3' }

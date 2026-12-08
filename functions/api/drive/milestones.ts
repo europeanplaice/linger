@@ -1,6 +1,6 @@
 import type { Env, Data } from '../../_shared/session'
 import { jsonResponse, saveSession } from '../../_shared/session'
-import { DriveError, ensureFolder, findJsonFiles, readJsonFile, writeJsonFile, trashEntry } from '../../_shared/drive'
+import { DriveError, describeDriveError, ensureFolder, findJsonFiles, getJsonFileMeta, readJsonFile, writeJsonFile, trashEntry } from '../../_shared/drive'
 import { readBoundedJson } from '../../_shared/requestBody'
 
 const FILE_NAME = 'milestones.json'
@@ -258,6 +258,16 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   }
 
   if (session.milestones_file_id !== fileId) {
+    try {
+      await getJsonFileMeta(accessToken, sessionId, session, context.env, fileId, FILE_NAME)
+    } catch (e) {
+      if (e instanceof DriveError) {
+        if (e.status === 404) return jsonResponse({ error: 'Invalid file ID' }, 404)
+        return jsonResponse({ error: describeDriveError(e) }, e.status)
+      }
+      console.error('milestones.ts: POST failed')
+      return jsonResponse({ error: 'Internal server error' }, 500)
+    }
     session.milestones_file_id = fileId
     const saving = saveSession(sessionId, { ...session }, context.env).catch(() => {
       console.error('milestones.ts: Failed to persist milestones file id')

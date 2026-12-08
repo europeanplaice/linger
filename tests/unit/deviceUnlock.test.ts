@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { onRequestDelete, onRequestGet, onRequestPost } from '../../functions/auth/passkey/device-unlock'
 import { onRequestPost as onLogout } from '../../functions/auth/logout'
+import * as authStore from '../../functions/_shared/authStore'
 import { sessionStorageId } from '../../functions/_shared/authStore'
 import { DEVICE_UNLOCK_COOKIE, DEVICE_UNLOCK_PATH } from '../../functions/_shared/deviceUnlock'
 import { createPasskeyTestEnv } from '../helpers/passkeyAuth'
@@ -168,6 +169,28 @@ describe('device unlock handler', () => {
         }),
       } as never)
       expect(response.status).toBe(413)
+    } finally { db.close() }
+  })
+
+  it('isolates DELETE rate limiting from GET/POST so revoking device unlock is not blocked by read saturation', async () => {
+    const { env, db, confirm, issue, restore, revoke } = await fixture()
+    try {
+      confirm(1)
+      const issued = await issue(1)
+      const grant = await issued.json() as Grant
+      const cookie = grantCookie(issued)
+      const spy = vi.spyOn(authStore, 'checkAuthRateLimit')
+        .mockImplementation(async (_req, _env, action) => (
+          action === 'device-unlock' ? { allowed: false, retryAfter: 60 } : { allowed: true }
+        ))
+      try {
+        expect((await restore(grant.id, cookie)).status).toBe(429)
+        const deleted = await revoke(grant.id, cookie)
+        expect(deleted.status).toBe(200)
+        expect(spy).toHaveBeenLastCalledWith(expect.any(Request), env, 'device-unlock-revoke', 60, 300_000)
+      } finally {
+        spy.mockRestore()
+      }
     } finally { db.close() }
   })
 })

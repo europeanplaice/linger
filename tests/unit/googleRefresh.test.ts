@@ -110,7 +110,7 @@ describe('encrypted Google refresh credential', () => {
     db.close()
   })
 
-  it('rejects raw refreshToken in JSON body and credentials belonging to a different Google account', async () => {
+  it('rejects raw refreshToken in JSON body and ignores mismatched or expired pending cookies when vault is empty', async () => {
     const { env, db, headers } = await createPasskeyTestEnv({ google_sub: 'google-user' })
     const rawBodyReq = new Request('https://example.com/auth/refresh', {
       method: 'POST', headers: { ...headers, Origin: 'https://example.com' }, body: JSON.stringify({ refreshToken: 'secret' }),
@@ -127,7 +127,63 @@ describe('encrypted Google refresh credential', () => {
     expect(mismatchRes.status).toBe(401)
     expect(mismatchRes.headers.get('Set-Cookie')).toContain('__Secure-linger_oauth_refresh=;')
     expect(db.prepare('SELECT COUNT(*) AS n FROM google_refresh_vault').get()).toEqual({ n: 0 })
-    db.close()
+
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(Date.now())
+      const sealedExpiring = await sealPendingRefreshToken('secret', 'google-user', env)
+      vi.setSystemTime(Date.now() + 301_000)
+      const expiredReq = new Request('https://example.com/auth/refresh', {
+        method: 'POST',
+        headers: { ...headers, Cookie: `${headers.Cookie}; ${makePendingRefreshCookie(sealedExpiring).split(';')[0]}`, Origin: 'https://example.com' },
+        body: '{}',
+      })
+      const expiredRes = await onRequestPost({ env, request: expiredReq } as never)
+      expect(expiredRes.status).toBe(401)
+      expect(expiredRes.headers.get('Set-Cookie')).toContain('__Secure-linger_oauth_refresh=;')
+    } finally {
+      vi.useRealTimers()
+      db.close()
+    }
+  })
+
+  it('ignores non-__Secure- pending cookies on HTTPS and clears mismatched cookies when refreshing from the vault', async () => {
+    const { env, db, headers, key, userId } = await createPasskeyTestEnv({ google_sub: 'google-user' })
+    try {
+      const envelope = await sealVaultValue(key, userId, 'google-refresh-token', { token: 'vault-refresh' })
+      db.prepare('INSERT INTO google_refresh_vault (user_id, envelope, updated_at) VALUES (?, ?, ?)').run(userId, envelope, Date.now())
+      mocks.id.mockResolvedValue({ sub: 'google-user' })
+      mocks.access.mockResolvedValue(3600)
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(Response.json({ access_token: 'access', id_token: 'id', expires_in: 3600 }))
+        .mockResolvedValueOnce(Response.json({ access_token: 'access', id_token: 'id', expires_in: 3600 }))
+      vi.stubGlobal('fetch', fetchMock)
+
+      const sealedForSelf = await sealPendingRefreshToken('tossed-refresh', 'google-user', env)
+      const nonSecureRes = await onRequestPost({
+        env,
+        request: new Request('https://example.com/auth/refresh', {
+          method: 'POST',
+          headers: { ...headers, Cookie: `${headers.Cookie}; linger_oauth_refresh=${encodeURIComponent(sealedForSelf)}`, Origin: 'https://example.com' },
+          body: '{}',
+        }),
+      } as never)
+      expect(nonSecureRes.status).toBe(200)
+      expect(new URLSearchParams(fetchMock.mock.calls[0][1].body).get('refresh_token')).toBe('vault-refresh')
+
+      const sealedForOther = await sealPendingRefreshToken('other-refresh', 'other-user', env)
+      const mismatchWithVaultRes = await onRequestPost({
+        env,
+        request: new Request('https://example.com/auth/refresh', {
+          method: 'POST',
+          headers: { ...headers, Cookie: `${headers.Cookie}; ${makePendingRefreshCookie(sealedForOther).split(';')[0]}`, Origin: 'https://example.com' },
+          body: '{}',
+        }),
+      } as never)
+      expect(mismatchWithVaultRes.status).toBe(200)
+      expect(mismatchWithVaultRes.headers.get('Set-Cookie')).toContain('__Secure-linger_oauth_refresh=;')
+      expect(new URLSearchParams(fetchMock.mock.calls[1][1].body).get('refresh_token')).toBe('vault-refresh')
+    } finally { db.close() }
   })
 
   it('clears saved credentials when a Google security event revokes sessions', async () => {

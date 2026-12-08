@@ -188,6 +188,16 @@ describe('OAuth callback popup flow', () => {
     db.close()
   })
 
+  it('clears stale pending refresh cookies when a normal popup callback returns no refresh_token', async () => {
+    mockTokenResponse()
+    const { env, db } = await makeEnv()
+    const response = await onRequestGet({ request: callbackRequest({ code: 'abc', state: 'valid-state' }), env } as never)
+    expect(response.status).toBe(200)
+    const setCookies = response.headers.getSetCookie().join('\n')
+    expect(setCookies).toContain('__Secure-linger_oauth_refresh=; HttpOnly; Secure; SameSite=Strict; Path=/auth/refresh; Max-Age=0')
+    db.close()
+  })
+
   it('rejects OAuth state missing a nonce or containing malformed JSON (fail-closed)', async () => {
     mockTokenResponse()
     const first = await makeEnv()

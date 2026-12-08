@@ -30,6 +30,7 @@ vi.mock('../../functions/_shared/drive', async (importOriginal) => ({
   getEntryContent: vi.fn().mockResolvedValue({ date: '2026-05-01', content: 'hi', updated_at: '' }),
   getEntryMeta: vi.fn().mockResolvedValue({ id: 'entry-1', name: 'diary-2026-05-01.json', version: '8' }),
   getDiaryFileMeta: vi.fn().mockResolvedValue({ id: 'entry-1', name: 'diary-2026-05-01.json', version: '8' }),
+  getJsonFileMeta: vi.fn().mockResolvedValue({ id: 'milestonesFileId123', name: 'milestones.json', mimeType: 'application/json' }),
   ensureFolder: vi.fn().mockResolvedValue('folder-1'),
   saveEntry: vi.fn().mockResolvedValue({ id: 'entry-1', name: 'diary-2026-05-01.json', version: '9' }),
   listRevisions: vi.fn().mockResolvedValue([]),
@@ -349,7 +350,7 @@ describe('milestones handler', () => {
     expect(drive.readJsonFile).not.toHaveBeenCalled()
   })
 
-  it('persists milestones_file_id and notifies sync on POST /api/drive/milestones', async () => {
+  it('validates and persists milestones_file_id and notifies sync on POST /api/drive/milestones', async () => {
     const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
     const ctx = makeContext({
       request: new Request('http://localhost/api/drive/milestones', {
@@ -362,8 +363,43 @@ describe('milestones handler', () => {
     const res = await onPostMilestones(ctx as any)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
+    expect(drive.getJsonFileMeta).toHaveBeenCalledWith('tok', 'sid', expect.any(Object), expect.any(Object), 'milestonesFileId123', 'milestones.json')
     expect(sessionStore.saveSession).toHaveBeenCalledOnce()
     expect(notifySyncEvent).toHaveBeenCalledWith(expect.objectContaining({ event: { type: 'MILESTONES_UPDATED' } }))
+  })
+
+  it('rejects unauthorized or non-matching fileId on POST /api/drive/milestones without saving', async () => {
+    vi.mocked(drive.getJsonFileMeta).mockRejectedValueOnce(new drive.DriveError(404, 'not_found'))
+    const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/milestones', {
+        method: 'POST',
+        body: JSON.stringify({ fileId: 'outsideDiaryFile123' }),
+      }),
+      data: { accessToken: 'tok', sessionId: 'sid', session: { user_id: 'u1' } },
+      env: { S3_WORKFLOW_SERVICE: { notifySyncEvent } },
+    })
+    const res = await onPostMilestones(ctx as any)
+    expect(res.status).toBe(404)
+    expect(sessionStore.saveSession).not.toHaveBeenCalled()
+    expect(notifySyncEvent).not.toHaveBeenCalled()
+  })
+
+  it('skips getJsonFileMeta on POST /api/drive/milestones when session already holds fileId', async () => {
+    const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/milestones', {
+        method: 'POST',
+        body: JSON.stringify({ fileId: 'milestonesFileId123' }),
+      }),
+      data: { accessToken: 'tok', sessionId: 'sid', session: { user_id: 'u1', milestones_file_id: 'milestonesFileId123' } },
+      env: { S3_WORKFLOW_SERVICE: { notifySyncEvent } },
+    })
+    const res = await onPostMilestones(ctx as any)
+    expect(res.status).toBe(200)
+    expect(drive.getJsonFileMeta).not.toHaveBeenCalled()
+    expect(sessionStore.saveSession).not.toHaveBeenCalled()
+    expect(notifySyncEvent).toHaveBeenCalledOnce()
   })
 
   it('rejects oversized search and milestones PUT bodies with 413', async () => {

@@ -37,7 +37,7 @@ import { recollectionHint } from '../utils/recollectionHint'
 import { weightedOrder } from '../utils/serendipityWeights'
 import { loadSeen } from '../utils/serendipitySeen'
 import { receiveSharedText } from '../utils/share'
-import { TokenExpiredError, migrateExtensions } from '../api/driveEntries'
+import { TokenExpiredError, clearCachedFolderId, migrateExtensions } from '../api/driveEntries'
 import { hasPendingMilestones, useMilestones } from '../hooks/useMilestones'
 import { useTfIdfSearch } from '../hooks/useTfIdfSearch'
 import type { BulkOperation, DiarySocketClientMessage, LoadedDiaryEntry } from '../types'
@@ -363,6 +363,7 @@ export function AuthenticatedApp({
       if (event.action === 'added') setSocketToast({ message: t.app.passkeyAddedToast })
       else if (event.action === 'deleted') setSocketToast({ message: t.app.passkeyDeletedToast })
     } else if (event.type === 'FOLDER_CHANGED') {
+      clearCachedFolderId()
       setSocketToast({ message: t.app.folderChangedToast })
       const refresh = diary.refreshSocketEntries(undefined, true)
       setFolderRequest(refresh)

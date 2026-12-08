@@ -1,4 +1,4 @@
-import { apiFetch } from './driveEntries'
+import { apiFetch, clearCachedFolderId } from './driveEntries'
 import type { DiaryFolderSharing } from '../types'
 
 export interface DiaryFolderCandidate {
@@ -46,10 +46,12 @@ export async function getCurrentDiaryFolderSharing(signal: AbortSignal): Promise
 export async function selectDiaryFolder(
   folderId: string, signal?: AbortSignal, allowEmpty = false, acknowledgeSharing?: Exclude<DiaryFolderSharing, 'private'>,
 ): Promise<{ selectedFolderId: string }> {
-  return folderRequest<{ selectedFolderId: string }>('/api/drive/folders', {
+  const result = await folderRequest<{ selectedFolderId: string }>('/api/drive/folders', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ folderId, allowEmpty, acknowledgeSharing }),
     signal,
   })
+  clearCachedFolderId()
+  return result
 }

@@ -1,5 +1,5 @@
 import type { Env } from '../_shared/session'
-import { clearOAuthStateCookie, clearOAuthPkceCookie, makePendingRefreshCookie, parseOAuthStateCookie, parseOAuthPkceCookie, sealPendingRefreshToken, jsonResponse } from '../_shared/session'
+import { clearOAuthStateCookie, clearOAuthPkceCookie, clearPendingRefreshCookie, makePendingRefreshCookie, parseOAuthStateCookie, parseOAuthPkceCookie, sealPendingRefreshToken, jsonResponse } from '../_shared/session'
 import { authorizePasskeyRecovery, consumeOAuthState } from '../_shared/authStore'
 import { verifyGoogleIdToken } from '../_shared/google'
 
@@ -232,6 +232,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const headers = new Headers(response.headers)
     headers.append('Set-Cookie', clearOAuthPkceCookie(secure, cookieState))
     if (pendingRefreshCookie) headers.append('Set-Cookie', pendingRefreshCookie)
+    else if (!stateRecord.retirePrevious) headers.append('Set-Cookie', clearPendingRefreshCookie(secure))
     return new Response(response.body, { status: response.status, headers })
   }
   return consumedStateError({ error: 'Popup sign-in required' }, 400, secure, cookieState)

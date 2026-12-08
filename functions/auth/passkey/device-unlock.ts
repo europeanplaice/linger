@@ -130,7 +130,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env }) => {
   const originError = validateMutationOrigin(request, env)
   if (originError) return originError
-  const rate = await checkAuthRateLimit(request, env, 'device-unlock', 30, 5 * 60_000)
+  const rate = await checkAuthRateLimit(request, env, 'device-unlock-revoke', 60, 5 * 60_000)
   if (!rate.allowed) {
     return jsonResponse({ error: 'Too many requests' }, 429, { 'Retry-After': String(rate.retryAfter) })
   }

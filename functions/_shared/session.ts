@@ -253,7 +253,7 @@ export async function sealPendingRefreshToken(refreshToken: string, googleSub: s
   const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh', 1, googleSub]))
-  const plaintext = pendingRefreshEncoder.encode(JSON.stringify({ token: refreshToken }))
+  const plaintext = pendingRefreshEncoder.encode(JSON.stringify({ token: refreshToken, exp: Date.now() + PENDING_REFRESH_TTL * 1000 }))
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plaintext))
   return `v1.${encodeBase64UrlBytes(iv)}.${encodeBase64UrlBytes(ciphertext)}`
 }
@@ -269,8 +269,10 @@ export async function openPendingRefreshToken(value: string, expectedSub: string
     const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
     const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh', 1, expectedSub]))
     const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, ciphertext)
-    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plaintext)) as { token?: unknown }
-    return typeof parsed?.token === 'string' && parsed.token ? parsed.token : null
+    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plaintext)) as { token?: unknown; exp?: unknown }
+    if (typeof parsed?.token !== 'string' || !parsed.token) return null
+    if (typeof parsed?.exp !== 'number' || !Number.isFinite(parsed.exp) || Date.now() >= parsed.exp) return null
+    return parsed.token
   } catch {
     return null
   }
@@ -288,9 +290,9 @@ export function clearPendingRefreshCookie(secure = true): string {
   return `${name}=; HttpOnly${secureFlag}; SameSite=Strict; Path=/auth/refresh; Max-Age=0`
 }
 
-export function parsePendingRefreshCookie(request: Request): string | null {
+export function parsePendingRefreshCookie(request: Request, secure = true): string | null {
   const header = request.headers.get('Cookie') ?? ''
-  return findCookieValue(header, [SECURE_PENDING_REFRESH_COOKIE_NAME, PENDING_REFRESH_COOKIE_NAME])
+  return findCookieValue(header, [secure ? SECURE_PENDING_REFRESH_COOKIE_NAME : PENDING_REFRESH_COOKIE_NAME])
 }
 
 function normalizeEmail(email: string): string {
