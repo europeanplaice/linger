@@ -2365,6 +2365,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       : savePhase === 'paused' ? 'save-now'
       : autoSave ? null : 'save'
 
+  // Keep the mobile meta row visible while typing in manual-save mode (avoids
+  // vertical layout jumps as the Save button mounts/unmounts) and whenever a
+  // save action, visible status (saving/error/offline/paused/conflict), or
+  // offline indicator needs attention.
+  const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline
+
   return (
     <>
     <AnimatePresence>
@@ -2461,7 +2467,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         </motion.dialog>
       )}
     </AnimatePresence>
-    <div className="editor">
+    <div className="editor" data-keep-mobile-meta={keepMobileMetaVisible ? '' : undefined}>
       <AnimatePresence>
         {saveProgress !== null && (
           <motion.div
