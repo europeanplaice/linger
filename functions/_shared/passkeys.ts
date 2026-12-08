@@ -356,7 +356,7 @@ export async function registrationVerify(request: Request, env: Env): Promise<Re
     const now = Date.now()
     const initialProfile = await sealVaultValue(vaultKey, challenge.user_id, 'account-metadata', {})
     await env.AUTH_DB.batch([
-      env.AUTH_DB.prepare('INSERT INTO passkey_users (id, account_envelope, revision, created_at) VALUES (?, ?, 0, ?)').bind(challenge.user_id, initialProfile, now),
+      env.AUTH_DB.prepare('INSERT INTO passkey_users (id, account_envelope, revision, key_domain_version, created_at) VALUES (?, ?, 0, 2, ?)').bind(challenge.user_id, initialProfile, now),
       env.AUTH_DB.prepare('INSERT INTO passkey_credentials (credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
         .bind(credentialIdValue, challenge.user_id, credentialPublicKey, count, transports, challenge.prf_salt, body.wrappedMasterKey, now),
     ])
@@ -481,10 +481,13 @@ export async function loginVerify(request: Request, env: Env): Promise<Response>
     const sessionId = randomToken(32)
     await createPasskeySession(sessionId, row.user_id, env, row.credential_id,
       isDeviceUnlockDuration(body.rememberDays) ? body.rememberDays : undefined)
+    const userRow = await env.AUTH_DB.prepare('SELECT key_domain_version FROM passkey_users WHERE id = ?')
+      .bind(row.user_id).first<{ key_domain_version: number }>()
     return withClearedChallengeCookie(jsonResponse({
       userId: row.user_id,
       credentialId: row.credential_id,
       wrapper: { wrappedMasterKey: row.wrapped_master_key, prfSalt: row.prf_salt },
+      vaultKeyDomain: userRow?.key_domain_version ?? 1,
     }), env, makeSessionCookie(sessionId, SESSION_TTL, secureCookie(env)))
   } catch { return withClearedChallengeCookie(jsonResponse({ error: 'Passkey verification failed' }, 401), env) }
 }
@@ -757,6 +760,99 @@ export async function revokeOtherSessions(
     else await notify
   }
   return jsonResponse({ ok: true, revoked: handles.length })
+}
+
+export async function migrateVaultKeyDomain(request: Request, env: Env): Promise<Response> {
+  const rejected = sameOrigin(request, env)
+  if (rejected) return rejected
+  if (!hasAuthDb(env)) return jsonResponse({ error: 'Passkeys unavailable' }, 503)
+
+  const rate = await checkAuthRateLimit(request, env, 'passkey-migrate-key', 20, 5 * 60_000)
+  if (!rate.allowed) return jsonResponse({ error: 'Too many requests' }, 429, { 'Retry-After': String(rate.retryAfter) })
+
+  const sessionId = parseSessionId(request)
+  const headerUserId = request.headers.get('X-Linger-Vault-User')
+  const serverKey = request.headers.get('X-Linger-Vault-Key')
+  const session = sessionId ? await getPasskeySessionInfo(sessionId, env) : null
+  if (!session || !headerUserId || session.userId !== headerUserId || !validVaultKey(serverKey)) {
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  }
+
+  const body = await readJson(request)
+  const legacyVaultKey = typeof body?.legacyVaultKey === 'string' ? body.legacyVaultKey : null
+  if (!validVaultKey(legacyVaultKey) || legacyVaultKey === serverKey) {
+    return jsonResponse({ error: 'Invalid migration request' }, 400)
+  }
+
+  const userRow = await env.AUTH_DB.prepare(
+    'SELECT account_envelope, revision, key_domain_version FROM passkey_users WHERE id = ?',
+  ).bind(session.userId).first<{ account_envelope: string | null; revision: number; key_domain_version: number }>()
+  if (!userRow?.account_envelope) return jsonResponse({ error: 'Unauthorized' }, 401)
+
+  if (userRow.key_domain_version >= 2) {
+    try {
+      await openVaultValue<unknown>(serverKey, session.userId, 'account-metadata', userRow.account_envelope)
+      return jsonResponse({ ok: true, migrated: false })
+    } catch {
+      return jsonResponse({ error: 'Unauthorized' }, 401)
+    }
+  }
+
+  let profile: unknown
+  try {
+    profile = await openVaultValue<unknown>(legacyVaultKey, session.userId, 'account-metadata', userRow.account_envelope)
+  } catch {
+    try {
+      await openVaultValue<unknown>(serverKey, session.userId, 'account-metadata', userRow.account_envelope)
+      return jsonResponse({ ok: true, migrated: false })
+    } catch {
+      return jsonResponse({ error: 'Unauthorized' }, 401)
+    }
+  }
+
+  const statements: D1PreparedStatement[] = []
+  const newAccountEnvelope = await sealVaultValue(serverKey, session.userId, 'account-metadata', profile)
+  statements.push(
+    env.AUTH_DB.prepare(
+      'UPDATE passkey_users SET account_envelope = ?, revision = revision + 1, key_domain_version = 2 WHERE id = ? AND revision = ? AND key_domain_version = 1',
+    ).bind(newAccountEnvelope, session.userId, userRow.revision),
+  )
+
+  const refreshRow = await env.AUTH_DB.prepare(
+    'SELECT envelope FROM google_refresh_vault WHERE user_id = ?',
+  ).bind(session.userId).first<{ envelope: string | null }>()
+  if (refreshRow?.envelope) {
+    const refreshValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, 'google-refresh-token', refreshRow.envelope)
+    const newRefreshEnvelope = await sealVaultValue(serverKey, session.userId, 'google-refresh-token', refreshValue)
+    statements.push(
+      env.AUTH_DB.prepare('UPDATE google_refresh_vault SET envelope = ? WHERE user_id = ?')
+        .bind(newRefreshEnvelope, session.userId),
+    )
+  }
+
+  const credRows = await env.AUTH_DB.prepare(
+    'SELECT credential_id, name_envelope FROM passkey_credentials WHERE user_id = ? AND name_envelope IS NOT NULL',
+  ).bind(session.userId).all<{ credential_id: string; name_envelope: string }>()
+  for (const cred of credRows.results) {
+    const purpose = `passkey-name:${cred.credential_id}`
+    const nameValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, purpose, cred.name_envelope)
+    const newNameEnvelope = await sealVaultValue(serverKey, session.userId, purpose, nameValue)
+    statements.push(
+      env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = ? WHERE credential_id = ? AND user_id = ?')
+        .bind(newNameEnvelope, cred.credential_id, session.userId),
+    )
+  }
+
+  const results = await env.AUTH_DB.batch(statements)
+  if (!results[0]?.success || results[0].meta.changes !== 1) {
+    return jsonResponse({ error: 'Vault migration conflicted; please retry' }, 409)
+  }
+
+  await env.DIARY_WRITER?.getByName(session.userId).resetVaultMetadata(session.userId).catch(() => {
+    console.warn('DiaryWriter vault metadata reset failed')
+  })
+
+  return jsonResponse({ ok: true, migrated: true })
 }
 
 function fromBase64url(input: string): Uint8Array {

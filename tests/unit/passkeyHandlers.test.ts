@@ -11,9 +11,11 @@ const webauthn = vi.hoisted(() => ({
 
 vi.mock('@simplewebauthn/server', () => webauthn)
 
-import { addOptions, addVerify, deleteCredential, listCredentials, loginOptions, loginVerify, registrationOptions, registrationVerify, renameCredential, revokeOtherSessions } from '../../functions/_shared/passkeys'
+import { addOptions, addVerify, deleteCredential, listCredentials, loginOptions, loginVerify, migrateVaultKeyDomain, registrationOptions, registrationVerify, renameCredential, revokeOtherSessions } from '../../functions/_shared/passkeys'
 import { createPasskeySession, sessionStorageId } from '../../functions/_shared/authStore'
+import { openVaultValue, sealVaultValue } from '../../functions/_shared/vaultCrypto'
 import { onRequestPost as enableDeviceUnlock } from '../../functions/auth/passkey/device-unlock'
+import { onRequestGet as passkeySessionGet } from '../../functions/auth/passkey/session'
 
 const origin = 'https://example.com'
 async function createPasskeyTestEnv(...args: Parameters<typeof createBasePasskeyTestEnv>) {
@@ -738,6 +740,57 @@ describe('passkey handlers', () => {
       expect(unauthDeviceUnlock.status).toBe(401)
       expect(webauthn.verifyAuthenticationResponse).not.toHaveBeenCalled()
       expect(db.prepare('SELECT COUNT(*) AS n FROM passkey_challenges').get()).toEqual({ n: 1 })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('migrates legacy key_domain_version=1 accounts to domain-separated server keys', async () => {
+    const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
+    const serverKeyBytes = crypto.getRandomValues(new Uint8Array(32))
+    const serverKey = btoa(String.fromCharCode(...serverKeyBytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const resetVaultMetadata = vi.fn().mockResolvedValue(undefined)
+    env.DIARY_WRITER = { getByName: () => ({ resetVaultMetadata }) } as unknown as typeof env.DIARY_WRITER
+
+    try {
+      db.prepare('UPDATE passkey_users SET key_domain_version = 1 WHERE id = ?').run(userId)
+      const refreshEnvelope = await sealVaultValue(legacyKey, userId, 'google-refresh-token', { token: 'legacy-refresh' })
+      db.prepare('INSERT INTO google_refresh_vault (user_id, envelope, updated_at) VALUES (?, ?, ?)').run(userId, refreshEnvelope, Date.now())
+      const nameEnvelope = await sealVaultValue(legacyKey, userId, `passkey-name:${credentialId}`, { name: 'My Laptop' })
+      db.prepare(`INSERT INTO passkey_credentials (credential_id, user_id, public_key, counter, transports, prf_salt, wrapped_master_key, name_envelope, created_at)
+        VALUES (?, ?, ?, 1, '[]', ?, ?, ?, ?)`).run(credentialId, userId, new Uint8Array([1]), prfSalt, wrappedMasterKey, nameEnvelope, Date.now())
+
+      const serverHeaders = { ...headers, 'X-Linger-Vault-Key': serverKey }
+      const preCheck = await passkeySessionGet({ request: new Request(`${origin}/auth/passkey/session`, { headers: serverHeaders }), env } as unknown as Parameters<typeof passkeySessionGet>[0])
+      expect(preCheck.status).toBe(409)
+      expect(await preCheck.json()).toMatchObject({ code: 'vault_key_migration_required' })
+
+      const wrongLegacyBytes = crypto.getRandomValues(new Uint8Array(32))
+      const wrongLegacyKey = btoa(String.fromCharCode(...wrongLegacyBytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+      const wrongLegacy = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: wrongLegacyKey }, serverHeaders), env)
+      expect(wrongLegacy.status).toBe(401)
+
+      const migrated = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, serverHeaders), env)
+      expect(migrated.status).toBe(200)
+      expect(await migrated.json()).toEqual({ ok: true, migrated: true })
+      expect(resetVaultMetadata).toHaveBeenCalledWith(userId)
+
+      const userRow = db.prepare('SELECT key_domain_version, account_envelope FROM passkey_users WHERE id = ?').get(userId) as { key_domain_version: number; account_envelope: string }
+      expect(userRow.key_domain_version).toBe(2)
+      await expect(openVaultValue(serverKey, userId, 'account-metadata', userRow.account_envelope)).resolves.toBeDefined()
+
+      const refreshRow = db.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').get(userId) as { envelope: string }
+      await expect(openVaultValue(serverKey, userId, 'google-refresh-token', refreshRow.envelope)).resolves.toEqual({ token: 'legacy-refresh' })
+
+      const credRow = db.prepare('SELECT name_envelope FROM passkey_credentials WHERE credential_id = ?').get(credentialId) as { name_envelope: string }
+      await expect(openVaultValue(serverKey, userId, `passkey-name:${credentialId}`, credRow.name_envelope)).resolves.toEqual({ name: 'My Laptop' })
+
+      const postCheck = await passkeySessionGet({ request: new Request(`${origin}/auth/passkey/session`, { headers: serverHeaders }), env } as unknown as Parameters<typeof passkeySessionGet>[0])
+      expect(postCheck.status).toBe(200)
+
+      const idempotent = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, serverHeaders), env)
+      expect(idempotent.status).toBe(200)
+      expect(await idempotent.json()).toEqual({ ok: true, migrated: false })
     } finally {
       db.close()
     }

@@ -4,6 +4,7 @@ import {
   clearVaultKey,
   createWrappedMasterKey,
   decryptVaultValue,
+  deriveServerMetadataKey,
   encryptVaultValue,
   getVaultKey,
   parseWrappedMasterKey,
@@ -12,6 +13,7 @@ import {
   unlockWrappedMasterKey,
   wrapExistingMasterKey,
 } from '../../src/lib/passkeyVault'
+import { decryptLocalData, encryptLocalData } from '../../src/lib/localDataCrypto'
 
 const prf = new Uint8Array(32).fill(0x31)
 
@@ -89,6 +91,28 @@ describe('passkey vault crypto', () => {
     clearVaultKey()
     await unlockWrappedMasterKey(prf, 'user-a', parseWrappedMasterKey(payload, 'credential-a'))
     expect(getVaultKey('user-a')).toHaveLength(32)
+  })
+
+  it('derives a domain-separated server metadata key that cannot decrypt local data', async () => {
+    await createWrappedMasterKey(prf, 'user-a', 'credential-a')
+    const masterKey = getVaultKey('user-a')!
+    const serverKey = await deriveServerMetadataKey(masterKey)
+    const headers = new Headers()
+    setVaultKeyHeader(headers, 'user-a')
+    const headerKey = headers.get('X-Linger-Vault-Key')!
+    const expectedHeader = btoa(String.fromCharCode(...serverKey)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const masterHeader = btoa(String.fromCharCode(...masterKey)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    expect(headerKey).toBe(expectedHeader)
+    expect(headerKey).not.toBe(masterHeader)
+
+    const localEncrypted = await encryptLocalData('user-a', 'draft', '2026-01-01', { content: 'secret' })
+    clearVaultKey()
+    // Unlocking with the server-sent key must not decrypt browser-local data.
+    const { unlockVaultWithKey } = await import('../../src/lib/passkeyVault')
+    await unlockVaultWithKey('user-a', serverKey)
+    await expect(decryptLocalData('user-a', 'draft', '2026-01-01', localEncrypted)).rejects.toThrow()
+    masterKey.fill(0)
+    serverKey.fill(0)
   })
 
 })

@@ -30,10 +30,13 @@ PRF. The user creates a passkey for Linger's own domain; a Google-account login
 passkey cannot be reused. Other PRF-capable providers are allowed. Unsupported
 providers fail closed instead of falling back to plaintext metadata.
 
-The user's master key and Google credentials may be used in request memory.
-Authenticated requests send the master key to this origin over HTTPS, together
-with the expected internal account ID. These values must never be logged,
-persisted on the server, placed in workflow input/output, or retained in server global state.
+An HKDF-SHA-256 domain-separated server metadata subkey (derived from the master
+key; the raw master key never leaves the browser) and Google credentials may be
+used in request memory. Authenticated requests send that server metadata subkey
+to this origin over HTTPS, together with the expected internal account ID.
+Because HKDF is one-way, compromising the server metadata subkey cannot derive
+the browser-local storage keys. These values must never be logged, persisted on
+the server, placed in workflow input/output, or retained in server global state.
 Browser keys and plaintext OAuth credentials are memory-only by default. A
 passkey-protected refresh token in D1 can restore Google access after unlock.
 Manually unlocked tabs can share the in-memory vault key over `BroadcastChannel`

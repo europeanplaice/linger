@@ -1,4 +1,4 @@
-import { copyPrfOutput, createWrappedMasterKey, getVaultKey, parseWrappedMasterKey, serializeWrappedMasterKey, setVaultKeyHeader, unlockWrappedMasterKey, wrapExistingMasterKey } from '../lib/passkeyVault'
+import { copyPrfOutput, createWrappedMasterKey, getVaultKey, parseWrappedMasterKey, serializeWrappedMasterKey, setVaultHeadersForKey, setVaultKeyHeader, unlockWrappedMasterKey, wrapExistingMasterKey } from '../lib/passkeyVault'
 import type { WrappedMasterKeyPayload } from '../lib/passkeyVault'
 import { AuthFlowError } from '../lib/authFeedback'
 import { hasRegisteredPasskey, rememberPasskeyRegistration } from '../lib/passkeyRegistrationHistory'
@@ -222,6 +222,24 @@ export async function registerPasskey(signal?: AbortSignal, email?: string, onPh
   } finally { prfOutput.fill(0) }
 }
 
+export async function migrateLegacyVaultKey(userId: string, rawMasterKey: Uint8Array, signal?: AbortSignal): Promise<void> {
+  const headers = new Headers({ 'Content-Type': 'application/json' })
+  await setVaultHeadersForKey(headers, userId, rawMasterKey)
+  const response = await fetch('/auth/passkey/migrate-vault-key', {
+    method: 'POST',
+    credentials: 'include',
+    cache: 'no-store',
+    redirect: 'error',
+    headers,
+    body: JSON.stringify({ legacyVaultKey: encodeBase64Url(rawMasterKey) }),
+    signal,
+  })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { error?: string } | null
+    throw new Error(payload?.error || 'Could not upgrade passkey vault key')
+  }
+}
+
 export async function loginWithPasskey(signal?: AbortSignal, preferImmediate = false, turnstileToken?: string | Promise<string>, rememberDays?: 1 | 7): Promise<{ userId: string }> {
   requireWebAuthn()
   const immediate = preferImmediate && await supportsImmediateSignIn()
@@ -232,10 +250,20 @@ export async function loginWithPasskey(signal?: AbortSignal, preferImmediate = f
   try {
     const token = await turnstileToken
     throwIfAborted(signal)
-    const verified = await post<VerifyEnvelope & { credentialId?: string; wrapper?: WrappedMasterKeyPayload }>('login/verify', { response: serialized, 'cf-turnstile-response': token, rememberDays }, undefined, signal)
+    const verified = await post<VerifyEnvelope & { credentialId?: string; wrapper?: WrappedMasterKeyPayload; vaultKeyDomain?: number }>('login/verify', { response: serialized, 'cf-turnstile-response': token, rememberDays }, undefined, signal)
     throwIfAborted(signal)
     if (!verified.userId || !verified.credentialId || !verified.wrapper) throw new Error('Passkey sign-in returned an incomplete vault record')
     await unlockWrappedMasterKey(prfOutput, verified.userId, parseWrappedMasterKey(verified.wrapper, verified.credentialId), () => !signal?.aborted)
+    if (verified.vaultKeyDomain === 1) {
+      const masterKey = getVaultKey(verified.userId)
+      if (masterKey) {
+        try {
+          await migrateLegacyVaultKey(verified.userId, masterKey, signal)
+        } finally {
+          masterKey.fill(0)
+        }
+      }
+    }
     return { userId: verified.userId }
   } finally { prfOutput.fill(0) }
 }

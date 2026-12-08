@@ -1,4 +1,5 @@
 import { disableVaultHandoff, getVaultKey, getVaultRevision, getVaultUserId, setVaultHeadersForKey, unlockVaultWithKey } from './passkeyVault'
+import { migrateLegacyVaultKey } from '../api/passkeys'
 import { broadcastDeviceSessionChanged, requestVaultKeyFromSiblingTab } from './vaultHandoff'
 
 export type RememberDays = 0 | 1 | 7
@@ -253,14 +254,22 @@ async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promis
 > {
   try {
     const headers = new Headers()
-    setVaultHeadersForKey(headers, userId, rawKey)
-    const response = await fetch(PASSKEY_SESSION_ENDPOINT, {
+    await setVaultHeadersForKey(headers, userId, rawKey)
+    const requestSession = () => fetch(PASSKEY_SESSION_ENDPOINT, {
       headers,
       credentials: 'include',
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
+    let response = await requestSession()
+    if (response.status === 409) {
+      const conflict = await response.json().catch(() => null) as { code?: unknown } | null
+      if (conflict?.code === 'vault_key_migration_required') {
+        await migrateLegacyVaultKey(userId, rawKey, AbortSignal.timeout(REQUEST_TIMEOUT_MS))
+        response = await requestSession()
+      }
+    }
     if (response.ok) {
       const payload = await response.json().catch(() => null) as { googleSub?: unknown } | null
       return { status: 'ok', googleSub: typeof payload?.googleSub === 'string' ? payload.googleSub : null }
@@ -378,7 +387,7 @@ export function enableTabSession(
     let record: StoredDeviceUnlock | undefined
     try {
       const headers = new Headers({ 'Content-Type': 'application/json' })
-      setVaultHeadersForKey(headers, userId, rawKey)
+      await setVaultHeadersForKey(headers, userId, rawKey)
       const response = await fetch(DEVICE_UNLOCK_ENDPOINT, {
         method: 'POST',
         credentials: 'include',
@@ -474,7 +483,7 @@ async function restoreDeviceRecord(record: StoredDeviceUnlock, isCurrent: () => 
 
     // A new tab must use the saved grant independently. Sharing this key in
     // memory would bypass the grant check once the deadline passes.
-    unlockVaultWithKey(record.userId, rawKey, false)
+    await unlockVaultWithKey(record.userId, rawKey, false)
     if (check.googleSub) onAccountRestored?.({ userId: record.userId, googleSub: check.googleSub })
     return 'restored'
   } finally {
@@ -505,7 +514,7 @@ export function restoreTabSession(
       const check = await verifyVaultWithServer(handoff.userId, handoff.key)
       if (check.status === 'unavailable') return 'unavailable'
       if (check.status !== 'ok' || !isCurrent() || await readStoredRecord() || !isCurrent()) return 'missing'
-      unlockVaultWithKey(handoff.userId, handoff.key)
+      await unlockVaultWithKey(handoff.userId, handoff.key)
       return 'restored'
     } finally {
       handoff.key.fill(0)

@@ -425,7 +425,7 @@ export function normalizeRateLimitIp(rawIp: string): string {
 export async function checkAuthRateLimit(
   request: Request,
   env: Env,
-  action: 'oauth-setup' | 'passkey-login-options' | 'device-unlock' | 'device-unlock-revoke' | 'oauth-refresh' | 's3-probe',
+  action: 'oauth-setup' | 'passkey-login-options' | 'passkey-migrate-key' | 'device-unlock' | 'device-unlock-revoke' | 'oauth-refresh' | 's3-probe',
   limit: number,
   windowMs: number,
 ): Promise<{ allowed: true } | { allowed: false; retryAfter: number }> {

@@ -558,6 +558,20 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     })
   }
 
+  async resetVaultMetadata(accountKey: string): Promise<void> {
+    await this.env.S3_SYNC_INDEX.getByName(accountKey).resetAllData()
+    const [files, creates, receipts, pending] = await Promise.all([
+      this.ctx.storage.list({ prefix: 'file:' }),
+      this.ctx.storage.list({ prefix: 'create:' }),
+      this.ctx.storage.list({ prefix: UPLOAD_RECEIPT_PREFIX }),
+      this.ctx.storage.list({ prefix: PENDING_UPLOAD_PREFIX }),
+    ])
+    const cacheKeys = ['folder', ...files.keys(), ...creates.keys(), ...receipts.keys(), ...pending.keys()]
+    for (let i = 0; i < cacheKeys.length; i += 128) {
+      await this.ctx.storage.delete(cacheKeys.slice(i, i + 128))
+    }
+  }
+
   async mutate(input: DiaryMutationInput): Promise<Response> {
     return this.serialize(async () => {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date) || !['POST', 'DELETE'].includes(input.method)) {

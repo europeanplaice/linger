@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearTabSession, enableTabSession, forgetDeviceSession, readDeviceSession, restoreTabSession } from '../../src/lib/tabSession'
-import { clearVaultKey, getVaultHandoffKey, getVaultKey, getVaultUserId, unlockVaultWithKey } from '../../src/lib/passkeyVault'
+import { clearVaultKey, deriveServerMetadataKey, getVaultHandoffKey, getVaultKey, getVaultUserId, unlockVaultWithKey } from '../../src/lib/passkeyVault'
 import { broadcastVaultLock, subscribeVaultHandoff } from '../../src/lib/vaultHandoff'
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -134,7 +134,9 @@ describe('split-key device unlock and cross-tab handoff', () => {
       if (url === '/auth/passkey/session') {
         const headers = init?.headers as Headers
         expect(headers.get('X-Linger-Vault-User')).toBe(userId)
-        expect(headers.get('X-Linger-Vault-Key')).toBe(encodeBase64Url(rawKey))
+        const expectedServerKey = encodeBase64Url(await deriveServerMetadataKey(rawKey))
+        expect(headers.get('X-Linger-Vault-Key')).toBe(expectedServerKey)
+        expect(headers.get('X-Linger-Vault-Key')).not.toBe(encodeBase64Url(rawKey))
         return new Response(JSON.stringify({ valid: true }), { status: 200 })
       }
       if (url === '/auth/passkey/device-unlock' && init?.method === 'DELETE') {
@@ -323,7 +325,8 @@ describe('split-key device unlock and cross-tab handoff', () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/auth/passkey/session') {
         const headers = init?.headers as Headers
-        if (headers.get('X-Linger-Vault-User') === userId && headers.get('X-Linger-Vault-Key') === encodeBase64Url(rawKey)) {
+        const expectedServerKey = encodeBase64Url(await deriveServerMetadataKey(rawKey))
+        if (headers.get('X-Linger-Vault-User') === userId && headers.get('X-Linger-Vault-Key') === expectedServerKey) {
           return new Response(JSON.stringify({ valid: true }), { status: 200 })
         }
         return new Response('{}', { status: 401 })
@@ -341,6 +344,30 @@ describe('split-key device unlock and cross-tab handoff', () => {
     fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }))
     expect(await restoreTabSession()).toBe('missing')
     expect(getVaultUserId()).toBeNull()
+
+    // Sibling handoff upgrades a legacy vault on 409 vault_key_migration_required
+    clearVaultKey()
+    const migratedServerKey = encodeBase64Url(await deriveServerMetadataKey(rawKey))
+    let migratedOnServer = false
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/auth/passkey/session') {
+        const headers = init?.headers as Headers
+        expect(headers.get('X-Linger-Vault-Key')).toBe(migratedServerKey)
+        return migratedOnServer
+          ? new Response(JSON.stringify({ valid: true }), { status: 200 })
+          : new Response(JSON.stringify({ code: 'vault_key_migration_required' }), { status: 409 })
+      }
+      if (url === '/auth/passkey/migrate-vault-key' && init?.method === 'POST') {
+        const headers = init.headers as Headers
+        expect(headers.get('X-Linger-Vault-Key')).toBe(migratedServerKey)
+        expect(JSON.parse(String(init.body))).toEqual({ legacyVaultKey: encodeBase64Url(rawKey) })
+        migratedOnServer = true
+        return new Response(JSON.stringify({ ok: true, migrated: true }), { status: 200 })
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    })
+    expect(await restoreTabSession()).toBe('restored')
+    expect(migratedOnServer).toBe(true)
 
     // Sibling lock broadcast triggers onLocked handler
     const onLocked = vi.fn()

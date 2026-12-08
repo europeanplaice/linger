@@ -298,10 +298,10 @@ describe('D1 privacy migration', () => {
 })
 
 describe('browser credential lifetime', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     clearOAuthCredentials()
     clearVaultKey()
-    unlockVaultWithKey('11111111-1111-4111-8111-111111111111', crypto.getRandomValues(new Uint8Array(32)))
+    await unlockVaultWithKey('11111111-1111-4111-8111-111111111111', crypto.getRandomValues(new Uint8Array(32)))
     localStorage.clear()
     sessionStorage.clear()
   })

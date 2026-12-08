@@ -42,6 +42,7 @@ export interface Env {
       revokeSocketSession(sessionHandle: string): Promise<void>
       revokeSocketSessions(sessionHandles: string[]): Promise<void>
       revokeAllSockets(): Promise<void>
+      resetVaultMetadata(accountKey: string): Promise<void>
     }
   }
 }

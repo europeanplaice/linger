@@ -25,13 +25,13 @@ describe('local data encryption', () => {
     ])
     expect(draft).toEqual({ content: 'previously saved draft' })
     expect(lookup).toBe('VKvi26fWOtKqOWbRZJhVTp3QJkkwfxdCGuXPXXZDv44')
-    expect(importKey).toHaveBeenCalledTimes(1)
+    expect(importKey).toHaveBeenCalledTimes(2)
 
     clearVaultKey()
     expect(getVaultLocalDerivationKey('user-a')).toBeNull()
     unlockVaultWithKey('user-a', masterKey)
     expect(await getVaultLocalDerivationKey('user-a')).not.toBe(derivationKey)
-    expect(importKey).toHaveBeenCalledTimes(2)
+    expect(importKey).toHaveBeenCalledTimes(4)
     await expect(localDataLookupKey('user-a', 'draft', 'date-a')).resolves.toBe(lookup)
   })
 

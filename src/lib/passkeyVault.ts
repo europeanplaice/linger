@@ -1,6 +1,8 @@
 const VAULT_KEY_HEADER = 'X-Linger-Vault-Key'
 const VAULT_VERSION = 1
 const WRAP_INFO = new TextEncoder().encode('linger/passkey-vault-wrap/v1')
+const DOMAIN_SALT = new TextEncoder().encode('linger/vault-domain/hkdf-sha256/v1')
+const SERVER_METADATA_INFO = new TextEncoder().encode('linger/server-metadata/v1')
 type Bytes = Uint8Array<ArrayBuffer>
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -26,8 +28,25 @@ export interface EncryptedVaultValue {
   ciphertext: string
 }
 
-let current: { internalUserId: string; rawKey: Bytes; localDerivationKey: Promise<CryptoKey>; allowHandoff: boolean } | null = null
+let current: {
+  internalUserId: string
+  rawKey: Bytes
+  serverKey: Bytes | null
+  localDerivationKey: Promise<CryptoKey>
+  allowHandoff: boolean
+} | null = null
 let vaultRevision = 0
+
+export async function deriveServerMetadataKey(rawMasterKey: Uint8Array): Promise<Bytes> {
+  if (rawMasterKey.length !== 32) throw new Error('Invalid passkey vault key material')
+  const baseKey = await crypto.subtle.importKey('raw', toArrayBuffer(rawMasterKey), 'HKDF', false, ['deriveBits'])
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: toArrayBuffer(DOMAIN_SALT), info: toArrayBuffer(SERVER_METADATA_INFO) },
+    baseKey,
+    256,
+  )
+  return new Uint8Array(bits)
+}
 
 function toBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -80,13 +99,19 @@ async function encryptMasterKey(rawMasterKey: Uint8Array, prfOutput: Uint8Array,
 
 export async function createWrappedMasterKey(prfOutput: Uint8Array, internalUserId: string, credentialId: string, hkdfSalt?: Bytes, shouldUnlock: () => boolean = () => true): Promise<WrappedMasterKey> {
   const rawMasterKey = crypto.getRandomValues(new Uint8Array(32))
+  let serverKey: Bytes | null = null
   try {
-    const wrapped = await encryptMasterKey(rawMasterKey, prfOutput, internalUserId, credentialId, hkdfSalt)
+    const [wrapped, derivedServerKey] = await Promise.all([
+      encryptMasterKey(rawMasterKey, prfOutput, internalUserId, credentialId, hkdfSalt),
+      deriveServerMetadataKey(rawMasterKey),
+    ])
+    serverKey = derivedServerKey
     if (!shouldUnlock()) throw new DOMException('Passkey operation cancelled', 'AbortError')
-    unlockVault(internalUserId, rawMasterKey)
+    unlockVault(internalUserId, rawMasterKey, serverKey)
     return wrapped
   } finally {
     rawMasterKey.fill(0)
+    serverKey?.fill(0)
   }
 }
 
@@ -122,6 +147,7 @@ export async function unlockWrappedMasterKey(prfOutput: Uint8Array, internalUser
   const ciphertext = fromBase64(wrapped.ciphertext)
   const wrappingKey = await deriveWrappingKey(prfOutput, hkdfSalt)
   let rawMasterKey: Uint8Array | null = null
+  let serverKey: Bytes | null = null
   try {
     rawMasterKey = new Uint8Array(await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(aadForWrap(internalUserId, wrapped.credentialId)), tagLength: 128 },
@@ -129,22 +155,25 @@ export async function unlockWrappedMasterKey(prfOutput: Uint8Array, internalUser
       toArrayBuffer(ciphertext),
     ))
     if (rawMasterKey.length !== 32) throw new Error('Invalid master key')
+    serverKey = await deriveServerMetadataKey(rawMasterKey)
     if (!shouldUnlock()) throw new DOMException('Passkey operation cancelled', 'AbortError')
-    unlockVault(internalUserId, rawMasterKey)
+    unlockVault(internalUserId, rawMasterKey, serverKey)
   } catch {
     throw new Error('This passkey could not unlock the saved vault')
   } finally {
     rawMasterKey?.fill(0)
+    serverKey?.fill(0)
   }
 }
 
-function unlockVault(internalUserId: string, rawKey: Uint8Array, allowHandoff = true): void {
+function unlockVault(internalUserId: string, rawKey: Uint8Array, serverKey: Uint8Array | null, allowHandoff = true): void {
   clearVaultKey()
   const masterKey = new Uint8Array(rawKey)
+  const serverMetadataKey = serverKey ? new Uint8Array(serverKey) : null
   const localDerivationKey = crypto.subtle.importKey('raw', masterKey, 'HKDF', false, ['deriveKey'])
   // Local operations await the original promise, which may settle before the first use.
   void localDerivationKey.catch(() => {})
-  current = { internalUserId, rawKey: masterKey, localDerivationKey, allowHandoff }
+  current = { internalUserId, rawKey: masterKey, serverKey: serverMetadataKey, localDerivationKey, allowHandoff }
 }
 
 /** Returns a temporary copy of the in-memory key. Callers must clear it after use. */
@@ -173,14 +202,20 @@ export function getVaultHandoffKey(userId: string): Bytes | null {
   return current?.allowHandoff ? getVaultKey(userId) : null
 }
 
+function getServerVaultKey(internalUserId?: string): Bytes | null {
+  if (!current || (internalUserId && current.internalUserId !== internalUserId)) return null
+  return current.serverKey ? new Uint8Array(current.serverKey) : null
+}
+
 export function clearVaultKey(): void {
   vaultRevision++
   current?.rawKey.fill(0)
+  current?.serverKey?.fill(0)
   current = null
 }
 
 export function vaultKeyHeader(internalUserId?: string): string | null {
-  const key = getVaultKey(internalUserId)
+  const key = getServerVaultKey(internalUserId)
   if (!key) return null
   try { return toBase64(key).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '') } finally { key.fill(0) }
 }
@@ -196,43 +231,61 @@ export function setVaultKeyHeader(headers: Headers, internalUserId?: string): vo
   }
 }
 
-export function setVaultHeadersForKey(headers: Headers, internalUserId: string, rawKey: Uint8Array): void {
+export async function setVaultHeadersForKey(headers: Headers, internalUserId: string, rawKey: Uint8Array): Promise<void> {
   headers.delete(VAULT_KEY_HEADER)
   headers.delete('X-Linger-Vault-User')
   if (rawKey.length !== 32 || !internalUserId) return
-  const encoded = toBase64(rawKey).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
-  headers.set(VAULT_KEY_HEADER, encoded)
-  headers.set('X-Linger-Vault-User', internalUserId)
+  const serverKey = await deriveServerMetadataKey(rawKey)
+  try {
+    const encoded = toBase64(serverKey).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+    headers.set(VAULT_KEY_HEADER, encoded)
+    headers.set('X-Linger-Vault-User', internalUserId)
+  } finally {
+    serverKey.fill(0)
+  }
 }
 
-export function unlockVaultWithKey(internalUserId: string, rawKey: Uint8Array, allowHandoff = true): void {
+export function unlockVaultWithKey(internalUserId: string, rawKey: Uint8Array, allowHandoff = true): Promise<void> {
   if (!internalUserId || rawKey.length !== 32) throw new Error('Invalid recovery key')
-  unlockVault(internalUserId, rawKey, allowHandoff)
+  unlockVault(internalUserId, rawKey, null, allowHandoff)
+  const expectedRevision = vaultRevision
+  const snapshot = new Uint8Array(rawKey)
+  return deriveServerMetadataKey(snapshot).then(serverKey => {
+    try {
+      if (vaultRevision === expectedRevision && current?.internalUserId === internalUserId) {
+        current.serverKey = new Uint8Array(serverKey)
+      }
+    } finally {
+      serverKey.fill(0)
+    }
+  }).finally(() => {
+    snapshot.fill(0)
+  })
 }
 
 export async function encryptVaultValue<T>(internalUserId: string, recordType: string, value: T): Promise<EncryptedVaultValue> {
-  const rawKey = getVaultKey(internalUserId)
-  if (!rawKey) throw new Error('Unlock the passkey vault first')
+  const serverKey = getServerVaultKey(internalUserId)
+  if (!serverKey) throw new Error('Unlock the passkey vault first')
   const iv = crypto.getRandomValues(new Uint8Array(12))
   try {
-    const key = await crypto.subtle.importKey('raw', toArrayBuffer(rawKey), { name: 'AES-GCM' }, false, ['encrypt'])
+    const key = await crypto.subtle.importKey('raw', toArrayBuffer(serverKey), { name: 'AES-GCM' }, false, ['encrypt'])
     const plaintext = new TextEncoder().encode(JSON.stringify(value))
     const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv: toArrayBuffer(iv), additionalData: toArrayBuffer(aadForRecord(internalUserId, recordType)), tagLength: 128 }, key, toArrayBuffer(plaintext))
     return { version: VAULT_VERSION, iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(ciphertext)) }
-  } finally { rawKey.fill(0) }
+  } finally { serverKey.fill(0) }
 }
 
 export async function decryptVaultValue<T>(internalUserId: string, recordType: string, encrypted: EncryptedVaultValue): Promise<T> {
   if (encrypted.version !== VAULT_VERSION) throw new Error('Unsupported encrypted metadata version')
-  const rawKey = getVaultKey(internalUserId)
-  if (!rawKey) throw new Error('Unlock the passkey vault first')
+  const serverKey = getServerVaultKey(internalUserId)
+  if (!serverKey) throw new Error('Unlock the passkey vault first')
   try {
-    const key = await crypto.subtle.importKey('raw', toArrayBuffer(rawKey), { name: 'AES-GCM' }, false, ['decrypt'])
+    const key = await crypto.subtle.importKey('raw', toArrayBuffer(serverKey), { name: 'AES-GCM' }, false, ['decrypt'])
     const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: toArrayBuffer(fromBase64(encrypted.iv)), additionalData: toArrayBuffer(aadForRecord(internalUserId, recordType)), tagLength: 128 }, key, toArrayBuffer(fromBase64(encrypted.ciphertext)))
     return JSON.parse(new TextDecoder().decode(plaintext)) as T
   } catch {
     throw new Error('Encrypted metadata could not be verified')
-  } finally { rawKey.fill(0) }
+  } finally { serverKey.fill(0) }
 }
 
 export function copyPrfOutput(value: ArrayBuffer | ArrayBufferView): Uint8Array {
