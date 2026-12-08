@@ -123,6 +123,7 @@ export const en = {
     signInWithGoogle: 'Sign in with Google',
     signInFailed: 'Google sign-in could not be completed. Allow popups and try again.',
     continuePrevious: 'Continue with your previous Google session.',
+    landingHeading: 'Private Daily Diary in Google Drive',
     privateDiary: 'Your private diary and daily journal, stored as plain text in your Google Drive.',
     sessionExpired: 'Session expired. Please sign in again.',
     sessionExpiredShort: 'Your session has expired.',
@@ -712,7 +713,7 @@ export const en = {
     yesterday: 'Yesterday',
   },
   landing: {
-    pageTitle: 'Linger — Private Daily Diary & Journaling App in Google Drive',
+    pageTitle: 'Private Daily Diary & Journal App in Google Drive | Linger',
     metaDescription: 'A free, open-source private diary and daily journaling app. Entries save as plain-text files in your own Google Drive with full-text search and calendar.',
     shotsAriaLabel: 'Screenshots',
     shotEditorAlt: 'Linger private diary and journaling editor showing a dated entry alongside a monthly calendar in the sidebar',

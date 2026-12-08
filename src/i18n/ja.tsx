@@ -111,6 +111,7 @@ export const ja: Dictionary = {
     signInWithGoogle: 'Google でログイン',
     signInFailed: 'Google にログインできませんでした。ポップアップを許可して、もう一度お試しください。',
     continuePrevious: '前回の Google セッションで続行します。',
+    landingHeading: 'Google Drive に保存するプライベート日記',
     privateDiary: 'Google Drive にプレーンテキストで保存する、自分だけの日記・ジャーナリングアプリです。',
     sessionExpired: 'セッションの有効期限が切れました。もう一度ログインしてください。',
     sessionExpiredShort: 'セッションの有効期限が切れました。',
@@ -700,7 +701,7 @@ export const ja: Dictionary = {
     yesterday: '昨日',
   },
   landing: {
-    pageTitle: 'Linger — Google Drive に保存するプライベート日記・ジャーナリングアプリ',
+    pageTitle: 'Google Drive に保存するプライベート日記・ジャーナリングアプリ | Linger',
     metaDescription: 'Google Drive にプレーンテキストで保存する無料・オープンソースのプライベート日記・ジャーナリングアプリ。カレンダー表示や全文検索に対応し、データはすべて自分のものに。',
     shotsAriaLabel: 'スクリーンショット',
     shotEditorAlt: '日付ごとの日記エディタとサイドバーの月間カレンダーを表示する Linger の画面',

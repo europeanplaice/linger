@@ -75,7 +75,7 @@ describe('footer links', () => {
   })
 
   it.each([
-    ['Linger', readFileSync('public/home.html', 'utf8'), ['/', '/blog/', '/privacy', '/terms-of-service']],
+    ['Private Daily Diary in Google Drive', readFileSync('public/home.html', 'utf8'), ['/', '/blog/', '/privacy', '/terms-of-service']],
     ['Privacy Policy', readFileSync('public/privacy.html', 'utf8'), ['/home', '/blog/', '/']],
     ['Terms of Service', readFileSync('public/terms-of-service.html', 'utf8'), ['/home', '/blog/', '/']],
     ['Bring your own S3 bucket', readFileSync('public/self-hosted-s3.html', 'utf8'), ['/home', '/blog/', '/']],
