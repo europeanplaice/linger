@@ -3680,6 +3680,38 @@ test.describe('EntryEditor — Today FAB', () => {
     const count = await page.evaluate(() => window.editorHarness.goToTodayCount())
     expect(count).toBe(1)
   })
+
+  test('vibrates on tap day navigation, jump buttons, and Today FAB', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __vibrations: unknown[] }
+      w.__vibrations = []
+      Object.defineProperty(Navigator.prototype, 'vibrate', {
+        configurable: true,
+        value: (pattern: unknown) => { w.__vibrations.push(pattern); return true },
+      })
+    })
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-10',
+      initialContent: 'mid',
+      version: '1',
+      knownDates: ['2026-05-01', '2026-05-10', '2026-05-20'],
+      diaryListLoaded: true,
+    })
+
+    const dayNavButtons = page.locator('.editor-date-group button.btn-day-nav:not(.btn-day-jump)')
+    await dayNavButtons.first().click()
+    await dayNavButtons.nth(1).click()
+    const jumpButtons = page.locator('.editor-date-group button.btn-day-jump')
+    await jumpButtons.first().click()
+    await jumpButtons.nth(1).click()
+    // Jump buttons are hidden at mobile width and the Today FAB only appears
+    // there, so narrow the viewport for the last tap.
+    await page.setViewportSize({ width: 320, height: 700 })
+    await page.locator('button.btn-today-fab').click()
+
+    expect(await page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)).toEqual([20, 20, 20, 20, 20])
+  })
 })
 
 type TestDraft = {
@@ -3882,6 +3914,42 @@ test.describe('EntryEditor — swipe day navigation', () => {
 
     await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
     expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
+  })
+
+  test('vibrates once on swipe release, not mid-drag or on cancelled drags', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __vibrations: unknown[] }
+      w.__vibrations = []
+      Object.defineProperty(Navigator.prototype, 'vibrate', {
+        configurable: true,
+        value: (pattern: unknown) => { w.__vibrations.push(pattern); return true },
+      })
+    })
+    await loadHarness(page)
+    await renderEditor(page, { initialContent: 'hello', version: '1' })
+    const vibrations = () => page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)
+
+    // Drag right past the threshold and hold: no vibration until release.
+    await dispatchTouchSequence(page, [
+      { type: 'touchstart', x: 200, y: 240 },
+      { type: 'touchmove', x: 300, y: 240 },
+    ])
+    await expect(page.locator('.editor-swipe-peek')).toHaveClass(/is-reached/)
+    expect(await vibrations()).toEqual([])
+
+    await dispatchTouchSequence(page, [{ type: 'touchend', x: 300, y: 240 }])
+    await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
+    expect(await vibrations()).toEqual([20])
+
+    // Pulling back before release cancels the swipe: no extra vibration.
+    await dispatchTouchSequence(page, [
+      { type: 'touchstart', x: 200, y: 240 },
+      { type: 'touchmove', x: 300, y: 240 },
+      { type: 'touchmove', x: 240, y: 240 },
+      { type: 'touchend', x: 240, y: 240 },
+    ])
+    await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
+    expect(await vibrations()).toEqual([20])
   })
 
   test('dragging horizontally shows the adjacent date peek pill with entry dot and hides on release', async ({ page }) => {

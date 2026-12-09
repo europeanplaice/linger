@@ -223,4 +223,68 @@ test.describe('CalendarView', () => {
     await page.keyboard.press('PageDown')
     await expect(month).toHaveValue('4')
   })
+
+  test('vibrates on tap-driven month, day, today, and picker navigation', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __vibrations: unknown[] }
+      w.__vibrations = []
+      Object.defineProperty(Navigator.prototype, 'vibrate', {
+        configurable: true,
+        value: (pattern: unknown) => { w.__vibrations.push(pattern); return true },
+      })
+    })
+    await page.goto(`${baseUrl}/tests/calendarViewHarness.html`)
+    const vibrations = () => page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)
+
+    await page.getByRole('button', { name: 'Next month' }).click()
+    await page.getByRole('button', { name: 'Previous month' }).click()
+    await page.getByRole('button', { name: '2026-04-15' }).click()
+    await page.getByRole('button', { name: 'Today' }).click()
+    await page.locator('.mypicker-trigger').click()
+    await page.locator('.mypicker-month-btn', { hasText: 'Jun' }).click()
+
+    expect(await vibrations()).toEqual([20, 20, 20, 20, 20])
+  })
+
+  test('vibrates once on swipe release, not mid-drag or on cancelled drags', async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as unknown as { __vibrations: unknown[] }
+      w.__vibrations = []
+      Object.defineProperty(Navigator.prototype, 'vibrate', {
+        configurable: true,
+        value: (pattern: unknown) => { w.__vibrations.push(pattern); return true },
+      })
+    })
+    await page.goto(`${baseUrl}/tests/calendarViewHarness.html`)
+    const month = page.getByLabel('Select month')
+    const vibrations = () => page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)
+    const dispatchTouch = async (type: 'touchstart' | 'touchmove' | 'touchend', x: number, y = 200) => {
+      await page.locator('.calendar-grid .cal-day:not(.cal-day-empty)').first().evaluate((el, { type, x, y }) => {
+        const event = new Event(type, { bubbles: true })
+        const touch = { clientX: x, clientY: y }
+        Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] })
+        Object.defineProperty(event, 'changedTouches', { value: [touch] })
+        el.dispatchEvent(event)
+      }, { type, x, y })
+    }
+
+    // Slow leftward drag well past the threshold: no vibration while dragging.
+    await dispatchTouch('touchstart', 280)
+    await dispatchTouch('touchmove', 170)
+    await expect(page.locator('.calendar-swipe-peek')).toHaveClass(/is-reached/)
+    expect(await vibrations()).toEqual([])
+
+    // Release commits the month change and vibrates exactly once.
+    await dispatchTouch('touchend', 170)
+    await expect(month).toHaveValue('4')
+    expect(await vibrations()).toEqual([20])
+
+    // A drag pulled back before release cancels: no month change, no vibration.
+    await dispatchTouch('touchstart', 170)
+    await dispatchTouch('touchmove', 60)
+    await dispatchTouch('touchmove', 110)
+    await dispatchTouch('touchend', 110)
+    await expect(month).toHaveValue('4')
+    expect(await vibrations()).toEqual([20])
+  })
 })

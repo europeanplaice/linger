@@ -192,7 +192,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
                         key={name}
                         type="button"
                         className={`mypicker-month-btn${i === month && pickerYear === year ? ' active' : ''}`}
-                        onClick={() => { onSelect(pickerYear, i); setOpen(false) }}
+                        onClick={() => { haptics.tap(); onSelect(pickerYear, i); setOpen(false) }}
                       >
                         {name.slice(0, 3)}
                         <span className={`mypicker-dot${hasEntry ? ' visible' : ''}`} aria-hidden="true" />
@@ -232,7 +232,6 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
   const navRef = useRef<HTMLDivElement>(null)
   const gridWrapRef = useRef<HTMLDivElement>(null)
   const swipeTrackCleanupRef = useRef<number | null>(null)
-  const swipeReachedRef = useRef(false)
   const swipeProgressRef = useRef(0)
   const swipePeekRef = useRef<HTMLDivElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -353,10 +352,6 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
       }
     }
     swipePeekRef.current?.style.setProperty('--swipe-progress', String(state.progress))
-    if (state.reached && !swipeReachedRef.current) {
-      haptics.tap()
-    }
-    swipeReachedRef.current = state.reached
     setSwipePeek(prevPeek =>
       prevPeek && prevPeek.direction === state.direction && prevPeek.reached === state.reached
         ? prevPeek
@@ -365,10 +360,11 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
   }, [reducedMotion])
 
   const handleSwipeDragEnd = useCallback(({ committed }: { committed: boolean }) => {
-    if (committed && !swipeReachedRef.current) {
+    // Vibrate on release, not at threshold crossing: a mid-drag tick is
+    // masked by the moving finger, so fast swipes felt like no vibration.
+    if (committed) {
       haptics.tap()
     }
-    swipeReachedRef.current = false
     swipeProgressRef.current = 0
     setSwipePeek(null)
     const track = gridWrapRef.current
@@ -416,6 +412,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
     }
   }
   const goToToday = () => {
+    haptics.tap()
     if (todayParsed) {
       setDirectionFor(todayParsed.y, todayParsed.m - 1)
       setYear(todayParsed.y)
@@ -431,7 +428,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
   return (
     <div className="calendar" onKeyDown={handleCalendarKeyDown}>
       <div className="calendar-nav" ref={navRef}>
-        <button type="button" onClick={prev} aria-label={t.calendar.previousMonth}>‹</button>
+        <button type="button" onClick={() => { haptics.tap(); prev() }} aria-label={t.calendar.previousMonth}>‹</button>
         <div className="calendar-title">
           <MonthYearPicker
             year={year}
@@ -448,7 +445,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
             }}
           />
         </div>
-        <button type="button" onClick={next} aria-label={t.calendar.nextMonth}>›</button>
+        <button type="button" onClick={() => { haptics.tap(); next() }} aria-label={t.calendar.nextMonth}>›</button>
       </div>
       <div className="calendar-today-row">
         <button type="button" className="today-btn" onClick={goToToday}>{t.common.today}</button>
@@ -496,7 +493,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
                   aria-label={accessibleDetails ? `${dateStr} ${accessibleDetails}` : dateStr}
                   title={accessibleDetails || undefined}
                   className={['cal-day', hasEntry ? 'has-entry' : '', isSelected ? 'selected' : '', isToday ? 'today' : '', holiday ? 'holiday' : '', hasMilestone ? 'milestone' : '', isConflicted ? 'conflicted' : ''].filter(Boolean).join(' ')}
-                  onClick={() => onSelect(dateStr)}
+                  onClick={() => { haptics.tap(); onSelect(dateStr) }}
                   onPointerEnter={hasEntry && !isSelected ? () => onPrefetch?.(dateStr) : undefined}
                   onPointerDown={hasEntry && !isSelected ? () => onPrefetch?.(dateStr) : undefined}
                   whileTap={swipePeek ? undefined : { scale: 0.92 }}

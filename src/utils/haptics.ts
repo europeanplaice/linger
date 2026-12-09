@@ -5,7 +5,7 @@ const vibrate = (pattern: number | number[]) => {
 }
 
 export const haptics = {
-  tap: () => vibrate(10),
+  tap: () => vibrate(20),
   success: () => vibrate(10),
   warning: () => vibrate([0, 30, 60, 30]),
   error: () => vibrate([0, 40, 50, 40]),

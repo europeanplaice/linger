@@ -449,8 +449,6 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const swipeTrackRef = useRef<HTMLDivElement>(null)
   const swipePeekRef = useRef<HTMLDivElement>(null)
   const swipeProgressRef = useRef(0)
-  const swipeReachedRef = useRef(false)
-  const swipeDeepReachedRef = useRef(false)
   const swipeTrackCleanupRef = useRef<number | null>(null)
   const [swipePeek, setSwipePeek] = useState<{ direction: 'left' | 'right'; reached: boolean; deepReached: boolean } | null>(null)
   const longPressTimerRef = useRef<number | null>(null)
@@ -2190,6 +2188,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       longPressFiredRef.current = false
       return
     }
+    haptics.tap()
     fallback()
   }, [cancelDayNavLongPress])
 
@@ -2213,14 +2212,6 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       }
     }
     swipePeekRef.current?.style.setProperty('--swipe-progress', String(state.progress))
-    if (
-      (state.reached && !swipeReachedRef.current) ||
-      (state.reached && state.deepReached !== swipeDeepReachedRef.current)
-    ) {
-      haptics.tap()
-    }
-    swipeReachedRef.current = state.reached
-    swipeDeepReachedRef.current = state.deepReached
     setSwipePeek(prev =>
       prev && prev.direction === state.direction && prev.reached === state.reached && prev.deepReached === state.deepReached
         ? prev
@@ -2229,16 +2220,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [cancelDayNavLongPress, reducedMotion])
 
   const handleSwipeDragEnd = useCallback(({ committed }: { committed: boolean }) => {
+    // Vibrate on release, not at threshold crossing: a mid-drag tick is
+    // masked by the moving finger, so fast swipes felt like no vibration.
     if (committed) {
       pendingSwipeCommitRef.current = true
+      haptics.tap()
     } else if (!reducedMotion) {
       triggerDateTransitionMask()
     }
-    if (committed && !swipeReachedRef.current) {
-      haptics.tap()
-    }
-    swipeReachedRef.current = false
-    swipeDeepReachedRef.current = false
     swipeProgressRef.current = 0
     setSwipePeek(null)
     const track = swipeTrackRef.current
@@ -2493,7 +2482,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           <motion.button
             className="btn-day-nav btn-day-jump"
             onPointerDown={preventFocusSteal}
-            onClick={() => prevEntryDate && onSelectDate(prevEntryDate)}
+            onClick={() => { if (prevEntryDate) { haptics.tap(); onSelectDate(prevEntryDate) } }}
             disabled={!prevEntryDate}
             aria-label={prevEntryDate ? t.entry.previousEntryWithDate(diaryDateLabel(prevEntryDate, true, 'short', locale, true)) : t.entry.noPreviousEntry}
             title={prevEntryDate ? t.entry.previousEntryWithDate(diaryDateLabel(prevEntryDate, true, 'short', locale, true)) : t.entry.noPreviousEntry}
@@ -2571,7 +2560,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           <motion.button
             className="btn-day-nav btn-day-jump"
             onPointerDown={preventFocusSteal}
-            onClick={() => nextEntryDate && onSelectDate(nextEntryDate)}
+            onClick={() => { if (nextEntryDate) { haptics.tap(); onSelectDate(nextEntryDate) } }}
             disabled={!nextEntryDate}
             aria-label={nextEntryDate ? t.entry.nextEntryWithDate(diaryDateLabel(nextEntryDate, true, 'short', locale, true)) : t.entry.noNextEntry}
             title={nextEntryDate ? t.entry.nextEntryWithDate(diaryDateLabel(nextEntryDate, true, 'short', locale, true)) : t.entry.noNextEntry}
@@ -2612,7 +2601,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 type="button"
                 className="btn-today-fab"
                 onPointerDown={preventFocusSteal}
-                onClick={onGoToToday}
+                onClick={() => { haptics.tap(); onGoToToday?.() }}
                 aria-label={t.common.today}
                 title={t.common.today}
                 initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9 }}

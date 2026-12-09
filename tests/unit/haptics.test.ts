@@ -18,7 +18,7 @@ describe('haptics', () => {
     const haptics = await loadHaptics()
 
     haptics.tap()
-    expect(vibrate).toHaveBeenCalledWith(10)
+    expect(vibrate).toHaveBeenCalledWith(20)
 
     haptics.success()
     expect(vibrate).toHaveBeenCalledWith(10)
