@@ -65,9 +65,13 @@ describe('portableExport utility', () => {
 
   it('embeds a strict meta CSP matching the inline viewer script SHA-256', () => {
     const html = exportPortableHtml(sampleEntries);
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    expect(scriptMatch).toBeTruthy();
-    const expectedHash = createHash('sha256').update(scriptMatch![1]).digest('base64');
+    const openTag = '<script>';
+    const scriptStart = html.indexOf(openTag);
+    expect(scriptStart).toBeGreaterThanOrEqual(0);
+    const bodyStart = scriptStart + openTag.length;
+    const scriptEnd = html.indexOf('</script>', bodyStart);
+    expect(scriptEnd).toBeGreaterThan(bodyStart);
+    const expectedHash = createHash('sha256').update(html.slice(bodyStart, scriptEnd)).digest('base64');
     const cspMatch = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
     expect(cspMatch).toBeTruthy();
     expect(cspMatch![1]).toContain(`script-src 'sha256-${expectedHash}'`);
