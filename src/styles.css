@@ -5673,6 +5673,9 @@ dialog.session-expired-dialog::backdrop {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* Non-inherited: match .editor-scroll-wrap so horizontal swipes over the
+     scrollable textarea complete with pointerup rather than pointercancel. */
+  touch-action: pan-y pinch-zoom;
   resize: none;
   border: none;
   outline: none;
@@ -5703,6 +5706,7 @@ dialog.session-expired-dialog::backdrop {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  touch-action: pan-y pinch-zoom;
   display: flex;
   align-items: flex-start;
 }

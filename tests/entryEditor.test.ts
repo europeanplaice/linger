@@ -4083,6 +4083,104 @@ test.describe('EntryEditor — swipe day navigation', () => {
 
     expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
   })
+
+  test.describe('touch input', () => {
+    test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+    test('scrollable textarea preserves vertical scroll and vibrates via pointerup on horizontal swipe', async ({ page }) => {
+      await page.addInitScript(() => {
+        const w = window as unknown as {
+          __vibrateCalls: Array<{ pattern: unknown; ok: boolean }>
+          __pointerEvents: string[]
+        }
+        w.__vibrateCalls = []
+        w.__pointerEvents = []
+        const original = Navigator.prototype.vibrate
+        if (typeof original === 'function') {
+          Object.defineProperty(Navigator.prototype, 'vibrate', {
+            configurable: true,
+            value(this: Navigator, pattern: VibratePattern) {
+              const ok = (original as (p: VibratePattern) => boolean).call(this, pattern)
+              w.__vibrateCalls.push({ pattern, ok })
+              return ok
+            },
+          })
+        }
+        const track = (e: PointerEvent) => {
+          if (e.target instanceof HTMLElement && e.target.closest('.editor-scroll-wrap')) {
+            w.__pointerEvents.push(e.type)
+          }
+        }
+        window.addEventListener('pointerup', track, true)
+        window.addEventListener('pointercancel', track, true)
+      })
+      await loadHarness(page)
+      const longContent = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} with enough content`).join('\n')
+      await renderEditor(page, { initialContent: longContent, version: '1' })
+
+      const textarea = page.locator('textarea.editor-textarea')
+      const metrics = await textarea.evaluate(el => ({
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      }))
+      expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight)
+
+      const box = await textarea.boundingBox()
+      if (!box) throw new Error('missing textarea bounding box')
+      const midX = Math.round(box.x + box.width * 0.5)
+      const midY = Math.round(box.y + box.height * 0.5)
+
+      const cdp = await page.context().newCDPSession(page)
+      try {
+        // Vertical touch drag over the overflowing textarea must still scroll natively without navigating or vibrating.
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: midX, y: midY + 80, id: 1 }],
+        })
+        for (let i = 1; i <= 5; i++) {
+          await cdp.send('Input.dispatchTouchEvent', {
+            type: 'touchMove',
+            touchPoints: [{ x: midX, y: midY + 80 - i * 30, id: 1 }],
+          })
+        }
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        })
+        await expect.poll(() => textarea.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+        expect(await page.evaluate(() => window.editorHarness.prevDayCount())).toBe(0)
+        expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
+        expect(await page.evaluate(() => (window as unknown as { __vibrateCalls: unknown[] }).__vibrateCalls)).toEqual([])
+
+        // Clear pointer log from the vertical scroll before testing horizontal swipe.
+        await page.evaluate(() => { (window as unknown as { __pointerEvents: string[] }).__pointerEvents = [] })
+
+        // Horizontal swipe over the scrollable textarea must end with pointerup (not pointercancel) and vibrate.
+        const startX = Math.round(box.x + box.width * 0.25)
+        const endX = Math.round(box.x + box.width * 0.75)
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: startX, y: midY, id: 2 }],
+        })
+        for (let i = 1; i <= 5; i++) {
+          await cdp.send('Input.dispatchTouchEvent', {
+            type: 'touchMove',
+            touchPoints: [{ x: Math.round(startX + ((endX - startX) * i) / 5), y: midY, id: 2 }],
+          })
+        }
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchEnd',
+          touchPoints: [],
+        })
+
+        await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
+        expect(await page.evaluate(() => (window as unknown as { __pointerEvents: string[] }).__pointerEvents)).toEqual(['pointerup'])
+        expect(await page.evaluate(() => (window as unknown as { __vibrateCalls: unknown[] }).__vibrateCalls)).toEqual([{ pattern: 20, ok: true }])
+      } finally {
+        await cdp.detach()
+      }
+    })
+  })
 })
 
 test.describe('EntryEditor — fast-forward entry navigation', () => {
