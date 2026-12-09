@@ -89,6 +89,7 @@ test('requires a passkey again after registration and reload', async ({ page }) 
     export async function deletePasskey() {}
     export async function revokeOtherSessions() { return { ok: true, revoked: 0 }; }
     export async function verifyDeviceUnlock() {}
+    export async function migrateLegacyVaultKey() {}
   ` }))
   await mockGoogleSetup(page)
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, userId, email: 'person@example.com', googleSub: 'google-a', googleClientId: 'client' } }))
@@ -132,6 +133,7 @@ test('opts in to skip passkey on this browser and restores after reload', async 
     export async function deletePasskey() {}
     export async function revokeOtherSessions() { return { ok: true, revoked: 0 }; }
     export async function verifyDeviceUnlock() {}
+    export async function migrateLegacyVaultKey() {}
   ` }))
   await page.route('/auth/passkey/device-unlock', route => {
     const method = route.request().method()

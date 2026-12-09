@@ -2,7 +2,7 @@ import { env, createExecutionContext } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
 import { revokeD1Session, sessionStorageId } from '../../../functions/_shared/authStore'
 import { DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_URL } from '../../../functions/_shared/diaryWriter'
-import { onRequestGet as loadMilestones, onRequestPut as saveMilestones } from '../../../functions/api/drive/milestones'
+import { onRequestGet as loadMilestones, onRequestPost as notifyMilestones } from '../../../functions/api/drive/milestones'
 import { onRequestPost as issueTicket } from '../../../functions/api/drive/ws-ticket'
 import { onRequestGet as connectDiary } from '../../../functions/ws/diary'
 import type { WorkflowEnv } from '../src/types'
@@ -133,42 +133,31 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       version: 'v2',
     })
 
-    const milestones = [{ id: 'birthday', label: 'Birthday', date: '2026-11-29' }]
     const session = testSession('account-ws-2', { vault_key: key, folder_id: 'folder', milestones_file_id: 'milestones-file' })
     const pagesEnv = { ...workflowEnv, S3_WORKFLOW_SERVICE: service }
     const pending: Promise<unknown>[] = []
-    let storedMilestones: unknown = []
-    const driveFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      const request = new Request(input, init)
-      expect(new URL(request.url).pathname).toMatch(/\/files\/milestones-file$/)
-      if (request.method === 'PATCH') {
-        storedMilestones = await request.json()
-        return Response.json({ id: 'milestones-file', name: 'milestones.json' })
-      }
-      expect(request.method).toBe('GET')
-      return Response.json(storedMilestones)
-    })
-    try {
-      const save = await saveMilestones({
-        request: new Request('https://linger.example.com/api/drive/milestones', { method: 'PUT', body: JSON.stringify(milestones) }),
-        env: pagesEnv,
-        data: { sessionId: 'session-a', accessToken: 'token-a', session },
-        waitUntil: (task: Promise<unknown>) => { pending.push(task) },
-      } as never)
-      expect(save.status).toBe(200)
-      await Promise.all(pending)
-      await vi.waitFor(() => expect(receivedB.some(m => m.type === 'MILESTONES_UPDATED')).toBe(true))
-      expect(receivedA.filter(m => m.type === 'MILESTONES_UPDATED')).toHaveLength(0)
+    const notify = await notifyMilestones({
+      request: new Request('https://linger.example.com/api/drive/milestones', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: 'milestones-file' }),
+      }),
+      env: pagesEnv,
+      data: { sessionId: 'session-a', accessToken: 'token-a', session },
+      waitUntil: (task: Promise<unknown>) => { pending.push(task) },
+    } as never)
+    expect(notify.status).toBe(200)
+    await Promise.all(pending)
+    await vi.waitFor(() => expect(receivedB.some(m => m.type === 'MILESTONES_UPDATED')).toBe(true))
+    expect(receivedA.filter(m => m.type === 'MILESTONES_UPDATED')).toHaveLength(0)
 
-      const refreshed = await loadMilestones({
-        env: pagesEnv,
-        data: { sessionId: 'session-b', accessToken: 'token-b', session: { ...session } },
-      } as never)
-      expect(refreshed.status).toBe(200)
-      expect(await refreshed.json()).toEqual(milestones)
-    } finally {
-      driveFetch.mockRestore()
-    }
+    const refreshed = await loadMilestones({
+      request: new Request('https://linger.example.com/api/drive/milestones?metadata=1'),
+      env: pagesEnv,
+      data: { sessionId: 'session-b', accessToken: 'token-b', session: { ...session } },
+    } as never)
+    expect(refreshed.status).toBe(200)
+    expect(await refreshed.json()).toEqual({ folderId: 'folder', fileId: 'milestones-file', isLegacy: false })
 
     // Revocation without a logout RPC still blocks the next account broadcast.
     const closedB = new Promise<number>(resolve => {
