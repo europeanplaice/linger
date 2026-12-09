@@ -2,8 +2,8 @@ import { describe, expect, it, vi, afterEach } from 'vitest'
 import { encodeVaultBytes } from '../../functions/_shared/vaultCrypto'
 import {
   inspectDriveFolder, ensureFolder, getEntryContent, saveEntry, trashEntry, generateFileId,
-  listRevisions, getRevisionContent, getDiaryFileMeta, describeDriveError, DriveError, DriveConflictError,
-  listEntries, searchEntries, getStartPageToken, getChanges, migrateMdToTxt, findJsonFile,
+  listRevisions, getDiaryFileMeta, describeDriveError, DriveError, DriveConflictError,
+  listEntries, getStartPageToken, getChanges, migrateMdToTxt, findJsonFile,
   beginEntryUpload, entryUploadStatus,
 } from '../../functions/_shared/drive'
 
@@ -623,16 +623,6 @@ describe('listRevisions', () => {
   })
 })
 
-describe('getRevisionContent', () => {
-  it('fetches revision content with alt=media', async () => {
-    const entry = { date: '2026-05-01', content: 'rev' }
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(driveMarkdownResponse(entry)))
-
-    const result = await getRevisionContent('token', 'file-1', 'rev-1')
-    expect(result).toEqual(entry)
-  })
-})
-
 const sessionWithFolder = () => ({ refresh_token: 'rt', access_token: 'at', expires_at: Date.now() + 3_600_000, user_id: testUserId, vault_key: testVaultKey, google_sub: 'test-user', folder_id: 'folder-1' })
 const envStub = {
   SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() },
@@ -853,19 +843,5 @@ describe('diary folder inspection', () => {
     mockFetch(driveJsonResponse(meta))
     await expect(inspectDriveFolder('token', 'folder')).rejects.toThrow('FOLDER_UNAVAILABLE')
     expect(fetch).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('searchEntries', () => {
-  it('splits multi-word queries into separate fullText contains clauses', async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(driveJsonResponse({ files: [] }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await searchEntries('token', testUserId, { refresh_token: 'rt', access_token: 'at', expires_at: 1000, folder_id: 'folder-1' } as any, { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() } } as any, 'coffee  morning coffee')
-
-    const searchUrl = new URL(fetchMock.mock.calls[0][0])
-    const q = searchUrl.searchParams.get('q') ?? ''
-    expect(q).toContain("fullText contains 'coffee' and fullText contains 'morning'")
   })
 })

@@ -21,6 +21,11 @@ import { openVaultValue, sealVaultValue } from '../../functions/_shared/vaultCry
 import { verifyGoogleIdToken } from '../../functions/_shared/google'
 import { onRequestPost as issueDeviceUnlock } from '../../functions/auth/passkey/device-unlock'
 import { DEVICE_UNLOCK_COOKIE, DEVICE_UNLOCK_PATH } from '../../functions/_shared/deviceUnlock'
+import { onRequestPost as onSearchHandler } from '../../functions/api/drive/search'
+import { onRequestPost as onEntryHandler } from '../../functions/api/drive/entry'
+import { onRequestPost as onRevisionsHandler } from '../../functions/api/drive/revisions'
+import { onRequestGet as onGetMilestonesHandler, onRequestPut as onPutMilestonesHandler } from '../../functions/api/drive/milestones'
+import { removeDiaryEntry } from '../../functions/_shared/entryMutation'
 
 const accessToken = 'sentinel-google-access-token'
 const refreshToken = 'sentinel-google-refresh-token'
@@ -487,5 +492,150 @@ describe('browser credential lifetime', () => {
     expect(firstName).not.toBe(secondName)
     await revokeSession()
     await Promise.all([first, second])
+  })
+})
+
+describe('retired Cloudflare content/search proxy boundary', () => {
+  it('rejects all retired Drive content and search proxy routes and never echoes diary text or calls fetch', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const baseData = {
+      accessToken,
+      sessionId: 'sid-privacy',
+      session: { user_id: 'user-privacy', google_sub: 'sub-privacy' },
+    }
+    const baseEnv = { S3_WORKFLOW_SERVICE: { mutateDiaryEntry: vi.fn() } }
+
+    try {
+      const retired410 = await Promise.all([
+        onSearchHandler({
+          request: new Request('https://example.com/api/drive/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: diaryText }),
+          }),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+        onEntryHandler({
+          request: new Request('https://example.com/api/drive/entry', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ date: '2026-05-01', content: diaryText }),
+          }),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+        onEntryHandler({
+          request: new Request('https://example.com/api/drive/entry', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'save', date: '2026-05-01', content: diaryText }),
+          }),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+        onRevisionsHandler({
+          request: new Request('https://example.com/api/drive/revisions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'rev-1' }),
+          }),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+        onRevisionsHandler({
+          request: new Request('https://example.com/api/drive/revisions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'rev-1', metadata: false }),
+          }),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+        onGetMilestonesHandler({
+          request: new Request('https://example.com/api/drive/milestones'),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+        onGetMilestonesHandler({
+          request: new Request('https://example.com/api/drive/milestones?metadata=0'),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+        onPutMilestonesHandler({
+          request: new Request('https://example.com/api/drive/milestones', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify([{ id: '1', label: diaryText, date: '2026-05-01' }]),
+          }),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+      ])
+
+      const rejectedContent = await Promise.all([
+        onEntryHandler({
+          request: new Request('https://example.com/api/drive/entry', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'delete', date: '2026-05-01', content: diaryText }),
+          }),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+        onEntryHandler({
+          request: new Request('https://example.com/api/drive/entry', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'metadata', date: '2026-05-01', content: diaryText }),
+          }),
+          data: baseData,
+          env: baseEnv,
+        } as never),
+      ])
+
+      for (const response of retired410) {
+        expect(response.status).toBe(410)
+        expect(response.headers.get('Cache-Control')).toBe('no-store')
+        expect(await response.text()).not.toContain(diaryText)
+      }
+      for (const response of rejectedContent) {
+        expect(response.status).toBe(400)
+        expect(response.headers.get('Cache-Control')).toBe('no-store')
+        expect(await response.text()).not.toContain(diaryText)
+      }
+      expect(baseEnv.S3_WORKFLOW_SERVICE.mutateDiaryEntry).not.toHaveBeenCalled()
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('returns only metadata on delete conflict (409) without reading diary content from Drive', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const meta = { id: 'current-file-1', name: 'diary-2026-05-01.txt', version: '9' }
+    try {
+      const response = await removeDiaryEntry({
+        request: new Request('https://example.com/api/drive/entry', {
+          method: 'POST',
+          headers: { 'X-Linger-File-Id': 'old-file-1', 'If-Match': '1' },
+        }),
+        params: { date: '2026-05-01' },
+        data: {
+          accessToken,
+          sessionId: 'sid-privacy',
+          session: { user_id: 'user-privacy', google_sub: 'sub-privacy' },
+        },
+        env: {} as never,
+        waitUntil: vi.fn(),
+        findEntry: async () => meta,
+      })
+
+      expect(response.status).toBe(409)
+      expect(await response.json()).toEqual({ conflict: meta })
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 })

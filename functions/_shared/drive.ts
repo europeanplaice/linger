@@ -366,24 +366,6 @@ export async function listEntryPage(
   }, folderOptions)
 }
 
-const MAX_DRIVE_SEARCH_TERMS = 10
-
-export async function searchEntries(token: string, sessionId: string, session: SessionData, env: Env, query: string, folderOptions?: EnsureFolderOptions): Promise<DriveFileMeta[]> {
-  const terms = Array.from(new Set(query.trim().split(/\s+/).filter(Boolean))).slice(0, MAX_DRIVE_SEARCH_TERMS)
-  if (terms.length === 0) return []
-  const fullTextClauses = terms
-    .map(term => {
-      const escaped = term.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
-      return `fullText contains '${escaped}'`
-    })
-    .join(' and ')
-  return withFolderFallback(token, sessionId, session, env, async folderId => {
-    const q = encodeURIComponent(`'${folderId}' in parents and trashed=false and mimeType='text/plain' and ${fullTextClauses}`)
-    const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version)')
-    return listAllFiles(token, `${BASE}/files?q=${q}&fields=${fields}&pageSize=${FILES_PAGE_SIZE}`)
-  }, folderOptions)
-}
-
 export interface DriveChange {
   fileId: string
   removed: boolean
@@ -749,15 +731,6 @@ export async function listRevisions(token: string, fileId: string): Promise<Driv
     r => r.json() as Promise<{ revisions: DriveRevisionMeta[] }>,
   )
   return (res.revisions ?? []).slice().reverse()
-}
-
-export async function getRevisionContent(token: string, fileId: string, revisionId: string): Promise<DiaryEntry> {
-  // The date is not available here; old revisions carry it in frontmatter and
-  // new revisions have none. An empty date is acceptable for revision display.
-  return driveWithRetry(
-    () => fetch(`${BASE}/files/${fileId}/revisions/${revisionId}?alt=media`, { headers: driveHeaders(token), signal: AbortSignal.timeout(DRIVE_FETCH_TIMEOUT_MS) }),
-    async r => parseDriveEntry(await r.text(), ''),
-  )
 }
 
 export async function readJsonFile<T>(token: string, fileId: string): Promise<T> {

@@ -1,6 +1,6 @@
 import type { Env, Data } from '../../_shared/session'
 import { jsonResponse } from '../../_shared/session'
-import { listRevisions, getRevisionContent, getDiaryFileMeta, describeDriveError, DriveError } from '../../_shared/drive'
+import { listRevisions, getDiaryFileMeta, describeDriveError, DriveError } from '../../_shared/drive'
 import { readBoundedJson } from '../../_shared/requestBody'
 
 export const onRequestPost: PagesFunction<Env, string, Data> = async (context) => {
@@ -44,11 +44,13 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
     return jsonResponse({ error: 'Invalid revision ID' }, 400)
   }
 
+  if (body.metadata !== true) {
+    return jsonResponse({ error: 'Direct Google Drive revision download is required; please reload the app.' }, 410)
+  }
+
   try {
     await getDiaryFileMeta(accessToken, sessionId, session, context.env, fileId)
-    if (body.metadata === true) return jsonResponse({ ok: true })
-    const entry = await getRevisionContent(accessToken, fileId, revisionId)
-    return jsonResponse(entry)
+    return jsonResponse({ ok: true })
   } catch (e) {
     if (e instanceof DriveError) return jsonResponse({ error: describeDriveError(e) }, e.status)
     return jsonResponse({ error: 'Internal error' }, 500)

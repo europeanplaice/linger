@@ -172,8 +172,7 @@ export async function removeDiaryEntry(context: EntryMutationContext): Promise<R
     const baseVersion = context.request.headers.get('If-Match')
     if (!fileId || !baseVersion) return jsonResponse({ error: 'Reload the entry before deleting it' }, 428)
     if (meta.id !== fileId || meta.version !== baseVersion) {
-      const entry = await getEntryContent(accessToken, meta.id, date)
-      return jsonResponse({ conflict: { entry, meta } }, 409)
+      return jsonResponse({ conflict: meta }, 409)
     }
     await trashEntry(accessToken, meta.id)
     context.waitUntil(context.onRemoved?.() ?? mirrorEntryDelete(accessToken, sessionId, session, context.env, date))

@@ -3,7 +3,7 @@ import { jsonResponse } from '../../_shared/session'
 import { findCurrentEntryMeta, findEntryMeta, getDiaryFileMeta, describeDriveError, DriveError } from '../../_shared/drive'
 import { readBoundedText } from '../../_shared/requestBody'
 
-const MAX_ENTRY_REQUEST_BYTES = 1_000_000
+const MAX_ENTRY_REQUEST_BYTES = 4 * 1024
 
 export const onRequestPost: PagesFunction<Env, string, Data> = async (context) => {
   const { accessToken, sessionId, session } = context.data
@@ -33,6 +33,16 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   }
 
   const action = body.action
+  if (action === undefined || action === 'save') {
+    return jsonResponse({ error: 'Direct Google Drive upload is required; please reload the app.' }, 410)
+  }
+  if (action !== 'metadata' && action !== 'delete') {
+    return jsonResponse({ error: 'Invalid action' }, 400)
+  }
+  if (body.content !== undefined) {
+    return jsonResponse({ error: 'Diary content is not accepted on this endpoint' }, 400)
+  }
+
   if (action === 'metadata') {
     try {
       const fileIdParam = typeof body.fileId === 'string' ? body.fileId : null
@@ -65,59 +75,29 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
     }
   }
 
-  if (action !== undefined && action !== 'delete' && action !== 'save') {
-    return jsonResponse({ error: 'Invalid action' }, 400)
-  }
-
   const accountKey = session.user_id
   if (!accountKey) return jsonResponse({ error: 'Please sign in again' }, 401)
   const writer = context.env.S3_WORKFLOW_SERVICE
   if (!writer) return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
 
-  if (action === 'delete') {
-    if (body.fileId !== undefined && typeof body.fileId !== 'string') {
-      return jsonResponse({ error: 'Invalid file ID' }, 400)
-    }
-    if (body.baseVersion !== undefined && body.baseVersion !== null && typeof body.baseVersion !== 'string') {
-      return jsonResponse({ error: 'Invalid baseVersion' }, 400)
-    }
-    const fileId = typeof body.fileId === 'string'
-      ? body.fileId
-      : context.request.headers.get('X-Linger-File-Id') ?? undefined
-    const baseVersion = typeof body.baseVersion === 'string'
-      ? body.baseVersion
-      : context.request.headers.get('If-Match') ?? undefined
-    if (fileId !== undefined && !/^[a-zA-Z0-9_-]{1,200}$/.test(fileId)) {
-      return jsonResponse({ error: 'Invalid file ID' }, 400)
-    }
-    if (baseVersion !== undefined && baseVersion.length > 64) {
-      return jsonResponse({ error: 'Invalid baseVersion' }, 400)
-    }
-    try {
-      return await writer.mutateDiaryEntry({
-        sessionId,
-        accountKey,
-        vaultKey: session.vault_key,
-        accessToken,
-        expiresAt: session.expires_at ?? 0,
-        idToken: context.data.idToken,
-        date,
-        method: 'DELETE',
-        fileId,
-        baseVersion,
-      })
-    } catch {
-      return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
-    }
+  if (body.fileId !== undefined && typeof body.fileId !== 'string') {
+    return jsonResponse({ error: 'Invalid file ID' }, 400)
   }
-
+  if (body.baseVersion !== undefined && body.baseVersion !== null && typeof body.baseVersion !== 'string') {
+    return jsonResponse({ error: 'Invalid baseVersion' }, 400)
+  }
   const fileId = typeof body.fileId === 'string'
     ? body.fileId
     : context.request.headers.get('X-Linger-File-Id') ?? undefined
   const baseVersion = typeof body.baseVersion === 'string'
     ? body.baseVersion
     : context.request.headers.get('If-Match') ?? undefined
-
+  if (fileId !== undefined && !/^[a-zA-Z0-9_-]{1,200}$/.test(fileId)) {
+    return jsonResponse({ error: 'Invalid file ID' }, 400)
+  }
+  if (baseVersion !== undefined && baseVersion.length > 64) {
+    return jsonResponse({ error: 'Invalid baseVersion' }, 400)
+  }
   try {
     return await writer.mutateDiaryEntry({
       sessionId,
@@ -127,8 +107,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
       expiresAt: session.expires_at ?? 0,
       idToken: context.data.idToken,
       date,
-      method: 'POST',
-      body: raw.text,
+      method: 'DELETE',
       fileId,
       baseVersion,
     })

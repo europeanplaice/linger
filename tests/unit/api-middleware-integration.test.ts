@@ -1,10 +1,8 @@
 import { createPasskeyTestEnv } from '../helpers/passkeyAuth'
-import { getSession } from '../../functions/_shared/session'
 import { getPasskeySessionUserId } from '../../functions/_shared/authStore'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { onRequest as apiMiddleware } from '../../functions/api/_middleware'
 import { onRequestPost as onPostEntry } from '../../functions/api/drive/entry'
-import { saveDiaryEntry } from '../../functions/_shared/entryMutation'
 import * as drive from '../../functions/_shared/drive'
 import { createFakeKV, type FakeKV } from '../helpers/fakeKV'
 
@@ -35,17 +33,8 @@ async function makeEnv(kv: FakeKV) {
   const seeded = await createPasskeyTestEnv(JSON.parse(await kv.get('session:sid123') ?? '{"google_sub":"account-a"}'))
   const base = seeded.env
   return { ...base, testHeaders: seeded.headers, S3_WORKFLOW_SERVICE: {
-    mutateDiaryEntry: async (input: { sessionId: string; date: string; body: string; vaultKey?: string; accessToken: string; expiresAt: number }) => {
-      const session = await getSession(input.sessionId, base, input.vaultKey)
-      if (!session) return new Response('{}', { status: 401 })
-      session.access_token = input.accessToken
-      session.expires_at = input.expiresAt
-      return saveDiaryEntry({
-        request: new Request('https://example.com/', { method: 'POST', body: input.body }),
-        params: { date: input.date }, env: base as never,
-        data: { session, sessionId: input.sessionId, accessToken: input.accessToken }, waitUntil: vi.fn(),
-      })
-    },
+    mutateDiaryEntry: vi.fn(async () => new Response('{}', { status: 200 })),
+    ensureDiaryFolder: vi.fn(async () => 'diary-folder'),
   } }
 }
 
@@ -79,17 +68,17 @@ afterEach(() => {
 })
 
 describe('api/_middleware.ts + drive/entry.ts — real wiring', () => {
-  it.each([
-    { force: true },
-    {},
-    { baseVersion: '7' },
-  ])('blocks updates outside the diary folder through real file authorization with options %j', async (options) => {
+  it('blocks metadata lookups outside the diary folder through real file authorization', async () => {
     const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession({ folder_id: 'diary-folder' })) })
     const env = await makeEnv(kv)
     const fetchMock = vi.fn().mockImplementation((input: RequestInfo | URL) => {
-      if (String(input).includes('/tokeninfo')) return Promise.resolve(new Response(JSON.stringify({
+      const url = String(input)
+      if (url.includes('/tokeninfo')) return Promise.resolve(new Response(JSON.stringify({
         aud: 'client-id', sub: 'account-a', expires_in: 3600,
         scope: 'openid email https://www.googleapis.com/auth/drive.file',
+      }), { status: 200 }))
+      if (url.includes('/drive/v3/files?')) return Promise.resolve(new Response(JSON.stringify({
+        files: [{ id: 'diary-folder', name: 'linger_diary' }],
       }), { status: 200 }))
       return Promise.resolve(new Response(JSON.stringify({
         id: 'externalFile12345678', name: 'diary-2026-05-01.txt', mimeType: 'text/plain',
@@ -100,20 +89,43 @@ describe('api/_middleware.ts + drive/entry.ts — real wiring', () => {
     const request = new Request('https://example.com/api/drive/entry', {
       method: 'POST',
       headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at-123', Origin: 'https://example.com', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ date: '2026-05-01', content: 'overwrite', fileId: 'externalFile12345678', ...options }),
+      body: JSON.stringify({ action: 'metadata', date: '2026-05-01', fileId: 'externalFile12345678' }),
     })
     const context = makeChainedContext(request, env)
 
     const response = await apiMiddleware(context as never)
 
-    expect(response.status).toBe(409)
-    expect(await response.json()).toEqual({ conflict: null })
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'not_found' })
     // Only the metadata GET may reach Google; no content read or PATCH.
     const driveCalls = fetchMock.mock.calls.filter(call => String(call[0]).includes('/drive/v3/files/'))
     expect(driveCalls).toHaveLength(1)
     expect(driveCalls[0][0]).toContain('/drive/v3/files/externalFile12345678?fields=')
     expect(driveCalls[0][1].method).toBeUndefined()
     expect(context.waitUntil).not.toHaveBeenCalled()
+  })
+
+  it('rejects legacy content saves with 410 through the real middleware chain without calling Drive or mutateDiaryEntry', async () => {
+    const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession({ folder_id: 'diary-folder' })) })
+    const env = await makeEnv(kv)
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      aud: 'client-id', sub: 'account-a', expires_in: 3600,
+      scope: 'openid email https://www.googleapis.com/auth/drive.file',
+    }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const request = new Request('https://example.com/api/drive/entry', {
+      method: 'POST',
+      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at-123', Origin: 'https://example.com', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: '2026-05-01', content: 'overwrite' }),
+    })
+    const context = makeChainedContext(request, env)
+
+    const response = await apiMiddleware(context as never)
+
+    expect(response.status).toBe(410)
+    expect(context.next).toHaveBeenCalledOnce()
+    expect(env.S3_WORKFLOW_SERVICE.mutateDiaryEntry).not.toHaveBeenCalled()
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/drive/v3/'))).toHaveLength(0)
   })
 
   it('threads sessionId/accessToken from middleware into the handler and returns the entry', async () => {

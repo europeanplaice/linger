@@ -83,10 +83,6 @@ interface SaveEntryOptions {
 // headers and concurrent keepalive requests.
 const KEEPALIVE_MAX_BYTES = 60_000
 
-interface SaveConflictResponse {
-  conflict: LoadedDiaryEntry | null
-}
-
 function shouldRetry(status: number): boolean {
   return status === 429 || status >= 500
 }
@@ -186,7 +182,12 @@ export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatu
   }
 }
 
-async function apiFetchNoContent(url: string, init?: RequestInit): Promise<void> {
+interface DeleteConflictResult {
+  conflict: DriveFileMeta | null
+  accessToken: string | null
+}
+
+async function apiFetchNoContent(url: string, init?: RequestInit): Promise<DeleteConflictResult | null> {
   assertAuthenticatedApiUrl(url)
   const account = accountRequest(init)
   const headers = new Headers(account.init.headers)
@@ -207,14 +208,18 @@ async function apiFetchNoContent(url: string, init?: RequestInit): Promise<void>
       throw new DOMException('Account changed', 'AbortError')
     }
 
-    if (res.ok || res.status === 204) return
+    if (res.ok || res.status === 204) return null
     if (res.status === 401) {
       if (!retriedCredentials && replaceStaleCredentials(headers)) { retriedCredentials = true; continue }
       throw new TokenExpiredError()
     }
     if (res.status === 409) {
-      const result = await res.json() as SaveConflictResponse
-      throw new SaveConflictError(result.conflict ?? null)
+      const result = await res.json() as { conflict?: DriveFileMeta | null }
+      account.assertCurrent()
+      return {
+        conflict: result.conflict ?? null,
+        accessToken: headers.get('Authorization')?.slice('Bearer '.length) ?? null,
+      }
     }
 
     const body = await res.text()
@@ -573,11 +578,28 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
 }
 
 export async function deleteEntry(date: string, signal?: AbortSignal, target?: { fileId: string; baseVersion: string }): Promise<void> {
-  await apiFetchNoContent(`${BASE}/entry`, {
+  const account = accountRequest({ signal })
+  const conflictResult = await apiFetchNoContent(`${BASE}/entry`, {
     method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'delete', date, ...(target ? { fileId: target.fileId, baseVersion: target.baseVersion } : {}) }),
   })
+  if (conflictResult) {
+    const conflict = conflictResult.conflict
+    const remote = conflict && await readDriveEntry(conflict.id, date, {
+      accessToken: conflictResult.accessToken,
+      verifyRefreshedToken: async () => (await apiFetch(
+        `${BASE}/entry`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'metadata', date, fileId: conflict.id }),
+          signal,
+        },
+      )).accessToken,
+    }, signal)
+    account.assertCurrent()
+    throw new SaveConflictError(remote && conflict ? { entry: remote, meta: conflict } : null)
+  }
 }
 
 export interface MigrateExtensionsResult {

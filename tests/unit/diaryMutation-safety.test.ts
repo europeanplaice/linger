@@ -146,8 +146,14 @@ describe('Drive mutation safety at the HTTP boundary', () => {
     { 'X-Linger-File-Id': 'previous-file', 'If-Match': '7' },
   ])('makes zero mutation calls for an incomplete or stale delete %j', async headers => {
     const ctx = context('DELETE', undefined, headers)
-    expect([409, 428]).toContain((await removeDiaryEntry(ctx)).status)
+    const response = await removeDiaryEntry(ctx)
+    expect([409, 428]).toContain(response.status)
+    if (response.status === 409) {
+      const body = await response.json() as { conflict?: unknown }
+      expect(body).toEqual({ conflict: meta })
+    }
     expectNoMutation(ctx)
+    expect(requests.some(req => req.url.searchParams.get('alt') === 'media')).toBe(false)
   })
 
   it.each(['POST', 'DELETE'] as const)('does not fall back to a write after a %s metadata lookup fails', async method => {

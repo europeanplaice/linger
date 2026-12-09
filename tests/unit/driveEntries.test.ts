@@ -358,12 +358,18 @@ test.describe('driveEntries proxy API', () => {
   })
 
   test('deleteEntry reports a version conflict without retrying the deletion', async () => {
-    const remote = { entry: { date: '2026-04-29', content: 'updated' }, meta: { id: 'new-file', version: '8' } }
-    fetchMock.mock(jsonResponse({ conflict: remote }, 409))
+    setOAuthCredentials({ accessToken: 'test-access-token', idToken: 'test-id', expiresAt: Date.now() + 120_000 })
+    const meta = { id: 'new-file', name: 'diary-2026-04-29.txt', version: '8' }
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ conflict: meta }, 409))
+      .mockResolvedValueOnce(textResponse('updated', 200))
+    vi.stubGlobal('fetch', fetch)
     const error = await deleteEntry('2026-04-29', undefined, { fileId: 'old-file', baseVersion: '7' }).catch(e => e)
     expect(error).toBeInstanceOf(SaveConflictError)
-    expect(error.remote).toEqual(remote)
-    expect(fetchMock.calls).toHaveLength(1)
+    expect(error.remote).toEqual({ entry: { date: '2026-04-29', content: 'updated' }, meta })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch.mock.calls[0][0]).toBe('/api/drive/entry')
+    expect(fetch.mock.calls[1][0]).toBe('https://www.googleapis.com/drive/v3/files/new-file?alt=media')
   })
 
   test('throws TokenExpiredError on 401', async () => {

@@ -24,7 +24,6 @@ vi.mock('../../functions/_shared/s3Settings', async (importOriginal) => ({
 vi.mock('../../functions/_shared/drive', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../functions/_shared/drive')>()),
   listEntries: vi.fn().mockResolvedValue([]),
-  searchEntries: vi.fn().mockResolvedValue([{ id: 'f1' }]),
   findEntryMeta: vi.fn().mockResolvedValue({ id: 'entry-1', name: 'diary-2026-05-01.json', version: '7' }),
   getEntryContent: vi.fn().mockResolvedValue({ date: '2026-05-01', content: 'hi', updated_at: '' }),
   getEntryMeta: vi.fn().mockResolvedValue({ id: 'entry-1', name: 'diary-2026-05-01.json', version: '8' }),
@@ -33,7 +32,6 @@ vi.mock('../../functions/_shared/drive', async (importOriginal) => ({
   ensureFolder: vi.fn().mockResolvedValue('folder-1'),
   saveEntry: vi.fn().mockResolvedValue({ id: 'entry-1', name: 'diary-2026-05-01.json', version: '9' }),
   listRevisions: vi.fn().mockResolvedValue([]),
-  getRevisionContent: vi.fn().mockResolvedValue({ date: '2026-05-01', content: 'hi', updated_at: '' }),
   getStartPageToken: vi.fn().mockResolvedValue('tok-init'),
   getChanges: vi.fn().mockResolvedValue({ changes: [{ fileId: 'f1', removed: false }], newStartPageToken: 'tok-next' }),
   findJsonFile: vi.fn().mockResolvedValue(null),
@@ -111,232 +109,43 @@ describe('search handler', () => {
   function searchRequest(query: string) {
     return new Request('http://localhost/api/drive/search', { method: 'POST', body: JSON.stringify({ query }) })
   }
-  it('returns empty array for blank query', async () => {
-    const ctx = makeContext({ request: searchRequest('') })
-    const res = await onSearch(ctx as any)
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ files: [] })
+  it('returns 410 Gone for legacy server-side search requests', async () => {
+    const res = await onSearch(makeContext({ request: searchRequest('coffee') }) as any)
+    expect(res.status).toBe(410)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(drive.listEntries).not.toHaveBeenCalled()
   })
 
-  it('returns empty array when query exceeds 500 characters', async () => {
-    const q = 'a'.repeat(501)
-    const ctx = makeContext({ request: searchRequest(q) })
-    const res = await onSearch(ctx as any)
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ files: [] })
-  })
-
-  it('accepts a query of exactly 500 characters', async () => {
-    const q = 'a'.repeat(500)
-    const ctx = makeContext({ request: searchRequest(q) })
-    const res = await onSearch(ctx as any)
-    expect(res.status).toBe(200)
-    const body = await res.json() as { files: unknown[] }
-    expect(body.files).toHaveLength(1)
+  it('returns 410 Gone even for blank or oversized queries without touching Drive', async () => {
+    const blank = await onSearch(makeContext({ request: searchRequest('') }) as any)
+    expect(blank.status).toBe(410)
+    const big = await onSearch(makeContext({ request: searchRequest('x'.repeat(5000)) }) as any)
+    expect(big.status).toBe(410)
   })
 })
 
 describe('milestones handler', () => {
-  it('returns the stored list from milestones.json', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'milestones.json': 'milestones-file' })
-    vi.mocked(drive.readJsonFile).mockResolvedValueOnce([
-      { id: 'birthday', label: 'Birthday', date: '2020-05-10' },
-    ])
-
-    const res = await onGetMilestones(makeContext() as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual([
-      { id: 'birthday', label: 'Birthday', date: '2020-05-10' },
-    ])
-    expect(drive.readJsonFile).toHaveBeenCalledWith('tok', 'milestones-file')
-  })
-
-  it('reuses cached milestones_file_id without listing Drive and falls back on 404', async () => {
-    vi.mocked(drive.readJsonFile).mockResolvedValueOnce([{ id: 'b', label: 'B', date: '2020-05-10' }])
-    const res = await onGetMilestones(makeContext({ data: { accessToken: 'tok', sessionId: 'sid', session: { milestones_file_id: 'cached-ms' } } }) as any)
-    expect(res.status).toBe(200)
+  it('returns 410 Gone for legacy GET /api/drive/milestones without metadata=1', async () => {
+    const res = await onGetMilestones(makeContext({
+      request: new Request('http://localhost/api/drive/milestones'),
+    }) as any)
+    expect(res.status).toBe(410)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(drive.readJsonFile).not.toHaveBeenCalled()
     expect(drive.findJsonFiles).not.toHaveBeenCalled()
-    expect(drive.readJsonFile).toHaveBeenCalledWith('tok', 'cached-ms')
-
-    vi.mocked(drive.readJsonFile)
-      .mockRejectedValueOnce(new drive.DriveError(404, 'not_found'))
-      .mockResolvedValueOnce([{ id: 'c', label: 'C', date: '2021-06-01' }])
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'milestones.json': 'fresh-ms' })
-    const res2 = await onGetMilestones(makeContext({ data: { accessToken: 'tok', sessionId: 'sid', session: { milestones_file_id: 'stale-ms' } } }) as any)
-    expect(res2.status).toBe(200)
-    expect(drive.findJsonFiles).toHaveBeenCalledOnce()
-    expect(drive.readJsonFile).toHaveBeenLastCalledWith('tok', 'fresh-ms')
   })
 
-  it('falls back to anniversaries.json when milestones.json does not exist', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'anniversaries.json': 'legacy-file' })
-    vi.mocked(drive.readJsonFile).mockResolvedValueOnce([
-      { id: 'birthday', label: 'Birthday', date: '2020-05-10' },
-    ])
-
-    const res = await onGetMilestones(makeContext() as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual([
-      { id: 'birthday', label: 'Birthday', date: '2020-05-10' },
-    ])
-    expect(drive.readJsonFile).toHaveBeenCalledWith('tok', 'legacy-file')
-  })
-
-  it('rejects impossible calendar dates', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'PUT',
-        body: JSON.stringify([{ id: 'bad', label: 'Bad', date: '2026-02-30' }]),
-      }),
-    })
-
-    const res = await onPutMilestones(ctx as any)
-
-    expect(res.status).toBe(400)
-    expect(drive.writeJsonFile).not.toHaveBeenCalled()
-  })
-
-  it('rejects more than fifty milestones', async () => {
-    const body = Array.from({ length: 51 }, (_, i) => ({
-      id: `milestone-${i}`,
-      label: `Milestone ${i}`,
-      date: '2020-05-10',
-      showBadge: false,
-    }))
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'PUT',
-        body: JSON.stringify(body),
-      }),
-    })
-
-    const res = await onPutMilestones(ctx as any)
-
-    expect(res.status).toBe(400)
-    expect(drive.writeJsonFile).not.toHaveBeenCalled()
-  })
-
-  it('rejects more than five enabled badges', async () => {
-    const body = Array.from({ length: 6 }, (_, i) => ({
-      id: `milestone-${i}`,
-      label: `Milestone ${i}`,
-      date: '2020-05-10',
-    }))
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'PUT',
-        body: JSON.stringify(body),
-      }),
-    })
-
-    const res = await onPutMilestones(ctx as any)
-
-    expect(res.status).toBe(400)
-    expect(drive.writeJsonFile).not.toHaveBeenCalled()
-  })
-
-  it('updates the existing Drive file with sanitized body', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'milestones.json': 'milestones-file' })
-    const ctx = makeContext({
+  it('returns 410 Gone for legacy PUT /api/drive/milestones without writing to Drive', async () => {
+    const res = await onPutMilestones(makeContext({
       request: new Request('http://localhost/api/drive/milestones', {
         method: 'PUT',
         body: JSON.stringify([{ id: 'birthday', label: 'Birthday', date: '2020-05-10' }]),
       }),
-    })
-
-    const res = await onPutMilestones(ctx as any)
-
-    expect(res.status).toBe(200)
-    expect(drive.writeJsonFile).toHaveBeenCalledWith(
-      'tok',
-      'folder-1',
-      'milestones.json',
-      [{ id: 'birthday', label: 'Birthday', date: '2020-05-10' }],
-      'milestones-file',
-    )
-  })
-
-  it('trashes legacy anniversaries.json only after writing milestones.json', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'anniversaries.json': 'legacy-file' })
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'PUT',
-        body: JSON.stringify([{ id: 'birthday', label: 'Birthday', date: '2020-05-10' }]),
-      }),
-    })
-
-    await onPutMilestones(ctx as any)
-
-    expect(drive.trashEntry).toHaveBeenCalledExactlyOnceWith('tok', 'legacy-file')
-    expect(vi.mocked(drive.writeJsonFile).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(drive.trashEntry).mock.invocationCallOrder[0])
-  })
-
-  it('does not trash the legacy settings when writing the replacement fails', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'anniversaries.json': 'legacy-file' })
-    vi.mocked(drive.writeJsonFile).mockRejectedValueOnce(new drive.DriveError(403, 'Forbidden'))
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', { method: 'PUT', body: '[]' }),
-    })
-    expect((await onPutMilestones(ctx as any)).status).toBe(500)
+    }) as any)
+    expect(res.status).toBe(410)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+    expect(drive.writeJsonFile).not.toHaveBeenCalled()
     expect(drive.trashEntry).not.toHaveBeenCalled()
-  })
-
-  it('rejects an empty label', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'PUT',
-        body: JSON.stringify([{ id: 'a', label: '   ', date: '2020-05-10' }]),
-      }),
-    })
-    const res = await onPutMilestones(ctx as any)
-    expect(res.status).toBe(400)
-    expect(drive.writeJsonFile).not.toHaveBeenCalled()
-  })
-
-  it('rejects a label exceeding 100 characters', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'PUT',
-        body: JSON.stringify([{ id: 'a', label: 'x'.repeat(101), date: '2020-05-10' }]),
-      }),
-    })
-    const res = await onPutMilestones(ctx as any)
-    expect(res.status).toBe(400)
-    expect(drive.writeJsonFile).not.toHaveBeenCalled()
-  })
-
-  it('rejects an empty id', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'PUT',
-        body: JSON.stringify([{ id: '  ', label: 'Birthday', date: '2020-05-10' }]),
-      }),
-    })
-    const res = await onPutMilestones(ctx as any)
-    expect(res.status).toBe(400)
-    expect(drive.writeJsonFile).not.toHaveBeenCalled()
-  })
-
-  it('returns [] when the stored file contains corrupted JSON', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'milestones.json': 'milestones-file' })
-    vi.mocked(drive.readJsonFile).mockRejectedValueOnce(new SyntaxError('Unexpected token'))
-
-    const res = await onGetMilestones(makeContext() as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual([])
-  })
-
-  it('returns [] when the stored file contains valid JSON that is not an array', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'milestones.json': 'milestones-file' })
-    vi.mocked(drive.readJsonFile).mockResolvedValueOnce({ unexpected: true })
-
-    const res = await onGetMilestones(makeContext() as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual([])
   })
 
   it('returns only folderId and fileId when metadata=1 is requested', async () => {
@@ -415,24 +224,6 @@ describe('milestones handler', () => {
     expect(drive.getJsonFileMeta).not.toHaveBeenCalled()
     expect(sessionStore.saveSession).not.toHaveBeenCalled()
     expect(notifySyncEvent).toHaveBeenCalledOnce()
-  })
-
-  it('rejects oversized search and milestones PUT bodies with 413', async () => {
-    const bigSearch = await onSearch(makeContext({
-      request: new Request('http://localhost/api/drive/search', {
-        method: 'POST',
-        body: JSON.stringify({ query: 'x'.repeat(5000) }),
-      }),
-    }) as any)
-    expect(bigSearch.status).toBe(413)
-
-    const bigMilestones = await onPutMilestones(makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'PUT',
-        body: JSON.stringify([{ id: '1', label: 'x'.repeat(65 * 1024), date: '2026-01-01' }]),
-      }),
-    }) as any)
-    expect(bigMilestones.status).toBe(413)
   })
 })
 
@@ -895,15 +686,28 @@ describe('get revision content handler', () => {
     expect(await res.json()).toMatchObject({ error: 'Invalid revision ID' })
   })
 
-  it('accepts valid fileId and revisionId', async () => {
-    const ctx = makeContext({
+  it('authorizes metadata-only revision downloads and rejects legacy content proxying with 410', async () => {
+    const legacyCtx = makeContext({
       request: new Request('http://localhost/api/drive/revisions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'rev-1' }),
       }),
     })
-    const res = await onRevisions(ctx as any)
-    expect(res.status).toBe(200)
+    const legacyRes = await onRevisions(legacyCtx as any)
+    expect(legacyRes.status).toBe(410)
+    expect(drive.getDiaryFileMeta).not.toHaveBeenCalled()
+
+    const metaCtx = makeContext({
+      request: new Request('http://localhost/api/drive/revisions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'rev-1', metadata: true }),
+      }),
+    })
+    const metaRes = await onRevisions(metaCtx as any)
+    expect(metaRes.status).toBe(200)
+    expect(await metaRes.json()).toEqual({ ok: true })
+    expect(drive.getDiaryFileMeta).toHaveBeenCalledOnce()
   })
 })

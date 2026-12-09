@@ -14,11 +14,24 @@ function context(method: string, body?: string, headers?: HeadersInit) {
 }
 
 describe('Pages to coordinated diary writer', () => {
-  it('forwards saves with the random authenticated internal ID and full conflict preconditions', async () => {
-    const body = JSON.stringify({ date: '2026-10-31', content: 'private', fileId: 'file-a', baseVersion: '7' })
-    const ctx = context('POST', body)
-    expect((await onRequestPost(ctx as never)).status).toBe(200)
-    expect(ctx.mutateDiaryEntry).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-a', accountKey: 'account-a', vaultKey: 'request-key', date: '2026-10-31', method: 'POST', body }))
+  it('rejects legacy content-bearing saves with 410 without contacting the writer', async () => {
+    for (const payload of [
+      { date: '2026-10-31', content: 'private', fileId: 'file-a', baseVersion: '7' },
+      { action: 'save', date: '2026-10-31', content: 'private' },
+    ]) {
+      const ctx = context('POST', JSON.stringify(payload))
+      const res = await onRequestPost(ctx as never)
+      expect(res.status).toBe(410)
+      expect(ctx.mutateDiaryEntry).not.toHaveBeenCalled()
+    }
+  })
+
+  it('rejects content fields on delete and metadata requests with 400', async () => {
+    for (const action of ['delete', 'metadata'] as const) {
+      const ctx = context('POST', JSON.stringify({ action, date: '2026-10-31', content: 'private' }))
+      expect((await onRequestPost(ctx as never)).status).toBe(400)
+      expect(ctx.mutateDiaryEntry).not.toHaveBeenCalled()
+    }
   })
 
   it('forwards the exact deletion target and version', async () => {
@@ -28,19 +41,19 @@ describe('Pages to coordinated diary writer', () => {
   })
 
   it('fails closed when the writer binding is unavailable', async () => {
-    const ctx = context('POST', JSON.stringify({ date: '2026-10-31', content: 'private' }))
+    const ctx = context('POST', JSON.stringify({ action: 'delete', date: '2026-10-31' }))
     expect((await onRequestPost({ ...ctx, env: {} } as never)).status).toBe(503)
     expect(ctx.mutateDiaryEntry).not.toHaveBeenCalled()
   })
 
   it('returns a retryable failure when the writer fails', async () => {
-    const ctx = context('POST', JSON.stringify({ date: '2026-10-31', content: 'private' }))
+    const ctx = context('POST', JSON.stringify({ action: 'delete', date: '2026-10-31' }))
     ctx.mutateDiaryEntry.mockRejectedValueOnce(new Error('unavailable'))
     expect((await onRequestPost(ctx as never)).status).toBe(503)
   })
 
   it('bounds the actual body even without a Content-Length header', async () => {
-    const ctx = context('POST', 'x'.repeat(1_000_001))
+    const ctx = context('POST', 'x'.repeat(4097))
     expect((await onRequestPost(ctx as never)).status).toBe(413)
     expect(ctx.mutateDiaryEntry).not.toHaveBeenCalled()
   })
