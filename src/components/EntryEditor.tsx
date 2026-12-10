@@ -27,6 +27,7 @@ import { rubberBandOffset, useSwipeNav, type SwipeDragState } from '../hooks/use
 import { useHolidays } from '../hooks/useHolidays'
 import type { HolidayCountry } from '../utils/holidays'
 import { haptics } from '../utils/haptics'
+import { broadcastMessage, subscribeTabSync } from '../utils/tabSync'
 import { Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, Search, Share2, Sparkles, Trash2 } from 'lucide-react'
 
 const dayNavWhileTap = { scale: 0.82 }
@@ -71,6 +72,12 @@ interface PendingShareAppend {
   text: string
   previousOccurrences: number
 }
+
+// Per-date Web Lock held by the one tab allowed to edit the open entry.
+// 'checking' while probing, 'held' while this tab owns editing, 'blocked'
+// when a sibling tab owns it (read-only here), 'unsupported' when Web Locks
+// or a durable owner are unavailable (legacy editable behaviour).
+type EditorLockState = 'checking' | 'held' | 'blocked' | 'unsupported'
 
 function countOccurrences(content: string, text: string): number {
   let count = 0
@@ -489,6 +496,22 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const [refreshing, setRefreshing] = useState(false)
   const [remoteUpdateAvailable, setRemoteUpdateAvailable] = useState(false)
   const remoteUpdateAvailableRef = useLatestRef(remoteUpdateAvailable)
+  const [editorLockState, setEditorLockState] = useState<EditorLockState>('checking')
+  const editorLockStateRef = useRef<EditorLockState>('checking')
+  const editorLockReleaseRef = useRef<(() => void) | null>(null)
+  const editorLockGenerationRef = useRef(0)
+  const editorLockAttemptInFlightRef = useRef(false)
+  const editorLockTabIdRef = useRef<string>(
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `tab-${Date.now()}-${Math.random()}`,
+  )
+  const [lockTakeoverPending, setLockTakeoverPending] = useState(false)
+  const applyEditorLockState = useCallback((next: EditorLockState) => {
+    editorLockStateRef.current = next
+    setEditorLockState(next)
+  }, [])
+  const editorLockUnavailable = editorLockState === 'checking' || editorLockState === 'blocked'
   const clearedConflictRef = useRef(false)
   const [followupMergeBase, setFollowupMergeBase] = useState<string | null>(null)
   const lastFreshnessCheckRef = useRef<{ date: string; at: number } | null>(null)
@@ -1035,7 +1058,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
-    if (loading || loadFailed || !pendingSharedText) return
+    if (loading || loadFailed || editorLockUnavailable || !pendingSharedText) return
     const previous = textRef.current.trimEnd()
     setText(previous ? `${previous}\n\n${pendingSharedText}` : pendingSharedText)
     shareAppends.current.set(date, { date, text: pendingSharedText, previousOccurrences: countOccurrences(previous, pendingSharedText) })
@@ -1125,6 +1148,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const persistLocalDraft = useCallback(async (content: string, forDate: string, conflicted = false): Promise<boolean> => {
     if (!draftOwner) return false
     if (currentDateRef.current !== forDate) return true
+    // A tab that does not own the edit lock must not overwrite the owner's
+    // shared draft. The takeover flush runs while still 'held', before the
+    // state flips to 'blocked', so it is unaffected.
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return true
     // An online Drive request in flight is already the recovery path for its
     // snapshot. Offline edits still need a completed encrypted local write.
     const alreadyPreserved = () => !conflicted && (
@@ -1414,6 +1441,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const save = useCallback((explicit = true, options?: AutoSaveSaveOptions): Promise<boolean> => {
     if (saveInFlightRef.current) return saveInFlightRef.current
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return Promise.resolve(false)
     if (savingRef.current || loadFailedRef.current || hasConflictRef.current) return Promise.resolve(false)
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current)
@@ -1778,6 +1806,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const overwriteRemote = async () => {
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     setSaving(true)
     setStatus('')
     try {
@@ -1916,6 +1945,136 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     void loadFreshEntryRef.current('silent')
   }, [refreshSignal, loadFreshEntryRef])
 
+  // --- Sibling-tab edit lock (Web Locks) ---
+  // One tab per (account, date) owns editing; other tabs open on the same
+  // date are read-only until the owner navigates away, closes, or hands over
+  // via a takeover request. The lock name matches useDiary's draft-replay
+  // probe (`linger-editing:<email>:<date>`), which now also sees clean but
+  // open sibling editors — replay already skips dates open in any editor.
+  // Resolves on the grant decision, not at release time, so callers can poll.
+  const tryAcquireEditorLock = useCallback((lockName: string, generation: number): Promise<boolean> => {
+    if (editorLockAttemptInFlightRef.current) return Promise.resolve(false)
+    editorLockAttemptInFlightRef.current = true
+    return new Promise<boolean>(resolve => {
+      let settled = false
+      const settle = (value: boolean) => {
+        if (settled) return
+        settled = true
+        editorLockAttemptInFlightRef.current = false
+        resolve(value)
+      }
+      let release!: () => void
+      const held = new Promise<void>(r => { release = r })
+      void navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
+        if (lock === null) {
+          if (editorLockGenerationRef.current === generation) applyEditorLockState('blocked')
+          settle(false)
+          return
+        }
+        // Stale attempt (date changed while probing): returning releases the
+        // just-granted lock immediately instead of holding it.
+        if (editorLockGenerationRef.current !== generation) { settle(false); return }
+        editorLockReleaseRef.current = release
+        applyEditorLockState('held')
+        settle(true)
+        await held
+      }).catch(() => {
+        if (editorLockGenerationRef.current === generation) applyEditorLockState('unsupported')
+        settle(false)
+      })
+    })
+  }, [applyEditorLockState])
+
+  useEffect(() => {
+    editorLockGenerationRef.current += 1
+    const generation = editorLockGenerationRef.current
+    editorLockReleaseRef.current = null
+    setLockTakeoverPending(false)
+    if (!draftOwner || demoMode || !isSignedIn || typeof navigator === 'undefined' || !navigator.locks) {
+      applyEditorLockState('unsupported')
+      return
+    }
+    applyEditorLockState('checking')
+    void tryAcquireEditorLock(`linger-editing:${draftOwner}:${date}`, generation)
+    return () => {
+      editorLockGenerationRef.current += 1
+      const release = editorLockReleaseRef.current
+      editorLockReleaseRef.current = null
+      release?.()
+    }
+  }, [date, draftOwner, demoMode, isSignedIn, applyEditorLockState, tryAcquireEditorLock])
+
+  // Owner side of a takeover: flush the shared recovery draft (including
+  // keystrokes typed while the flush was running) before handing over, so
+  // the taking tab reloads exactly what this tab had.
+  useEffect(() => {
+    if (!draftOwner || demoMode || !isSignedIn) return
+    return subscribeTabSync((event) => {
+      if (event.type !== 'EDITOR_LOCK_RELEASE_REQUEST') return
+      if (event.tabId === editorLockTabIdRef.current) return
+      if (event.date !== currentDateRef.current || editorLockStateRef.current !== 'held') return
+      void (async () => {
+        let snapshot = textRef.current
+        await flushLocalDraft()
+        while (editorLockStateRef.current === 'held' && currentDateRef.current === event.date && textRef.current !== snapshot) {
+          snapshot = textRef.current
+          await flushLocalDraft()
+        }
+        if (editorLockStateRef.current !== 'held' || currentDateRef.current !== event.date) return
+        applyEditorLockState('blocked')
+        const release = editorLockReleaseRef.current
+        editorLockReleaseRef.current = null
+        release?.()
+      })()
+    })
+  }, [draftOwner, demoMode, isSignedIn, flushLocalDraft, applyEditorLockState])
+
+  const requestEditorTakeover = useCallback(() => {
+    if (editorLockStateRef.current !== 'blocked') return
+    broadcastMessage({ type: 'EDITOR_LOCK_RELEASE_REQUEST', tabId: editorLockTabIdRef.current, date: currentDateRef.current })
+    setLockTakeoverPending(true)
+  }, [])
+
+  // While blocked, keep probing (slowly, or fast after an explicit takeover
+  // request) so this tab is promoted automatically when the owner leaves,
+  // closes, or hands over. Promotion reloads the entry/draft so the new
+  // owner starts from the previous owner's flushed state.
+  useEffect(() => {
+    if (editorLockState !== 'blocked' || !draftOwner || demoMode || !isSignedIn) return
+    if (typeof navigator === 'undefined' || !navigator.locks) return
+    let cancelled = false
+    let timer: number | null = null
+    let attempts = 0
+    const startedAt = Date.now()
+    const retry = async () => {
+      if (cancelled) return
+      attempts += 1
+      if (lockTakeoverPending && attempts % 4 === 1) {
+        broadcastMessage({ type: 'EDITOR_LOCK_RELEASE_REQUEST', tabId: editorLockTabIdRef.current, date: currentDateRef.current })
+      }
+      const acquired = await tryAcquireEditorLock(
+        `linger-editing:${draftOwner}:${currentDateRef.current}`,
+        editorLockGenerationRef.current,
+      )
+      if (cancelled) return
+      if (acquired) {
+        setLockTakeoverPending(false)
+        setLoadAttempt(attempt => attempt + 1)
+        return
+      }
+      if (lockTakeoverPending && Date.now() - startedAt > 5000) {
+        setLockTakeoverPending(false)
+        return
+      }
+      timer = window.setTimeout(() => void retry(), lockTakeoverPending ? 150 : 1500)
+    }
+    timer = window.setTimeout(() => void retry(), lockTakeoverPending ? 150 : 1500)
+    return () => {
+      cancelled = true
+      if (timer !== null) window.clearTimeout(timer)
+    }
+  }, [editorLockState, lockTakeoverPending, draftOwner, demoMode, isSignedIn, tryAcquireEditorLock])
+
   const checkRemoteFreshness = useEvent(async () => {
     const check = onCheckRemoteFreshnessRef.current
     if (!check) return
@@ -2006,6 +2165,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const del = async () => {
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     deleteTargetRef.current = fileIdRef.current && baseVersionRef.current
       ? { date, fileId: fileIdRef.current, baseVersion: baseVersionRef.current } : null
     setDeleteInput('')
@@ -2013,6 +2173,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const confirmDelete = async () => {
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     setDeleting(true)
     try {
       const target = deleteTargetRef.current
@@ -2065,12 +2226,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // A silent save may run when nothing is in flight, online, not composing, not
   // paused after keeping local edits, and there are unsaved edits.
   const canAutoSave = useEvent(() =>
-    isOnline && !savingRef.current && !hasConflictRef.current && !remoteUpdateAvailableRef.current && !autoSavePausedRef.current &&
+    isOnline && editorLockStateRef.current !== 'checking' && editorLockStateRef.current !== 'blocked'
+    && !savingRef.current && !hasConflictRef.current && !remoteUpdateAvailableRef.current && !autoSavePausedRef.current &&
     !showHistoryModalRef.current && !isComposingRef.current && !loadingRef.current && !loadFailedRef.current &&
     textRef.current !== savedTextRef.current,
   )
   const flushPendingAutoSave = useAutoSave({
-    enabled: autoSave && !autoSavePaused && !remoteUpdateAvailable && !showHistoryModal,
+    enabled: autoSave && !autoSavePaused && !remoteUpdateAvailable && !showHistoryModal && !editorLockUnavailable,
     isDirty,
     isOnline,
     isComposing,
@@ -2896,7 +3058,17 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           {folderSharing === 'shared' ? t.app.diaryFolderShared : t.app.diaryFolderSharingUnknown}
         </div>
       )}
-      {editingElsewhere && (
+      {editorLockState === 'blocked' && (
+        <div className="editor-notice notice notice-warning notice-row" role="status">
+          <span>{t.entry.lockBlockedNotice}</span>
+          <div className="notice-actions">
+            <button className="notice-action" type="button" onClick={requestEditorTakeover} disabled={lockTakeoverPending}>
+              {lockTakeoverPending ? t.entry.lockTakingOver : t.entry.lockTakeOver}
+            </button>
+          </div>
+        </div>
+      )}
+      {editingElsewhere && editorLockState !== 'blocked' && (
         <div className="editor-notice notice notice-warning" role="status">
           {t.app.editingElsewhere}
         </div>
@@ -2906,7 +3078,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           <span role="status">{pendingSharedText === false ? t.entry.sharedTextUnavailable : t.entry.sharedTextReady}</span>
           <div className="notice-actions">
             {pendingSharedText
-              ? <button className="notice-action" type="button" onClick={addSharedText} disabled={loading || loadFailed}>{t.entry.addSharedText}</button>
+              ? <button className="notice-action" type="button" onClick={addSharedText} disabled={loading || loadFailed || editorLockUnavailable}>{t.entry.addSharedText}</button>
               : null}
             <button className="notice-action" type="button" onClick={onConsumeSharedText}>{pendingSharedText === false ? t.common.close : t.common.discard}</button>
           </div>
@@ -3144,7 +3316,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 dir="auto"
                 value={text}
                 onChange={e => {
-                  if (loadFailed) return
+                  if (loadFailed || editorLockUnavailable) return
                   setText(e.target.value)
                   if (status && status !== savedStatus && status !== t.entry.saveFailed && status !== t.entry.offlineSavePending) setStatus('')
                 }}
@@ -3156,7 +3328,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 onCompositionEnd={e => {
                   isComposingRef.current = false
                   setIsComposing(false)
-                  if (loadFailed) return
+                  if (loadFailed || editorLockUnavailable) return
                   const value = e.currentTarget.value
                   if (textRef.current !== value) {
                     setText(value)
@@ -3166,7 +3338,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                   if (e.relatedTarget instanceof HTMLElement && e.relatedTarget.classList.contains('editor-save-retry')) return
                   flushPendingAutoSave()
                 }}
-                readOnly={loadFailed}
+                readOnly={loadFailed || editorLockUnavailable}
                 placeholder={isNewEmptyEntry ? t.entry.newPlaceholder : t.entry.placeholder}
                 initial={hadSkeleton ? { opacity: 0 } : false}
                 animate={{ opacity: 1 }}

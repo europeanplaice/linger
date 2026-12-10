@@ -3,6 +3,7 @@ export type TabSyncEvent =
   | { type: 'DIARY_UPDATED'; date: string }
   | { type: 'DIARY_REMOVED'; date: string }
   | { type: 'EDITING_STATE'; tabId: string; date: string | null }
+  | { type: 'EDITOR_LOCK_RELEASE_REQUEST'; tabId: string; date: string }
   | { type: 'MILESTONES_UPDATED' };
 
 const CHANNEL_NAME = 'linger_tab_sync';
@@ -37,9 +38,10 @@ export function subscribeTabSync(handler: (event: TabSyncEvent) => void): () => 
   }
 
   const listener = (e: MessageEvent<TabSyncEvent>) => {
-    if (e.data && typeof e.data === 'object' && 'type' in e.data) {
-      handler(e.data);
-    }
+    if (!e.data || typeof e.data !== 'object' || !('type' in e.data)) return;
+    if (e.data.type === 'EDITOR_LOCK_RELEASE_REQUEST'
+      && (typeof e.data.tabId !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(e.data.date))) return;
+    handler(e.data);
   };
 
   channel.addEventListener('message', listener);

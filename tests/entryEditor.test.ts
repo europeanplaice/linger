@@ -92,6 +92,34 @@ async function renderEditor(
 }
 
 
+test('sibling tab on the same date is read-only until it takes over editing', async ({ context }) => {
+  const first = await context.newPage()
+  const second = await context.newPage()
+  const isReadOnly = (page: import('@playwright/test').Page) => page.evaluate(
+    () => (document.querySelector('textarea.editor-textarea') as HTMLTextAreaElement | null)?.readOnly,
+  )
+  await loadHarness(first)
+  await loadHarness(second)
+  const opts = { token: 'test', date: '2026-05-01', initialContent: 'original', version: '1', autoSave: false }
+  await renderEditor(first, opts)
+  await expect.poll(() => isReadOnly(first)).toBe(false)
+  await first.locator('textarea.editor-textarea').fill('holder edit')
+
+  await renderEditor(second, opts)
+  await expect.poll(() => isReadOnly(second)).toBe(true)
+  await expect(second.getByRole('button', { name: 'Take over editing' })).toBeVisible()
+
+  await second.getByRole('button', { name: 'Take over editing' }).click()
+  await expect.poll(() => isReadOnly(second)).toBe(false)
+  await expect.poll(() => isReadOnly(first)).toBe(true)
+  // The previous owner's flushed draft is reloaded by the taking tab.
+  await expect(second.locator('textarea.editor-textarea')).toHaveValue('holder edit')
+
+  await second.locator('textarea.editor-textarea').fill('takeover edit')
+  await expect(second.locator('textarea.editor-textarea')).toHaveValue('takeover edit')
+  await expect(first.getByRole('button', { name: 'Take over editing' })).toBeVisible()
+})
+
 test.describe('EntryEditor — date header', () => {
   test('shows an editor placeholder for empty entries', async ({ page }) => {
     await loadHarness(page)

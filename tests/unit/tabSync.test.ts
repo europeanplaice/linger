@@ -72,6 +72,22 @@ describe('tabSync utility', () => {
     otherTab.close();
   });
 
+  it('delivers editor lock release requests from another tab and drops malformed ones', () => {
+    const handler = vi.fn();
+    const unsubscribe = subscribeTabSync(handler);
+    const otherTab = openOtherTab();
+
+    otherTab.postMessage({ type: 'EDITOR_LOCK_RELEASE_REQUEST', tabId: 'tab-1', date: '2026-07-05' });
+    otherTab.postMessage({ type: 'EDITOR_LOCK_RELEASE_REQUEST', tabId: 'tab-1', date: 'not-a-date' });
+    otherTab.postMessage({ type: 'EDITOR_LOCK_RELEASE_REQUEST', date: '2026-07-05' });
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledWith({ type: 'EDITOR_LOCK_RELEASE_REQUEST', tabId: 'tab-1', date: '2026-07-05' });
+
+    unsubscribe();
+    otherTab.close();
+  });
+
   it('ignores malformed messages', () => {
     const handler = vi.fn();
     const unsubscribe = subscribeTabSync(handler);

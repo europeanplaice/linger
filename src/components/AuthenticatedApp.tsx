@@ -450,14 +450,10 @@ export function AuthenticatedApp({
     }
   }, [isSignedIn, tokenExpired, tabId, editorDirty, selectedDate])
 
-  useEffect(() => {
-    if (!isSignedIn || tokenExpired || !email || !editorDirty) return
-    if (typeof navigator === 'undefined' || !navigator.locks) return
-    let release!: () => void
-    const held = new Promise<void>(resolve => { release = resolve })
-    void navigator.locks.request(`linger-editing:${email}:${selectedDate}`, () => held).catch(() => {})
-    return () => { release() }
-  }, [isSignedIn, tokenExpired, email, editorDirty, selectedDate])
+  // The per-date Web Lock (`linger-editing:<email>:<date>`) is owned by
+  // EntryEditor for as long as it shows the entry, so only one tab can edit
+  // a date at a time. useDiary still probes the same lock name to skip draft
+  // replay for dates open in a sibling tab.
 
   useEffect(() => {
     if (!socketToast || remoteBulkOperation) return
