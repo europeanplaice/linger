@@ -208,19 +208,27 @@ html[lang="ja"]:not([data-font="serif"]) :is(
 }
 
 .entry-typography {
-  --entry-region-sans: 'LINE Seed JP';
+  --entry-region-sans: 'Noto Sans JP Variable';
   --entry-region-serif: 'Noto Serif JP Variable';
   --entry-native-sans: system-ui, sans-serif;
   --entry-native-serif: Georgia, serif;
   --entry-sans: 'Inter Variable', var(--entry-region-sans), var(--entry-native-sans);
   --entry-serif: 'Source Serif 4 Variable', var(--entry-region-serif), var(--entry-native-serif);
   font-family: var(--entry-sans);
-  font-weight: 400;
+  font-weight: 430;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
   line-height: 1.7;
   letter-spacing: normal;
   text-align: start;
   unicode-bidi: plaintext;
   overflow-wrap: anywhere;
+}
+
+[data-theme="dark"] .entry-typography {
+  font-weight: 450;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .entry-typography:lang(ja) {

@@ -188,7 +188,7 @@ describe('ensureEntryFontStylesheets and prepare helpers', () => {
 
 describe('getEntryFontFamilies', () => {
   it('returns base and regional fonts for Japanese in sans and serif modes', () => {
-    expect(getEntryFontFamilies('ja', 'sans')).toEqual(['Inter Variable', 'LINE Seed JP'])
+    expect(getEntryFontFamilies('ja', 'sans')).toEqual(['Inter Variable', 'Noto Sans JP Variable'])
     expect(getEntryFontFamilies('ja-JP', 'serif')).toEqual(['Source Serif 4 Variable', 'Noto Serif JP Variable'])
   })
 
@@ -240,7 +240,7 @@ describe('preloadEntryFonts', () => {
 
     expect(load).toHaveBeenCalledTimes(2)
     expect(load).toHaveBeenNthCalledWith(1, '400 16px "Inter Variable"', '今日は漢字のテスト')
-    expect(load).toHaveBeenNthCalledWith(2, '400 16px "LINE Seed JP"', '今日は漢字のテスト')
+    expect(load).toHaveBeenNthCalledWith(2, '400 16px "Noto Sans JP Variable"', '今日は漢字のテスト')
   })
 
   it('skips loading when text is empty or font mode is system', async () => {

@@ -19,7 +19,7 @@ export interface EntryFontRegion {
 }
 
 export const ENTRY_FONT_REGIONS: Record<EntryFontRegion['id'], EntryFontRegion> = {
-  ja: { id: 'ja', stylesheet: japaneseFonts, sans: 'LINE Seed JP', serif: 'Noto Serif JP Variable' },
+  ja: { id: 'ja', stylesheet: japaneseFonts, sans: 'Noto Sans JP Variable', serif: 'Noto Serif JP Variable' },
   ko: { id: 'ko', stylesheet: koreanFonts, sans: 'Noto Sans KR Variable', serif: 'Noto Serif KR Variable' },
   'zh-Hans': { id: 'zh-Hans', stylesheet: simplifiedChineseFonts, sans: 'Noto Sans SC Variable', serif: 'Noto Serif SC Variable' },
   'zh-Hant-TW': { id: 'zh-Hant-TW', stylesheet: taiwaneseFonts, sans: 'Noto Sans TC Variable', serif: 'Noto Serif TC Variable' },
