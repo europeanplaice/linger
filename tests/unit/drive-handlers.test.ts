@@ -654,7 +654,7 @@ describe('changes handler', () => {
     const res = await onChanges(ctx as any)
 
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ changes: [], newStartPageToken: 'tok-init' })
+    expect(await res.json()).toEqual({ changes: [], newStartPageToken: 'tok-init', reset: true })
     expect(drive.getStartPageToken).toHaveBeenCalledOnce()
   })
 

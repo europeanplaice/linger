@@ -350,7 +350,11 @@ export async function searchEntries(query: string, signal?: AbortSignal): Promis
 export async function getChanges(signal?: AbortSignal, pageToken?: string | null): Promise<ChangesResult> {
   const query = pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ''
   const { data } = await apiFetch<ChangesResult>(`${BASE}/changes${query}`, { signal })
-  return { changes: data?.changes ?? [], newStartPageToken: data?.newStartPageToken ?? '' }
+  return {
+    changes: data?.changes ?? [],
+    newStartPageToken: data?.newStartPageToken ?? '',
+    ...(data?.reset ? { reset: true } : {}),
+  }
 }
 
 export type { DriveChange }

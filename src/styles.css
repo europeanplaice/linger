@@ -3827,10 +3827,13 @@ dialog.settings-dialog::backdrop {
     row-gap: 0.45rem;
   }
   .settings-milestone-actions {
-    justify-content: space-between;
+    justify-content: flex-end;
+  }
+  .settings-milestone-badge-toggle {
+    margin-inline-end: auto;
   }
   .settings-milestone-confirm {
-    align-items: flex-start;
+    align-items: center;
     max-width: none;
   }
   .settings-milestone-confirm-text {

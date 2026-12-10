@@ -635,9 +635,20 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!isSignedIn || !scope) return false
     const folderRevision = scope.folderRevision
     try {
-      const { changes, newStartPageToken } = await getChanges(scope.controller.signal, scope.changesPageToken)
+      const { changes, newStartPageToken, reset } = await getChanges(scope.controller.signal, scope.changesPageToken)
       if (!scope.active || scope.folderRevision !== folderRevision) return false
       if (newStartPageToken) scope.changesPageToken = newStartPageToken
+      if (reset) {
+        const before = cacheRef.current
+        const next = await loadEntryList(email !== null, true)
+        if (!scope.active || scope.folderRevision !== folderRevision) return false
+        if (next.size !== before.size) return true
+        for (const [date, entry] of next) {
+          const prev = before.get(date)
+          if (!prev || prev.meta.id !== entry.meta.id || prev.meta.version !== entry.meta.version) return true
+        }
+        return false
+      }
       if (changes.length === 0) {
         // First-time token initialisation — the full list already ran on sign-in.
         return false
@@ -705,7 +716,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       if (e instanceof TokenExpiredError) { onExpiredRef.current(); return false }
       throw e
     }
-  }, [isSignedIn, email, updateCache, getScope])
+  }, [isSignedIn, email, loadEntryList, updateCache, getScope])
 
   const refreshSocketEntries = useCallback((date?: string, currentFolder = false): Promise<void> => {
     const scope = getScope()

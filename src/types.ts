@@ -26,6 +26,7 @@ export interface DriveChange {
 export interface ChangesResult {
   changes: DriveChange[]
   newStartPageToken: string
+  reset?: boolean
 }
 
 export interface LoadedDiaryEntry {

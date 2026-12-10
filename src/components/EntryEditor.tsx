@@ -500,7 +500,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const editorLockStateRef = useRef<EditorLockState>('checking')
   const editorLockReleaseRef = useRef<(() => void) | null>(null)
   const editorLockGenerationRef = useRef(0)
-  const editorLockAttemptInFlightRef = useRef(false)
+  const editorLockAttemptQueueRef = useRef<Promise<unknown>>(Promise.resolve())
+  const editorLockReleaseInFlightRef = useRef(false)
+  const forceNetworkOnReloadRef = useRef(false)
   const editorLockTabIdRef = useRef<string>(
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
@@ -882,7 +884,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     let cancelled = false
     const fromStartupPreview = startupCachedContentRef.current !== undefined
     if (expiredEntryLoadRef.current?.date !== date) expiredEntryLoadRef.current = null
-    const forceNetwork = fromStartupPreview || expiredEntryLoadRef.current?.forceNetwork === true
+    const forceNetworkFromLock = forceNetworkOnReloadRef.current
+    forceNetworkOnReloadRef.current = false
+    const forceNetwork = fromStartupPreview || expiredEntryLoadRef.current?.forceNetwork === true || forceNetworkFromLock
     const pendingBgSave = bgSavesByDateRef.current.get(date)
     const resumeBgSave = !forceNetwork && pendingBgSave !== undefined
     const finishLoading = () => {
@@ -1145,7 +1149,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const draftTimerRef = useRef<number | null>(null)
   const savingContentRef = useRef<string | null>(null)
 
-  const persistLocalDraft = useCallback(async (content: string, forDate: string, conflicted = false): Promise<boolean> => {
+  const persistLocalDraft = useCallback(async (content: string, forDate: string, conflicted = false, options?: { force?: boolean }): Promise<boolean> => {
     if (!draftOwner) return false
     if (currentDateRef.current !== forDate) return true
     // A tab that does not own the edit lock must not overwrite the owner's
@@ -1154,7 +1158,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return true
     // An online Drive request in flight is already the recovery path for its
     // snapshot. Offline edits still need a completed encrypted local write.
-    const alreadyPreserved = () => !conflicted && (
+    // Takeover flushes pass force=true so an in-flight save is still persisted
+    // to IDB before handing the lock to the taking tab.
+    const alreadyPreserved = () => !conflicted && !options?.force && (
       content === savedTextRef.current ||
       (isOnline && savingRef.current && savingContentRef.current === content)
     )
@@ -1192,7 +1198,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
   }, [draftOwner, baseVersionRef, savedTextRef, savingRef, textRef, isOnline])
 
-  const flushLocalDraft = useCallback((): Promise<boolean> => {
+  const flushLocalDraft = useCallback((options?: { force?: boolean }): Promise<boolean> => {
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
@@ -1200,7 +1206,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     if (loadingRef.current) return Promise.resolve(false)
     const conflicted = hasConflictRef.current
     if (!conflicted && textRef.current === savedTextRef.current) return Promise.resolve(true)
-    return persistLocalDraft(textRef.current, currentDateRef.current, conflicted).then(ok => ok && !conflicted)
+    return persistLocalDraft(textRef.current, currentDateRef.current, conflicted, options).then(ok => ok && !conflicted)
   }, [hasConflictRef, loadingRef, persistLocalDraft, savedTextRef, textRef])
 
   // Keep a small, account-scoped local recovery point while typing. This runs
@@ -1236,8 +1242,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [draftOwner, flushLocalDraft])
 
   useEffect(() => {
-    onDirtyChange(isDirty)
-  }, [isDirty, onDirtyChange])
+    onDirtyChange(isDirty && !editorLockUnavailable)
+  }, [isDirty, editorLockUnavailable, onDirtyChange])
 
   const displayedReauthResult = useRef<LoadedDiaryEntry | null>(null)
   useEffect(() => {
@@ -1698,6 +1704,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const loadRemote = (focusUndo: boolean) => {
     // The exiting conflict panel can still dispatch clicks until it unmounts.
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     if (!hasConflictRef.current || currentDateRef.current !== date) return
     const discardedDraft = textRef.current
     const snapshot = {
@@ -1734,6 +1741,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const handleUndoLoadRemote = () => {
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     if (!discardedConflict || discardedConflictRef.current !== discardedConflict || currentDateRef.current !== date) return
     const snapshot = discardedConflict
     clearConflictUndo()
@@ -1753,6 +1761,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const keepLocal = () => {
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     clearedConflictRef.current = true
     setHasConflict(false)
     setConflictRemote(null)
@@ -1769,6 +1778,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const mergeRemote = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     if (!conflictRemote) return
     const merged = mergeConflictTexts(textRef.current, conflictRemote.entry.content, followupMergeBase ?? baseContentRef.current)
     if (merged.text === conflictRemote.entry.content) {
@@ -1953,42 +1963,45 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // open sibling editors — replay already skips dates open in any editor.
   // Resolves on the grant decision, not at release time, so callers can poll.
   const tryAcquireEditorLock = useCallback((lockName: string, generation: number): Promise<boolean> => {
-    if (editorLockAttemptInFlightRef.current) return Promise.resolve(false)
-    editorLockAttemptInFlightRef.current = true
-    return new Promise<boolean>(resolve => {
-      let settled = false
-      const settle = (value: boolean) => {
-        if (settled) return
-        settled = true
-        editorLockAttemptInFlightRef.current = false
-        resolve(value)
-      }
-      let release!: () => void
-      const held = new Promise<void>(r => { release = r })
-      void navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
-        if (lock === null) {
-          if (editorLockGenerationRef.current === generation) applyEditorLockState('blocked')
-          settle(false)
-          return
+    const attempt = editorLockAttemptQueueRef.current.catch(() => false).then(() => {
+      if (editorLockGenerationRef.current !== generation) return false
+      return new Promise<boolean>(resolve => {
+        let settled = false
+        const settle = (value: boolean) => {
+          if (settled) return
+          settled = true
+          resolve(value)
         }
-        // Stale attempt (date changed while probing): returning releases the
-        // just-granted lock immediately instead of holding it.
-        if (editorLockGenerationRef.current !== generation) { settle(false); return }
-        editorLockReleaseRef.current = release
-        applyEditorLockState('held')
-        settle(true)
-        await held
-      }).catch(() => {
-        if (editorLockGenerationRef.current === generation) applyEditorLockState('unsupported')
-        settle(false)
+        let release!: () => void
+        const held = new Promise<void>(r => { release = r })
+        void navigator.locks.request(lockName, { ifAvailable: true }, async (lock) => {
+          if (lock === null) {
+            if (editorLockGenerationRef.current === generation) applyEditorLockState('blocked')
+            settle(false)
+            return
+          }
+          // Stale attempt (date changed while probing): returning releases the
+          // just-granted lock immediately instead of holding it.
+          if (editorLockGenerationRef.current !== generation) { settle(false); return }
+          editorLockReleaseRef.current = release
+          applyEditorLockState('held')
+          settle(true)
+          await held
+        }).catch(() => {
+          if (editorLockGenerationRef.current === generation) applyEditorLockState('unsupported')
+          settle(false)
+        })
       })
     })
+    editorLockAttemptQueueRef.current = attempt
+    return attempt
   }, [applyEditorLockState])
 
   useEffect(() => {
     editorLockGenerationRef.current += 1
     const generation = editorLockGenerationRef.current
     editorLockReleaseRef.current = null
+    editorLockReleaseInFlightRef.current = false
     setLockTakeoverPending(false)
     if (!draftOwner || demoMode || !isSignedIn || typeof navigator === 'undefined' || !navigator.locks) {
       applyEditorLockState('unsupported')
@@ -2013,18 +2026,32 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       if (event.type !== 'EDITOR_LOCK_RELEASE_REQUEST') return
       if (event.tabId === editorLockTabIdRef.current) return
       if (event.date !== currentDateRef.current || editorLockStateRef.current !== 'held') return
+      if (editorLockReleaseInFlightRef.current) return
+      editorLockReleaseInFlightRef.current = true
+      const generation = editorLockGenerationRef.current
       void (async () => {
-        let snapshot = textRef.current
-        await flushLocalDraft()
-        while (editorLockStateRef.current === 'held' && currentDateRef.current === event.date && textRef.current !== snapshot) {
-          snapshot = textRef.current
-          await flushLocalDraft()
+        try {
+          let snapshot = textRef.current
+          await flushLocalDraft({ force: true })
+          while (
+            editorLockGenerationRef.current === generation
+            && editorLockStateRef.current === 'held'
+            && currentDateRef.current === event.date
+            && textRef.current !== snapshot
+          ) {
+            snapshot = textRef.current
+            await flushLocalDraft({ force: true })
+          }
+          if (editorLockGenerationRef.current !== generation || editorLockStateRef.current !== 'held' || currentDateRef.current !== event.date) return
+          applyEditorLockState('blocked')
+          const release = editorLockReleaseRef.current
+          editorLockReleaseRef.current = null
+          release?.()
+        } finally {
+          if (editorLockGenerationRef.current === generation) {
+            editorLockReleaseInFlightRef.current = false
+          }
         }
-        if (editorLockStateRef.current !== 'held' || currentDateRef.current !== event.date) return
-        applyEditorLockState('blocked')
-        const release = editorLockReleaseRef.current
-        editorLockReleaseRef.current = null
-        release?.()
       })()
     })
   }, [draftOwner, demoMode, isSignedIn, flushLocalDraft, applyEditorLockState])
@@ -2049,7 +2076,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const retry = async () => {
       if (cancelled) return
       attempts += 1
-      if (lockTakeoverPending && attempts % 4 === 1) {
+      if (lockTakeoverPending && attempts > 1 && attempts % 4 === 1) {
         broadcastMessage({ type: 'EDITOR_LOCK_RELEASE_REQUEST', tabId: editorLockTabIdRef.current, date: currentDateRef.current })
       }
       const acquired = await tryAcquireEditorLock(
@@ -2059,6 +2086,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       if (cancelled) return
       if (acquired) {
         setLockTakeoverPending(false)
+        forceNetworkOnReloadRef.current = typeof navigator === 'undefined' || navigator.onLine
         setLoadAttempt(attempt => attempt + 1)
         return
       }
@@ -2133,6 +2161,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [isSignedIn, date])
 
   const handleDiscardClick = () => {
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     const previous = text
     discardedShareAppend.current = shareAppends.current.get(date)
     shareAppends.current.delete(date)
@@ -2155,6 +2184,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const handleUndoDiscard = () => {
+    if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     if (discardedText !== null) {
       setText(discardedText)
       if (discardedShareAppend.current) shareAppends.current.set(date, discardedShareAppend.current)
@@ -2260,7 +2290,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const handler = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        if (isDirty && !loadFailed) {
+        if (isDirty && !loadFailed && !editorLockUnavailable) {
           if (autoSave && !hasConflict) handleManualAutoSave()
           else if (!autoSave) void handleExplicitSave()
         }
@@ -2268,7 +2298,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [autoSave, isDirty, hasConflict, loadFailed, handleExplicitSave, handleManualAutoSave])
+  }, [autoSave, editorLockUnavailable, isDirty, hasConflict, loadFailed, handleExplicitSave, handleManualAutoSave])
 
   useEffect(() => {
     if (status !== savedStatus) return
@@ -2543,7 +2573,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     || status === t.session.saveStillDraft
     || status === t.session.saveStillUnsaved ? 'error' : 'info'
   const saveAction: 'save' | 'save-now' | 'retry' | null =
-    !isDirty || hasConflict || saving || loading || loadFailed || (savePhase === 'offline' && (autoSave || pendingOfflineSave))
+    !isDirty || hasConflict || saving || loading || loadFailed || editorLockUnavailable || (savePhase === 'offline' && (autoSave || pendingOfflineSave))
       ? null
       : savePhase === 'error' ? 'retry'
       : savePhase === 'paused' ? 'save-now'
@@ -2569,6 +2599,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             isDirty={isDirty}
             autoSave={autoSave}
             showUnsavedInAutoSave={!isOnline || status === t.entry.saveFailed || autoSavePaused || hasConflict}
+            readOnly={editorLockUnavailable}
             onSave={onSave}
             onRestored={(result) => {
               const content = result.entry.content
@@ -2775,7 +2806,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             </button>
           )}
           <AnimatePresence>
-            {isDirty && !loading && !saving && !autoSave && (
+            {isDirty && !loading && !saving && !autoSave && !editorLockUnavailable && (
               <motion.button
                 className="btn-discard"
                 onPointerDown={preventFocusSteal}
@@ -2835,7 +2866,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                     initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
                     transition={{ duration: 0.1 }}
                   >
-                    {isDirty && !loading && !saving && !autoSave && (
+                    {isDirty && !loading && !saving && !autoSave && !editorLockUnavailable && (
                       <button type="button" className="more-menu-item more-menu-discard" onClick={() => { setShowMoreMenu(false); handleDiscardClick() }}>
                         <DiscardIcon />
                         {t.common.discard}
@@ -2879,9 +2910,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                     )}
                     <button
                       type="button"
-                      className={`more-menu-item more-menu-delete${!fileIdRef.current ? ' more-menu-item-disabled' : ''}`}
-                      onClick={fileIdRef.current ? del : undefined}
-                      disabled={!fileIdRef.current}
+                      className={`more-menu-item more-menu-delete${!fileIdRef.current || editorLockUnavailable ? ' more-menu-item-disabled' : ''}`}
+                      onClick={fileIdRef.current && !editorLockUnavailable ? del : undefined}
+                      disabled={!fileIdRef.current || editorLockUnavailable}
                     >
                       <Trash2 className="btn-icon" aria-hidden="true" size={15} strokeWidth={2} />
                       {t.common.delete}
@@ -3196,12 +3227,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             <p>{conflictRemote ? t.entry.conflictRemote : t.entry.conflictDeleted}</p>
           </div>
           <div className="notice-actions">
-            <button className="notice-action" type="button" onClick={event => loadRemote(event.detail === 0)}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
+            <button className="notice-action" type="button" onClick={event => loadRemote(event.detail === 0)} disabled={editorLockUnavailable}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
             {conflictMerge && (
-              <button className="notice-action" type="button" onClick={mergeRemote} disabled={saving}>{t.entry.mergeBoth}</button>
+              <button className="notice-action" type="button" onClick={mergeRemote} disabled={saving || editorLockUnavailable}>{t.entry.mergeBoth}</button>
             )}
-            <button className="notice-action" type="button" onClick={keepLocal}>{t.entry.keepLocal}</button>
-            <button className="notice-action btn-delete" type="button" onClick={overwriteRemote} disabled={saving}>{t.entry.overwrite}</button>
+            <button className="notice-action" type="button" onClick={keepLocal} disabled={editorLockUnavailable}>{t.entry.keepLocal}</button>
+            <button className="notice-action btn-delete" type="button" onClick={overwriteRemote} disabled={saving || editorLockUnavailable}>{t.entry.overwrite}</button>
           </div>
         </div>
         <details className="conflict-comparison" open>

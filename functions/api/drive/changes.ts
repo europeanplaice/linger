@@ -42,7 +42,7 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
           session.changes_start_page_token = newStartPageToken
           await saveSession(sessionId, { ...session, changes_start_page_token: newStartPageToken }, context.env)
         }
-        return jsonResponse({ changes: [], newStartPageToken })
+        return jsonResponse({ changes: [], newStartPageToken, reset: true })
       }
       throw e
     }

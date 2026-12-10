@@ -721,6 +721,30 @@ describe('useDiary HTTP and storage integration', () => {
     expect(fetchMock.mock.calls[1][0]).toBe('/api/drive/changes?pageToken=tok-2')
   })
 
+  it('performs a full entry list refresh when changes reports a reset token', async () => {
+    const { result } = await start([meta()])
+    const baseImpl = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), window.location.origin)
+      if (url.pathname === '/api/drive/changes') {
+        return json({ changes: [], newStartPageToken: 'tok-reset', reset: true })
+      }
+      if (url.pathname === '/api/drive/entries') {
+        return json({ files: [meta(), meta('2026-05-03')], folderId: 'folder-1', startPageToken: 'tok-listed' })
+      }
+      return baseImpl(input, init)
+    })
+
+    let changed!: boolean
+    await act(async () => { changed = await result.current.refreshEntries() })
+    expect(changed).toBe(true)
+    expect(result.current.dates).toContain('2026-05-03')
+
+    fetchMock.mockImplementation(baseImpl)
+    await act(async () => { await result.current.refreshEntries() })
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/drive/changes?pageToken=tok-listed')
+  })
+
   it('skips replaying drafts for dates actively edited in a sibling tab', async () => {
     const otherDate = '2026-05-02'
     const remoteMeta = meta(otherDate, '1')

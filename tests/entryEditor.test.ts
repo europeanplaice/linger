@@ -100,10 +100,16 @@ test('sibling tab on the same date is read-only until it takes over editing', as
   )
   await loadHarness(first)
   await loadHarness(second)
+  await first.evaluate(() => window.editorHarness.setOnline(true))
+  await second.evaluate(() => window.editorHarness.setOnline(true))
   const opts = { token: 'test', date: '2026-05-01', initialContent: 'original', version: '1', autoSave: false }
   await renderEditor(first, opts)
   await expect.poll(() => isReadOnly(first)).toBe(false)
   await first.locator('textarea.editor-textarea').fill('holder edit')
+  await expect(first.locator('button.btn-save')).toBeVisible()
+  await first.getByRole('button', { name: 'More options' }).click()
+  await expect(first.locator('.more-menu-discard')).toBeVisible()
+  await first.keyboard.press('Escape')
 
   await renderEditor(second, opts)
   await expect.poll(() => isReadOnly(second)).toBe(true)
@@ -112,12 +118,62 @@ test('sibling tab on the same date is read-only until it takes over editing', as
   await second.getByRole('button', { name: 'Take over editing' }).click()
   await expect.poll(() => isReadOnly(second)).toBe(false)
   await expect.poll(() => isReadOnly(first)).toBe(true)
+  // The blocked tab drops its dirty state and hides mutating controls.
+  await expect.poll(() => first.evaluate(() => window.editorHarness.dirtyChanges().at(-1))).toBe(false)
+  await expect(first.locator('button.btn-discard')).toHaveCount(0)
+  await expect(first.locator('button.btn-save')).toHaveCount(0)
+  await first.getByRole('button', { name: 'More options' }).click()
+  await expect(first.locator('.more-menu-discard')).toHaveCount(0)
+  await expect(first.locator('.more-menu-delete')).toBeDisabled()
+  await first.keyboard.press('Escape')
+
   // The previous owner's flushed draft is reloaded by the taking tab.
   await expect(second.locator('textarea.editor-textarea')).toHaveValue('holder edit')
 
   await second.locator('textarea.editor-textarea').fill('takeover edit')
   await expect(second.locator('textarea.editor-textarea')).toHaveValue('takeover edit')
   await expect(first.getByRole('button', { name: 'Take over editing' })).toBeVisible()
+})
+
+test('takeover flushes an in-flight online save to the local draft before handing over', async ({ context }) => {
+  const first = await context.newPage()
+  const second = await context.newPage()
+  const isReadOnly = (page: import('@playwright/test').Page) => page.evaluate(
+    () => (document.querySelector('textarea.editor-textarea') as HTMLTextAreaElement | null)?.readOnly,
+  )
+  await loadHarness(first)
+  await loadHarness(second)
+  await first.evaluate(() => window.editorHarness.setOnline(true))
+  await second.evaluate(() => window.editorHarness.setOnline(true))
+
+  const opts = { token: 'test', date: '2026-05-01', initialContent: 'original', version: '1', autoSave: false }
+  await renderEditor(first, opts)
+  await expect.poll(() => isReadOnly(first)).toBe(false)
+  await first.evaluate(() => window.editorHarness.blockSave())
+  await first.locator('textarea.editor-textarea').fill('in-flight save edit')
+  await first.locator('button.btn-save').click()
+
+  await renderEditor(second, opts)
+  await expect.poll(() => isReadOnly(second)).toBe(true)
+  await second.getByRole('button', { name: 'Take over editing' }).click()
+  await expect.poll(() => isReadOnly(second)).toBe(false)
+  await expect(second.locator('textarea.editor-textarea')).toHaveValue('in-flight save edit')
+  await first.evaluate(() => window.editorHarness.unblockSave())
+})
+
+test('rapid date switches do not leave the editor stuck in checking read-only state', async ({ page }) => {
+  await loadHarness(page)
+  await renderEditor(page, { token: 'test', date: '2026-05-01', initialContent: 'day 1', version: '1' })
+  await page.evaluate(() => {
+    window.editorHarness.setContentForDate('2026-05-02', 'day 2', '1')
+    window.editorHarness.setContentForDate('2026-05-03', 'day 3', '1')
+    window.editorHarness.setDate('2026-05-02')
+    window.editorHarness.setDate('2026-05-03')
+  })
+  await expect(page.locator('textarea.editor-textarea')).toHaveValue('day 3')
+  await expect.poll(() => page.evaluate(
+    () => (document.querySelector('textarea.editor-textarea') as HTMLTextAreaElement | null)?.readOnly,
+  )).toBe(false)
 })
 
 test.describe('EntryEditor — date header', () => {

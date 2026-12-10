@@ -375,6 +375,7 @@ export interface DriveChange {
 export interface ChangesResult {
   changes: DriveChange[]
   newStartPageToken: string
+  reset?: boolean
 }
 
 // Gets the initial start page token (used after a full listEntries call).

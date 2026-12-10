@@ -14,13 +14,14 @@ interface Props {
   isDirty: boolean
   autoSave: boolean
   showUnsavedInAutoSave?: boolean
+  readOnly?: boolean
   onSave: Parameters<typeof useRevisions>[0]['onSave']
   onRestored: (result: LoadedDiaryEntry) => void
   onClose: () => void
   onExpired: () => void
 }
 
-export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDirty, autoSave, showUnsavedInAutoSave, onSave, onRestored, onClose, onExpired }: Props) {
+export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDirty, autoSave, showUnsavedInAutoSave, readOnly = false, onSave, onRestored, onClose, onExpired }: Props) {
   const { t, locale, writing } = useI18n()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const {
@@ -145,8 +146,8 @@ export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDir
             {restoreError && <span className="history-restore-error">{restoreError}</span>}
             <button
               className="btn-restore"
-              onClick={restore}
-              disabled={listLoading || previewLoading || isCurrentRevision || isUnsavedRevision || restoring || !previewContent || !!previewError}
+              onClick={readOnly ? undefined : restore}
+              disabled={readOnly || listLoading || previewLoading || isCurrentRevision || isUnsavedRevision || restoring || !previewContent || !!previewError}
             >
               {restoring ? t.history.restoring : t.history.restoreThisVersion}
             </button>
