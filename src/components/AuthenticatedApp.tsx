@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, Suspense } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import type { useAuth } from '../hooks/useAuth'
 import { useDiary, type DiarySaveOptions } from '../hooks/useDiary'
@@ -19,6 +19,7 @@ import { broadcastMessage } from '../utils/tabSync'
 import { useDiarySocket } from '../hooks/useDiarySocket'
 import { useLatestRef } from '../hooks/useEvent'
 import { useS3Backfill } from '../hooks/useS3Backfill'
+import { isMobileLayout, useMobileSidebar } from '../hooks/useMobileSidebar'
 import { Keyboard } from 'lucide-react'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
 import { DeviceUnlockNotice } from './DeviceUnlockNotice'
@@ -44,13 +45,8 @@ import { useTfIdfSearch } from '../hooks/useTfIdfSearch'
 import type { BulkOperation, DiarySocketClientMessage, LoadedDiaryEntry } from '../types'
 import { useI18n } from '../i18n'
 
-const MOBILE_MEDIA_QUERY = '(max-width: 640px)'
 const FOCUS_REFRESH_MIN_MS = 1000
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
-
-interface SidebarHistoryState {
-  grassPufferSidebar?: boolean
-}
 
 function readStoredAutoSave(): boolean {
   try {
@@ -58,33 +54,6 @@ function readStoredAutoSave(): boolean {
   } catch {
     return false
   }
-}
-
-function isMobileLayout(): boolean {
-  return window.matchMedia(MOBILE_MEDIA_QUERY).matches
-}
-
-function dismissActiveTextCursor() {
-  const activeElement = document.activeElement
-  if (!(activeElement instanceof HTMLElement)) return
-
-  if (activeElement instanceof HTMLInputElement || activeElement instanceof HTMLTextAreaElement) {
-    const wasReadOnly = activeElement.readOnly
-    activeElement.readOnly = true
-    try {
-      activeElement.setSelectionRange(0, 0)
-    } catch {
-      // Some input types do not support text selection.
-    }
-    activeElement.blur()
-    requestAnimationFrame(() => {
-      activeElement.readOnly = wasReadOnly
-    })
-  } else {
-    activeElement.blur()
-  }
-
-  window.getSelection()?.removeAllRanges()
 }
 
 export interface AuthenticatedAppProps {
@@ -163,7 +132,7 @@ export function AuthenticatedApp({
   const previewParams = new URLSearchParams(window.location.search).getAll('preview')
   const forceEmptyState = previewParams.includes('empty-state')
   const [selectedDate, setSelectedDate] = useState(initialDiaryDate)
-  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const { sidebarOpen, openSidebar, closeSidebar, navigateDateUrl } = useMobileSidebar(selectedDate)
   const diaryContextKey = JSON.stringify([status, googleSub, email, folderRevision, !!folderRequest])
   const [searchReturnContext, setSearchReturnContext] = useState<string | null>(null)
 
@@ -201,9 +170,9 @@ export function AuthenticatedApp({
   useEffect(() => {
     if (status !== 'signedIn' || tokenExpired || !pendingShortcutSearchRef.current) return
     pendingShortcutSearchRef.current = false
-    if (isMobileLayout()) setSidebarOpen(true)
+    if (isMobileLayout()) openSidebar()
     requestAnimationFrame(() => searchBarRef.current?.focus())
-  }, [status, tokenExpired])
+  }, [status, tokenExpired, openSidebar])
   const [autoSave, setAutoSave] = useState(readStoredAutoSave)
   const [pendingDate, setPendingDate] = useState<string | null>(null)
   const pendingRelatedFromRef = useRef<string | null>(null)
@@ -224,7 +193,6 @@ export function AuthenticatedApp({
   const [bgSaveAlert, setBgSaveAlert] = useState<{ date: string; kind: 'conflict' | 'error' } | null>(null)
   const selectedDateRef = useRef(selectedDate)
   const editorDirtyRef = useRef(editorDirty)
-  const sidebarOpenRef = useRef(sidebarOpen)
   const lastFocusRefreshRef = useRef(0)
 
   useEffect(() => {
@@ -247,10 +215,6 @@ export function AuthenticatedApp({
   useEffect(() => {
     editorDirtyRef.current = editorDirty
   }, [editorDirty])
-
-  useEffect(() => {
-    sidebarOpenRef.current = sidebarOpen
-  }, [sidebarOpen])
 
   const isSignedIn = status === 'signedIn'
   const [tabId] = useState(() => crypto.randomUUID())
@@ -558,33 +522,6 @@ export function AuthenticatedApp({
   }, [isSignedIn])
 
   useEffect(() => {
-    const handlePopState = (event: PopStateEvent) => {
-      const state = event.state as SidebarHistoryState | null
-      if (state?.grassPufferSidebar) {
-        setSidebarOpen(false)
-        return
-      }
-
-      const hashDate = dateFromHash() ?? todayYmd()
-      if (hashDate) {
-        if (hashDate !== selectedDateRef.current && editorDirtyRef.current) {
-          // Restore the visible entry's URL while the user decides whether to leave.
-          history.pushState(null, '', '#' + selectedDateRef.current)
-          pendingRelatedFromRef.current = null
-          setPendingDate(hashDate)
-          setSidebarOpen(false)
-          return
-        }
-        setSelectedDate(hashDate)
-        selectedDateRef.current = hashDate
-      }
-      setSidebarOpen(false)
-    }
-    window.addEventListener('popstate', handlePopState)
-    return () => window.removeEventListener('popstate', handlePopState)
-  }, [])
-
-  useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       if (!editorDirtyRef.current && !hasBackgroundSavesRef.current) return
       event.preventDefault()
@@ -594,29 +531,15 @@ export function AuthenticatedApp({
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
   }, [hasBackgroundSavesRef])
 
-  useLayoutEffect(() => {
-    if (!sidebarOpen || !isMobileLayout()) return
-    dismissActiveTextCursor()
-  }, [sidebarOpen])
-
-  const closeSidebar = useCallback(() => {
-    if (sidebarOpen) {
-      history.back()
-    } else {
-      setSidebarOpen(false)
-    }
-  }, [sidebarOpen])
-
   const [previousDate, setPreviousDate] = useState<string | null>(null)
 
   const doNavigateToDate = useCallback((d: string, keepBack = false) => {
-    history.pushState(null, '', '#' + d)
+    navigateDateUrl(d)
     setSelectedDate(d)
     selectedDateRef.current = d
-    setSidebarOpen(false)
     setPendingDate(null)
     if (!keepBack) setPreviousDate(null)
-  }, [])
+  }, [navigateDateUrl])
 
   const selectDate = useCallback((d: string) => {
     pendingRelatedFromRef.current = null
@@ -627,6 +550,17 @@ export function AuthenticatedApp({
     doNavigateToDate(d)
   }, [doNavigateToDate])
   selectDateRef.current = selectDate
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const hashDate = dateFromHash()
+      if (hashDate && hashDate !== selectedDateRef.current) {
+        selectDate(hashDate)
+      }
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [selectDate])
 
   const handleSearchResultSelect = useCallback((date: string) => {
     setSearchReturnContext(diaryContextKey)
@@ -662,6 +596,9 @@ export function AuthenticatedApp({
   const handleCancelNavigation = useCallback(() => {
     pendingRelatedFromRef.current = null
     setPendingDate(null)
+    if (dateFromHash() !== selectedDateRef.current) {
+      history.replaceState(history.state, '', '#' + selectedDateRef.current)
+    }
   }, [])
 
   const handleAutoSaveToggle = useCallback(() => {
@@ -780,10 +717,7 @@ export function AuthenticatedApp({
         }
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'K' || e.key === 'k')) {
           e.preventDefault()
-          if (isMobileLayout() && !sidebarOpenRef.current) {
-            setSidebarOpen(true)
-            history.pushState({ grassPufferSidebar: true } as SidebarHistoryState, '')
-          }
+          if (isMobileLayout()) openSidebar()
           requestAnimationFrame(() => searchBarRef.current?.focus())
           return
         }
@@ -820,7 +754,7 @@ export function AuthenticatedApp({
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [selectDate, toggleTheme, toggleFont])
+  }, [selectDate, toggleTheme, toggleFont, openSidebar])
 
   const datesSet = useMemo(() => new Set(diary.dates), [diary.dates])
   const conflictedDatesSet = useMemo(() => new Set(diary.conflictedDates), [diary.conflictedDates])
@@ -863,10 +797,9 @@ export function AuthenticatedApp({
 
   const handleMenuClick = useCallback(() => {
     if (isMobileLayout()) {
-      setSidebarOpen(true)
-      history.pushState({ grassPufferSidebar: true } as SidebarHistoryState, '')
+      openSidebar()
     }
-  }, [])
+  }, [openSidebar])
 
   const handleReturnToSearchResults = useCallback(() => {
     if (isMobileLayout()) handleMenuClick()

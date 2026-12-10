@@ -176,25 +176,27 @@ test('mobile calendar switches dates immediately while auto-save completes in th
   await expect.poll(() => saveCompleted).toBe(true)
 })
 
-test('browser back protects unsaved edits and restores the current URL on cancel', async ({ page }) => {
+test('date navigation replaces the URL hash without adding browser back history', async ({ page }) => {
+  await page.goto('about:blank')
   await page.goto(`${baseUrl}/#2026-05-01`)
   const editor = page.locator('.editor-textarea')
   await expect(editor).toBeVisible()
+
+  const historyLengthBefore = await page.evaluate(() => window.history.length)
   await page.getByRole('button', { name: 'Next day' }).click()
   await expect(page).toHaveURL(/#2026-05-02$/)
-  await expect(editor).toHaveCount(1)
-  await expect(editor).toBeEditable()
-  await editor.fill('unsaved on second day')
+  await page.getByRole('button', { name: 'Next day' }).click()
+  await expect(page).toHaveURL(/#2026-05-03$/)
+  expect(await page.evaluate(() => window.history.length)).toBe(historyLengthBefore)
 
-  await page.goBack()
-  await expect(page.locator('.unsaved-nav-banner')).toBeVisible()
-  await expect(page).toHaveURL(/#2026-05-02$/)
-  await page.locator('.unsaved-nav-banner').getByRole('button', { name: 'Cancel' }).click()
-  await expect(editor).toHaveValue('unsaved on second day')
+  // Selecting a date from the mobile sidebar also leaves no extra sidebar history entry.
+  await page.locator('.btn-menu').click()
+  await expect(page.locator('.sidebar')).toHaveClass(/open/)
+  await page.getByRole('button', { name: '2026-05-04', exact: true }).click()
+  await expect(page.locator('.sidebar')).not.toHaveClass(/open/)
+  await expect(page).toHaveURL(/#2026-05-04$/)
 
+  // Browser back leaves the app rather than stepping backward through dates.
   await page.goBack()
-  await page.locator('.unsaved-nav-banner').getByRole('button', { name: 'Discard' }).click()
-  await expect(page).toHaveURL(/#2026-05-01$/)
-  await expect(editor).toHaveCount(1)
-  await expect(editor).toHaveValue('')
+  await expect(page).toHaveURL('about:blank')
 })

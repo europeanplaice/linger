@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useLayoutEffect, useRef, useMemo, Suspense } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { Keyboard, RotateCcw } from 'lucide-react'
 import type { useTheme } from '../hooks/useTheme'
@@ -6,6 +6,7 @@ import type { useAccentColor } from '../hooks/useAccentColor'
 import type { useFont } from '../hooks/useFont'
 import type { useFontSize } from '../hooks/useFontSize'
 import { useLatestRef } from '../hooks/useEvent'
+import { isMobileLayout, useMobileSidebar } from '../hooks/useMobileSidebar'
 import type { ImportResult, SearchResult } from '../hooks/useDiary'
 import { createDemoData } from '../data/demoData'
 import { CalendarView } from './CalendarView'
@@ -22,44 +23,12 @@ import { weightedOrder } from '../utils/serendipityWeights'
 import { clearSeen, loadSeen } from '../utils/serendipitySeen'
 import { buildIndex, findSimilar, search as searchTfIdf, sharedTokens, updateIndex, type TfIdfDoc, type TfIdfIndex } from '../utils/tfidf'
 
-const MOBILE_MEDIA_QUERY = '(max-width: 640px)'
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
-
-interface SidebarHistoryState {
-  grassPufferSidebar?: boolean
-}
 
 interface DemoEntryRecord {
   content: string
   version: number
   modifiedTime: string
-}
-
-function isMobileLayout(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia(MOBILE_MEDIA_QUERY).matches
-}
-
-function dismissActiveTextCursor() {
-  const activeElement = document.activeElement
-  if (!(activeElement instanceof HTMLElement)) return
-
-  if (activeElement instanceof HTMLInputElement || activeElement instanceof HTMLTextAreaElement) {
-    const wasReadOnly = activeElement.readOnly
-    activeElement.readOnly = true
-    try {
-      activeElement.setSelectionRange(0, 0)
-    } catch {
-      // Some input types do not support text selection.
-    }
-    activeElement.blur()
-    requestAnimationFrame(() => {
-      activeElement.readOnly = wasReadOnly
-    })
-  } else {
-    activeElement.blur()
-  }
-
-  window.getSelection()?.removeAllRanges()
 }
 
 function buildEntryMap(entries: { date: string; content: string }[], timestamp: string): Map<string, DemoEntryRecord> {
@@ -150,9 +119,7 @@ export function DemoApp({
   selectedDateRef.current = selectedDate
   const editorDirtyRef = useLatestRef(editorDirty)
 
-  const [sidebarOpen, setSidebarOpen] = useState(false)
-  const sidebarOpenRef = useRef(sidebarOpen)
-  sidebarOpenRef.current = sidebarOpen
+  const { sidebarOpen, openSidebar, closeSidebar, navigateDateUrl } = useMobileSidebar(selectedDate)
 
   const [autoSave, setAutoSave] = useState(false)
   const [pendingDate, setPendingDate] = useState<string | null>(null)
@@ -202,50 +169,13 @@ export function DemoApp({
     }
   }, [language, baseToday, editorDirtyRef])
 
-  useEffect(() => {
-    const handlePopState = (event: PopStateEvent) => {
-      const state = event.state as SidebarHistoryState | null
-      if (state?.grassPufferSidebar) {
-        setSidebarOpen(false)
-        return
-      }
-      const hashDate = dateFromHash() ?? baseToday
-      if (hashDate !== selectedDateRef.current && editorDirtyRef.current) {
-        history.pushState(null, '', '#' + selectedDateRef.current)
-        pendingRelatedFromRef.current = null
-        setPendingDate(hashDate)
-        setSidebarOpen(false)
-        return
-      }
-      setSelectedDate(hashDate)
-      selectedDateRef.current = hashDate
-      setSidebarOpen(false)
-    }
-    window.addEventListener('popstate', handlePopState)
-    return () => window.removeEventListener('popstate', handlePopState)
-  }, [baseToday, editorDirtyRef])
-
-  useLayoutEffect(() => {
-    if (!sidebarOpen || !isMobileLayout()) return
-    dismissActiveTextCursor()
-  }, [sidebarOpen])
-
-  const closeSidebar = useCallback(() => {
-    if (sidebarOpen) {
-      history.back()
-    } else {
-      setSidebarOpen(false)
-    }
-  }, [sidebarOpen])
-
   const doNavigateToDate = useCallback((d: string, keepBack = false) => {
-    history.pushState(null, '', '#' + d)
+    navigateDateUrl(d)
     setSelectedDate(d)
     selectedDateRef.current = d
-    setSidebarOpen(false)
     setPendingDate(null)
     if (!keepBack) setPreviousDate(null)
-  }, [])
+  }, [navigateDateUrl])
 
   const selectDate = useCallback((d: string) => {
     pendingRelatedFromRef.current = null
@@ -255,6 +185,17 @@ export function DemoApp({
     }
     doNavigateToDate(d)
   }, [doNavigateToDate, editorDirtyRef])
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const hashDate = dateFromHash()
+      if (hashDate && hashDate !== selectedDateRef.current) {
+        selectDate(hashDate)
+      }
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  }, [selectDate])
 
   const handleSearchResultSelect = useCallback((date: string) => {
     setCanReturnToSearch(true)
@@ -290,14 +231,16 @@ export function DemoApp({
   const handleCancelNavigation = useCallback(() => {
     pendingRelatedFromRef.current = null
     setPendingDate(null)
+    if (dateFromHash() !== selectedDateRef.current) {
+      history.replaceState(history.state, '', '#' + selectedDateRef.current)
+    }
   }, [])
 
   const handleMenuClick = useCallback(() => {
     if (isMobileLayout()) {
-      setSidebarOpen(true)
-      history.pushState({ grassPufferSidebar: true } as SidebarHistoryState, '')
+      openSidebar()
     }
-  }, [])
+  }, [openSidebar])
 
   const handleReturnToSearchResults = useCallback(() => {
     if (isMobileLayout()) handleMenuClick()
@@ -331,10 +274,7 @@ export function DemoApp({
         }
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'K' || e.key === 'k')) {
           e.preventDefault()
-          if (isMobileLayout() && !sidebarOpenRef.current) {
-            setSidebarOpen(true)
-            history.pushState({ grassPufferSidebar: true } as SidebarHistoryState, '')
-          }
+          if (isMobileLayout()) openSidebar()
           requestAnimationFrame(() => searchBarRef.current?.focus())
           return
         }
@@ -371,7 +311,7 @@ export function DemoApp({
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [baseToday, selectDate, toggleTheme, toggleFont])
+  }, [baseToday, selectDate, toggleTheme, toggleFont, openSidebar])
 
   const getContent = useCallback(async (date: string): Promise<LoadedDiaryEntry | null> => {
     const record = entriesRef.current.get(date)
@@ -553,9 +493,9 @@ export function DemoApp({
     onEditorDirtyChange(false)
     setSelectedDate(baseToday)
     selectedDateRef.current = baseToday
-    history.replaceState(null, '', '#' + baseToday)
+    navigateDateUrl(baseToday)
     setResetCounter(c => c + 1)
-  }, [language, baseToday, onEditorDirtyChange])
+  }, [language, baseToday, onEditorDirtyChange, navigateDateUrl])
 
   const dates = useMemo(() => Array.from(entriesMap.keys()).sort().reverse(), [entriesMap])
   const datesSet = useMemo(() => new Set(dates), [dates])
