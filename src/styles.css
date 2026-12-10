@@ -6160,7 +6160,10 @@ dialog.history-dialog::backdrop {
 
   .main { width: 100%; }
 
-  .editor { padding: 0.6rem 1rem 1rem; }
+  .editor {
+    padding: 0.6rem 1rem 1rem;
+    touch-action: pan-y pinch-zoom;
+  }
 
   .editor-charcount {
     text-align: left;

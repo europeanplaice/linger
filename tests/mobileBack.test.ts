@@ -182,12 +182,13 @@ test('date navigation replaces the URL hash without adding browser back history'
   const editor = page.locator('.editor-textarea')
   await expect(editor).toBeVisible()
 
-  const historyLengthBefore = await page.evaluate(() => window.history.length)
   await page.getByRole('button', { name: 'Next day' }).click()
   await expect(page).toHaveURL(/#2026-05-02$/)
+  const historyLengthAfterFirstNav = await page.evaluate(() => window.history.length)
+
   await page.getByRole('button', { name: 'Next day' }).click()
   await expect(page).toHaveURL(/#2026-05-03$/)
-  expect(await page.evaluate(() => window.history.length)).toBe(historyLengthBefore)
+  expect(await page.evaluate(() => window.history.length)).toBe(historyLengthAfterFirstNav)
 
   // Selecting a date from the mobile sidebar also leaves no extra sidebar history entry.
   await page.locator('.btn-menu').click()
@@ -196,7 +197,51 @@ test('date navigation replaces the URL hash without adding browser back history'
   await expect(page.locator('.sidebar')).not.toHaveClass(/open/)
   await expect(page).toHaveURL(/#2026-05-04$/)
 
-  // Browser back leaves the app rather than stepping backward through dates.
+  // First mobile back triggers the exit-guard prompt instead of leaving immediately.
+  await page.goBack()
+  await expect(page).toHaveURL(/#2026-05-04$/)
+  await expect(page.locator('.exit-guard-banner')).toContainText('Press back again to leave Linger.')
+
+  // Pressing back again within the confirmation window leaves the app.
   await page.goBack()
   await expect(page).toHaveURL('about:blank')
+})
+
+test('mobile edge swipe on the editor navigates days without leaving the app', async ({ page }) => {
+  await page.goto('about:blank')
+  await page.goto(`${baseUrl}/#2026-05-02`)
+  const editor = page.locator('.editor-textarea')
+  await expect(editor).toBeVisible()
+
+  // Simulate a touch swipe starting inside the 24px left edge over the textarea.
+  await editor.evaluate((el) => {
+    const start = new Event('touchstart', { bubbles: true, cancelable: true }) as Event & {
+      touches: { clientX: number; clientY: number }[]
+      changedTouches: { clientX: number; clientY: number }[]
+    }
+    start.touches = [{ clientX: 18, clientY: 260 }]
+    start.changedTouches = [{ clientX: 18, clientY: 260 }]
+    Object.defineProperty(start, 'timeStamp', { value: 1000 })
+    el.dispatchEvent(start)
+
+    const move = new Event('touchmove', { bubbles: true, cancelable: true }) as Event & {
+      touches: { clientX: number; clientY: number }[]
+      changedTouches: { clientX: number; clientY: number }[]
+    }
+    move.touches = [{ clientX: 90, clientY: 260 }]
+    move.changedTouches = [{ clientX: 90, clientY: 260 }]
+    Object.defineProperty(move, 'timeStamp', { value: 1080 })
+    el.dispatchEvent(move)
+
+    const end = new Event('touchend', { bubbles: true, cancelable: true }) as Event & {
+      touches: { clientX: number; clientY: number }[]
+      changedTouches: { clientX: number; clientY: number }[]
+    }
+    end.touches = []
+    end.changedTouches = [{ clientX: 170, clientY: 260 }]
+    Object.defineProperty(end, 'timeStamp', { value: 1160 })
+    el.dispatchEvent(end)
+  })
+
+  await expect(page).toHaveURL(/#2026-05-01$/)
 })

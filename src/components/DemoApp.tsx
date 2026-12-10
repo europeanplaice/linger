@@ -119,7 +119,7 @@ export function DemoApp({
   selectedDateRef.current = selectedDate
   const editorDirtyRef = useLatestRef(editorDirty)
 
-  const { sidebarOpen, openSidebar, closeSidebar, navigateDateUrl } = useMobileSidebar(selectedDate)
+  const { sidebarOpen, exitPromptOpen, dismissExitPrompt, openSidebar, closeSidebar, navigateDateUrl } = useMobileSidebar(selectedDate)
 
   const [autoSave, setAutoSave] = useState(false)
   const [pendingDate, setPendingDate] = useState<string | null>(null)
@@ -561,6 +561,14 @@ export function DemoApp({
           </div>
         </div>
         <div className="app demo-app">
+          {exitPromptOpen && (
+            <div className="update-banner exit-guard-banner notice notice-info" role="status">
+              <span>{editorDirty ? t.app.backAgainToLeaveUnsaved : t.app.backAgainToLeave}</span>
+              <div className="notice-actions">
+                <button className="update-banner-dismiss" type="button" onClick={dismissExitPrompt} aria-label={t.common.close}>✕</button>
+              </div>
+            </div>
+          )}
           <div
             className={`sidebar-overlay ${sidebarOpen ? 'open' : ''}`}
             onClick={closeSidebar}

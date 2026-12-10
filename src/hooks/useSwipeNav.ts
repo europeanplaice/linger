@@ -50,6 +50,7 @@ export interface SwipeNavHandlers {
   onDeepSwipeLeft?: () => void
   onDeepSwipeRight?: () => void
   disabled?: boolean
+  allowEdgeSwipe?: boolean
   onDragMove?: (state: SwipeDragState) => void
   onDragEnd?: (result: SwipeDragEnd) => void
 }
@@ -126,7 +127,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       if (e.touches.length !== 1) return
       if (isPinchZoomed()) return
       const t = e.touches[0]
-      if (t.clientX < EDGE_GUARD_PX || t.clientX > window.innerWidth - EDGE_GUARD_PX) return
+      if (!handlersRef.current.allowEdgeSwipe && (t.clientX < EDGE_GUARD_PX || t.clientX > window.innerWidth - EDGE_GUARD_PX)) return
       // A touch starting while text is selected is most likely a selection
       // handle being dragged — large horizontal movement, but not a swipe.
       if (hasTextSelection(e.target)) return

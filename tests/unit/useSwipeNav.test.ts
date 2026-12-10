@@ -64,7 +64,7 @@ describe('useSwipeNav', () => {
     }
   })
 
-  function render(opts: { disabled?: boolean; withDrag?: boolean; onDeepSwipeLeft?: () => void; onDeepSwipeRight?: () => void } = {}) {
+  function render(opts: { disabled?: boolean; allowEdgeSwipe?: boolean; withDrag?: boolean; onDeepSwipeLeft?: () => void; onDeepSwipeRight?: () => void } = {}) {
     const ref = { current: el }
     return renderHook(
       ({ disabled }: { disabled?: boolean }) =>
@@ -76,6 +76,7 @@ describe('useSwipeNav', () => {
             onDeepSwipeLeft: opts.onDeepSwipeLeft,
             onDeepSwipeRight: opts.onDeepSwipeRight,
             disabled,
+            allowEdgeSwipe: opts.allowEdgeSwipe,
             ...(opts.withDrag ? { onDragMove, onDragEnd } : {}),
           },
         ),
@@ -144,12 +145,20 @@ describe('useSwipeNav', () => {
     expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
-  it('ignores touches starting at the screen edge', () => {
+  it('ignores touches starting at the screen edge by default', () => {
     render()
     swipe(el, 10, 150)
     swipe(el, window.innerWidth - 10, window.innerWidth - 150)
     expect(onSwipeLeft).not.toHaveBeenCalled()
     expect(onSwipeRight).not.toHaveBeenCalled()
+  })
+
+  it('handles touches starting at the screen edge when allowEdgeSwipe is true', () => {
+    render({ allowEdgeSwipe: true })
+    swipe(el, 10, 150)
+    expect(onSwipeRight).toHaveBeenCalledTimes(1)
+    swipe(el, window.innerWidth - 10, window.innerWidth - 150)
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1)
   })
 
   it('ignores swipes while the viewport is pinch-zoomed', () => {

@@ -2489,6 +2489,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     onDeepSwipeLeft: deepNextDate ? () => onSelectDate(deepNextDate) : undefined,
     onDeepSwipeRight: deepPrevDate ? () => onSelectDate(deepPrevDate) : undefined,
     disabled: swipeDisabled,
+    allowEdgeSwipe: true,
     onDragMove: handleSwipeDragMove,
     onDragEnd: handleSwipeDragEnd,
   }), [onNextDay, onPrevDay, deepNextDate, deepPrevDate, onSelectDate, swipeDisabled, handleSwipeDragMove, handleSwipeDragEnd])

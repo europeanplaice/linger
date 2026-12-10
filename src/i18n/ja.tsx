@@ -61,6 +61,8 @@ export const ja: Dictionary = {
     backgroundSaveFailed: (date: string) => `${date} の保存に失敗しました。`,
     backgroundSaveConflict: (date: string) => `${date} は別の端末で変更されました。`,
     backgroundSaveOpen: '開く',
+    backAgainToLeave: 'もう一度「戻る」操作をするとアプリを終了します。',
+    backAgainToLeaveUnsaved: '未保存の変更があります。もう一度「戻る」操作をすると終了します。',
     skipToMainContent: 'コンテンツへスキップ',
   },
   recollection: {

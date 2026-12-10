@@ -60,6 +60,8 @@ export const en = {
     backgroundSaveFailed: (date: string) => `Could not save ${date}.`,
     backgroundSaveConflict: (date: string) => `${date} was changed on another device.`,
     backgroundSaveOpen: 'Open',
+    backAgainToLeave: 'Press back again to leave Linger.',
+    backAgainToLeaveUnsaved: 'Unsaved changes — press back again to leave.',
     skipToMainContent: 'Skip to main content',
   },
   recollection: {
