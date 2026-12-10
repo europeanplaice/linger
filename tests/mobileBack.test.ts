@@ -207,11 +207,41 @@ test('date navigation replaces the URL hash without adding browser back history'
   await expect(page).toHaveURL('about:blank')
 })
 
-test('mobile edge swipe on the editor navigates days without leaving the app', async ({ page }) => {
+test('mobile edge-swipe guard blocks margin defaultPrevented, shows unsaved warning on back, and navigates days on edge swipe', async ({ page }) => {
   await page.goto('about:blank')
   await page.goto(`${baseUrl}/#2026-05-02`)
   const editor = page.locator('.editor-textarea')
   await expect(editor).toBeVisible()
+
+  // Touching the outer 16px .editor margin calls preventDefault(), while touching the textarea does not.
+  const preventStates = await page.evaluate(() => {
+    const marginEl = document.querySelector('.editor')!
+    const textareaEl = document.querySelector('.editor-textarea')!
+    const dispatch = (el: Element, x: number) => {
+      const ev = new Event('touchstart', { bubbles: true, cancelable: true }) as Event & {
+        touches: { clientX: number; clientY: number }[]
+        changedTouches: { clientX: number; clientY: number }[]
+      }
+      ev.touches = [{ clientX: x, clientY: 260 }]
+      ev.changedTouches = [{ clientX: x, clientY: 260 }]
+      el.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    return {
+      marginPrevented: dispatch(marginEl, 8),
+      textareaPrevented: dispatch(textareaEl, 20),
+    }
+  })
+  expect(preventStates).toEqual({ marginPrevented: true, textareaPrevented: false })
+
+  // Clicking and typing dirty text grants user activation and warns about unsaved changes on first back.
+  await editor.click()
+  await editor.pressSequentially('unsaved edit')
+  await editor.blur()
+  await page.goBack()
+  await expect(page.locator('.exit-guard-banner')).toContainText('Unsaved changes — press back again to leave.')
+  await page.locator('.exit-guard-banner .update-banner-dismiss').click()
+  await expect(page.locator('.exit-guard-banner')).toHaveCount(0)
 
   // Simulate a touch swipe starting inside the 24px left edge over the textarea.
   await editor.evaluate((el) => {
@@ -243,5 +273,7 @@ test('mobile edge swipe on the editor navigates days without leaving the app', a
     el.dispatchEvent(end)
   })
 
+  await expect(page.locator('.unsaved-nav-banner')).toBeVisible()
+  await page.locator('.unsaved-nav-banner').getByRole('button', { name: 'Discard' }).click()
   await expect(page).toHaveURL(/#2026-05-01$/)
 })

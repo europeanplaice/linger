@@ -1209,6 +1209,14 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   .update-banner {
     width: min(90vw, 360px);
   }
+  .exit-guard-banner {
+    bottom: calc(1rem + max(env(safe-area-inset-bottom), var(--mobile-save-action-space)));
+    z-index: 210;
+  }
+  .exit-guard-banner .update-banner-dismiss {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
 }
 
 /* ── Sidebar ── */
@@ -4868,6 +4876,7 @@ dialog.milestone-form-dialog::backdrop {
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y pinch-zoom;
   scrollbar-width: none;
   scroll-padding-inline: 1rem;
   padding-block: 2px 6px;

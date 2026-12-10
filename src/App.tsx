@@ -318,7 +318,7 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
       const url = new URL(window.location.href)
       const hadDemoParam = url.searchParams.has('demo')
       const hadDateHash = dateFromHash() !== null
-      if (hadDemoParam || hadDateHash) {
+      if (hadDemoParam || hadDateHash || history.state) {
         url.searchParams.delete('demo')
         const nextUrl = url.pathname + url.search + (hadDateHash ? '' : url.hash)
         history.replaceState(null, '', nextUrl)

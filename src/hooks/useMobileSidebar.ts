@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { dateFromHash } from '../utils/date'
 
 const MOBILE_MEDIA_QUERY = '(max-width: 640px)'
-const EDGE_SWIPE_GUARD_PX = 24
-const TAP_SLOP_PX = 10
+const EDGE_SWIPE_GUARD_PX = 16
 const PINCH_ZOOM_THRESHOLD = 1.05
 const EXIT_CONFIRM_TIMEOUT_MS = 2500
 
@@ -58,9 +58,22 @@ function isPinchZoomed(): boolean {
   )
 }
 
-function isInteractiveControl(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false
-  return target.closest('button, a, input, select, label, summary, [role="button"], [role="link"]') !== null
+function hasActiveUserActivation(): boolean {
+  if (typeof navigator === 'undefined') return true
+  const activation = (navigator as Navigator & {
+    userActivation?: { isActive?: boolean; hasBeenActive?: boolean }
+  }).userActivation
+  if (!activation) return true
+  return Boolean(activation.isActive)
+}
+
+function shouldBlockEdgeTouch(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return true
+  if (target.classList.contains('sidebar-overlay')) return true
+  if (target.closest('.sidebar, dialog')) return false
+  return target.closest(
+    'button, a, input, select, textarea, label, summary, [role="button"], [role="link"], [role="option"], [role="tab"], [role="menuitem"], [role="switch"]',
+  ) === null
 }
 
 /**
@@ -92,7 +105,7 @@ export function useMobileSidebar(currentDate: string) {
   }, [])
 
   const armExitGuard = useCallback(() => {
-    if (!isMobileLayout()) return
+    if (!isMobileLayout() || !hasActiveUserActivation()) return
     if (exitConfirmPendingRef.current || pendingSidebarPopRef.current || sidebarOpenRef.current) return
     if (hasExitGuardState() || hasSidebarHistoryState()) {
       exitGuardActiveRef.current = hasExitGuardState()
@@ -117,57 +130,38 @@ export function useMobileSidebar(currentDate: string) {
     }
   }, [])
 
-  // Prevent browser edge-swipe back/forward on touch devices (notably iOS Safari)
-  // while keeping buttons, links, and textarea tap-to-focus responsive.
+  // Prevent browser edge-swipe back/forward on non-interactive outer margins
+  // and overlay (notably iOS Safari) without interfering with textarea caret,
+  // text selection, dialogs, sidebar scrolling, or interactive controls.
   useEffect(() => {
-    let pendingTextareaTap: { target: HTMLTextAreaElement; x: number; y: number } | null = null
-
     const onTouchStart = (e: TouchEvent) => {
-      pendingTextareaTap = null
       if (!isMobileLayout() || e.touches.length !== 1 || isPinchZoomed()) return
       const t = e.touches[0]
       if (t.clientX >= EDGE_SWIPE_GUARD_PX && t.clientX <= window.innerWidth - EDGE_SWIPE_GUARD_PX) return
-      if (isInteractiveControl(e.target)) return
+      if (!shouldBlockEdgeTouch(e.target)) return
       e.preventDefault()
-      if (e.target instanceof HTMLTextAreaElement) {
-        pendingTextareaTap = { target: e.target, x: t.clientX, y: t.clientY }
-      }
-    }
-
-    const onTouchEnd = (e: TouchEvent) => {
-      const pending = pendingTextareaTap
-      pendingTextareaTap = null
-      if (!pending) return
-      const t = e.changedTouches[0]
-      if (!t) return
-      if (Math.hypot(t.clientX - pending.x, t.clientY - pending.y) < TAP_SLOP_PX) {
-        pending.target.focus()
-      }
-    }
-
-    const onTouchCancel = () => {
-      pendingTextareaTap = null
     }
 
     document.addEventListener('touchstart', onTouchStart, { passive: false })
-    document.addEventListener('touchend', onTouchEnd, { passive: true })
-    document.addEventListener('touchcancel', onTouchCancel, { passive: true })
     return () => {
       document.removeEventListener('touchstart', onTouchStart)
-      document.removeEventListener('touchend', onTouchEnd)
-      document.removeEventListener('touchcancel', onTouchCancel)
     }
   }, [])
 
   // Arm a single user-activated exit guard on mobile so an accidental OS
   // edge-back swipe shows a confirmation toast instead of exiting immediately.
+  // Push only from activation-granting events (pointerup/touchend/keydown) so
+  // Chromium's History Manipulation Intervention does not skip the guard.
   useEffect(() => {
-    if (isMobileLayout() && navigator.userActivation?.hasBeenActive) {
-      armExitGuard()
+    const onPointerDown = () => {
+      if (exitConfirmPendingRef.current) clearExitPrompt()
     }
 
-    const onUserActivity = () => {
-      if (!isMobileLayout()) return
+    const onUserActivation = () => {
+      if (!isMobileLayout()) {
+        if (exitConfirmPendingRef.current) clearExitPrompt()
+        return
+      }
       if (exitConfirmPendingRef.current) clearExitPrompt()
       armExitGuard()
     }
@@ -176,13 +170,24 @@ export function useMobileSidebar(currentDate: string) {
       exitGuardActiveRef.current = hasExitGuardState()
     }
 
-    window.addEventListener('pointerdown', onUserActivity, { capture: true })
-    window.addEventListener('keydown', onUserActivity, { capture: true })
+    const mediaQuery = typeof window !== 'undefined' ? window.matchMedia(MOBILE_MEDIA_QUERY) : null
+    const onViewportChange = () => {
+      if (!isMobileLayout()) clearExitPrompt()
+    }
+
+    window.addEventListener('pointerdown', onPointerDown, { capture: true })
+    window.addEventListener('pointerup', onUserActivation, { capture: true })
+    window.addEventListener('touchend', onUserActivation, { capture: true })
+    window.addEventListener('keydown', onUserActivation, { capture: true })
     window.addEventListener('hashchange', onHashChange)
+    mediaQuery?.addEventListener?.('change', onViewportChange)
     return () => {
-      window.removeEventListener('pointerdown', onUserActivity, { capture: true })
-      window.removeEventListener('keydown', onUserActivity, { capture: true })
+      window.removeEventListener('pointerdown', onPointerDown, { capture: true })
+      window.removeEventListener('pointerup', onUserActivation, { capture: true })
+      window.removeEventListener('touchend', onUserActivation, { capture: true })
+      window.removeEventListener('keydown', onUserActivation, { capture: true })
       window.removeEventListener('hashchange', onHashChange)
+      mediaQuery?.removeEventListener?.('change', onViewportChange)
     }
   }, [armExitGuard, clearExitPrompt])
 
@@ -221,9 +226,20 @@ export function useMobileSidebar(currentDate: string) {
       if (state?.grassPufferSidebar) {
         // Browser forward landed on a leftover sidebar marker; clear it and keep
         // the URL hash aligned with the currently displayed entry.
+        clearExitPrompt()
         setSidebarOpen(false)
         history.replaceState(null, '', '#' + currentDateRef.current)
         exitGuardActiveRef.current = false
+        return
+      }
+
+      if (state?.grassPufferExitGuard) {
+        // Browser forward landed back on the exit guard; clear any stale prompt
+        // and keep the URL hash aligned with the currently displayed entry.
+        clearExitPrompt()
+        if (dateFromHash() !== currentDateRef.current) {
+          history.replaceState(history.state, '', '#' + currentDateRef.current)
+        }
         return
       }
 

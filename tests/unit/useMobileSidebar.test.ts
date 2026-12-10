@@ -16,11 +16,14 @@ function dispatchDocTouch(target: EventTarget, type: string, x: number, y = 200)
 
 describe('useMobileSidebar', () => {
   let originalMatchMediaDescriptor: PropertyDescriptor | undefined
+  let originalUserActivationDescriptor: PropertyDescriptor | undefined
   let mobileMatches = true
 
   beforeEach(() => {
     mobileMatches = true
     originalMatchMediaDescriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+    originalUserActivationDescriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, 'userActivation')
+      ?? Object.getOwnPropertyDescriptor(navigator, 'userActivation')
     window.history.replaceState(null, '', '/#2026-12-01')
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -44,6 +47,11 @@ describe('useMobileSidebar', () => {
       Object.defineProperty(window, 'matchMedia', originalMatchMediaDescriptor)
     } else {
       delete (window as { matchMedia?: unknown }).matchMedia
+    }
+    if (originalUserActivationDescriptor) {
+      Object.defineProperty(navigator, 'userActivation', originalUserActivationDescriptor)
+    } else {
+      delete (navigator as { userActivation?: unknown }).userActivation
     }
     vi.restoreAllMocks()
   })
@@ -186,20 +194,39 @@ describe('useMobileSidebar', () => {
     expect(window.location.hash).toBe('#2026-12-05')
   })
 
-  it('arms a 1-step mobile exit guard on user interaction and shows exitPromptOpen on back', () => {
+  it('arms the mobile exit guard only on active user activation and clears prompt on forward/dismiss', () => {
     vi.useFakeTimers()
-    const { result } = renderHook(() => useMobileSidebar('2026-12-01'))
+    let active = false
+    Object.defineProperty(navigator, 'userActivation', {
+      configurable: true,
+      get: () => ({ isActive: active, hasBeenActive: active }),
+    })
 
+    const { result, rerender } = renderHook(({ date }) => useMobileSidebar(date), {
+      initialProps: { date: '2026-12-01' },
+    })
+    expect(window.history.state).toBeNull()
+
+    // pointerdown without active userActivation does not arm the guard.
     act(() => {
       window.dispatchEvent(new Event('pointerdown'))
+    })
+    expect(window.history.state).toBeNull()
+
+    // pointerup / touchend with active userActivation arms the guard once.
+    active = true
+    act(() => {
+      window.dispatchEvent(new Event('pointerup'))
     })
     expect(window.history.state).toEqual({ grassPufferExitGuard: true })
 
     act(() => {
       result.current.navigateDateUrl('2026-12-02')
     })
+    rerender({ date: '2026-12-02' })
     expect(window.history.state).toEqual({ grassPufferExitGuard: true })
 
+    // First back pops exit guard, keeps current date hash, and shows prompt.
     act(() => {
       window.history.replaceState(null, '', '/#2026-12-01')
       window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
@@ -207,45 +234,90 @@ describe('useMobileSidebar', () => {
     expect(result.current.exitPromptOpen).toBe(true)
     expect(window.location.hash).toBe('#2026-12-02')
 
+    // Browser forward back onto exit guard clears prompt and syncs hash.
+    act(() => {
+      window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { grassPufferExitGuard: true } }))
+    })
+    expect(result.current.exitPromptOpen).toBe(false)
+    expect(window.location.hash).toBe('#2026-12-02')
+
+    // Popping again re-shows prompt, and dismissExitPrompt hides it immediately.
+    act(() => {
+      window.history.replaceState(null, '', '/#2026-12-02')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+    })
+    expect(result.current.exitPromptOpen).toBe(true)
+    act(() => {
+      result.current.dismissExitPrompt()
+    })
+    expect(result.current.exitPromptOpen).toBe(false)
+
+    // Subsequent activation re-arms the exit guard; timer also auto-clears.
+    act(() => {
+      window.dispatchEvent(new Event('touchend'))
+    })
+    expect(window.history.state).toEqual({ grassPufferExitGuard: true })
+
+    act(() => {
+      window.history.replaceState(null, '', '/#2026-12-02')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+    })
+    expect(result.current.exitPromptOpen).toBe(true)
     act(() => {
       vi.advanceTimersByTime(2500)
     })
     expect(result.current.exitPromptOpen).toBe(false)
-
-    // Subsequent interaction re-arms the exit guard.
-    act(() => {
-      window.dispatchEvent(new Event('pointerdown'))
-    })
-    expect(window.history.state).toEqual({ grassPufferExitGuard: true })
   })
 
-  it('prevents iOS-style edge swipe touchstart on non-interactive mobile targets and preserves textarea tap focus', () => {
+  it('prevents iOS-style edge swipe touchstart on outer margins and overlay while preserving textarea, dialogs, sidebar, and controls', () => {
+    const editorMargin = document.createElement('div')
+    const overlay = document.createElement('div')
+    overlay.className = 'sidebar-overlay'
+    overlay.setAttribute('role', 'button')
     const textarea = document.createElement('textarea')
     const button = document.createElement('button')
+    const option = document.createElement('li')
+    option.setAttribute('role', 'option')
+    const sidebar = document.createElement('aside')
+    sidebar.className = 'sidebar'
+    const sidebarInner = document.createElement('div')
+    sidebar.appendChild(sidebarInner)
+    const dialog = document.createElement('dialog')
+    const dialogInner = document.createElement('div')
+    dialog.appendChild(dialogInner)
+    document.body.appendChild(editorMargin)
+    document.body.appendChild(overlay)
     document.body.appendChild(textarea)
     document.body.appendChild(button)
-    const focusSpy = vi.spyOn(textarea, 'focus')
+    document.body.appendChild(option)
+    document.body.appendChild(sidebar)
+    document.body.appendChild(dialog)
 
     renderHook(() => useMobileSidebar('2026-12-01'))
 
-    const leftEdgeTap = dispatchDocTouch(textarea, 'touchstart', 10, 200)
-    expect(leftEdgeTap.defaultPrevented).toBe(true)
-    dispatchDocTouch(textarea, 'touchend', 12, 201)
-    expect(focusSpy).toHaveBeenCalledTimes(1)
+    // Outer 16px margin and overlay block Safari edge swipe.
+    expect(dispatchDocTouch(editorMargin, 'touchstart', 10, 200).defaultPrevented).toBe(true)
+    expect(dispatchDocTouch(editorMargin, 'touchstart', window.innerWidth - 10, 200).defaultPrevented).toBe(true)
+    expect(dispatchDocTouch(overlay, 'touchstart', window.innerWidth - 8, 200).defaultPrevented).toBe(true)
 
-    const rightEdgeSwipe = dispatchDocTouch(textarea, 'touchstart', window.innerWidth - 10, 200)
-    expect(rightEdgeSwipe.defaultPrevented).toBe(true)
-    dispatchDocTouch(textarea, 'touchend', window.innerWidth - 80, 200)
-    expect(focusSpy).toHaveBeenCalledTimes(1)
+    // Non-edge touch is never blocked.
+    expect(dispatchDocTouch(editorMargin, 'touchstart', 120, 200).defaultPrevented).toBe(false)
 
-    const centerTouch = dispatchDocTouch(textarea, 'touchstart', 120, 200)
-    expect(centerTouch.defaultPrevented).toBe(false)
+    // Textarea, buttons, ARIA options, sidebar, and dialogs are never blocked.
+    expect(dispatchDocTouch(textarea, 'touchstart', 10, 200).defaultPrevented).toBe(false)
+    expect(dispatchDocTouch(button, 'touchstart', 10, 20).defaultPrevented).toBe(false)
+    expect(dispatchDocTouch(option, 'touchstart', 10, 200).defaultPrevented).toBe(false)
+    expect(dispatchDocTouch(sidebarInner, 'touchstart', 10, 200).defaultPrevented).toBe(false)
+    expect(dispatchDocTouch(dialogInner, 'touchstart', 10, 200).defaultPrevented).toBe(false)
 
-    const edgeButtonTap = dispatchDocTouch(button, 'touchstart', 16, 20)
-    expect(edgeButtonTap.defaultPrevented).toBe(false)
-
+    editorMargin.remove()
+    overlay.remove()
     textarea.remove()
     button.remove()
+    option.remove()
+    sidebar.remove()
+    dialog.remove()
   })
 
   it('does not arm mobile exit guard or intercept edge touches on desktop layout', () => {
@@ -256,7 +328,7 @@ describe('useMobileSidebar', () => {
     renderHook(() => useMobileSidebar('2026-12-01'))
 
     act(() => {
-      window.dispatchEvent(new Event('pointerdown'))
+      window.dispatchEvent(new Event('pointerup'))
     })
     expect(window.history.state).toBeNull()
 

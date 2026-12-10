@@ -562,7 +562,7 @@ export function DemoApp({
         </div>
         <div className="app demo-app">
           {exitPromptOpen && (
-            <div className="update-banner exit-guard-banner notice notice-info" role="status">
+            <div className={`update-banner exit-guard-banner notice ${editorDirty ? 'notice-warning' : 'notice-info'}`} role="status">
               <span>{editorDirty ? t.app.backAgainToLeaveUnsaved : t.app.backAgainToLeave}</span>
               <div className="notice-actions">
                 <button className="update-banner-dismiss" type="button" onClick={dismissExitPrompt} aria-label={t.common.close}>✕</button>
