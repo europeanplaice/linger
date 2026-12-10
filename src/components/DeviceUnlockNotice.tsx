@@ -111,7 +111,7 @@ export function DeviceUnlockNotice({ userId }: { userId: string | null }) {
   return <aside className="device-unlock-notice">
     <p role="status">{t.login.passkeyRememberEnding(remaining)}</p>
     <div className="device-unlock-notice-actions">
-      <button className="settings-copy-btn" type="button" onClick={() => setRenewing(true)}>{t.login.passkeyRememberRenew}</button>
+      <button className="settings-copy-btn settings-copy-btn--primary" type="button" onClick={() => setRenewing(true)}>{t.login.passkeyRememberRenew}</button>
       <button className="btn-use-another-account" type="button" onClick={() => {
         writeDismissed(activeStatus.expiresAt)
         setDismissed(activeStatus.expiresAt)

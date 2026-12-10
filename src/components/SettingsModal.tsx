@@ -1089,25 +1089,23 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                             </div>
                             <div className="settings-milestone-actions">
                               {onMilestoneToggleBadge && (
-                                <span className="settings-milestone-badge-toggle-wrap">
-                                  <button
-                                    type="button"
-                                    className={`settings-milestone-badge-toggle${badgeEnabled ? ' active' : ''}`}
-                                    onClick={() => {
-                                      if (!badgeLimitReached) onMilestoneToggleBadge(a.id)
-                                    }}
-                                    role="switch"
-                                    aria-checked={badgeEnabled}
-                                    aria-disabled={badgeLimitReached || undefined}
-                                    aria-describedby={badgeLimitReached ? badgeLimitId : undefined}
-                                    aria-label={t.settings.milestoneBadgeLabel}
-                                  >
-                                    <span className="settings-milestone-badge-toggle-thumb" />
-                                  </button>
+                                <button
+                                  type="button"
+                                  className={`settings-milestone-badge-toggle${badgeEnabled ? ' active' : ''}`}
+                                  onClick={() => {
+                                    if (!badgeLimitReached) onMilestoneToggleBadge(a.id)
+                                  }}
+                                  role="switch"
+                                  aria-checked={badgeEnabled}
+                                  aria-disabled={badgeLimitReached || undefined}
+                                  aria-describedby={badgeLimitReached ? badgeLimitId : undefined}
+                                  aria-label={t.settings.milestoneBadgeLabel}
+                                >
+                                  <span className="settings-milestone-badge-toggle-thumb" />
                                   <span className="settings-milestone-badge-label">
                                     {t.settings.milestoneBadgeLabel}
                                   </span>
-                                </span>
+                                </button>
                               )}
                               {onMilestoneUpdate && (
                                 <button
@@ -1120,40 +1118,36 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                                 </button>
                               )}
                               {onMilestoneRemove && (
-                                <AnimatePresence mode="wait" initial={false}>
-                                  {pendingDelete?.id === a.id ? (
-                                    <motion.span
-                                      key="confirm"
-                                      className="settings-milestone-confirm"
-                                      initial={{ opacity: 0, x: 8 }}
-                                      animate={{ opacity: 1, x: 0 }}
-                                      exit={{ opacity: 0, x: 8 }}
-                                      transition={{ duration: 0.15 }}
-                                    >
-                                      <span className="settings-milestone-confirm-text">{t.settings.milestoneDeleteConfirm(a.label)}</span>
-                                      <span className="settings-milestone-confirm-actions">
-                                        <button type="button" className="settings-milestone-confirm-yes" onClick={() => { onMilestoneRemove(a.id); setPendingDelete(null) }}>{t.settings.milestoneDeleteYes}</button>
-                                        <button type="button" className="settings-milestone-confirm-no" onClick={() => setPendingDelete(null)}>{t.settings.milestoneDeleteNo}</button>
-                                      </span>
-                                    </motion.span>
-                                  ) : (
-                                    <motion.button
-                                      key="remove"
-                                      type="button"
-                                      className="settings-milestone-remove"
-                                      onClick={() => { setPendingDelete(a) }}
-                                      aria-label={t.settings.milestoneRemove(a.label)}
-                                      initial={{ opacity: 0 }}
-                                      animate={{ opacity: 1 }}
-                                      exit={{ opacity: 0 }}
-                                      transition={{ duration: 0.12 }}
-                                    >
-                                      <X size={14} strokeWidth={1.8} aria-hidden="true" />
-                                    </motion.button>
-                                  )}
-                                </AnimatePresence>
+                                <button
+                                  type="button"
+                                  className="settings-milestone-remove"
+                                  onClick={() => { setPendingDelete(a) }}
+                                  aria-label={t.settings.milestoneRemove(a.label)}
+                                >
+                                  <X size={14} strokeWidth={1.8} aria-hidden="true" />
+                                </button>
                               )}
                             </div>
+                            {onMilestoneRemove && (
+                              <AnimatePresence initial={false}>
+                                {pendingDelete?.id === a.id && (
+                                  <motion.div
+                                    key="confirm"
+                                    className="settings-milestone-confirm"
+                                    initial={{ opacity: 0, y: -4 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    exit={{ opacity: 0, y: -4 }}
+                                    transition={{ duration: 0.15 }}
+                                  >
+                                    <span className="settings-milestone-confirm-text">{t.settings.milestoneDeleteConfirm(a.label)}</span>
+                                    <span className="settings-milestone-confirm-actions">
+                                      <button type="button" className="settings-milestone-confirm-yes" onClick={() => { onMilestoneRemove(a.id); setPendingDelete(null) }}>{t.settings.milestoneDeleteYes}</button>
+                                      <button type="button" className="settings-milestone-confirm-no" onClick={() => setPendingDelete(null)}>{t.settings.milestoneDeleteNo}</button>
+                                    </span>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            )}
                           </div>
                         </motion.div>
                       )

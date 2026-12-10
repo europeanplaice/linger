@@ -190,7 +190,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
     <div className="passkey-settings-body">
     <div className="passkey-list-heading">
       <h5>{t.login.passkeySavedTitle}</h5>
-      <button className="settings-copy-btn passkey-add-btn" type="button" disabled={busy || !userId} onClick={() => { void add() }}>
+      <button className="settings-copy-btn settings-copy-btn--primary passkey-add-btn" type="button" disabled={busy || !userId} onClick={() => { void add() }}>
         <Plus size={15} aria-hidden="true" />{busy ? (phase === 'create' ? t.login.passkeyCreating : phase === 'verify' ? t.login.passkeyVerifying : t.login.passkeyWorking) : t.login.passkeyAdd}
       </button>
     </div>
@@ -252,7 +252,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
         <input type="checkbox" checked={recoveryConfirmed} disabled={recovering} onChange={event => setRecoveryConfirmed(event.target.checked)} />
         {t.login.passkeyRecoveryRetireConfirm}
       </label>
-      <button className="settings-copy-btn" type="button" disabled={busy || recovering || !recoveryConfirmed} onClick={() => { void retirePrevious() }}>
+      <button className="settings-copy-btn settings-copy-btn--danger" type="button" disabled={busy || recovering || !recoveryConfirmed} onClick={() => { void retirePrevious() }}>
         {recovering ? t.login.passkeyRecoveryRetiring : t.login.passkeyRecoveryRetireAction}
       </button>
       {recoveryError && <p className="notice notice-error" role="alert">{recoveryError}</p>}
@@ -266,7 +266,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       {deleteError && <p className="notice notice-error" role="alert">{deleteError}</p>}
       <div className="passkey-gate-actions">
         <button className="settings-copy-btn" type="button" autoFocus disabled={deleting} onClick={() => { dialog.current?.close(); setSelected(null) }}>{t.common.close}</button>
-        <button className="settings-copy-btn" type="button" disabled={deleting} onClick={() => { void confirmDelete() }}>{deleting ? t.login.passkeyWorking : t.login.passkeyDeleteConfirm}</button>
+        <button className="settings-copy-btn settings-copy-btn--danger" type="button" disabled={deleting} onClick={() => { void confirmDelete() }}>{deleting ? t.login.passkeyWorking : t.login.passkeyDeleteConfirm}</button>
       </div>
     </dialog>
     <dialog className="passkey-delete-dialog" ref={renameDialog} aria-labelledby="passkey-rename-title" onClose={() => setRenaming(null)} onCancel={event => { if (savingName) event.preventDefault() }}>
@@ -278,7 +278,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
         {renameError && <p className="notice notice-error" role="alert">{renameError}</p>}
         <div className="passkey-gate-actions">
           <button className="settings-copy-btn" type="button" disabled={savingName} onClick={() => renameDialog.current?.close()}>{t.common.cancel}</button>
-          <button className="settings-copy-btn" type="submit" disabled={savingName || !name.trim()}>{savingName ? t.common.savingEllipsis : t.common.save}</button>
+          <button className="settings-copy-btn settings-copy-btn--primary" type="submit" disabled={savingName || !name.trim()}>{savingName ? t.common.savingEllipsis : t.common.save}</button>
         </div>
       </form>
     </dialog>

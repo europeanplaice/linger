@@ -188,7 +188,7 @@ export function DiaryFolderSettings({ disabled = false, beforeSelect, onSelected
     {loading && <p className="settings-section-description" role="status">{copy.loading}</p>}
     {!loading && folders.length === 0 && <p className="settings-section-description">{copy.empty}</p>}
     <div className="passkey-gate-actions">
-      {folders.length > 0 && <button className="settings-copy-btn" type="button" disabled={!canSelect} onClick={() => void chooseFolder()}>
+      {folders.length > 0 && <button className="settings-copy-btn settings-copy-btn--primary" type="button" disabled={!canSelect} onClick={() => void chooseFolder()}>
         {saving ? copy.selecting : copy.select}
       </button>}
       <button className="settings-copy-btn" type="button" disabled={disabled || loading || saving} onClick={() => void refresh()}>{copy.refresh}</button>

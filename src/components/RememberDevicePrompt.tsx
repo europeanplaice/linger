@@ -31,7 +31,7 @@ export function RememberDevicePrompt({ onClose, retryDays, initialDays, onSaved 
     <RememberDeviceChoice value={days} onChange={setDays} disabled={saving} />
     {saveError && <p className={`notice ${saveError === 'cancelled' ? 'notice-warning' : 'notice-error'}`} role="alert">{saveError === 'cancelled' ? t.login.passkeyRememberCancelled : t.login.passkeyRememberSaveError}</p>}
     <div className="passkey-gate-actions">
-      <button className="settings-copy-btn" type="button" disabled={saving || !days} onClick={() => { void save() }}>
+      <button className="settings-copy-btn settings-copy-btn--primary" type="button" disabled={saving || !days} onClick={() => { void save() }}>
         {saving ? t.common.savingEllipsis : t.login.passkeyRememberConfirm}
       </button>
       <button className="btn-use-another-account" type="button" disabled={saving} onClick={onClose}>{t.common.close}</button>

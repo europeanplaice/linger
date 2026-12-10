@@ -896,6 +896,7 @@ test.describe('SettingsModal — font size select', () => {
     await loadHarness(page)
     await render(page)
 
+    const triggerBox = await page.getByRole('button', { name: 'Font size' }).boundingBox()
     await page.getByRole('button', { name: 'Font size' }).click()
     const dropdown = page.getByRole('listbox', { name: 'Font size' })
     await expect(dropdown).toBeVisible()
@@ -914,7 +915,10 @@ test.describe('SettingsModal — font size select', () => {
     })
 
     expect(metrics.width).toBeGreaterThanOrEqual(96)
-    expect(metrics.width).toBeLessThan(160)
+    // The trigger fills the fixed control column, and the dropdown is
+    // anchored to at least the trigger's width.
+    expect(triggerBox).not.toBeNull()
+    expect(metrics.width).toBeGreaterThanOrEqual(triggerBox!.width - 1)
     expect(metrics.background).toBe('rgb(248, 246, 241)')
     expect(parseFloat(metrics.borderWidth)).toBeGreaterThanOrEqual(1)
     expect(metrics.borderRadius).toBe('8px')
