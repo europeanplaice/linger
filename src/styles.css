@@ -5248,6 +5248,16 @@ dialog.milestone-form-dialog::backdrop {
   color: var(--conflict-text);
   border-radius: 2px;
 }
+.conflict-diff-line--changed-inline {
+  background: color-mix(in srgb, var(--conflict-bg) 45%, transparent);
+  border-radius: 2px;
+}
+.conflict-diff-inline {
+  background: var(--conflict-bg);
+  color: var(--conflict-text);
+  border-bottom: 1.5px solid var(--conflict-border);
+  border-radius: 2px;
+}
 
 /* ── Editor notices ── */
 .editor-notice {

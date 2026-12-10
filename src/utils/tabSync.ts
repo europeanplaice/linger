@@ -2,6 +2,7 @@ export type TabSyncEvent =
   | { type: 'AUTH_CHANGED'; id: string; account: string | null; persisted?: boolean }
   | { type: 'DIARY_UPDATED'; date: string }
   | { type: 'DIARY_REMOVED'; date: string }
+  | { type: 'EDITING_STATE'; tabId: string; date: string | null }
   | { type: 'MILESTONES_UPDATED' };
 
 const CHANNEL_NAME = 'linger_tab_sync';

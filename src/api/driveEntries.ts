@@ -234,12 +234,20 @@ async function apiFetchNoContent(url: string, init?: RequestInit): Promise<Delet
   }
 }
 
-export async function listEntries(signal?: AbortSignal, trackChanges = true, currentFolder = false): Promise<DriveFileMeta[]> {
+export async function listEntries(
+  signal?: AbortSignal,
+  trackChanges = true,
+  currentFolder = false,
+  onStartPageToken?: (token: string) => void,
+): Promise<DriveFileMeta[]> {
   const headers = new Headers()
   if (!trackChanges) headers.set('X-Linger-Changes-Baseline', 'skip')
   if (currentFolder) headers.set('X-Linger-Current-Folder', '1')
-  const { data, accessToken } = await apiFetch<{ files: DriveFileMeta[]; folderId?: string | null }>(`${BASE}/entries`, { signal, headers })
+  const { data, accessToken } = await apiFetch<{ files: DriveFileMeta[]; folderId?: string | null; startPageToken?: string }>(`${BASE}/entries`, { signal, headers })
   setCachedFolderId(data?.folderId, accessToken)
+  if (typeof data?.startPageToken === 'string' && data.startPageToken) {
+    onStartPageToken?.(data.startPageToken)
+  }
   return data?.files ?? []
 }
 
@@ -339,8 +347,9 @@ export async function searchEntries(query: string, signal?: AbortSignal): Promis
   return []
 }
 
-export async function getChanges(signal?: AbortSignal): Promise<ChangesResult> {
-  const { data } = await apiFetch<ChangesResult>(`${BASE}/changes`, { signal })
+export async function getChanges(signal?: AbortSignal, pageToken?: string | null): Promise<ChangesResult> {
+  const query = pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ''
+  const { data } = await apiFetch<ChangesResult>(`${BASE}/changes${query}`, { signal })
   return { changes: data?.changes ?? [], newStartPageToken: data?.newStartPageToken ?? '' }
 }
 

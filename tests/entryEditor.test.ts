@@ -1406,6 +1406,35 @@ test.describe('EntryEditor — conflict resolution', () => {
     await expect(page.getByText('A newer version is available.')).toBeVisible()
   })
 
+  test('clears conflicted flag on draft after Combine both and Keep local', async ({ page }) => {
+    await loadHarness(page)
+    await clearDraftDb(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'Morning walk at 8am.', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
+    await page.evaluate(() => window.editorHarness.setConflictRemote('Morning walk at 9am.', '99'))
+
+    await page.fill('textarea.editor-textarea', 'Morning walk at 7am.')
+    await page.locator('button.btn-save').click()
+    await page.waitForSelector('.conflict-panel')
+    await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'Morning walk at 7am.', conflicted: true }])
+    await expect(page.locator('.conflict-diff-inline')).toHaveCount(2)
+
+    await page.getByRole('button', { name: 'Combine both' }).click()
+    await expect(page.locator('.conflict-panel')).toHaveCount(0)
+    await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'Morning walk at 9am.\n\n---\n\nMorning walk at 7am.' }])
+    expect((await getDrafts(page))[0].conflicted).toBeFalsy()
+
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'Morning walk at 8am.', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
+    await page.evaluate(() => window.editorHarness.setConflictRemote('Morning walk at 10am.', '100'))
+    await page.fill('textarea.editor-textarea', 'Morning walk at 6am.')
+    await page.locator('button.btn-save').click()
+    await page.waitForSelector('.conflict-panel')
+    await expect.poll(() => getDrafts(page)).toMatchObject([{ content: 'Morning walk at 6am.', conflicted: true }])
+
+    await page.getByRole('button', { name: 'Keep local' }).click()
+    await expect(page.locator('.conflict-panel')).toHaveCount(0)
+    await expect.poll(() => getDrafts(page).then(ds => ds[0]?.conflicted ?? false)).toBe(false)
+  })
+
 })
 
 test.describe('EntryEditor — delete confirmation', () => {

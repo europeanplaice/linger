@@ -7,7 +7,9 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
   try {
-    const stored = session.changes_start_page_token
+    const queryToken = new URL(context.request.url).searchParams.get('pageToken')
+    const clientToken = queryToken && queryToken.length <= 512 && /^[\x21-\x7e]+$/.test(queryToken) ? queryToken : null
+    const stored = clientToken ?? session.changes_start_page_token
 
     // No stored token yet: initialise it and signal the client to do a full
     // refresh (which happens on sign-in) by returning no changes.
@@ -20,7 +22,7 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
 
     try {
       const result = await getChanges(accessToken, stored)
-      if (result.newStartPageToken && result.newStartPageToken !== stored) {
+      if (!clientToken && result.newStartPageToken && result.newStartPageToken !== stored) {
         session.changes_start_page_token = result.newStartPageToken
         await saveSession(sessionId, { ...session, changes_start_page_token: result.newStartPageToken }, context.env)
       }
@@ -36,8 +38,10 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
       // fresh token and return empty changes; the client will full-refresh next.
       if (e instanceof DriveError && (e.status === 400 || e.status === 404)) {
         const newStartPageToken = await getStartPageToken(accessToken)
-        session.changes_start_page_token = newStartPageToken
-        await saveSession(sessionId, { ...session, changes_start_page_token: newStartPageToken }, context.env)
+        if (!clientToken) {
+          session.changes_start_page_token = newStartPageToken
+          await saveSession(sessionId, { ...session, changes_start_page_token: newStartPageToken }, context.env)
+        }
         return jsonResponse({ changes: [], newStartPageToken })
       }
       throw e

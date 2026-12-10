@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { getDraft, putDraft } from '../../src/lib/diaryCache'
 import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
-import { deleteSecureDraft, getAllSecureDrafts, getSecureDraft, markSecureDraftConflicted, putSecureDraft } from '../../src/lib/secureDrafts'
+import { clearSecureDraftConflict, deleteSecureDraft, getAllSecureDrafts, getSecureDraft, markSecureDraftConflicted, putSecureDraft } from '../../src/lib/secureDrafts'
 import { nextDraftCheckpointTime } from '../../src/lib/draftStorage'
 
 afterEach(() => { clearVaultKey(); setActiveAccount(null); vi.restoreAllMocks() })
@@ -38,6 +38,9 @@ describe('secure drafts', () => {
     expect(await markSecureDraftConflicted(draft)).toBe(false)
     expect(await markSecureDraftConflicted(newer)).toBe(true)
     expect((await getSecureDraft(owner, draft.date))?.conflicted).toBe(true)
+    expect(await clearSecureDraftConflict(owner, draft.date)).toBe(true)
+    expect((await getSecureDraft(owner, draft.date))?.conflicted).toBeUndefined()
+    expect(await clearSecureDraftConflict(owner, draft.date)).toBe(false)
     await deleteSecureDraft(owner, draft.date, newer.content)
     expect(await getSecureDraft(owner, draft.date)).toBeUndefined()
   })

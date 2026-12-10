@@ -657,6 +657,20 @@ describe('changes handler', () => {
     expect(await res.json()).toEqual({ changes: [], newStartPageToken: 'tok-init' })
     expect(drive.getStartPageToken).toHaveBeenCalledOnce()
   })
+
+  it('uses an explicit pageToken query parameter without mutating the shared session cursor', async () => {
+    const session: Record<string, unknown> = { changes_start_page_token: 'tok-session' }
+    const { ctx } = changesContext(session)
+    ctx.request = new Request('http://localhost/api/drive/changes?pageToken=tok-tab')
+
+    const res = await onChanges(ctx as any)
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({ changes: [{ fileId: 'f1', removed: false }], newStartPageToken: 'tok-next' })
+    expect(drive.getChanges).toHaveBeenCalledWith('tok', 'tok-tab')
+    expect(sessionStore.saveSession).not.toHaveBeenCalled()
+    expect(session.changes_start_page_token).toBe('tok-session')
+  })
 })
 
 describe('get revision content handler', () => {

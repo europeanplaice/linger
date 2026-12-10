@@ -707,4 +707,51 @@ describe('useDiary HTTP and storage integration', () => {
     })
     expect(result.current.savingCount).toBe(0)
   })
+
+  it('tracks a per-tab changes cursor and reports whether changes were applied', async () => {
+    const { result } = await start([meta()])
+    let changed!: boolean
+    await act(async () => { changed = await result.current.refreshEntries() })
+    expect(changed).toBe(false)
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/changes')
+
+    changes = [{ fileId: meta('2026-05-02').id, removed: false, file: meta('2026-05-02') }]
+    await act(async () => { changed = await result.current.refreshEntries() })
+    expect(changed).toBe(true)
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/drive/changes?pageToken=tok-2')
+  })
+
+  it('skips replaying drafts for dates actively edited in a sibling tab', async () => {
+    const otherDate = '2026-05-02'
+    const remoteMeta = meta(otherDate, '1')
+    read.mockImplementation(async day => day === otherDate ? json(entry(otherDate, '1', 'base')) : json(null, 404))
+    await start([remoteMeta])
+    await putDraft({ owner: email, date: otherDate, content: 'tab edit', baseFileId: remoteMeta.id, baseVersion: '1', baseContent: 'base', savedAt: Date.now() })
+
+    const lockedDates = new Set([otherDate])
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async (name: string, optsOrCb: LockOptions | ((lock: Lock | null) => Promise<unknown>), maybeCb?: (lock: Lock | null) => Promise<unknown>) => {
+          const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!
+          const opts = typeof optsOrCb === 'function' ? {} : optsOrCb
+          if (opts.ifAvailable && name === `linger-editing:${email}:${otherDate}` && lockedDates.has(otherDate)) {
+            return cb(null)
+          }
+          return cb({ name, mode: 'exclusive' } as Lock)
+        },
+      },
+    })
+
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+    expect(write).not.toHaveBeenCalled()
+    expect(await getAllDrafts(email)).toMatchObject([{ date: otherDate, content: 'tab edit' }])
+
+    lockedDates.clear()
+    write.mockResolvedValueOnce(json(meta(otherDate, '2')))
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await waitFor(async () => expect(await getAllDrafts(email)).toEqual([]))
+    expect(write).toHaveBeenCalledOnce()
+  })
 })

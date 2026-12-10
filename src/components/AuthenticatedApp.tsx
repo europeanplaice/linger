@@ -15,6 +15,7 @@ import type { useFontSize } from '../hooks/useFontSize'
 import { useHolidayCountry } from '../hooks/useHolidayCountry'
 import { useOnline } from '../hooks/useOnline'
 import { useTabSync } from '../hooks/useTabSync'
+import { broadcastMessage } from '../utils/tabSync'
 import { useDiarySocket } from '../hooks/useDiarySocket'
 import { useLatestRef } from '../hooks/useEvent'
 import { useS3Backfill } from '../hooks/useS3Backfill'
@@ -252,9 +253,12 @@ export function AuthenticatedApp({
   }, [sidebarOpen])
 
   const isSignedIn = status === 'signedIn'
+  const [tabId] = useState(() => crypto.randomUUID())
   const [socketConnected, setSocketConnected] = useState(false)
   const socketConnectedRef = useLatestRef(socketConnected)
   const [editingPresenceDates, setEditingPresenceDates] = useState<string[]>([])
+  const siblingEditingByTabRef = useRef<Map<string, string>>(new Map())
+  const [tabEditingDates, setTabEditingDates] = useState<string[]>([])
   const [connectedSessionsCount, setConnectedSessionsCount] = useState<number | null>(null)
   const [passkeyRefreshSignal, setPasskeyRefreshSignal] = useState(0)
   const [remoteBulkOperation, setRemoteBulkOperation] = useState<'import' | 'migrate' | null>(null)
@@ -281,7 +285,7 @@ export function AuthenticatedApp({
     if (selectedDateRef.current && dates.includes(selectedDateRef.current)) {
       setEntryRefreshSignal(v => v + 1)
     }
-  }, []), selectedDate, googleSub)
+  }, []), selectedDate, googleSub, tabEditingDates)
 
   const hasBackgroundSaves = diary.savingCount > 0 || editorBgSaving
   const hasBackgroundSavesRef = useLatestRef(hasBackgroundSaves)
@@ -315,13 +319,21 @@ export function AuthenticatedApp({
   useTabSync(useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
       if (remoteBulkOperations.current.size) return
-      diary.refreshEntries()
-        .then(() => setEntryRefreshSignal(v => v + 1))
+      diary.refreshSocketEntries(event.date)
+        .then(() => {
+          if (selectedDateRef.current === event.date) setEntryRefreshSignal(v => v + 1)
+        })
         .catch(() => {})
+    } else if (event.type === 'EDITING_STATE') {
+      if (event.tabId === tabId) return
+      if (event.date) siblingEditingByTabRef.current.set(event.tabId, event.date)
+      else siblingEditingByTabRef.current.delete(event.tabId)
+      const next = [...new Set(siblingEditingByTabRef.current.values())].sort()
+      setTabEditingDates(prev => prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next)
     } else if (event.type === 'MILESTONES_UPDATED') {
       void refreshMilestones('tab')
     }
-  }, [diary.refreshEntries, refreshMilestones]))
+  }, [diary.refreshSocketEntries, refreshMilestones, tabId]))
 
   const refreshDiary = useCallback(() => {
     void diary.refreshSocketEntries()
@@ -426,6 +438,28 @@ export function AuthenticatedApp({
   }, [socket.connected, socket.send, editorDirty, selectedDate])
 
   useEffect(() => {
+    if (!isSignedIn || tokenExpired) return
+    const activeDate = editorDirty ? selectedDate : null
+    broadcastMessage({ type: 'EDITING_STATE', tabId, date: activeDate })
+    if (!activeDate) return
+    const clear = () => broadcastMessage({ type: 'EDITING_STATE', tabId, date: null })
+    window.addEventListener('pagehide', clear)
+    return () => {
+      window.removeEventListener('pagehide', clear)
+      clear()
+    }
+  }, [isSignedIn, tokenExpired, tabId, editorDirty, selectedDate])
+
+  useEffect(() => {
+    if (!isSignedIn || tokenExpired || !email || !editorDirty) return
+    if (typeof navigator === 'undefined' || !navigator.locks) return
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    void navigator.locks.request(`linger-editing:${email}:${selectedDate}`, () => held).catch(() => {})
+    return () => { release() }
+  }, [isSignedIn, tokenExpired, email, editorDirty, selectedDate])
+
+  useEffect(() => {
     if (!socketToast || remoteBulkOperation) return
     const timer = setTimeout(() => setSocketToast(null), 6_000)
     return () => clearTimeout(timer)
@@ -436,6 +470,8 @@ export function AuthenticatedApp({
       setInitialLoadComplete(false)
       loadingSeenRef.current = false
       lastFocusRefreshRef.current = 0
+      siblingEditingByTabRef.current.clear()
+      setTabEditingDates([])
     }
   }, [isSignedIn])
 
@@ -911,8 +947,8 @@ export function AuthenticatedApp({
       lastFocusRefreshRef.current = now
 
       diary.refreshEntries()
-        .then(() => {
-          if (!cancelled) {
+        .then((changed) => {
+          if (!cancelled && changed) {
             setEntryRefreshSignal(v => v + 1)
           }
         })
@@ -1207,7 +1243,7 @@ export function AuthenticatedApp({
           pendingSharedText={pendingSharedText}
           s3BackupEnabled={s3Backfill.backupEnabled}
           folderSharing={folderSharing.sharing}
-          editingElsewhere={editingPresenceDates.includes(selectedDate)}
+          editingElsewhere={editingPresenceDates.includes(selectedDate) || tabEditingDates.includes(selectedDate)}
           onConsumeSharedText={handleConsumeSharedText}
           onShareAppended={(date) => socket.send({ type: 'SHARE_APPENDED', date })}
           onBackgroundSavingChange={setEditorBgSaving}

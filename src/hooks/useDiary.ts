@@ -30,6 +30,7 @@ interface DiaryScope {
   initialLoad?: Promise<void>
   socketRefresh: Promise<void>
   folderRevision: number
+  changesPageToken: string | null
   authStatus: AuthStatus
   email: string | null
   googleSub: string | null
@@ -60,7 +61,7 @@ export interface DiaryState {
   save: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: SaveOptions) => Promise<LoadedDiaryEntry>
   remove: (date: string, target?: { fileId: string; baseVersion: string }) => Promise<void>
   search: (query: string) => Promise<SearchResult>
-  refreshEntries: () => Promise<void>
+  refreshEntries: () => Promise<boolean>
   refreshSocketEntries: (date?: string, currentFolder?: boolean) => Promise<void>
   prefetch: (dates: string[], concurrency?: number) => Promise<void>
   savingCount: number
@@ -189,7 +190,7 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
-export function useDiary(authStatus: AuthStatus, email: string | null, onExpired: () => void, onEntriesEvicted?: (dates: string[]) => void, selectedDate?: string, googleSub: string | null = null): DiaryState {
+export function useDiary(authStatus: AuthStatus, email: string | null, onExpired: () => void, onEntriesEvicted?: (dates: string[]) => void, selectedDate?: string, googleSub: string | null = null, externalEditingDates?: readonly string[]): DiaryState {
   const isSignedIn = authStatus === 'signedIn'
   const [loading, setLoading] = useState(false)
   const [freshListLoaded, setFreshListLoaded] = useState(false)
@@ -224,7 +225,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   useEffect(() => {
     let releaseCache!: () => void
     const cacheReady = new Promise<void>(resolve => { releaseCache = resolve })
-    const scope: DiaryScope = { active: true, ready: false, cacheReady, releaseCache, controller: new AbortController(), socketRefresh: Promise.resolve(), folderRevision: 0, authStatus, email, googleSub }
+    const scope: DiaryScope = { active: true, ready: false, cacheReady, releaseCache, controller: new AbortController(), socketRefresh: Promise.resolve(), folderRevision: 0, changesPageToken: null, authStatus, email, googleSub }
     scopeRef.current = scope
     contentLruRef.current = []
     cacheRef.current = new Map()
@@ -296,9 +297,14 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!scope) return new Map()
     const folderRevision = scope.folderRevision
     const before = cacheRef.current
+    const onStartPageToken = trackChanges
+      ? (token: string) => {
+          if (scope.active && scope.folderRevision === folderRevision) scope.changesPageToken = token
+        }
+      : undefined
     const files = currentFolder
-      ? await listEntries(scope.controller.signal, trackChanges, true)
-      : await listEntries(scope.controller.signal, trackChanges)
+      ? await listEntries(scope.controller.signal, trackChanges, true, onStartPageToken)
+      : await listEntries(scope.controller.signal, trackChanges, false, onStartPageToken)
     if (!scope.active || scope.folderRevision !== folderRevision) return new Map()
 
     // Compute new state and IDB diff using the current cache snapshot
@@ -624,16 +630,17 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     })()
   }, [authStatus, isSignedIn, email, googleSub, loadEntryList, updateCache, getContent, clearLocalData, getScope])
 
-  const refreshEntries = useCallback(async (): Promise<void> => {
+  const refreshEntries = useCallback(async (): Promise<boolean> => {
     const scope = getScope()
-    if (!isSignedIn || !scope) return
+    if (!isSignedIn || !scope) return false
     const folderRevision = scope.folderRevision
     try {
-      const { changes } = await getChanges(scope.controller.signal)
-      if (!scope.active || scope.folderRevision !== folderRevision) return
+      const { changes, newStartPageToken } = await getChanges(scope.controller.signal, scope.changesPageToken)
+      if (!scope.active || scope.folderRevision !== folderRevision) return false
+      if (newStartPageToken) scope.changesPageToken = newStartPageToken
       if (changes.length === 0) {
         // First-time token initialisation — the full list already ran on sign-in.
-        return
+        return false
       }
 
       const syncPersistentCache = email !== null
@@ -692,9 +699,10 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         const ownedUpserts = toUpsert.map(e => ({ ...e, owner }))
         syncCachedBatch(ownedUpserts, toDelete).catch(() => {})
       }
+      return toUpsert.length > 0 || toDelete.length > 0 || evicted.length > 0
     } catch (e) {
-      if (!scope.active) return
-      if (e instanceof TokenExpiredError) { onExpiredRef.current(); return }
+      if (!scope.active) return false
+      if (e instanceof TokenExpiredError) { onExpiredRef.current(); return false }
       throw e
     }
   }, [isSignedIn, email, updateCache, getScope])
@@ -704,6 +712,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!isSignedIn || !scope) return Promise.resolve()
     if (currentFolder) {
       scope.folderRevision++
+      scope.changesPageToken = null
       inflightRef.current.clear()
     }
     const folderRevision = scope.folderRevision
@@ -872,16 +881,33 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   }, [isSignedIn, email, updateCache, touchContentLru, storageAdapter, getContent, getScope])
 
   const selectedDateRef = useLatestRef(selectedDate)
+  const externalEditingDatesRef = useLatestRef(externalEditingDates)
+
+  const isEditingInSiblingTab = useCallback(async (owner: string | null, date: string): Promise<boolean> => {
+    if (externalEditingDatesRef.current?.includes(date)) return true
+    if (typeof navigator !== 'undefined' && navigator.locks) {
+      try {
+        return await navigator.locks.request(
+          `linger-editing:${owner ?? ''}:${date}`,
+          { ifAvailable: true },
+          lock => Promise.resolve(lock === null),
+        )
+      } catch {
+        return false
+      }
+    }
+    return false
+  }, [externalEditingDatesRef])
 
   // Push drafts persisted while offline back to Drive. Runs after the initial
   // Drive sync and whenever connectivity returns. The date open in the editor
-  // is skipped — the editor owns that draft and retries it itself.
+  // (here or in another open tab) is skipped — that editor owns the draft.
   const replayDrafts = useCallback(async (): Promise<void> => {
     const scope = getScope()
     if (!isSignedIn || !scope?.ready || replayingDraftsRef.current) return
     if (typeof navigator !== 'undefined' && !navigator.onLine) return
     replayingDraftsRef.current = true
-    try {
+    const runReplay = async () => {
       await syncQueue.process(async (item) => {
         if (!scope.active) return false
         try {
@@ -933,6 +959,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         if (draft.owner !== undefined && draft.owner !== scope.email) continue
         if (draft.conflicted) continue
         if (draft.date === selectedDateRef.current || saveQueueRef.current.has(draft.date)) continue
+        if (await isEditingInSiblingTab(scope.email, draft.date)) continue
         const latestDraft = await getDraft(draft.date, scope.email ?? undefined).catch(() => undefined)
         if (!scope.active) return
         if (!latestDraft || latestDraft.conflicted || latestDraft.content !== draft.content || latestDraft.savedAt !== draft.savedAt ||
@@ -956,10 +983,17 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           // Network failures: the draft stays for the next replay.
         }
       }
+    }
+    try {
+      if (typeof navigator !== 'undefined' && navigator.locks) {
+        await navigator.locks.request(`linger-draft-replay:${scope.email ?? ''}`, runReplay)
+      } else {
+        await runReplay()
+      }
     } finally {
       if (scope.active) replayingDraftsRef.current = false
     }
-  }, [isSignedIn, save, syncQueue, storageAdapter, updateCache, getScope])
+  }, [isSignedIn, save, syncQueue, storageAdapter, updateCache, getScope, isEditingInSiblingTab])
 
   const replayDraftsRef = useLatestRef(replayDrafts)
 

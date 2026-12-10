@@ -177,3 +177,18 @@ test('does not sync without a cross-tab lock and preserves the encrypted change'
   expect(saveMilestones).not.toHaveBeenCalled()
   expect((await new SecureLocalData<{pending: boolean}>('milestones').get('list'))?.pending).toBe(true)
 })
+
+test('recovers cleanly via tab refresh instead of locking when another tab updates milestones first', async () => {
+  const first = await open()
+  const second = await open()
+  act(() => second.result.current.add('From tab B', '2021-01-01'))
+  await waitFor(() => expect(saveMilestones).toHaveBeenCalledTimes(1))
+
+  act(() => first.result.current.add('From tab A', '2022-02-02'))
+  await waitFor(() => expect(first.result.current.milestones.map(m => m.label)).toEqual(['From tab B']))
+  expect(first.result.current.storageError).toBe(false)
+
+  act(() => first.result.current.add('After sync', '2023-03-03'))
+  await waitFor(() => expect(saveMilestones).toHaveBeenCalledTimes(2))
+  expect(first.result.current.milestones.map(m => m.label)).toEqual(['From tab B', 'After sync'])
+})

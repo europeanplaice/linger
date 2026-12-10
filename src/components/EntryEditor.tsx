@@ -3,13 +3,13 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { EntryConflictError, type DiarySaveOptions } from '../hooks/useDiary'
 import { DriveHttpError, TokenExpiredError } from '../api/driveEntries'
-import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime } from '../lib/draftStorage'
+import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftConflicted, clearDraftConflict, nextDraftCheckpointTime } from '../lib/draftStorage'
 import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
 import type { DraftEntry } from '../lib/diaryCache'
 import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry, type S3EntrySyncStatus, type S3EntryStatusResult } from '../types'
 import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearEntry, shiftDate, findAdjacentEntryDate } from '../utils/date'
-import { diffConflictLines, mergeConflictTexts } from '../utils/conflictDiff'
+import { diffConflictDetailed, mergeConflictTexts, type DetailedDiffLine } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
 import { HistoryModal, MilestoneFormModal } from './lazy'
 import { StartupEntryPreview } from './StartupEntryPreview'
@@ -128,6 +128,24 @@ interface Props {
   onBackgroundSavingChange?: (saving: boolean) => void
   onBackgroundSaveError?: (info: { date: string; kind: 'conflict' | 'error' }) => void
   demoMode?: boolean
+}
+
+function renderDiffLines(lines: DetailedDiffLine[]) {
+  return lines.map((line, idx) => (
+    <span
+      key={idx}
+      className={`conflict-diff-line${line.changed ? (line.segments ? ' conflict-diff-line--changed-inline' : ' conflict-diff-line--changed') : ''}`}
+    >
+      {line.segments
+        ? line.segments.map((seg, segIdx) =>
+            seg.changed
+              ? <mark key={segIdx} className="conflict-diff-inline">{seg.text}</mark>
+              : seg.text,
+          )
+        : line.text}
+      {idx < lines.length - 1 ? '\n' : ''}
+    </span>
+  ))
 }
 
 function DiscardIcon() {
@@ -470,6 +488,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const remoteCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [remoteUpdateAvailable, setRemoteUpdateAvailable] = useState(false)
+  const remoteUpdateAvailableRef = useLatestRef(remoteUpdateAvailable)
+  const clearedConflictRef = useRef(false)
   const [followupMergeBase, setFollowupMergeBase] = useState<string | null>(null)
   const lastFreshnessCheckRef = useRef<{ date: string; at: number } | null>(null)
   const onCheckRemoteFreshnessRef = useLatestRef(onCheckRemoteFreshness)
@@ -631,7 +651,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [clearConflictUndo])
 
   const setHasConflict = useCallback((value: boolean) => {
-    if (value) clearConflictUndo()
+    if (value) {
+      clearedConflictRef.current = false
+      clearConflictUndo()
+    }
     hasConflictRef.current = value
     setHasConflictState(value)
   }, [clearConflictUndo, hasConflictRef])
@@ -892,6 +915,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setOfflineDraftWrite(null)
     draftWriteGenRef.current++
     setHasConflict(false)
+    clearedConflictRef.current = false
     setConflictRemote(null)
     setFollowupMergeBase(null)
     setAutoSavePausedValue(false)
@@ -1116,6 +1140,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     try {
       const existing = await getDraft(forDate, draftOwner)
       if (!isCurrent() || alreadyPreserved()) return true
+      const nextConflicted = conflicted ? true : (clearedConflictRef.current ? false : existing?.conflicted)
       await putDraft({
         owner: draftOwner,
         date: forDate,
@@ -1124,7 +1149,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         baseVersion: baseVersionRef.current,
         baseContent: baseContentRef.current,
         savedAt: nextDraftCheckpointTime(),
-        conflicted: conflicted || existing?.conflicted,
+        ...(nextConflicted ? { conflicted: true } : {}),
       })
       if (isCurrent()) {
         setDraftWriteFailed(false)
@@ -1700,11 +1725,19 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }
 
   const keepLocal = () => {
+    clearedConflictRef.current = true
     setHasConflict(false)
     setConflictRemote(null)
     setFollowupMergeBase(null)
     if (autoSave) setAutoSavePausedValue(true)
     setStatus(t.entry.localKept)
+    if (draftOwner) {
+      if (textRef.current !== savedTextRef.current) {
+        void persistLocalDraft(textRef.current, date, false)
+      } else {
+        void clearDraftConflict(date, draftOwner).catch(() => {})
+      }
+    }
   }
 
   const mergeRemote = (event: ReactMouseEvent<HTMLButtonElement>) => {
@@ -1714,6 +1747,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       loadRemote(event.detail === 0)
       return
     }
+    clearedConflictRef.current = true
     setText(merged.text)
     setSavedTextValue(conflictRemote.entry.content)
     setBaseVersionValue(conflictRemote.meta.version ?? null)
@@ -1724,6 +1758,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setRemoteUpdateAvailable(false)
     setAutoSavePausedValue(autoSave)
     setStatus(t.entry.mergedReady)
+    if (draftOwner) {
+      void persistLocalDraft(merged.text, date, false)
+    }
   }
 
   const copyRemoteVersion = async () => {
@@ -2028,12 +2065,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // A silent save may run when nothing is in flight, online, not composing, not
   // paused after keeping local edits, and there are unsaved edits.
   const canAutoSave = useEvent(() =>
-    isOnline && !savingRef.current && !hasConflictRef.current && !autoSavePausedRef.current &&
+    isOnline && !savingRef.current && !hasConflictRef.current && !remoteUpdateAvailableRef.current && !autoSavePausedRef.current &&
     !showHistoryModalRef.current && !isComposingRef.current && !loadingRef.current && !loadFailedRef.current &&
     textRef.current !== savedTextRef.current,
   )
   const flushPendingAutoSave = useAutoSave({
-    enabled: autoSave && !autoSavePaused && !showHistoryModal,
+    enabled: autoSave && !autoSavePaused && !remoteUpdateAvailable && !showHistoryModal,
     isDirty,
     isOnline,
     isComposing,
@@ -2092,7 +2129,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [])
 
   const conflictDiff = useMemo(
-    () => (hasConflict && conflictRemote ? diffConflictLines(text, conflictRemote.entry.content) : null),
+    () => (hasConflict && conflictRemote ? diffConflictDetailed(text, conflictRemote.entry.content) : null),
     [hasConflict, conflictRemote, text],
   )
   const conflictMerge = useMemo(
@@ -3004,15 +3041,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               </div>
               <pre className="entry-typography" lang={text ? writing.language : language} dir="auto">
                 {conflictDiff && conflictDiff.localLines.length > 0
-                  ? conflictDiff.localLines.map((line, idx) => (
-                      <span
-                        key={idx}
-                        className={`conflict-diff-line${line.changed ? ' conflict-diff-line--changed' : ''}`}
-                      >
-                        {line.text}
-                        {idx < conflictDiff.localLines.length - 1 ? '\n' : ''}
-                      </span>
-                    ))
+                  ? renderDiffLines(conflictDiff.localLines)
                   : (text || t.entry.emptyVersion)}
               </pre>
             </div>
@@ -3028,15 +3057,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               <pre className="entry-typography" lang={conflictRemote?.entry.content ? writing.language : language} dir="auto">
                 {conflictRemote
                   ? (conflictDiff && conflictDiff.remoteLines.length > 0
-                      ? conflictDiff.remoteLines.map((line, idx) => (
-                          <span
-                            key={idx}
-                            className={`conflict-diff-line${line.changed ? ' conflict-diff-line--changed' : ''}`}
-                          >
-                            {line.text}
-                            {idx < conflictDiff.remoteLines.length - 1 ? '\n' : ''}
-                          </span>
-                        ))
+                      ? renderDiffLines(conflictDiff.remoteLines)
                       : t.entry.emptyVersion)
                   : t.entry.remoteDeleted}
               </pre>

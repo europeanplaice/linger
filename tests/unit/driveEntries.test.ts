@@ -327,6 +327,15 @@ test.describe('driveEntries proxy API', () => {
     expect(fetchMock.calls[0].init?.credentials).toBe('include')
   })
 
+  test('getChanges passes pageToken query param when provided', async () => {
+    fetchMock.mock(jsonResponse({ changes: [], newStartPageToken: 'tok-2' }))
+
+    const result = await getChanges(undefined, 'tok-1')
+
+    expect(result).toEqual({ changes: [], newStartPageToken: 'tok-2' })
+    expect(fetchMock.calls[0].url).toBe('/api/drive/changes?pageToken=tok-1')
+  })
+
   test('getChanges defaults to empty changes when fields are missing', async () => {
     fetchMock.mock(jsonResponse({}))
 

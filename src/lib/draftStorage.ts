@@ -1,5 +1,5 @@
 import type { DraftEntry } from './diaryCache'
-import { deleteSecureDraft, getAllSecureDrafts, getSecureDraft, markSecureDraftConflicted, putSecureDraft } from './secureDrafts'
+import { clearSecureDraftConflict, deleteSecureDraft, getAllSecureDrafts, getSecureDraft, markSecureDraftConflicted, putSecureDraft } from './secureDrafts'
 
 let lastCheckpointTime = 0
 export const DRAFT_STORAGE_ERROR_EVENT = 'linger-draft-storage-error'
@@ -47,6 +47,11 @@ export async function deleteDraft(date: string, owner?: string, expectedContent?
 }
 export async function markDraftConflicted(draft: DraftEntry): Promise<boolean> {
   const updated = await markSecureDraftConflicted(draft)
+  if (updated) notifyDraftChanges()
+  return updated
+}
+export async function clearDraftConflict(date: string, owner?: string): Promise<boolean> {
+  const updated = await clearSecureDraftConflict(requireOwner(owner), date)
   if (updated) notifyDraftChanges()
   return updated
 }

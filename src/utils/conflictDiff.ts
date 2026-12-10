@@ -1,6 +1,15 @@
+export interface DiffSegment {
+  text: string
+  changed: boolean
+}
+
 export interface DiffLine {
   text: string
   changed: boolean
+}
+
+export interface DetailedDiffLine extends DiffLine {
+  segments?: DiffSegment[]
 }
 
 export interface SideBySideDiff {
@@ -8,7 +17,14 @@ export interface SideBySideDiff {
   remoteLines: DiffLine[]
 }
 
+export interface DetailedSideBySideDiff {
+  localLines: DetailedDiffLine[]
+  remoteLines: DetailedDiffLine[]
+}
+
 const MAX_LCS_CELLS = 250_000
+const MAX_INLINE_LCS_CELLS = 40_000
+const INLINE_TOKEN_RE = /[A-Za-z0-9_]+|\s+|./gu
 
 function splitLines(text: string): string[] {
   if (text === '') return []
@@ -84,6 +100,103 @@ export function diffConflictLines(local: string, remote: string): SideBySideDiff
   while (j < n) {
     remoteLines.push({ text: b[j], changed: true })
     j++
+  }
+
+  return { localLines, remoteLines }
+}
+
+function pushDiffSegment(out: DiffSegment[], text: string, changed: boolean): void {
+  if (!text) return
+  const prev = out.at(-1)
+  if (prev && prev.changed === changed) prev.text += text
+  else out.push({ text, changed })
+}
+
+function diffInlineLinePair(localLine: string, remoteLine: string): { local: DiffSegment[]; remote: DiffSegment[] } | null {
+  if (!localLine || !remoteLine || localLine === remoteLine) return null
+  const a = localLine.match(INLINE_TOKEN_RE) ?? []
+  const b = remoteLine.match(INLINE_TOKEN_RE) ?? []
+  let prefix = 0
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++
+  let suffix = 0
+  while (
+    suffix < a.length - prefix &&
+    suffix < b.length - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) suffix++
+
+  const aMid = a.slice(prefix, a.length - suffix)
+  const bMid = b.slice(prefix, b.length - suffix)
+  if (aMid.length * bMid.length > MAX_INLINE_LCS_CELLS) return null
+
+  const prefixText = a.slice(0, prefix).join('')
+  const suffixText = suffix > 0 ? a.slice(a.length - suffix).join('') : ''
+  const local: DiffSegment[] = []
+  const remote: DiffSegment[] = []
+  pushDiffSegment(local, prefixText, false)
+  pushDiffSegment(remote, prefixText, false)
+
+  if (aMid.length === 0 || bMid.length === 0) {
+    pushDiffSegment(local, aMid.join(''), true)
+    pushDiffSegment(remote, bMid.join(''), true)
+  } else {
+    const { stride, dp } = buildLcsTable(aMid, bMid)
+    let i = 0
+    let j = 0
+    while (i < aMid.length && j < bMid.length) {
+      if (aMid[i] === bMid[j]) {
+        pushDiffSegment(local, aMid[i], false)
+        pushDiffSegment(remote, bMid[j], false)
+        i++
+        j++
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)]) {
+        pushDiffSegment(local, aMid[i], true)
+        i++
+      } else {
+        pushDiffSegment(remote, bMid[j], true)
+        j++
+      }
+    }
+    while (i < aMid.length) pushDiffSegment(local, aMid[i++], true)
+    while (j < bMid.length) pushDiffSegment(remote, bMid[j++], true)
+  }
+
+  pushDiffSegment(local, suffixText, false)
+  pushDiffSegment(remote, suffixText, false)
+  // Only use inline segments when at least some unchanged text helps anchor the diff.
+  if (!local.some(s => !s.changed) && !remote.some(s => !s.changed)) return null
+  return { local, remote }
+}
+
+/**
+ * Extends `diffConflictLines` with segment-level inline diff markers for
+ * paired changed lines inside each hunk.
+ */
+export function diffConflictDetailed(local: string, remote: string): DetailedSideBySideDiff {
+  const base = diffConflictLines(local, remote)
+  const localLines: DetailedDiffLine[] = base.localLines.map(line => ({ ...line }))
+  const remoteLines: DetailedDiffLine[] = base.remoteLines.map(line => ({ ...line }))
+  let li = 0
+  let ri = 0
+
+  while (li < localLines.length && ri < remoteLines.length) {
+    if (!localLines[li].changed && !remoteLines[ri].changed) {
+      li++
+      ri++
+      continue
+    }
+    const localStart = li
+    const remoteStart = ri
+    while (li < localLines.length && localLines[li].changed) li++
+    while (ri < remoteLines.length && remoteLines[ri].changed) ri++
+    const pairs = Math.min(li - localStart, ri - remoteStart)
+    for (let k = 0; k < pairs; k++) {
+      const inline = diffInlineLinePair(localLines[localStart + k].text, remoteLines[remoteStart + k].text)
+      if (inline) {
+        localLines[localStart + k].segments = inline.local
+        remoteLines[remoteStart + k].segments = inline.remote
+      }
+    }
   }
 
   return { localLines, remoteLines }

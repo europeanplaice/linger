@@ -89,7 +89,7 @@ let _getContent: GetContentFn | null = null
 let _search: SearchFn | null = null
 let _exportAll: ExportAllFn | null = null
 let _importAll: ImportAllFn | null = null
-let _refreshEntries: (() => Promise<void>) | null = null
+let _refreshEntries: (() => Promise<boolean>) | null = null
 let _retryPendingSave: (() => Promise<LoadedDiaryEntry | null>) | null = null
 let expiredCount = 0
 let progressCalls: { done: number; total: number }[] = []

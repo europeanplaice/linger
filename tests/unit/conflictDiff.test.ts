@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { diffConflictLines, mergeConflictTexts } from '../../src/utils/conflictDiff'
+import { diffConflictDetailed, diffConflictLines, mergeConflictTexts } from '../../src/utils/conflictDiff'
 
 describe('diffConflictLines', () => {
   it('marks identical lines as unchanged and differing lines as changed', () => {
@@ -37,6 +37,39 @@ describe('diffConflictLines', () => {
       localLines: [],
       remoteLines: [{ text: 'only remote', changed: true }],
     })
+  })
+})
+
+describe('diffConflictDetailed', () => {
+  it('highlights inline segments within paired changed lines', () => {
+    const diff = diffConflictDetailed(
+      '今日は公園を散歩した。カフェでコーヒーを飲んだ。',
+      '今日は公園を散歩した。カフェで紅茶を飲んだ。',
+    )
+    expect(diff.localLines).toEqual([{
+      text: '今日は公園を散歩した。カフェでコーヒーを飲んだ。',
+      changed: true,
+      segments: [
+        { text: '今日は公園を散歩した。カフェで', changed: false },
+        { text: 'コーヒー', changed: true },
+        { text: 'を飲んだ。', changed: false },
+      ],
+    }])
+    expect(diff.remoteLines).toEqual([{
+      text: '今日は公園を散歩した。カフェで紅茶を飲んだ。',
+      changed: true,
+      segments: [
+        { text: '今日は公園を散歩した。カフェで', changed: false },
+        { text: '紅茶', changed: true },
+        { text: 'を飲んだ。', changed: false },
+      ],
+    }])
+  })
+
+  it('falls back to whole-line highlighting when changed lines share no common anchor', () => {
+    const diff = diffConflictDetailed('abc', 'xyz')
+    expect(diff.localLines).toEqual([{ text: 'abc', changed: true }])
+    expect(diff.remoteLines).toEqual([{ text: 'xyz', changed: true }])
   })
 })
 

@@ -130,3 +130,24 @@ export async function markSecureDraftConflicted(expected: DraftEntry): Promise<b
   state.assertCurrent()
   return true
 }
+
+export async function clearSecureDraftConflict(owner: string, date: string): Promise<boolean> {
+  const state = await prepare(owner)
+  await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
+    state.assertCurrent()
+    if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
+    if (!existing || !existing.value.conflicted) return false
+    const { conflicted: _conflicted, ...rest } = existing.value
+    try {
+      await writeEncryptedLocal(state.userId, KIND, date, rest, existing.revision, state.guard, state.assertCurrent)
+      state.assertCurrent()
+      return true
+    } catch (error) {
+      if (!(error instanceof LocalWriteConflictError) || attempt === 3) throw error
+      state.assertCurrent()
+    }
+  }
+  return false
+}

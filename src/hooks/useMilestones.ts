@@ -27,6 +27,10 @@ function generateId(): string {
   try { return crypto.randomUUID() } catch { return String(Date.now()) + String(nextId++) }
 }
 
+class MilestoneTabConflictError extends Error {
+  constructor() { super('Milestones changed in another tab'); this.name = 'MilestoneTabConflictError' }
+}
+
 export function useMilestones(authStatus: string, onTokenExpired: () => void, owner: string | null = null) {
   const [milestones, setMilestones] = useState<Milestone[]>([])
   const [ready, setReady] = useState(false)
@@ -45,6 +49,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
   const initializedRef = useRef(false)
   const failedRef = useRef(false)
   const onTokenExpiredRef = useLatestRef(onTokenExpired)
+  const refreshRef = useRef<(source?: 'drive' | 'tab') => Promise<void>>(async () => {})
 
   const persist = useCallback((next: Milestone[], afterPersist?: () => void) => {
     const generation = generationRef.current
@@ -53,7 +58,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
       if (generation !== generationRef.current || failedRef.current) throw new Error('Milestone session changed or local save failed')
       const state = captureLocalContext(owner ?? undefined)
       await records.update('list', current => {
-        if ((current?.changeId ?? null) !== changeIdRef.current) throw new Error('Milestones changed in another tab')
+        if ((current?.changeId ?? null) !== changeIdRef.current) throw new MilestoneTabConflictError()
         return { list: next, pending: true, changeId }
       })
       state.assertCurrent()
@@ -86,6 +91,10 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
     })
     queueRef.current = saved.catch(error => {
       if (generation === generationRef.current) {
+        if (error instanceof MilestoneTabConflictError) {
+          void refreshRef.current('tab')
+          return
+        }
         failedRef.current = true
         setStorageError(true)
         console.error('Unable to save encrypted milestones:', error)
@@ -126,7 +135,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
           return { list: remoteList, pending: false, changeId: generateId() }
         })
         state.assertCurrent()
-        if (!confirmed || confirmed.pending || generation !== generationRef.current || mutationVersionRef.current !== version) return
+        if (!confirmed || (source === 'drive' && confirmed.pending) || generation !== generationRef.current || mutationVersionRef.current !== version) return
         const list = normalizeMilestones(confirmed.list)
         changeIdRef.current = confirmed.changeId
         milestonesRef.current = list
@@ -134,7 +143,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
         readyRef.current = true
         setReady(true)
         setRecoveryReady(true)
-        setSyncError(false)
+        if (!confirmed.pending) setSyncError(false)
       })
       queueRef.current = apply.catch(() => {})
       await apply
@@ -147,6 +156,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
     refreshQueueRef.current = task
     return task
   }, [authStatus, owner, onTokenExpiredRef])
+  refreshRef.current = refresh
 
   useEffect(() => {
     const generation = ++generationRef.current

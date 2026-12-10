@@ -28,7 +28,11 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
       else await saving
     }
 
-    return jsonResponse({ files, folderId: session.folder_id ?? null })
+    return jsonResponse({
+      files,
+      folderId: session.folder_id ?? null,
+      ...(startPageToken ? { startPageToken } : {}),
+    })
   } catch (e) {
     const status = (e instanceof Error && 'status' in e) ? (e as { status: number }).status : 500
     console.error('entries.ts: Failed to list entries')
