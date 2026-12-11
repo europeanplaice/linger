@@ -8,6 +8,12 @@ export default [
   ...tseslint.configs.recommended,
   security.configs.recommended,
   {
+    rules: {
+      // Flags every bracket access with a variable (including bounded array loops like arr[i]).
+      "security/detect-object-injection": "off",
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}", "functions/**/*.ts", "workers/s3-workflows/src/**/*.ts"],
     plugins: {
       "react-hooks": reactHooks,
