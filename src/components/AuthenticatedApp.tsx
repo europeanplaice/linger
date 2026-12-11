@@ -759,14 +759,6 @@ export function AuthenticatedApp({
   const datesSet = useMemo(() => new Set(diary.dates), [diary.dates])
   const conflictedDatesSet = useMemo(() => new Set(diary.conflictedDates), [diary.conflictedDates])
   const hint = useMemo(() => recollectionHint(diary.dates), [diary.dates])
-  const prevEntryDate = useMemo(() => findAdjacentEntryDate(diary.dates, selectedDate, 'prev'), [diary.dates, selectedDate])
-  const nextEntryDate = useMemo(() => findAdjacentEntryDate(diary.dates, selectedDate, 'next'), [diary.dates, selectedDate])
-
-  useEffect(() => {
-    if (!diary.freshListLoaded) return
-    if (prevEntryDate) prefetchEntry(prevEntryDate)
-    if (nextEntryDate) prefetchEntry(nextEntryDate)
-  }, [diary.freshListLoaded, prevEntryDate, nextEntryDate, prefetchEntry])
 
   const handleSave = useCallback(async (
     date: string,

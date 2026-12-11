@@ -12,7 +12,7 @@ import { broadcastMessage } from '../utils/tabSync'
 import { accountIdentity, getAccountSnapshot, readAuthEvent } from '../lib/accountSession'
 import { matchesLocalSessionOwner, readSessionOwner, updateLocalSessionOwner } from '../lib/localSessionOwner'
 import type { AuthStatus } from './useAuth'
-import { shiftDate, todayYmd } from '../utils/date'
+import { findAdjacentEntryDates, todayYmd } from '../utils/date'
 import { useLatestRef } from './useEvent'
 
 interface EntryCache {
@@ -1308,18 +1308,25 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
 
   const getContentRef = useLatestRef(getContent)
 
-  // Warm the neighbours of the selected day so day-nav (±1) is instant and a
-  // continued scrub in either direction (±2) stays a step ahead. Only dates
-  // that actually have an entry are fetched.
+  // Warm the closest previous and next entries around the selected day (up to 2
+  // per direction, skipping dates without an entry) so navigating or jumping to
+  // neighbours is instant and continued scrubbing stays a step ahead.
   useEffect(() => {
-    if (!selectedDate) return
+    if (!isSignedIn || !selectedDate || !freshListLoaded) return
     const id = setTimeout(() => {
-      ;[shiftDate(selectedDate, -1), shiftDate(selectedDate, 1), shiftDate(selectedDate, -2), shiftDate(selectedDate, 2)]
-        .filter(d => cacheRef.current.has(d) && !cacheRef.current.get(d)?.content)
+      const prev = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'prev', 2)
+      const next = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'next', 2)
+      // Refresh LRU order (outer neighbours first so immediate ±1 stay newest)
+      // so prefetching ±2 cannot evict already-cached ±1 entries from RAM.
+      for (const d of [prev[1], next[1], prev[0], next[0]]) {
+        if (d && cacheRef.current.get(d)?.content) touchContentLru(d)
+      }
+      ;[prev[0], next[0], prev[1], next[1]]
+        .filter((d): d is string => Boolean(d) && !cacheRef.current.get(d)?.content)
         .forEach(d => getContentRef.current(d, { background: true }).catch(() => {}))
     }, 300)
     return () => clearTimeout(id)
-  }, [selectedDate])
+  }, [isSignedIn, selectedDate, freshListLoaded, touchContentLru])
 
   const checkEntryFreshness = useCallback(async (date: string, knownVersion: string | null): Promise<boolean> => {
     const scope = getScope()

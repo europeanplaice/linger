@@ -292,6 +292,36 @@ export function formatRevisionTime(iso: string, locale = DEFAULT_DATE_LOCALE, la
 }
 
 /**
+ * Find up to `count` closest YYYY-MM-DD entry dates strictly before (`prev`) or
+ * after (`next`) `currentDate`, ordered closest-first.
+ */
+export function findAdjacentEntryDates(
+  dates: Iterable<string>,
+  currentDate: string,
+  direction: 'prev' | 'next',
+  count: number,
+): string[] {
+  const limit = Math.floor(count)
+  if (!Number.isFinite(limit) || limit <= 0) return []
+  const result: string[] = []
+  const isCloser = direction === 'prev'
+    ? (a: string, b: string) => a > b
+    : (a: string, b: string) => a < b
+
+  for (const d of dates) {
+    if (direction === 'prev' ? d >= currentDate : d <= currentDate) continue
+    if (result.includes(d)) continue
+    if (result.length < limit || isCloser(d, result[result.length - 1])) {
+      let idx = result.length
+      while (idx > 0 && isCloser(d, result[idx - 1])) idx--
+      result.splice(idx, 0, d)
+      if (result.length > limit) result.length = limit
+    }
+  }
+  return result
+}
+
+/**
  * Find the closest YYYY-MM-DD entry date strictly before (`prev`) or after (`next`)
  * `currentDate`, or `null` if none exists.
  */
@@ -300,13 +330,5 @@ export function findAdjacentEntryDate(
   currentDate: string,
   direction: 'prev' | 'next',
 ): string | null {
-  let best: string | null = null
-  for (const d of dates) {
-    if (direction === 'prev') {
-      if (d < currentDate && (best === null || d > best)) best = d
-    } else {
-      if (d > currentDate && (best === null || d < best)) best = d
-    }
-  }
-  return best
+  return findAdjacentEntryDates(dates, currentDate, direction, 1)[0] ?? null
 }

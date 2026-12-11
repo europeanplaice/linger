@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { todayYmd, yesterdayYmd, ymd, parseYmd, dateFromYmd, weekdayLabel, diaryDateLabel, diaryDateParts, daysInMonth, addMonths, formatRevisionTime, sameMonthDayInPastYears, nearestEntryWithin, nearestWithDistance, consecutiveWeekStreak, consecutiveMonthStreak, milestonesNearEntry, findAdjacentEntryDate } from '../../src/utils/date'
+import { todayYmd, yesterdayYmd, ymd, parseYmd, dateFromYmd, weekdayLabel, diaryDateLabel, diaryDateParts, daysInMonth, addMonths, formatRevisionTime, sameMonthDayInPastYears, nearestEntryWithin, nearestWithDistance, consecutiveWeekStreak, consecutiveMonthStreak, milestonesNearEntry, findAdjacentEntryDate, findAdjacentEntryDates } from '../../src/utils/date'
 
 describe('date utils', () => {
   describe('todayYmd', () => {
@@ -516,6 +516,31 @@ describe('date utils', () => {
 
     it('returns 0 for no entries', () => {
       expect(consecutiveWeekStreak([])).toBe(0)
+    })
+  })
+
+  describe('findAdjacentEntryDates', () => {
+    const sample = ['2026-06-02', '2026-05-01', '2026-05-15', '2026-05-10', '2025-12-30']
+
+    it('returns up to count closest entries closest-first, skipping gaps across years', () => {
+      expect(findAdjacentEntryDates(sample, '2026-05-12', 'prev', 2)).toEqual(['2026-05-10', '2026-05-01'])
+      expect(findAdjacentEntryDates(sample, '2026-05-12', 'next', 2)).toEqual(['2026-05-15', '2026-06-02'])
+      expect(findAdjacentEntryDates(sample, '2026-05-05', 'prev', 2)).toEqual(['2026-05-01', '2025-12-30'])
+    })
+
+    it('excludes currentDate itself and deduplicates repeated candidates', () => {
+      const dupes = ['2026-05-01', '2026-05-05', '2026-05-05', '2026-05-10', '2026-05-15', '2026-05-15']
+      expect(findAdjacentEntryDates(dupes, '2026-05-10', 'prev', 2)).toEqual(['2026-05-05', '2026-05-01'])
+      expect(findAdjacentEntryDates(dupes, '2026-05-10', 'next', 2)).toEqual(['2026-05-15'])
+    })
+
+    it('returns fewer than count when fewer entries exist, and empty for count <= 0 or boundaries', () => {
+      expect(findAdjacentEntryDates(new Set(sample), '2026-05-12', 'prev', 10)).toEqual(['2026-05-10', '2026-05-01', '2025-12-30'])
+      expect(findAdjacentEntryDates(sample, '2026-05-12', 'prev', 0)).toEqual([])
+      expect(findAdjacentEntryDates(sample, '2026-05-12', 'prev', -1)).toEqual([])
+      expect(findAdjacentEntryDates(sample, '2025-12-30', 'prev', 2)).toEqual([])
+      expect(findAdjacentEntryDates(sample, '2026-06-02', 'next', 2)).toEqual([])
+      expect(findAdjacentEntryDates([], '2026-05-12', 'next', 2)).toEqual([])
     })
   })
 
