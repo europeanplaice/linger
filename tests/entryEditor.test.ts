@@ -3861,6 +3861,84 @@ test.describe('EntryEditor — save button appearance', () => {
     await page.evaluate(() => window.editorHarness.unblockSave())
     await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
   })
+
+  for (const autoSave of [true, false]) {
+    test(`Google Drive and S3 badges fade out in place without jumping when disappearing (autoSave=${autoSave})`, async ({ page }) => {
+      await page.setViewportSize({ width: 900, height: 700 })
+      await loadHarness(page)
+      await page.route('**/api/s3/entry-status', route => route.fulfill({ json: { status: 'synced' } }))
+      await renderEditor(page, {
+        date: '2026-05-01',
+        initialContent: 'saved content',
+        version: '1',
+        autoSave,
+        s3BackupEnabled: true,
+      })
+
+      await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
+      await expect(page.getByTitle('Backed up to AWS')).toBeVisible()
+      await expect.poll(() => page.locator('.editor-meta-drive-slot').evaluate(el => getComputedStyle(el).transform)).toBe('none')
+      await expect.poll(() => page.locator('.editor-meta-s3-slot').evaluate(el => getComputedStyle(el).transform)).toBe('none')
+
+      const settled = await page.evaluate(() => {
+        const drive = document.querySelector('.editor-meta-drive-slot')?.getBoundingClientRect()
+        const s3 = document.querySelector('.editor-meta-s3-slot')?.getBoundingClientRect()
+        if (!drive || !s3) throw new Error('missing sync badges')
+        return {
+          driveX: (drive.left + drive.right) / 2,
+          driveY: (drive.top + drive.bottom) / 2,
+          s3X: (s3.left + s3.right) / 2,
+          s3Y: (s3.top + s3.bottom) / 2,
+        }
+      })
+
+      await page.evaluate(() => {
+        const samples: Array<{
+          driveX: number | null
+          driveY: number | null
+          s3X: number | null
+          s3Y: number | null
+        }> = []
+        ;(window as unknown as { __badgeExitSamples?: typeof samples; __badgeExitStop?: boolean }).__badgeExitSamples = samples
+        ;(window as unknown as { __badgeExitStop?: boolean }).__badgeExitStop = false
+        const step = () => {
+          const drive = document.querySelector('.editor-meta-drive-slot')?.getBoundingClientRect() ?? null
+          const s3 = document.querySelector('.editor-meta-s3-slot')?.getBoundingClientRect() ?? null
+          samples.push({
+            driveX: drive ? (drive.left + drive.right) / 2 : null,
+            driveY: drive ? (drive.top + drive.bottom) / 2 : null,
+            s3X: s3 ? (s3.left + s3.right) / 2 : null,
+            s3Y: s3 ? (s3.top + s3.bottom) / 2 : null,
+          })
+          if (!(window as unknown as { __badgeExitStop?: boolean }).__badgeExitStop) requestAnimationFrame(step)
+        }
+        requestAnimationFrame(step)
+      })
+
+      await page.locator('textarea.editor-textarea').fill('edited content')
+      await expect(page.locator('.editor-meta-drive-slot')).toHaveCount(0)
+      await expect(page.locator('.editor-meta-s3-slot')).toHaveCount(0)
+
+      const samples = await page.evaluate(() => {
+        ;(window as unknown as { __badgeExitStop?: boolean }).__badgeExitStop = true
+        return (window as unknown as { __badgeExitSamples: Array<{ driveX: number | null; driveY: number | null; s3X: number | null; s3Y: number | null }> }).__badgeExitSamples
+      })
+
+      for (const s of samples) {
+        if (s.driveX !== null && s.driveY !== null) {
+          expect(Math.abs(s.driveX - settled.driveX)).toBeLessThanOrEqual(1)
+          // Exit animates y from 0 to -2px; it must never jump downward or > 2.5px
+          expect(s.driveY - settled.driveY).toBeLessThanOrEqual(1)
+          expect(settled.driveY - s.driveY).toBeLessThanOrEqual(2.5)
+        }
+        if (s.s3X !== null && s.s3Y !== null) {
+          expect(Math.abs(s.s3X - settled.s3X)).toBeLessThanOrEqual(1)
+          expect(s.s3Y - settled.s3Y).toBeLessThanOrEqual(1)
+          expect(settled.s3Y - s.s3Y).toBeLessThanOrEqual(2.5)
+        }
+      }
+    })
+  }
 })
 
 test.describe('EntryEditor — Today FAB', () => {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { EntryConflictError, type DiarySaveOptions } from '../hooks/useDiary'
@@ -366,6 +366,197 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
         </span>
       </span>
     </Badge>
+  )
+}
+
+
+interface SyncBadgesSlotProps {
+  showDriveBadge: boolean
+  showS3Badge: boolean
+  driveBadgeLabel: string
+  justSaved: boolean
+  s3Status: Exclude<S3EntrySyncStatus, 'disabled'> | null
+  s3BadgeLabel: string
+  s3Retryable: boolean
+  s3Retrying: boolean
+  s3PollDirection: 'read' | 'write'
+  onS3Retry: () => void
+  reducedMotion: boolean | null
+  syncEnterDelay: number
+}
+
+function SyncBadgesSlot({
+  showDriveBadge,
+  showS3Badge,
+  driveBadgeLabel,
+  justSaved,
+  s3Status,
+  s3BadgeLabel,
+  s3Retryable,
+  s3Retrying,
+  s3PollDirection,
+  onS3Retry,
+  reducedMotion,
+  syncEnterDelay,
+}: SyncBadgesSlotProps) {
+  const isPresent = useIsPresent()
+  return (
+    <div
+      className={`editor-meta-sync${!isPresent ? ' editor-meta-sync--exiting' : ''}`}
+      data-exiting={!isPresent ? '' : undefined}
+      aria-hidden={!isPresent || undefined}
+    >
+      {showDriveBadge && (
+        <motion.span
+          key="drive"
+          className="editor-meta-drive-slot"
+          initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: 2 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={reducedMotion
+            ? { opacity: 0, transition: { duration: 0.08 } }
+            : { opacity: 0, scale: 0.84, y: -2, transition: { duration: 0.1, ease: 'easeOut' } }}
+          transition={{ duration: 0.2, ease: EASE_LINGER, delay: syncEnterDelay }}
+        >
+          <SyncBadge
+            status="synced"
+            title={driveBadgeLabel}
+            label={driveBadgeLabel}
+            justSaved={justSaved}
+          >
+            <DriveBadgeIcon />
+          </SyncBadge>
+        </motion.span>
+      )}
+      {showS3Badge && s3Status && (
+        <motion.span
+          key="s3"
+          className="editor-meta-s3-slot"
+          initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: 2 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={reducedMotion
+            ? { opacity: 0, transition: { duration: 0.08 } }
+            : { opacity: 0, scale: 0.84, y: -2, transition: { duration: 0.1, ease: 'easeOut' } }}
+          transition={{ duration: 0.2, ease: EASE_LINGER, delay: syncEnterDelay }}
+        >
+          <SyncBadge
+            status={s3Status}
+            title={s3BadgeLabel}
+            label={s3BadgeLabel}
+            onClick={s3Retryable && !s3Retrying ? onS3Retry : undefined}
+            busy={s3Retrying}
+            direction={s3Status === 'backfilling' ? 'write' : s3Status === 'pending' ? s3PollDirection : undefined}
+          >
+            <S3BadgeIcon />
+          </SyncBadge>
+        </motion.span>
+      )}
+    </div>
+  )
+}
+
+interface SaveActionSlotProps {
+  saveAction: 'save' | 'save-now' | 'retry'
+  autoSave: boolean
+  isMac: boolean
+  label: string
+  onAction: () => void
+  reducedMotion: boolean | null
+  enterDelay: number
+}
+
+function SaveActionSlot({
+  saveAction,
+  autoSave,
+  isMac,
+  label,
+  onAction,
+  reducedMotion,
+  enterDelay,
+}: SaveActionSlotProps) {
+  const isPresent = useIsPresent()
+  return (
+    <span
+      className={`editor-save-action-slot${!isPresent ? ' editor-save-action-slot--exiting' : ''}`}
+      data-exiting={!isPresent ? '' : undefined}
+      aria-hidden={!isPresent || undefined}
+    >
+      <motion.button
+        className={`editor-save-retry${saveAction === 'retry' ? ' editor-save-retry--retry' : ''}${!autoSave ? ' btn-save' : ''}${saveAction === 'save' ? ' editor-save-retry--primary' : ''}`}
+        type="button"
+        onPointerDown={preventFocusSteal}
+        onClick={onAction}
+        title={saveAction === 'retry' ? undefined : isMac ? '⌘S' : 'Ctrl+S'}
+        initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.96 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={reducedMotion
+          ? { opacity: 0, transition: { duration: 0.08 } }
+          : { opacity: 0, y: -2, scale: 0.94, transition: { duration: 0.11, ease: 'easeOut' } }}
+        whileTap={reducedMotion ? undefined : { scale: 0.96 }}
+        transition={{ duration: 0.2, ease: EASE_LINGER, delay: enterDelay }}
+      >
+        {saveAction === 'save' && <CloudUpload className="btn-icon" aria-hidden="true" size={13} strokeWidth={2} />}
+        {label}
+      </motion.button>
+    </span>
+  )
+}
+
+interface SaveStatusSlotProps {
+  savePhase: string
+  saveStatusText: string
+  saveAction: string | null
+  reducedMotion: boolean | null
+  enterDelay: number
+}
+
+function SaveStatusSlot({
+  savePhase,
+  saveStatusText,
+  saveAction,
+  reducedMotion,
+  enterDelay,
+}: SaveStatusSlotProps) {
+  const isPresent = useIsPresent()
+  const slotRef = useRef<HTMLSpanElement>(null)
+
+  // Measure our distance from the trailing edge of .editor-meta-end while in flow
+  // (where insetInlineEnd has no effect) so exiting freezes at the exact subpixel
+  // offset without PopChild's offsetWidth/rect.width scaling distortion.
+  useLayoutEffect(() => {
+    if (!isPresent) return
+    const el = slotRef.current
+    const endEl = el?.closest('.editor-meta-end')
+    if (!el || !endEl) return
+    const elRect = el.getBoundingClientRect()
+    const endRect = endEl.getBoundingClientRect()
+    const isRtl = getComputedStyle(endEl).direction === 'rtl'
+    const endOffset = isRtl ? elRect.left - endRect.left : endRect.right - elRect.right
+    el.style.insetInlineEnd = `${endOffset}px`
+  }, [isPresent, saveAction, saveStatusText])
+
+  return (
+    <span
+      ref={slotRef}
+      className={`editor-save-status-slot${!isPresent ? ' editor-save-status-slot--exiting' : ''}`}
+      aria-hidden={!isPresent || undefined}
+    >
+      <motion.span
+        className="editor-save-status-inner"
+        initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={reducedMotion
+          ? { opacity: 0, transition: { duration: 0.08 } }
+          : { opacity: 0, y: -2, transition: { duration: 0.095, ease: 'easeOut' } }}
+        transition={{ duration: 0.2, ease: EASE_LINGER, delay: enterDelay }}
+      >
+        {savePhase === 'saving' ? (
+          <span className="editor-save-spinner" aria-hidden="true" />
+        ) : (
+          <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
+        )}
+        {saveStatusText}
+      </motion.span>
+    </span>
   )
 }
 
@@ -2587,7 +2778,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline
   const showDriveBadge = !demoMode && !isDirty && !loading && !loadFailed && baseVersion !== null
   const showS3Badge = !isDirty && !loading && !loadFailed && baseVersion !== null && Boolean(s3Status)
-  const syncBadgesExiting = !showDriveBadge && !showS3Badge
+  const hasSyncBadges = showDriveBadge || showS3Badge
   const statusEnterDelay = reducedMotion
     ? 0
     : savePhase === 'saving'
@@ -3017,100 +3208,52 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               aria-live="polite"
             >
               {saveStatusVisible ? (
-                <AnimatePresence mode="popLayout" anchorX="right">
-                  <motion.span
+                <AnimatePresence>
+                  <SaveStatusSlot
                     key={savePhase}
-                    className="editor-save-status-inner"
-                    initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={reducedMotion
-                      ? { opacity: 0, transition: { duration: 0.08 } }
-                      : { opacity: 0, y: -2, transition: { duration: 0.095, ease: 'easeOut' } }}
-                    transition={{ duration: 0.2, ease: EASE_LINGER, delay: statusEnterDelay }}
-                  >
-                    {savePhase === 'saving' ? (
-                      <span className="editor-save-spinner" aria-hidden="true" />
-                    ) : (
-                      <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
-                    )}
-                    {saveStatusText}
-                  </motion.span>
+                    savePhase={savePhase}
+                    saveStatusText={saveStatusText}
+                    saveAction={saveAction}
+                    reducedMotion={reducedMotion}
+                    enterDelay={statusEnterDelay}
+                  />
                 </AnimatePresence>
               ) : saveStatusText}
             </span>
           )}
-          <AnimatePresence mode="popLayout" anchorX="right" initial={false}>
+          <AnimatePresence initial={false}>
             {saveAction && (
-              <motion.button
+              <SaveActionSlot
                 key={saveAction}
-                className={`editor-save-retry${saveAction === 'retry' ? ' editor-save-retry--retry' : ''}${!autoSave ? ' btn-save' : ''}${saveAction === 'save' ? ' editor-save-retry--primary' : ''}`}
-                type="button"
-                onPointerDown={preventFocusSteal}
-                onClick={autoSave ? handleManualAutoSave : handleExplicitSave}
-                title={saveAction === 'retry' ? undefined : isMac ? '⌘S' : 'Ctrl+S'}
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={reducedMotion
-                  ? { opacity: 0, transition: { duration: 0.08 } }
-                  : { opacity: 0, y: -2, scale: 0.94, transition: { duration: 0.11, ease: 'easeOut' } }}
-                whileTap={reducedMotion ? undefined : { scale: 0.96 }}
-                transition={{ duration: 0.2, ease: EASE_LINGER, delay: saveActionEnterDelay }}
-              >
-                {saveAction === 'save' && <CloudUpload className="btn-icon" aria-hidden="true" size={13} strokeWidth={2} />}
-                {saveAction === 'retry' ? t.entry.saveRetry : saveAction === 'save-now' ? t.entry.saveNow : t.entry.save}
-              </motion.button>
+                saveAction={saveAction}
+                autoSave={autoSave}
+                isMac={isMac}
+                label={saveAction === 'retry' ? t.entry.saveRetry : saveAction === 'save-now' ? t.entry.saveNow : t.entry.save}
+                onAction={autoSave ? handleManualAutoSave : handleExplicitSave}
+                reducedMotion={reducedMotion}
+                enterDelay={saveActionEnterDelay}
+              />
             )}
           </AnimatePresence>
-          <div className={`editor-meta-sync${syncBadgesExiting ? ' editor-meta-sync--exiting' : ''}`}>
-            <AnimatePresence mode="popLayout" anchorX="right" initial={false}>
-              {showDriveBadge && (
-                <motion.span
-                  key="drive"
-                  className="editor-meta-drive-slot"
-                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: 2 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={reducedMotion
-                    ? { opacity: 0, transition: { duration: 0.08 } }
-                    : { opacity: 0, scale: 0.84, y: -2, transition: { duration: 0.1, ease: 'easeOut' } }}
-                  transition={{ duration: 0.2, ease: EASE_LINGER, delay: syncEnterDelay }}
-                >
-                  <SyncBadge
-                    status="synced"
-                    title={t.entry.driveBadge}
-                    label={t.entry.driveBadge}
-                    justSaved={justSaved}
-                  >
-                    <DriveBadgeIcon />
-                  </SyncBadge>
-                </motion.span>
-              )}
-            </AnimatePresence>
-            <AnimatePresence mode="popLayout" anchorX="right" initial={false}>
-              {showS3Badge && (
-                <motion.span
-                  key="s3"
-                  className="editor-meta-s3-slot"
-                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: 2 }}
-                  animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={reducedMotion
-                    ? { opacity: 0, transition: { duration: 0.08 } }
-                    : { opacity: 0, scale: 0.84, y: -2, transition: { duration: 0.1, ease: 'easeOut' } }}
-                  transition={{ duration: 0.2, ease: EASE_LINGER, delay: syncEnterDelay }}
-                >
-                  <SyncBadge
-                    status={s3Status!}
-                    title={s3BadgeLabel}
-                    label={s3BadgeLabel}
-                    onClick={s3Retryable && !s3Retrying ? handleS3Retry : undefined}
-                    busy={s3Retrying}
-                    direction={s3Status === 'backfilling' ? 'write' : s3Status === 'pending' ? s3PollDirection : undefined}
-                  >
-                    <S3BadgeIcon />
-                  </SyncBadge>
-                </motion.span>
-              )}
-            </AnimatePresence>
-          </div>
+          <AnimatePresence initial={false}>
+            {hasSyncBadges && (
+              <SyncBadgesSlot
+                key="sync"
+                showDriveBadge={showDriveBadge}
+                showS3Badge={showS3Badge}
+                driveBadgeLabel={t.entry.driveBadge}
+                justSaved={justSaved}
+                s3Status={s3Status}
+                s3BadgeLabel={s3BadgeLabel}
+                s3Retryable={s3Retryable}
+                s3Retrying={s3Retrying}
+                s3PollDirection={s3PollDirection}
+                onS3Retry={handleS3Retry}
+                reducedMotion={reducedMotion}
+                syncEnterDelay={syncEnterDelay}
+              />
+            )}
+          </AnimatePresence>
         </div>
       </div>
       {shareMsgVisible && (

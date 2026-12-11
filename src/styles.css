@@ -4679,8 +4679,14 @@ dialog.milestone-form-dialog::backdrop {
   max-width: 100%;
   margin-inline-start: auto;
 }
-.editor-meta-end:not(:has(> :not(.sr-only):not(:empty))) {
+.editor-meta-end:not(:has(> :not(.sr-only):not(:empty):not([data-exiting]))) {
   display: contents;
+}
+.editor-save-action-slot,
+.editor-save-status-slot {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 .editor-meta-sync {
   display: inline-flex;
@@ -4690,8 +4696,24 @@ dialog.milestone-form-dialog::backdrop {
   gap: 0.6rem;
 }
 
-.editor-meta-sync--exiting {
-  display: contents;
+.editor-meta-sync--exiting,
+.editor-save-action-slot--exiting {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.editor-save-status-slot--exiting {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.editor-meta-end:not(:has(> :not(.sr-only):not(:empty):not([data-exiting]))) > [data-exiting] {
+  top: 0;
+  height: calc(100% - 0.3rem);
+  transform: none;
 }
 
 .editor-meta-sync:empty {
@@ -6079,6 +6101,10 @@ dialog.history-dialog::backdrop {
 @media (max-width: 640px), (pointer: coarse) {
   .editor-meta {
     min-height: calc(44px + 0.4rem + 1px);
+  }
+
+  .editor-meta-end:not(:has(> :not(.sr-only):not(:empty):not([data-exiting]))) > [data-exiting] {
+    height: calc(100% - 0.4rem);
   }
 
   .editor-meta-sync {
