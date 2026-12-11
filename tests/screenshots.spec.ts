@@ -35,15 +35,10 @@ async function mockBackend(page: import('@playwright/test').Page) {
   await page.route('**/auth/session', r =>
     r.fulfill({ json: { signedIn: true, email: 'sam@example.com' } }),
   )
-  await page.route('**/api/drive/entries', r =>
-    r.fulfill({ json: { files: Object.keys(entries).map(fileMeta), folderId: 'folder-1' } }),
-  )
-  await page.route('**/api/drive/changes', r =>
-    r.fulfill({ json: { changes: [], newStartPageToken: '1' } }),
-  )
-  await page.route('**/api/drive/migrate', r => r.fulfill({ json: { migrated: 0 } }))
+  await page.route('**/api/drive/folders?current=1', r => r.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('**/api/drive/entry', r => r.fulfill({ json: { fileId: null } }))
   await mockGoogleDrive(page, {
-    read: id => entries[id.slice('file-'.length)],
+    entries: Object.entries(entries).map(([d, content]) => ({ ...fileMeta(d), content })),
     search: q => {
       const termMatch = q.match(/fullText contains '([^']*)'/)
       const term = termMatch ? termMatch[1].toLowerCase() : ''
@@ -51,11 +46,6 @@ async function mockBackend(page: import('@playwright/test').Page) {
         .filter(([, c]) => c.toLowerCase().includes(term))
         .map(([d]) => fileMeta(d))
     },
-  })
-  await page.route('**/api/drive/entry', r => {
-    const date = (r.request().postDataJSON() as { date?: string } | null)?.date
-    if (!date || !entries[date]) return r.fulfill({ status: 404, body: '' })
-    return r.fulfill({ json: { meta: fileMeta(date) } })
   })
 }
 

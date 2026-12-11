@@ -17,6 +17,10 @@ import { GoogleAccessTokenValidationError, GoogleIdTokenValidationError, verifyG
 
 const RENEW_INTERVAL = 60 * 60 * 24 * 1000
 
+function requiresGoogleToken(pathname: string): boolean {
+  return pathname === '/api/drive/upload' || pathname.startsWith('/api/s3/')
+}
+
 function bearerToken(request: Request): string | null {
   const value = request.headers.get('Authorization') ?? ''
   const match = /^Bearer\s+([^\s]+)$/i.exec(value)
@@ -40,48 +44,56 @@ export const onRequest: PagesFunction<Env, string, Data> = async (context) => {
   const accountError = validateRequestAccount(context.request, session)
   if (accountError) return accountError
 
-  const accessToken = bearerToken(context.request)
-  if (!accessToken) return jsonResponse({ error: 'Google authorization required' }, 401)
-  const idToken = context.request.headers.get('X-Linger-Google-ID-Token') ?? undefined
+  const pathname = new URL(context.request.url, 'https://localhost').pathname
+  let accessToken = ''
+  let idToken: string | undefined
 
-  const [accessResult, idResult] = await Promise.all([
-    verifyGoogleAccessToken(accessToken, context.env.GOOGLE_CLIENT_ID, session.google_sub)
-      .then(expiresIn => ({ ok: true as const, expiresIn }))
-      .catch(error => ({ ok: false as const, error })),
-    idToken
-      ? verifyGoogleIdToken(idToken, context.env.GOOGLE_CLIENT_ID)
-          .then(claims => ({ ok: true as const, claims }))
-          .catch(error => ({ ok: false as const, error }))
-      : Promise.resolve(null),
-  ])
+  if (requiresGoogleToken(pathname)) {
+    const token = bearerToken(context.request)
+    if (!token) return jsonResponse({ error: 'Google authorization required' }, 401)
+    accessToken = token
+    idToken = context.request.headers.get('X-Linger-Google-ID-Token') ?? undefined
 
-  if (!accessResult.ok) {
-    const { error } = accessResult
-    if (error instanceof GoogleAccessTokenValidationError && error.transient) {
+    const [accessResult, idResult] = await Promise.all([
+      verifyGoogleAccessToken(accessToken, context.env.GOOGLE_CLIENT_ID, session.google_sub)
+        .then(expiresIn => ({ ok: true as const, expiresIn }))
+        .catch(error => ({ ok: false as const, error })),
+      idToken
+        ? verifyGoogleIdToken(idToken, context.env.GOOGLE_CLIENT_ID)
+            .then(claims => ({ ok: true as const, claims }))
+            .catch(error => ({ ok: false as const, error }))
+        : Promise.resolve(null),
+    ])
+
+    if (!accessResult.ok) {
+      const { error } = accessResult
+      if (error instanceof GoogleAccessTokenValidationError && error.transient) {
+        return jsonResponse({ error: 'Google authorization temporarily unavailable' }, 503, { 'Retry-After': '1' })
+      }
+      if (error instanceof GoogleAccessTokenValidationError) return jsonResponse({ error: 'Google authorization expired or invalid' }, 401)
       return jsonResponse({ error: 'Google authorization temporarily unavailable' }, 503, { 'Retry-After': '1' })
     }
-    if (error instanceof GoogleAccessTokenValidationError) return jsonResponse({ error: 'Google authorization expired or invalid' }, 401)
-    return jsonResponse({ error: 'Google authorization temporarily unavailable' }, 503, { 'Retry-After': '1' })
-  }
-  const expiresIn = accessResult.expiresIn
+    const expiresIn = accessResult.expiresIn
 
-  if (idToken && idResult) {
-    if (!idResult.ok) {
-      const { error } = idResult
-      if (error instanceof GoogleIdTokenValidationError && error.transient) {
-        return jsonResponse({ error: 'Google identity validation temporarily unavailable' }, 503, { 'Retry-After': '1' })
+    if (idToken && idResult) {
+      if (!idResult.ok) {
+        const { error } = idResult
+        if (error instanceof GoogleIdTokenValidationError && error.transient) {
+          return jsonResponse({ error: 'Google identity validation temporarily unavailable' }, 503, { 'Retry-After': '1' })
+        }
+        return jsonResponse({ error: 'Google identity token expired or invalid' }, 401)
       }
-      return jsonResponse({ error: 'Google identity token expired or invalid' }, 401)
+      if (idResult.claims.sub !== session.google_sub) return jsonResponse({ error: 'Google account changed' }, 401)
+      session.id_token = idToken
+      session.id_token_verified = true
     }
-    if (idResult.claims.sub !== session.google_sub) return jsonResponse({ error: 'Google account changed' }, 401)
-    session.id_token = idToken
-    session.id_token_verified = true
+
+    // Credentials live only on this request's context object. saveSession below
+    // projects to a strict metadata allowlist before writing D1 or KV.
+    session.access_token = accessToken
+    session.expires_at = Date.now() + expiresIn * 1000
   }
 
-  // Credentials live only on this request's context object. saveSession below
-  // projects to a strict metadata allowlist before writing D1 or KV.
-  session.access_token = accessToken
-  session.expires_at = Date.now() + expiresIn * 1000
   context.data.sessionId = sessionId
   context.data.accessToken = accessToken
   context.data.idToken = idToken

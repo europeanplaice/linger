@@ -40,6 +40,7 @@ import { weightedOrder } from '../utils/serendipityWeights'
 import { loadSeen } from '../utils/serendipitySeen'
 import { receiveSharedText } from '../utils/share'
 import { TokenExpiredError, clearCachedFolderId, migrateExtensions } from '../api/driveEntries'
+import { retryS3EntrySync } from '../api/s3Settings'
 import { hasPendingMilestones, useMilestones } from '../hooks/useMilestones'
 import { useTfIdfSearch } from '../hooks/useTfIdfSearch'
 import type { BulkOperation, DiarySocketClientMessage, LoadedDiaryEntry } from '../types'
@@ -233,6 +234,7 @@ export function AuthenticatedApp({
   const selectDateRef = useRef<(d: string) => void>(() => {})
 
   const s3Backfill = useS3Backfill(isSignedIn, handleExpired, tokenExpired, socketConnected)
+  const backupEnabledRef = useLatestRef(s3Backfill.backupEnabled)
   const [initialLoadComplete, setInitialLoadComplete] = useState(false)
   const folderSharing = useDiaryFolderSharing(
     isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null,
@@ -249,7 +251,11 @@ export function AuthenticatedApp({
     if (selectedDateRef.current && dates.includes(selectedDateRef.current)) {
       setEntryRefreshSignal(v => v + 1)
     }
-  }, []), selectedDate, googleSub, tabEditingDates)
+  }, []), selectedDate, googleSub, tabEditingDates, useCallback((deletedDate: string) => {
+    if (backupEnabledRef.current === true) {
+      void retryS3EntrySync(deletedDate).catch(() => {})
+    }
+  }, [backupEnabledRef]))
 
   const hasBackgroundSaves = diary.savingCount > 0 || editorBgSaving
   const hasBackgroundSavesRef = useLatestRef(hasBackgroundSaves)
@@ -478,7 +484,12 @@ export function AuthenticatedApp({
     if (!diary.hasLegacyMdFiles) return
 
     migrationAttemptedRef.current = true
-    migrateExtensions()
+    migrateExtensions({
+      s3Enabled: backupEnabledRef.current === true,
+      onBulkState: (state, operationId, count) => {
+        sendSocketRef.current({ type: 'BULK_STATE', operationId, kind: 'migrate', state, ...(count !== undefined ? { count } : {}) })
+      },
+    })
       .then(({ migrated, s3Resyncing }) => {
         localStorage.setItem('linger_ext_migrated', 'true')
         if (migrated > 0 && !socketConnectedRef.current) refreshDiary()

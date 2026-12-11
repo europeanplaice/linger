@@ -1,7 +1,7 @@
 import { normalizeMilestones, type DriveFileMeta, type Milestone } from '../types'
-import { accountRequest } from '../lib/accountSession'
-import { getAccessToken } from '../lib/oauthCredentials'
-import { apiFetch, DriveHttpError, TokenExpiredError } from './driveEntries'
+import { accountRequest, getAccountSnapshot } from '../lib/accountSession'
+import { getVaultRevision } from '../lib/passkeyVault'
+import { apiFetch, driveFetch, DriveHttpError, resolveCurrentFolderId, TokenExpiredError } from './driveEntries'
 
 export { TokenExpiredError }
 
@@ -9,7 +9,7 @@ const GOOGLE_DRIVE = 'https://www.googleapis.com'
 const DRIVE_FILES_URL = `${GOOGLE_DRIVE}/drive/v3/files`
 const DRIVE_UPLOAD_URL = `${GOOGLE_DRIVE}/upload/drive/v3/files`
 const MILESTONES_FILE_NAME = 'milestones.json'
-const MAX_RETRIES = 3
+const LEGACY_MILESTONES_FILE_NAME = 'anniversaries.json'
 
 interface MilestonesMetadata {
   folderId: string
@@ -17,96 +17,71 @@ interface MilestonesMetadata {
   isLegacy?: boolean
 }
 
-interface DriveAuth {
-  accessToken: string | null
-  verifyRefreshedToken: () => Promise<string | null>
+let cachedMilestones: { key: string; folderId: string; fileId: string } | null = null
+
+function milestonesCacheKey(): string {
+  return `${getAccountSnapshot().account ?? ''}:${getVaultRevision()}`
 }
 
-function shouldRetry(status: number): boolean {
-  return status === 429 || status >= 500
+function setCachedMilestonesFileId(folderId: string, fileId: string): void {
+  cachedMilestones = { key: milestonesCacheKey(), folderId, fileId }
 }
 
-function retryDelay(attempt: number): number {
-  switch (attempt) {
-    case 0: return 250
-    case 1: return 500
-    default: return 1000
+export function clearCachedMilestonesFileId(): void {
+  cachedMilestones = null
+}
+
+function escapeQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+}
+
+async function fetchMilestonesMetadata(refresh = false): Promise<MilestonesMetadata> {
+  const folderId = await resolveCurrentFolderId(undefined, refresh, refresh)
+  const key = milestonesCacheKey()
+  if (!refresh && cachedMilestones && cachedMilestones.key === key && cachedMilestones.folderId === folderId) {
+    return { folderId, fileId: cachedMilestones.fileId, isLegacy: false }
   }
-}
+  if (refresh) clearCachedMilestonesFileId()
 
-async function driveFetch(url: string, init: RequestInit, auth: DriveAuth): Promise<Response> {
-  const account = accountRequest()
-  let token = auth.accessToken
-  let retriedCredentials = false
-
-  for (let attempt = 0; ; attempt++) {
-    account.assertCurrent()
-    if (!token) throw new TokenExpiredError()
-    const headers = new Headers(init.headers)
-    headers.set('Authorization', `Bearer ${token}`)
-    const res = await fetch(url, {
-      ...init,
-      headers,
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-      referrerPolicy: 'no-referrer',
-      signal: AbortSignal.timeout(20_000),
-    })
-    account.assertCurrent()
-    if (res.ok || res.status === 404) return res
-    await res.body?.cancel()
-    if (res.status === 401) {
-      const freshToken = getAccessToken()
-      if (!retriedCredentials && freshToken && freshToken !== token) {
-        retriedCredentials = true
-        token = await auth.verifyRefreshedToken()
-        continue
-      }
-      throw new TokenExpiredError()
-    }
-    if (shouldRetry(res.status) && attempt < MAX_RETRIES) {
-      let delay = retryDelay(attempt)
-      const ra = res.headers.get('Retry-After')
-      if (ra) { const s = parseFloat(ra); if (!isNaN(s)) delay = s * 1000 }
-      await new Promise(resolve => setTimeout(resolve, delay * (1 + 0.2 * (Math.random() * 2 - 1))))
-      continue
-    }
-    throw new DriveHttpError(res.status, 'Could not access milestones in Google Drive')
+  const q = encodeURIComponent(
+    `(name='${MILESTONES_FILE_NAME}' or name='${LEGACY_MILESTONES_FILE_NAME}') and '${escapeQueryValue(folderId)}' in parents and trashed=false`,
+  )
+  const fields = encodeURIComponent('files(id,name)')
+  const res = await driveFetch(
+    `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&pageSize=10`,
+    { method: 'GET' },
+    { errorMessage: 'Could not access milestones in Google Drive' },
+  )
+  const data = await res.json() as { files?: { id: string; name: string }[] }
+  const found: Record<string, string> = {}
+  for (const file of data.files ?? []) {
+    if (file.id && file.name && !(file.name in found)) found[file.name] = file.id
   }
-}
-
-async function fetchMilestonesMetadata(refresh = false): Promise<{ meta: MilestonesMetadata; accessToken: string | null }> {
-  const url = `/api/drive/milestones?metadata=1${refresh ? '&refresh=1' : ''}`
-  const { data, accessToken } = await apiFetch<MilestonesMetadata>(url, undefined, [404])
+  const currentId = found[MILESTONES_FILE_NAME] ?? null
+  const legacyId = found[LEGACY_MILESTONES_FILE_NAME] ?? null
+  if (currentId) setCachedMilestonesFileId(folderId, currentId)
   return {
-    meta: data ?? { folderId: '', fileId: null, isLegacy: false },
-    accessToken,
+    folderId,
+    fileId: currentId ?? legacyId,
+    isLegacy: !currentId && Boolean(legacyId),
   }
 }
 
 export async function loadMilestones(): Promise<Milestone[]> {
   const account = accountRequest()
-  let { meta, accessToken } = await fetchMilestonesMetadata(false)
+  let meta = await fetchMilestonesMetadata(false)
   if (!meta.fileId) return []
 
-  const auth: DriveAuth = {
-    get accessToken() { return accessToken },
-    verifyRefreshedToken: async () => {
-      const verified = await fetchMilestonesMetadata(false)
-      accessToken = verified.accessToken
-      return verified.accessToken
-    },
-  }
-
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await driveFetch(`${DRIVE_FILES_URL}/${encodeURIComponent(meta.fileId!)}?alt=media`, { method: 'GET' }, auth)
+    const res = await driveFetch(
+      `${DRIVE_FILES_URL}/${encodeURIComponent(meta.fileId!)}?alt=media`,
+      { method: 'GET' },
+      { acceptStatuses: [404], errorMessage: 'Could not access milestones in Google Drive' },
+    )
     if (res.status === 404) {
       await res.body?.cancel()
       if (attempt === 0) {
-        const refreshed = await fetchMilestonesMetadata(true)
-        meta = refreshed.meta
-        accessToken = refreshed.accessToken
+        meta = await fetchMilestonesMetadata(true)
         if (!meta.fileId) return []
         continue
       }
@@ -126,7 +101,6 @@ export async function loadMilestones(): Promise<Milestone[]> {
 async function createMilestonesFile(
   folderId: string,
   bodyJson: string,
-  auth: DriveAuth,
   account: ReturnType<typeof accountRequest>,
 ): Promise<DriveFileMeta> {
   const boundary = `linger_${crypto.randomUUID().replace(/-/g, '')}`
@@ -154,11 +128,8 @@ async function createMilestonesFile(
       headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
       body: multipartBody,
     },
-    auth,
+    { errorMessage: 'Could not create milestones in Google Drive' },
   )
-  if (!res.ok) {
-    throw new DriveHttpError(res.status, 'Could not create milestones in Google Drive')
-  }
   const created = await res.json() as DriveFileMeta
   account.assertCurrent()
   return created
@@ -167,7 +138,6 @@ async function createMilestonesFile(
 async function updateMilestonesFile(
   fileId: string,
   bodyJson: string,
-  auth: DriveAuth,
   account: ReturnType<typeof accountRequest>,
 ): Promise<DriveFileMeta | null> {
   const res = await driveFetch(
@@ -177,7 +147,7 @@ async function updateMilestonesFile(
       headers: { 'Content-Type': 'application/json; charset=UTF-8' },
       body: bodyJson,
     },
-    auth,
+    { acceptStatuses: [404], errorMessage: 'Could not access milestones in Google Drive' },
   )
   if (res.status === 404) {
     await res.body?.cancel()
@@ -192,37 +162,24 @@ export async function saveMilestones(list: Milestone[]): Promise<void> {
   const account = accountRequest()
   const sanitized = normalizeMilestones(list)
   const bodyJson = JSON.stringify(sanitized)
-  let { meta, accessToken } = await fetchMilestonesMetadata(false)
+  let meta = await fetchMilestonesMetadata(false)
   let savedMeta: DriveFileMeta | null = null
 
-  const auth: DriveAuth = {
-    get accessToken() { return accessToken },
-    verifyRefreshedToken: async () => {
-      const verified = await fetchMilestonesMetadata(false)
-      accessToken = verified.accessToken
-      return verified.accessToken
-    },
-  }
-
   if (meta.fileId && !meta.isLegacy) {
-    savedMeta = await updateMilestonesFile(meta.fileId, bodyJson, auth, account)
+    savedMeta = await updateMilestonesFile(meta.fileId, bodyJson, account)
     if (!savedMeta) {
-      const refreshed = await fetchMilestonesMetadata(true)
-      meta = refreshed.meta
-      accessToken = refreshed.accessToken
+      meta = await fetchMilestonesMetadata(true)
       if (meta.fileId && !meta.isLegacy) {
-        savedMeta = await updateMilestonesFile(meta.fileId, bodyJson, auth, account)
+        savedMeta = await updateMilestonesFile(meta.fileId, bodyJson, account)
       }
     }
   }
 
   if (!savedMeta) {
     if (!meta.folderId) {
-      const refreshed = await fetchMilestonesMetadata(true)
-      meta = refreshed.meta
-      accessToken = refreshed.accessToken
+      meta = await fetchMilestonesMetadata(true)
     }
-    savedMeta = await createMilestonesFile(meta.folderId, bodyJson, auth, account)
+    savedMeta = await createMilestonesFile(meta.folderId, bodyJson, account)
     if (meta.isLegacy && meta.fileId) {
       await driveFetch(
         `${DRIVE_FILES_URL}/${encodeURIComponent(meta.fileId)}`,
@@ -231,15 +188,17 @@ export async function saveMilestones(list: Milestone[]): Promise<void> {
           headers: { 'Content-Type': 'application/json; charset=UTF-8' },
           body: JSON.stringify({ trashed: true }),
         },
-        auth,
+        { errorMessage: 'Could not archive legacy milestones file' },
       ).then(r => r.body?.cancel()).catch(() => {})
     }
   }
 
+  if (!savedMeta?.id) throw new DriveHttpError(500, 'Could not save milestones')
+  setCachedMilestonesFileId(meta.folderId, savedMeta.id)
   account.assertCurrent()
   await apiFetch('/api/drive/milestones', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fileId: savedMeta.id }),
+    body: JSON.stringify({}),
   })
 }

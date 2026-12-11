@@ -28,7 +28,7 @@ function datedEntryResponse(date: string, content: string, version = '1') {
 }
 
 function entryCallDate(call: { url: string; body?: string }): string | undefined {
-  if (call.url !== '/api/drive/entry' || !call.body) return undefined
+  if (!call.url.startsWith('https://www.googleapis.com/drive/v3/files') || !call.body) return undefined
   return (JSON.parse(call.body) as { date?: string }).date
 }
 
@@ -334,7 +334,7 @@ test.describe('useDiary adjacent-day prefetch', () => {
     await page.waitForSelector('#harness-ready')
     await expect.poll(async () => {
       const calls = await page.evaluate(() => window.diaryHarness.calls())
-      return calls.filter(c => c.url === '/api/drive/entry').map(entryCallDate)
+      return calls.map(entryCallDate).filter((d): d is string => Boolean(d))
     }, { timeout: 2000 }).toEqual(expect.arrayContaining(['2026-05-05', '2026-05-20', '2026-05-01']))
   })
 

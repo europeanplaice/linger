@@ -3,45 +3,200 @@ import type { ChangesResult, DiaryEntry, DriveChange, DriveFileMeta, LoadedDiary
 import { accountRequest, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
 import { getAccessToken, getIdToken } from '../lib/oauthCredentials'
 import { parseDriveEntry } from '../utils/parseDriveEntry'
+import { folderNameForOrigin } from '../utils/folderName'
 
 const BASE = '/api/drive'
 const GOOGLE_DRIVE = 'https://www.googleapis.com'
 const DRIVE_FILES_URL = `${GOOGLE_DRIVE}/drive/v3/files`
+const DRIVE_CHANGES_URL = `${GOOGLE_DRIVE}/drive/v3/changes`
 const MAX_DRIVE_SEARCH_TERMS = 10
 const FILES_PAGE_SIZE = 1000
+const DIARY_FILE_FIELDS = encodeURIComponent('id,name,modifiedTime,version,mimeType,parents,trashed')
 
-let cachedFolder: { key: string; folderId: string; accessToken: string | null } | null = null
+let cachedFolder: { key: string; folderId: string } | null = null
 
 function folderCacheKey(): string {
   return `${getAccountSnapshot().account ?? ''}:${getVaultRevision()}`
-}
-
-function setCachedFolderId(folderId: string | null | undefined, accessToken: string | null): void {
-  if (typeof folderId === 'string' && folderId && accessToken) {
-    cachedFolder = { key: folderCacheKey(), folderId, accessToken }
-  }
 }
 
 export function clearCachedFolderId(): void {
   cachedFolder = null
 }
 
-async function resolveCurrentFolderId(
+function getCachedFolderId(): string | null {
+  const key = folderCacheKey()
+  return cachedFolder && cachedFolder.key === key ? cachedFolder.folderId : null
+}
+
+function setCachedFolderId(folderId: string | null | undefined): void {
+  if (typeof folderId === 'string' && folderId) {
+    cachedFolder = { key: folderCacheKey(), folderId }
+  }
+}
+
+export function requiresGoogleToken(url: string): boolean {
+  const pathname = new URL(url, window.location.origin).pathname
+  return pathname === '/api/drive/upload' || pathname.startsWith('/api/s3/')
+}
+
+export interface DriveFetchOptions {
+  signal?: AbortSignal
+  priority?: RequestPriority
+  acceptStatuses?: number[]
+  errorMessage?: string
+}
+
+export async function driveFetch(url: string, init: RequestInit = {}, options: DriveFetchOptions = {}): Promise<Response> {
+  const { signal, priority, acceptStatuses = [], errorMessage = 'Could not access Google Drive' } = options
+  const account = accountRequest({ signal })
+  let token = getAccessToken()
+  let retriedCredentials = false
+
+  for (let attempt = 0; ; attempt++) {
+    account.assertCurrent()
+    if (!token) throw new TokenExpiredError()
+    const headers = new Headers(init.headers)
+    headers.set('Authorization', `Bearer ${token}`)
+    const timeout = AbortSignal.timeout(20_000)
+    const res = await fetch(url, {
+      ...init,
+      headers,
+      credentials: 'omit',
+      cache: 'no-store',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      ...(priority ? { priority } : {}),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })
+    account.assertCurrent()
+    if (res.ok || acceptStatuses.includes(res.status)) return res
+    await res.body?.cancel()
+    if (res.status === 401) {
+      const freshToken = getAccessToken()
+      if (!retriedCredentials && freshToken && freshToken !== token) {
+        retriedCredentials = true
+        token = freshToken
+        continue
+      }
+      throw new TokenExpiredError()
+    }
+    if (shouldRetry(res.status) && attempt < MAX_RETRIES) {
+      let delay = retryDelay(attempt)
+      const ra = res.headers.get('Retry-After')
+      if (ra) { const s = parseFloat(ra); if (!isNaN(s)) delay = s * 1000 }
+      await waitForRetry(delay * (1 + 0.2 * (Math.random() * 2 - 1)), signal)
+      continue
+    }
+    throw new DriveHttpError(res.status, errorMessage)
+  }
+}
+
+async function driveJson<T>(url: string, init?: RequestInit, options?: DriveFetchOptions): Promise<T> {
+  const account = accountRequest({ signal: options?.signal })
+  const res = await driveFetch(url, init, options)
+  const data = await res.json() as T
+  account.assertCurrent()
+  return data
+}
+
+export async function getStoredFolderId(signal?: AbortSignal): Promise<string | null> {
+  const cached = getCachedFolderId()
+  if (cached) return cached
+  const { data } = await apiFetch<{ folderId?: string | null }>(`${BASE}/folders?current=1`, { signal })
+  const folderId = typeof data?.folderId === 'string' && data.folderId ? data.folderId : null
+  if (folderId) setCachedFolderId(folderId)
+  return folderId
+}
+
+export async function resolveCurrentFolderId(
   signal?: AbortSignal,
   refresh = false,
   forceVerify = false,
-): Promise<{ folderId: string; accessToken: string | null }> {
-  const key = folderCacheKey()
-  if (!refresh && !forceVerify && cachedFolder && cachedFolder.key === key && cachedFolder.accessToken) {
-    return { folderId: cachedFolder.folderId, accessToken: cachedFolder.accessToken }
+): Promise<string> {
+  const existingCached = getCachedFolderId()
+  if (!refresh && !forceVerify && existingCached) {
+    return existingCached
   }
-  const url = `${BASE}/folders?current=1${refresh ? '&refresh=1' : ''}`
-  const { data, accessToken } = await apiFetch<{ folderId?: string }>(url, { signal })
-  if (!data?.folderId) {
-    throw new DriveHttpError(500, 'Could not resolve diary folder')
+
+  const { data } = await apiFetch<{ folderId?: string | null }>(`${BASE}/folders?current=1`, { signal })
+  let folderId = typeof data?.folderId === 'string' && data.folderId ? data.folderId : null
+
+  if (folderId && (refresh || forceVerify)) {
+    const checkRes = await driveFetch(
+      `${DRIVE_FILES_URL}/${encodeURIComponent(folderId)}?fields=${encodeURIComponent('id,name,mimeType,trashed')}`,
+      { method: 'GET' },
+      { signal, acceptStatuses: [404], errorMessage: 'Could not verify diary folder in Google Drive' },
+    )
+    let valid = false
+    if (checkRes.status !== 404) {
+      const meta = await checkRes.json() as DriveFileMeta
+      valid = meta.id === folderId && meta.mimeType === 'application/vnd.google-apps.folder' && !meta.trashed
+    } else {
+      await checkRes.body?.cancel()
+    }
+    if (!valid) {
+      await apiFetch(`${BASE}/folders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'invalidate', folderId }),
+        signal,
+      })
+      clearCachedFolderId()
+      folderId = null
+    }
   }
-  cachedFolder = { key: folderCacheKey(), folderId: data.folderId, accessToken }
-  return { folderId: data.folderId, accessToken }
+
+  if (!folderId) {
+    const folderName = folderNameForOrigin(typeof window !== 'undefined' ? window.location?.origin : undefined)
+    const q = encodeURIComponent(`mimeType='application/vnd.google-apps.folder' and name='${escapeDriveQueryValue(folderName)}' and trashed=false`)
+    const found: { id: string }[] = []
+    let pageToken: string | undefined
+    do {
+      const pageUrl = `${DRIVE_FILES_URL}?q=${q}&fields=${encodeURIComponent('nextPageToken,files(id,name)')}&pageSize=2${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`
+      const page = await driveJson<{ files?: { id: string }[]; nextPageToken?: string }>(pageUrl, undefined, { signal })
+      if (page.files) found.push(...page.files)
+      if (found.length > 1) {
+        throw new DriveHttpError(409, `Multiple Drive folders named "${folderName}" need to be resolved`)
+      }
+      pageToken = page.nextPageToken
+    } while (pageToken)
+
+    let createdId: string | null = null
+    if (found.length > 0) {
+      folderId = found[0].id
+    } else {
+      const created = await driveJson<{ id: string }>(
+        DRIVE_FILES_URL,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: folderName, mimeType: 'application/vnd.google-apps.folder' }),
+        },
+        { signal },
+      )
+      folderId = created.id
+      createdId = created.id
+    }
+
+    const { data: claimed } = await apiFetch<{ folderId?: string }>(`${BASE}/folders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'claim', folderId }),
+      signal,
+    })
+    const finalFolderId = typeof claimed?.folderId === 'string' && claimed.folderId ? claimed.folderId : folderId
+    if (createdId && finalFolderId !== createdId) {
+      void driveFetch(
+        `${DRIVE_FILES_URL}/${encodeURIComponent(createdId)}`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) },
+        { signal },
+      ).then(r => r.body?.cancel()).catch(() => {})
+    }
+    folderId = finalFolderId
+  }
+
+  setCachedFolderId(folderId)
+  return folderId
 }
 
 export class TokenExpiredError extends Error {
@@ -137,12 +292,18 @@ function replaceStaleCredentials(headers: Headers): boolean {
 
 export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatuses: number[] = []): Promise<{ data: T; status: number; accessToken: string | null }> {
   assertAuthenticatedApiUrl(url)
+  const needsGoogleAuth = requiresGoogleToken(url)
   const account = accountRequest(init)
   const headers = new Headers(account.init.headers)
-  const accessToken = getAccessToken()
-  const idToken = getIdToken()
-  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
-  if (idToken) headers.set('X-Linger-Google-ID-Token', idToken)
+  if (needsGoogleAuth) {
+    const accessToken = getAccessToken()
+    const idToken = getIdToken()
+    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
+    if (idToken) headers.set('X-Linger-Google-ID-Token', idToken)
+  } else {
+    headers.delete('Authorization')
+    headers.delete('X-Linger-Google-ID-Token')
+  }
   setVaultKeyHeader(headers)
   const requestInit = { ...account.init, headers, redirect: 'error' as RequestRedirect }
   let retriedCredentials = false
@@ -161,11 +322,11 @@ export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatu
     if (res.ok || acceptedStatuses.includes(res.status)) {
       const data = await res.json() as T
       account.assertCurrent()
-      return { data, status: res.status, accessToken: headers.get('Authorization')?.slice('Bearer '.length) ?? null }
+      return { data, status: res.status, accessToken: needsGoogleAuth ? (headers.get('Authorization')?.slice('Bearer '.length) ?? null) : null }
     }
-    if (res.status === 304) return { data: null as T, status: 304, accessToken: headers.get('Authorization')?.slice('Bearer '.length) ?? null }
+    if (res.status === 304) return { data: null as T, status: 304, accessToken: needsGoogleAuth ? (headers.get('Authorization')?.slice('Bearer '.length) ?? null) : null }
     if (res.status === 401) {
-      if (!retriedCredentials && replaceStaleCredentials(headers)) { retriedCredentials = true; continue }
+      if (needsGoogleAuth && !retriedCredentials && replaceStaleCredentials(headers)) { retriedCredentials = true; continue }
       throw new TokenExpiredError()
     }
     if (res.status === 404) return { data: null as T, status: 404, accessToken: null }
@@ -182,19 +343,20 @@ export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatu
   }
 }
 
-interface DeleteConflictResult {
-  conflict: DriveFileMeta | null
-  accessToken: string | null
-}
-
-async function apiFetchNoContent(url: string, init?: RequestInit): Promise<DeleteConflictResult | null> {
+async function apiFetchNoContent(url: string, init?: RequestInit): Promise<void> {
   assertAuthenticatedApiUrl(url)
+  const needsGoogleAuth = requiresGoogleToken(url)
   const account = accountRequest(init)
   const headers = new Headers(account.init.headers)
-  const accessToken = getAccessToken()
-  const idToken = getIdToken()
-  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
-  if (idToken) headers.set('X-Linger-Google-ID-Token', idToken)
+  if (needsGoogleAuth) {
+    const accessToken = getAccessToken()
+    const idToken = getIdToken()
+    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
+    if (idToken) headers.set('X-Linger-Google-ID-Token', idToken)
+  } else {
+    headers.delete('Authorization')
+    headers.delete('X-Linger-Google-ID-Token')
+  }
   setVaultKeyHeader(headers)
   const requestInit = { ...account.init, headers, redirect: 'error' as RequestRedirect }
   let retriedCredentials = false
@@ -208,18 +370,10 @@ async function apiFetchNoContent(url: string, init?: RequestInit): Promise<Delet
       throw new DOMException('Account changed', 'AbortError')
     }
 
-    if (res.ok || res.status === 204) return null
+    if (res.ok || res.status === 204) return
     if (res.status === 401) {
-      if (!retriedCredentials && replaceStaleCredentials(headers)) { retriedCredentials = true; continue }
+      if (needsGoogleAuth && !retriedCredentials && replaceStaleCredentials(headers)) { retriedCredentials = true; continue }
       throw new TokenExpiredError()
-    }
-    if (res.status === 409) {
-      const result = await res.json() as { conflict?: DriveFileMeta | null }
-      account.assertCurrent()
-      return {
-        conflict: result.conflict ?? null,
-        accessToken: headers.get('Authorization')?.slice('Bearer '.length) ?? null,
-      }
     }
 
     const body = await res.text()
@@ -234,21 +388,54 @@ async function apiFetchNoContent(url: string, init?: RequestInit): Promise<Delet
   }
 }
 
+async function getStartPageTokenDirect(signal?: AbortSignal): Promise<string> {
+  const data = await driveJson<{ startPageToken?: string }>(
+    `${DRIVE_CHANGES_URL}/startPageToken?supportsAllDrives=false`,
+    undefined,
+    { signal, errorMessage: 'Could not read Drive changes baseline' },
+  )
+  return data.startPageToken ?? ''
+}
+
 export async function listEntries(
   signal?: AbortSignal,
   trackChanges = true,
   currentFolder = false,
   onStartPageToken?: (token: string) => void,
 ): Promise<DriveFileMeta[]> {
-  const headers = new Headers()
-  if (!trackChanges) headers.set('X-Linger-Changes-Baseline', 'skip')
-  if (currentFolder) headers.set('X-Linger-Current-Folder', '1')
-  const { data, accessToken } = await apiFetch<{ files: DriveFileMeta[]; folderId?: string | null; startPageToken?: string }>(`${BASE}/entries`, { signal, headers })
-  setCachedFolderId(data?.folderId, accessToken)
-  if (typeof data?.startPageToken === 'string' && data.startPageToken) {
-    onStartPageToken?.(data.startPageToken)
+  const listForFolder = async (refresh: boolean): Promise<DriveFileMeta[]> => {
+    const folderId = await resolveCurrentFolderId(signal, refresh, refresh)
+    const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and mimeType='text/plain'`)
+    const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version)')
+    const files: DriveFileMeta[] = []
+    let pageToken: string | undefined
+    do {
+      const url = `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&orderBy=name&pageSize=${FILES_PAGE_SIZE}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`
+      const res = await driveFetch(url, { method: 'GET' }, { signal, acceptStatuses: refresh ? [] : [404], errorMessage: 'Could not list diary entries in Google Drive' })
+      if (res.status === 404) {
+        await res.body?.cancel()
+        clearCachedFolderId()
+        return listForFolder(true)
+      }
+      const page = await res.json() as { files?: DriveFileMeta[]; nextPageToken?: string }
+      if (page.files) files.push(...page.files)
+      pageToken = page.nextPageToken
+    } while (pageToken)
+    return files
   }
-  return data?.files ?? []
+
+  if (!trackChanges) {
+    return listForFolder(currentFolder)
+  }
+
+  const [files, startPageToken] = await Promise.all([
+    listForFolder(currentFolder),
+    getStartPageTokenDirect(signal).catch(() => null),
+  ])
+  if (typeof startPageToken === 'string' && startPageToken) {
+    onStartPageToken?.(startPageToken)
+  }
+  return files
 }
 
 function escapeDriveQueryValue(value: string): string {
@@ -269,74 +456,31 @@ export async function searchEntries(query: string, signal?: AbortSignal): Promis
 
   let refreshFolder = false
   for (let folderAttempt = 0; folderAttempt < 2; folderAttempt++) {
-    const resolved = await resolveCurrentFolderId(signal, refreshFolder)
-    const folderId = resolved.folderId
+    const folderId = await resolveCurrentFolderId(signal, refreshFolder, refreshFolder)
     account.assertCurrent()
     const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and mimeType='text/plain' and ${fullTextClauses}`)
 
     const files: DriveFileMeta[] = []
     let pageToken: string | undefined
     let folderNotFound = false
-    let token = resolved.accessToken
 
     do {
       const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
       const url = `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&pageSize=${FILES_PAGE_SIZE}${pageParam}`
-      let retriedCredentials = false
-      let pageData: { files?: DriveFileMeta[]; nextPageToken?: string } | null = null
-
-      for (let attempt = 0; ; attempt++) {
-        account.assertCurrent()
-        if (!token) throw new TokenExpiredError()
-        const timeout = AbortSignal.timeout(20_000)
-        const res = await fetch(url, {
-          headers: { Authorization: `Bearer ${token}` },
-          credentials: 'omit',
-          cache: 'no-store',
-          redirect: 'error',
-          referrerPolicy: 'no-referrer',
-          signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        })
-        account.assertCurrent()
-        if (res.ok) {
-          pageData = await res.json() as { files?: DriveFileMeta[]; nextPageToken?: string }
-          account.assertCurrent()
-          break
-        }
+      const res = await driveFetch(
+        url,
+        { method: 'GET' },
+        { signal, acceptStatuses: folderAttempt === 0 ? [404] : [], errorMessage: 'Could not search Google Drive' },
+      )
+      if (res.status === 404 && folderAttempt === 0) {
         await res.body?.cancel()
-        if (res.status === 404 && folderAttempt === 0) {
-          clearCachedFolderId()
-          refreshFolder = true
-          folderNotFound = true
-          break
-        }
-        if (res.status === 401) {
-          const freshToken = getAccessToken()
-          if (!retriedCredentials && freshToken && freshToken !== token) {
-            retriedCredentials = true
-            const verified = await resolveCurrentFolderId(signal, false, true)
-            account.assertCurrent()
-            if (verified.folderId !== folderId) {
-              refreshFolder = false
-              folderNotFound = true
-              break
-            }
-            token = verified.accessToken
-            continue
-          }
-          throw new TokenExpiredError()
-        }
-        if (shouldRetry(res.status) && attempt < MAX_RETRIES) {
-          let delay = retryDelay(attempt)
-          const ra = res.headers.get('Retry-After')
-          if (ra) { const s = parseFloat(ra); if (!isNaN(s)) delay = s * 1000 }
-          await waitForRetry(delay * (1 + 0.2 * (Math.random() * 2 - 1)), signal)
-          continue
-        }
-        throw new DriveHttpError(res.status, 'Could not search Google Drive')
+        clearCachedFolderId()
+        refreshFolder = true
+        folderNotFound = true
+        break
       }
-
-      if (folderNotFound) break
+      const pageData = await res.json() as { files?: DriveFileMeta[]; nextPageToken?: string }
+      account.assertCurrent()
       if (pageData?.files) files.push(...pageData.files)
       pageToken = pageData?.nextPageToken
     } while (pageToken)
@@ -348,30 +492,58 @@ export async function searchEntries(query: string, signal?: AbortSignal): Promis
 }
 
 export async function getChanges(signal?: AbortSignal, pageToken?: string | null): Promise<ChangesResult> {
-  const query = pageToken ? `?pageToken=${encodeURIComponent(pageToken)}` : ''
-  const { data } = await apiFetch<ChangesResult>(`${BASE}/changes${query}`, { signal })
-  return {
-    changes: data?.changes ?? [],
-    newStartPageToken: data?.newStartPageToken ?? '',
-    ...(data?.reset ? { reset: true } : {}),
+  const folderId = await resolveCurrentFolderId(signal)
+  if (!pageToken) {
+    const newStartPageToken = await getStartPageTokenDirect(signal)
+    return { changes: [], newStartPageToken }
   }
+
+  const fields = encodeURIComponent('newStartPageToken,nextPageToken,changes(fileId,removed,file(id,name,modifiedTime,version,mimeType,parents,trashed))')
+  const rawChanges: DriveChange[] = []
+  let cursor = pageToken
+  let newStartPageToken = pageToken
+
+  for (;;) {
+    const url = `${DRIVE_CHANGES_URL}?pageToken=${encodeURIComponent(cursor)}&spaces=drive&restrictToMyDrive=true&includeRemoved=true&includeItemsFromAllDrives=false&pageSize=${FILES_PAGE_SIZE}&fields=${fields}`
+    const res = await driveFetch(url, { method: 'GET' }, { signal, acceptStatuses: [400, 404], errorMessage: 'Could not check Google Drive changes' })
+    if (res.status === 400 || res.status === 404) {
+      await res.body?.cancel()
+      const freshToken = await getStartPageTokenDirect(signal)
+      return { changes: [], newStartPageToken: freshToken, reset: true }
+    }
+    const page = await res.json() as { changes?: Array<DriveChange & { removed?: boolean }>; nextPageToken?: string; newStartPageToken?: string }
+    for (const c of page.changes ?? []) {
+      rawChanges.push({ fileId: c.fileId, removed: c.removed === true, file: c.file })
+    }
+    if (page.nextPageToken) {
+      cursor = page.nextPageToken
+      continue
+    }
+    if (page.newStartPageToken) newStartPageToken = page.newStartPageToken
+    break
+  }
+
+  const changes = rawChanges.map(change =>
+    change.removed || change.file?.trashed || !change.file?.parents?.includes(folderId)
+      ? { fileId: change.fileId, removed: true }
+      : change,
+  )
+  return { changes, newStartPageToken }
 }
 
 export type { DriveChange }
 
 interface DriveReadAuthorization {
-  accessToken: string | null
-  verifyRefreshedToken: () => Promise<string | null>
+  accessToken?: string | null
+  verifyRefreshedToken?: () => Promise<string | null>
 }
 
-export async function readDriveEntry(fileId: string, date: string, auth: DriveReadAuthorization, signal?: AbortSignal, revisionId?: string, priority?: RequestPriority): Promise<DiaryEntry | null> {
+export async function readDriveEntry(fileId: string, date: string, auth: DriveReadAuthorization = {}, signal?: AbortSignal, revisionId?: string, priority?: RequestPriority): Promise<DiaryEntry | null> {
   const account = accountRequest({ signal })
   const file = `/drive/v3/files/${encodeURIComponent(fileId)}`
   const revision = revisionId === undefined ? '' : `/revisions/${encodeURIComponent(revisionId)}`
   const url = `${GOOGLE_DRIVE}${file}${revision}?alt=media`
-  // Use the bearer that passed Linger's account check for this read. A popup
-  // can replace the in-memory token before the app publishes the new account.
-  let token = auth.accessToken
+  let token = auth.accessToken ?? getAccessToken()
   let retriedCredentials = false
   for (let attempt = 0; ; attempt++) {
     account.assertCurrent()
@@ -380,6 +552,7 @@ export async function readDriveEntry(fileId: string, date: string, auth: DriveRe
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
       credentials: 'omit', cache: 'no-store', redirect: 'error',
+      referrerPolicy: 'no-referrer',
       ...(priority ? { priority } : {}),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     })
@@ -396,7 +569,7 @@ export async function readDriveEntry(fileId: string, date: string, auth: DriveRe
       const freshToken = getAccessToken()
       if (!retriedCredentials && freshToken && freshToken !== token) {
         retriedCredentials = true
-        token = await auth.verifyRefreshedToken()
+        token = auth.verifyRefreshedToken ? await auth.verifyRefreshedToken() : freshToken
         continue
       }
       throw new TokenExpiredError()
@@ -409,88 +582,179 @@ export async function readDriveEntry(fileId: string, date: string, auth: DriveRe
   }
 }
 
-export async function checkEntryMetadata(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal, current = false): Promise<DriveFileMeta | null | 'not-modified'> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(cachedVersion ? { 'If-None-Match': cachedVersion } : {}),
+function isExpectedDiaryFile(meta: DriveFileMeta, folderId: string, date?: string): boolean {
+  const nameMatches = date
+    ? meta.name === `diary-${date}.txt` || meta.name === `diary-${date}.md`
+    : /^diary-\d{4}-\d{2}-\d{2}\.(md|txt)$/.test(meta.name)
+  return nameMatches
+    && meta.mimeType === 'text/plain'
+    && meta.trashed !== true
+    && Array.isArray(meta.parents)
+    && meta.parents.includes(folderId)
+}
+
+export async function getDiaryFileMetaDirect(
+  fileId: string,
+  date?: string,
+  signal?: AbortSignal,
+  priority?: RequestPriority,
+): Promise<DriveFileMeta> {
+  if (!/^[a-zA-Z0-9_-]{10,200}$/.test(fileId)) {
+    throw new DriveHttpError(404, 'not_found')
   }
-  const { data, status } = await apiFetch<{ meta: DriveFileMeta }>(
-    `${BASE}/entry`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ action: 'metadata', date, ...(current ? { current: true } : {}), ...(fileId ? { fileId } : {}) }),
-      signal,
-    },
-  )
-  if (status === 304) return 'not-modified'
-  if (status === 404 || !data) return null
-  return data.meta
+  const usedCachedFolder = Boolean(getCachedFolderId())
+  const [folderId, res] = await Promise.all([
+    resolveCurrentFolderId(signal),
+    driveFetch(
+      `${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?fields=${DIARY_FILE_FIELDS}`,
+      { method: 'GET' },
+      { signal, priority, acceptStatuses: [404], errorMessage: 'Could not read entry metadata from Google Drive' },
+    ),
+  ])
+  if (res.status === 404) {
+    await res.body?.cancel()
+    throw new DriveHttpError(404, 'not_found')
+  }
+  const meta = await res.json() as DriveFileMeta
+  if (!isExpectedDiaryFile(meta, folderId, date)) {
+    if (usedCachedFolder) {
+      const freshFolderId = await resolveCurrentFolderId(signal, true, true)
+      if (isExpectedDiaryFile(meta, freshFolderId, date)) return meta
+    }
+    throw new DriveHttpError(404, 'not_found')
+  }
+  return meta
+}
+
+async function findEntryMetaDirect(
+  date: string,
+  signal?: AbortSignal,
+  priority?: RequestPriority,
+): Promise<DriveFileMeta | null> {
+  const run = async (refresh: boolean): Promise<DriveFileMeta | null> => {
+    const folderId = await resolveCurrentFolderId(signal, refresh, refresh)
+    const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and (name='diary-${date}.md' or name='diary-${date}.txt')`)
+    const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version,mimeType,parents,trashed)')
+    const res = await driveFetch(
+      `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&pageSize=2`,
+      { method: 'GET' },
+      { signal, priority, acceptStatuses: refresh ? [] : [404], errorMessage: 'Could not find diary entry in Google Drive' },
+    )
+    if (res.status === 404) {
+      await res.body?.cancel()
+      clearCachedFolderId()
+      return run(true)
+    }
+    const page = await res.json() as { files?: DriveFileMeta[]; nextPageToken?: string }
+    const files = page.files ?? []
+    if (files.length > 1 || page.nextPageToken) {
+      throw new DriveHttpError(409, 'Multiple diary files exist for this date')
+    }
+    const meta = files[0]
+    if (meta && !isExpectedDiaryFile(meta, folderId, date)) {
+      throw new DriveHttpError(409, 'Diary file metadata does not match the requested date and folder')
+    }
+    return meta ?? null
+  }
+  return run(false)
+}
+
+async function getEntryFileIdHint(date: string, signal?: AbortSignal, priority?: RequestPriority): Promise<string | null> {
+  try {
+    const { data } = await apiFetch<{ fileId?: string | null }>(
+      `${BASE}/entry`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'file-hint', date }),
+        signal,
+        ...(priority ? { priority } : {}),
+      },
+      [404],
+    )
+    return typeof data?.fileId === 'string' && data.fileId ? data.fileId : null
+  } catch (error) {
+    if (error instanceof TokenExpiredError || (error instanceof DOMException && error.name === 'AbortError')) throw error
+    return null
+  }
+}
+
+async function resolveEntryMetaDirect(
+  date: string,
+  fileId?: string,
+  current = false,
+  signal?: AbortSignal,
+  priority?: RequestPriority,
+): Promise<DriveFileMeta | null> {
+  if (current) {
+    const hintId = await getEntryFileIdHint(date, signal, priority)
+    if (hintId) {
+      try {
+        return await getDiaryFileMetaDirect(hintId, date, signal, priority)
+      } catch (e) {
+        if (!(e instanceof DriveHttpError && e.status === 404)) throw e
+      }
+    }
+    return findEntryMetaDirect(date, signal, priority)
+  }
+  const trustedFileId = fileId && /^[a-zA-Z0-9_-]{10,200}$/.test(fileId) ? fileId : null
+  if (trustedFileId) {
+    try {
+      return await getDiaryFileMetaDirect(trustedFileId, date, signal, priority)
+    } catch (e) {
+      if (e instanceof DriveHttpError && e.status === 404) return null
+      throw e
+    }
+  }
+  return findEntryMetaDirect(date, signal, priority)
+}
+
+export async function checkEntryMetadata(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal, current = false): Promise<DriveFileMeta | null | 'not-modified'> {
+  const meta = await resolveEntryMetaDirect(date, fileId, current, signal)
+  if (!meta) return null
+  if (cachedVersion && meta.version && cachedVersion === meta.version) return 'not-modified'
+  return meta
 }
 
 export async function getEntryByDate(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal, priority?: RequestPriority): Promise<LoadedDiaryEntry | null | 'not-modified'> {
   const account = accountRequest({ signal })
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...(cachedVersion ? { 'If-None-Match': cachedVersion } : {}),
-  }
-  const authorize = () => apiFetch<{ meta: DriveFileMeta }>(
-    `${BASE}/entry`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ action: 'metadata', date, ...(fileId ? { fileId } : {}) }),
-      signal,
-      ...(priority ? { priority } : {}),
-    },
-  )
-
   const initialToken = fileId && !cachedVersion ? getAccessToken() : null
   if (fileId && !cachedVersion && initialToken) {
     const contentController = new AbortController()
     const contentSignal = signal ? AbortSignal.any([signal, contentController.signal]) : contentController.signal
-    const authPromise = authorize()
-    // Start downloading content in parallel with Linger's folder/account authorization.
-    // The downloaded content is only returned after authorize() succeeds for the same fileId.
-    const contentPromise = readDriveEntry(fileId, date, {
-      accessToken: initialToken,
-      verifyRefreshedToken: async () => (await authorize()).accessToken,
-    }, contentSignal, undefined, priority)
-    // Prevent unhandled rejection if authorize() fails or returns 404/304 first.
+    const metaPromise = resolveEntryMetaDirect(date, fileId, false, signal, priority)
+    const contentPromise = readDriveEntry(fileId, date, { accessToken: initialToken }, contentSignal, undefined, priority)
     contentPromise.catch(() => {})
 
-    let authResult: { data: { meta: DriveFileMeta }; status: number; accessToken: string | null }
+    let meta: DriveFileMeta | null
     try {
-      authResult = await authPromise
+      meta = await metaPromise
     } catch (error) {
       contentController.abort()
       throw error
     }
     account.assertCurrent()
-    const { data, status, accessToken } = authResult
-    if (status === 304) { contentController.abort(); return 'not-modified' }
-    if (status === 404 || !data) { contentController.abort(); return null }
-    if (data.meta.id === fileId && accessToken === initialToken) {
+    if (!meta) { contentController.abort(); return null }
+    if (cachedVersion && meta.version && cachedVersion === meta.version) {
+      contentController.abort()
+      return 'not-modified'
+    }
+    const currentToken = getAccessToken()
+    if (meta.id === fileId && currentToken === initialToken) {
       const entry = await contentPromise
-      return entry && { entry, meta: data.meta }
+      return entry && { entry, meta }
     }
     contentController.abort()
-    const entry = await readDriveEntry(data.meta.id, date, {
-      accessToken,
-      verifyRefreshedToken: async () => (await authorize()).accessToken,
-    }, signal, undefined, priority)
-    return entry && { entry, meta: data.meta }
+    const entry = await readDriveEntry(meta.id, date, {}, signal, undefined, priority)
+    return entry && { entry, meta }
   }
 
-  const { data, status, accessToken } = await authorize()
+  const meta = await resolveEntryMetaDirect(date, fileId, false, signal, priority)
   account.assertCurrent()
-  if (status === 304) return 'not-modified'
-  if (status === 404 || !data) return null
-  const entry = await readDriveEntry(data.meta.id, date, {
-    accessToken,
-    verifyRefreshedToken: async () => (await authorize()).accessToken,
-  }, signal, undefined, priority)
-  return entry && { entry, meta: data.meta }
+  if (!meta) return null
+  if (cachedVersion && meta.version && cachedVersion === meta.version) return 'not-modified'
+  const entry = await readDriveEntry(meta.id, date, {}, signal, undefined, priority)
+  return entry && { entry, meta }
 }
 
 interface UploadResponse {
@@ -539,14 +803,6 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
     if (conflict === undefined) throw new DriveHttpError(409, 'Could not prepare Drive upload')
     const remote = conflict && await readDriveEntry(conflict.id, date, {
       accessToken: prepared.accessToken,
-      verifyRefreshedToken: async () => (await apiFetch(
-        `${BASE}/entry`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'metadata', date, fileId: conflict.id }),
-          signal,
-        },
-      )).accessToken,
     }, signal)
     account.assertCurrent()
     if (remote && conflict && canRebase) {
@@ -592,27 +848,34 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
 
 export async function deleteEntry(date: string, signal?: AbortSignal, target?: { fileId: string; baseVersion: string }): Promise<void> {
   const account = accountRequest({ signal })
-  const conflictResult = await apiFetchNoContent(`${BASE}/entry`, {
-    method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'delete', date, ...(target ? { fileId: target.fileId, baseVersion: target.baseVersion } : {}) }),
-  })
-  if (conflictResult) {
-    const conflict = conflictResult.conflict
-    const remote = conflict && await readDriveEntry(conflict.id, date, {
-      accessToken: conflictResult.accessToken,
-      verifyRefreshedToken: async () => (await apiFetch(
-        `${BASE}/entry`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'metadata', date, fileId: conflict.id }),
-          signal,
-        },
-      )).accessToken,
-    }, signal)
-    account.assertCurrent()
-    throw new SaveConflictError(remote && conflict ? { entry: remote, meta: conflict } : null)
+  const meta = await findEntryMetaDirect(date, signal)
+  account.assertCurrent()
+  if (meta) {
+    if (!target?.fileId || !target?.baseVersion) {
+      throw new DriveHttpError(428, 'Reload the entry before deleting it')
+    }
+    if (meta.id !== target.fileId || meta.version !== target.baseVersion) {
+      const remote = await readDriveEntry(meta.id, date, {}, signal)
+      account.assertCurrent()
+      throw new SaveConflictError(remote ? { entry: remote, meta } : null)
+    }
+    const res = await driveFetch(
+      `${DRIVE_FILES_URL}/${encodeURIComponent(meta.id)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trashed: true }),
+      },
+      { signal, acceptStatuses: [404], errorMessage: 'Could not delete entry from Google Drive' },
+    )
+    await res.body?.cancel()
   }
+  await apiFetchNoContent(`${BASE}/entry`, {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'deleted', date }),
+  })
 }
 
 export interface MigrateExtensionsResult {
@@ -624,7 +887,60 @@ export interface MigrateExtensionsResult {
   s3Resyncing: boolean
 }
 
-export async function migrateExtensions(): Promise<MigrateExtensionsResult> {
-  const { data } = await apiFetch<{ migrated: number; s3Resyncing?: boolean }>(`${BASE}/migrate`, { method: 'POST' })
-  return { migrated: data?.migrated ?? 0, s3Resyncing: data?.s3Resyncing ?? false }
+export interface MigrateExtensionsOptions {
+  onBulkState?: (state: 'started' | 'finished', operationId: string, count?: number) => void
+  s3Enabled?: boolean
+}
+
+const MIGRATION_REFRESH_MS = 5 * 60_000
+
+export async function migrateExtensions(options?: MigrateExtensionsOptions): Promise<MigrateExtensionsResult> {
+  const files = await listEntries(undefined, false)
+  const legacy = files
+    .map(file => ({ file, date: file.name.match(/^diary-(\d{4}-\d{2}-\d{2})\.md$/)?.[1] }))
+    .filter((item): item is { file: DriveFileMeta; date: string } => Boolean(item.date))
+  if (legacy.length === 0) return { migrated: 0, s3Resyncing: false }
+
+  const operationId = crypto.randomUUID()
+  options?.onBulkState?.('started', operationId)
+  let refreshAt = Date.now() + MIGRATION_REFRESH_MS
+  const migratedDates: string[] = []
+  try {
+    const fields = encodeURIComponent('id')
+    for (const { file, date } of legacy) {
+      const res = await driveFetch(
+        `${DRIVE_FILES_URL}/${encodeURIComponent(file.id)}?fields=${fields}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: `diary-${date}.txt` }),
+        },
+        { errorMessage: 'Could not migrate diary file extension' },
+      )
+      await res.body?.cancel()
+      migratedDates.push(date)
+      const now = Date.now()
+      if (now >= refreshAt) {
+        refreshAt = now + MIGRATION_REFRESH_MS
+        options?.onBulkState?.('started', operationId)
+      }
+    }
+  } finally {
+    options?.onBulkState?.('finished', operationId, migratedDates.length)
+  }
+
+  let s3Resyncing = false
+  if (migratedDates.length > 0 && options?.s3Enabled) {
+    try {
+      await apiFetch('/api/s3/resync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Request-ID': crypto.randomUUID() },
+        body: JSON.stringify({ dates: migratedDates }),
+      })
+      s3Resyncing = true
+    } catch {
+      // Best-effort S3 re-mirror after Drive rename.
+    }
+  }
+  return { migrated: migratedDates.length, s3Resyncing }
 }

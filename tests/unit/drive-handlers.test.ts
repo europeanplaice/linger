@@ -56,51 +56,14 @@ beforeEach(() => {
 })
 
 describe('list entries handler', () => {
-  it('fetches start page token in parallel with listing entries', async () => {
-    let listResolves: (() => void) | undefined
-    let tokenResolves: (() => void) | undefined
-    const listStarted = vi.fn()
-    const tokenStarted = vi.fn()
-
-    vi.mocked(drive.listEntries).mockImplementationOnce(() => {
-      listStarted()
-      return new Promise(resolve => { listResolves = () => resolve([{ id: 'f1', name: 'diary-2026-05-01.txt', version: '1' }]) })
-    })
-    vi.mocked(drive.getStartPageToken).mockImplementationOnce(() => {
-      tokenStarted()
-      return new Promise(resolve => { tokenResolves = () => resolve('tok-fresh') })
-    })
-
-    const put = vi.fn()
-    const ctx = makeContext({ env: { SESSIONS: { get: vi.fn().mockResolvedValue(null), put } } })
-    const resPromise = onListEntries(ctx as any)
-
-    // Both calls should have started before either resolves
-    expect(listStarted).toHaveBeenCalledOnce()
-    expect(tokenStarted).toHaveBeenCalledOnce()
-
-    // Resolve both
-    listResolves!()
-    tokenResolves!()
-    const res = await resPromise
-
-    expect(res.status).toBe(200)
-    const body = await res.json() as { files: unknown[] }
-    expect(body.files).toHaveLength(1)
-    expect(sessionStore.saveSession).toHaveBeenCalledOnce()
-  })
-
-  it('still returns entries when getStartPageToken fails', async () => {
-    vi.mocked(drive.getStartPageToken).mockRejectedValueOnce(new Error('token fetch failed'))
-
+  it('returns 410 Gone for server-side entry listing without touching Drive or session storage', async () => {
     const put = vi.fn()
     const ctx = makeContext({ env: { SESSIONS: { get: vi.fn().mockResolvedValue(null), put } } })
     const res = await onListEntries(ctx as any)
 
-    expect(res.status).toBe(200)
-    const body = await res.json() as { files: unknown[] }
-    expect(body.files).toEqual([])
-    // Session should not be updated when token fetch fails
+    expect(res.status).toBe(410)
+    expect(drive.listEntries).not.toHaveBeenCalled()
+    expect(drive.getStartPageToken).not.toHaveBeenCalled()
     expect(sessionStore.saveSession).not.toHaveBeenCalled()
   })
 })
@@ -125,14 +88,16 @@ describe('search handler', () => {
 })
 
 describe('milestones handler', () => {
-  it('returns 410 Gone for legacy GET /api/drive/milestones without metadata=1', async () => {
-    const res = await onGetMilestones(makeContext({
-      request: new Request('http://localhost/api/drive/milestones'),
-    }) as any)
-    expect(res.status).toBe(410)
-    expect(res.headers.get('Cache-Control')).toBe('no-store')
+  it('returns 410 Gone for GET /api/drive/milestones (both with and without metadata=1)', async () => {
+    for (const url of ['http://localhost/api/drive/milestones', 'http://localhost/api/drive/milestones?metadata=1&refresh=1']) {
+      const res = await onGetMilestones(makeContext({
+        request: new Request(url),
+      }) as any)
+      expect(res.status).toBe(410)
+    }
     expect(drive.readJsonFile).not.toHaveBeenCalled()
     expect(drive.findJsonFiles).not.toHaveBeenCalled()
+    expect(sessionStore.saveSession).not.toHaveBeenCalled()
   })
 
   it('returns 410 Gone for legacy PUT /api/drive/milestones without writing to Drive', async () => {
@@ -143,108 +108,45 @@ describe('milestones handler', () => {
       }),
     }) as any)
     expect(res.status).toBe(410)
-    expect(res.headers.get('Cache-Control')).toBe('no-store')
     expect(drive.writeJsonFile).not.toHaveBeenCalled()
     expect(drive.trashEntry).not.toHaveBeenCalled()
   })
 
-  it('returns only folderId and fileId when metadata=1 is requested', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({ 'milestones.json': 'milestones-file-123' })
-    const res = await onGetMilestones(makeContext({
-      request: new Request('http://localhost/api/drive/milestones?metadata=1'),
-    }) as any)
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ folderId: 'folder-1', fileId: 'milestones-file-123', isLegacy: false })
-    expect(drive.readJsonFile).not.toHaveBeenCalled()
-  })
-
-  it('clears stale milestones_file_id when metadata=1&refresh=1 finds no milestones.json', async () => {
-    vi.mocked(drive.findJsonFiles).mockResolvedValueOnce({})
-    const session: { folder_id: string; milestones_file_id?: string } = {
-      folder_id: 'folder-1',
-      milestones_file_id: 'deleted-ms',
-    }
-    const res = await onGetMilestones(makeContext({
-      request: new Request('http://localhost/api/drive/milestones?metadata=1&refresh=1'),
-      data: { accessToken: 'tok', sessionId: 'sid', session },
-    }) as any)
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ folderId: 'folder-1', fileId: null, isLegacy: false })
-    expect(session.milestones_file_id).toBeUndefined()
-    expect(sessionStore.saveSession).toHaveBeenCalledWith('sid', expect.objectContaining({ folder_id: 'folder-1', milestones_file_id: undefined }), expect.any(Object))
-  })
-
-  it('validates and persists milestones_file_id and notifies sync on POST /api/drive/milestones', async () => {
+  it('notifies sync on token-free POST /api/drive/milestones without touching Drive', async () => {
     const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
     const ctx = makeContext({
       request: new Request('http://localhost/api/drive/milestones', {
         method: 'POST',
-        body: JSON.stringify({ fileId: 'milestonesFileId123' }),
+        body: JSON.stringify({}),
       }),
-      data: { accessToken: 'tok', sessionId: 'sid', session: { user_id: 'u1' } },
+      data: { sessionId: 'sid', session: { user_id: 'u1' } },
       env: { S3_WORKFLOW_SERVICE: { notifySyncEvent } },
     })
     const res = await onPostMilestones(ctx as any)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ ok: true })
-    expect(drive.getJsonFileMeta).toHaveBeenCalledWith('tok', 'sid', expect.any(Object), expect.any(Object), 'milestonesFileId123', 'milestones.json')
-    expect(sessionStore.saveSession).toHaveBeenCalledOnce()
-    expect(notifySyncEvent).toHaveBeenCalledWith(expect.objectContaining({ event: { type: 'MILESTONES_UPDATED' } }))
-  })
-
-  it('rejects unauthorized or non-matching fileId on POST /api/drive/milestones without saving', async () => {
-    vi.mocked(drive.getJsonFileMeta).mockRejectedValueOnce(new drive.DriveError(404, 'not_found'))
-    const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'POST',
-        body: JSON.stringify({ fileId: 'outsideDiaryFile123' }),
-      }),
-      data: { accessToken: 'tok', sessionId: 'sid', session: { user_id: 'u1' } },
-      env: { S3_WORKFLOW_SERVICE: { notifySyncEvent } },
-    })
-    const res = await onPostMilestones(ctx as any)
-    expect(res.status).toBe(404)
-    expect(sessionStore.saveSession).not.toHaveBeenCalled()
-    expect(notifySyncEvent).not.toHaveBeenCalled()
-  })
-
-  it('skips getJsonFileMeta on POST /api/drive/milestones when session already holds fileId', async () => {
-    const notifySyncEvent = vi.fn().mockResolvedValue(undefined)
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/milestones', {
-        method: 'POST',
-        body: JSON.stringify({ fileId: 'milestonesFileId123' }),
-      }),
-      data: { accessToken: 'tok', sessionId: 'sid', session: { user_id: 'u1', milestones_file_id: 'milestonesFileId123' } },
-      env: { S3_WORKFLOW_SERVICE: { notifySyncEvent } },
-    })
-    const res = await onPostMilestones(ctx as any)
-    expect(res.status).toBe(200)
     expect(drive.getJsonFileMeta).not.toHaveBeenCalled()
     expect(sessionStore.saveSession).not.toHaveBeenCalled()
-    expect(notifySyncEvent).toHaveBeenCalledOnce()
+    expect(notifySyncEvent).toHaveBeenCalledWith(expect.objectContaining({ event: { type: 'MILESTONES_UPDATED' } }))
   })
 })
 
 describe('get entry handler', () => {
-  it('returns the meta from the date lookup without an extra Drive metadata fetch', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/entry', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'metadata', date: '2026-05-01' }),
-      }),
-    })
-    const res = await onGetEntry(ctx as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toMatchObject({
-      meta: { id: 'entry-1', version: '7' },
-    })
-    expect(drive.findEntryMeta).toHaveBeenCalledOnce()
+  it('returns 410 Gone for server-side metadata and delete requests without touching Drive', async () => {
+    for (const action of ['metadata', 'delete'] as const) {
+      const ctx = makeContext({
+        request: new Request('http://localhost/api/drive/entry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, date: '2026-05-01' }),
+        }),
+      })
+      const res = await onGetEntry(ctx as any)
+      expect(res.status).toBe(410)
+    }
+    expect(drive.findEntryMeta).not.toHaveBeenCalled()
     expect(drive.getEntryContent).not.toHaveBeenCalled()
-    expect(drive.getEntryMeta).not.toHaveBeenCalled()
+    expect(drive.getDiaryFileMeta).not.toHaveBeenCalled()
   })
 
   it('rejects entry requests without a valid date', async () => {
@@ -252,7 +154,7 @@ describe('get entry handler', () => {
       request: new Request('http://localhost/api/drive/entry', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'metadata' }),
+        body: JSON.stringify({ action: 'deleted' }),
       }),
     })
     const res = await onGetEntry(ctx as any)
@@ -260,42 +162,32 @@ describe('get entry handler', () => {
     expect(drive.getEntryContent).not.toHaveBeenCalled()
   })
 
-  it('sanitizes raw DriveError upstream response bodies before returning to clients', async () => {
-    vi.mocked(drive.findEntryMeta).mockRejectedValueOnce(new drive.DriveError(403, '{"error":"raw-upstream-secret"}'))
-    const ctx = makeContext({
+  it('returns cached file-hint and processes token-free deleted notifications via coordinator', async () => {
+    const markEntryDeleted = vi.fn().mockResolvedValue(undefined)
+    const getEntryFileIdHint = vi.fn().mockResolvedValue('entry-1')
+    const hintRes = await onGetEntry(makeContext({
       request: new Request('http://localhost/api/drive/entry', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'metadata', date: '2026-05-01' }),
+        body: JSON.stringify({ action: 'file-hint', date: '2026-05-01' }),
       }),
-    })
-    const res = await onGetEntry(ctx as any)
-    expect(res.status).toBe(403)
-    const body = await res.json()
-    expect(JSON.stringify(body)).not.toContain('raw-upstream-secret')
-    expect(body).toEqual({ error: 'Google Drive access denied' })
-  })
+      data: { sessionId: 'sid', session: { user_id: 'u1' } },
+      env: { S3_WORKFLOW_SERVICE: { markEntryDeleted, getEntryFileIdHint } },
+    }) as any)
+    expect(hintRes.status).toBe(200)
+    expect(await hintRes.json()).toEqual({ fileId: 'entry-1' })
 
-  it('validates a provided fileId against the diary folder and date before reading', async () => {
-    const ctx = makeContext({
+    const delRes = await onGetEntry(makeContext({
       request: new Request('http://localhost/api/drive/entry', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'metadata', date: '2026-05-01', fileId: 'validFileId1234567890' }),
+        body: JSON.stringify({ action: 'deleted', date: '2026-05-01' }),
       }),
-    })
-    const res = await onGetEntry(ctx as any)
-
-    expect(res.status).toBe(200)
-    expect(drive.getDiaryFileMeta).toHaveBeenCalledWith(
-      'tok',
-      'sid',
-      {},
-      {},
-      'validFileId1234567890',
-      '2026-05-01',
-    )
-    expect(drive.getEntryContent).not.toHaveBeenCalled()
+      data: { sessionId: 'sid', session: { user_id: 'u1' } },
+      env: { S3_WORKFLOW_SERVICE: { markEntryDeleted, getEntryFileIdHint } },
+    }) as any)
+    expect(delRes.status).toBe(204)
+    expect(markEntryDeleted).toHaveBeenCalledWith(expect.objectContaining({ date: '2026-05-01' }))
   })
 })
 
@@ -537,45 +429,7 @@ describe('delete entry handler', () => {
 })
 
 describe('list revisions handler', () => {
-  it('rejects fileId shorter than 10 characters', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/revisions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileId: 'short' }),
-      }),
-    })
-    const res = await onRevisions(ctx as any)
-    expect(res.status).toBe(400)
-    expect(await res.json()).toMatchObject({ error: 'Invalid file ID' })
-  })
-
-  it('rejects fileId with invalid characters', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/revisions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileId: 'invalid/file/id!!' }),
-      }),
-    })
-    const res = await onRevisions(ctx as any)
-    expect(res.status).toBe(400)
-  })
-
-  it('accepts a valid fileId and checks metadata in parallel with listing revisions', async () => {
-    const metaStarted = vi.fn()
-    const revStarted = vi.fn()
-    let resolveMeta!: () => void
-    let resolveRev!: () => void
-    vi.mocked(drive.getDiaryFileMeta).mockImplementationOnce(() => {
-      metaStarted()
-      return new Promise(resolve => { resolveMeta = () => resolve({ id: 'validFileId1234567890', name: 'diary-2026-05-01.txt' }) })
-    })
-    vi.mocked(drive.listRevisions).mockImplementationOnce(() => {
-      revStarted()
-      return new Promise(resolve => { resolveRev = () => resolve([{ id: 'rev-1', modifiedTime: '2026-05-01T00:00:00Z' }]) })
-    })
-
+  it('returns 410 Gone for server-side revision requests without touching Drive', async () => {
     const ctx = makeContext({
       request: new Request('http://localhost/api/drive/revisions', {
         method: 'POST',
@@ -583,145 +437,46 @@ describe('list revisions handler', () => {
         body: JSON.stringify({ fileId: 'validFileId1234567890' }),
       }),
     })
-    const resPromise = onRevisions(ctx as any)
-
-    await vi.waitFor(() => {
-      expect(metaStarted).toHaveBeenCalledOnce()
-      expect(revStarted).toHaveBeenCalledOnce()
-    })
-    resolveMeta()
-    resolveRev()
-
-    const res = await resPromise
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual([{ id: 'rev-1', modifiedTime: '2026-05-01T00:00:00Z' }])
+    const res = await onRevisions(ctx as any)
+    expect(res.status).toBe(410)
+    expect(drive.getDiaryFileMeta).not.toHaveBeenCalled()
+    expect(drive.listRevisions).not.toHaveBeenCalled()
   })
 })
 
 describe('changes handler', () => {
-  function changesContext(session: Record<string, unknown>) {
+  it('returns 410 Gone for server-side changes sync without touching Drive or session storage', async () => {
     const put = vi.fn()
-    const ctx = {
-      request: new Request('http://localhost/api/drive/changes'),
-      data: { accessToken: 'tok', sessionId: 'sid', session },
+    const ctx = makeContext({
+      request: new Request('http://localhost/api/drive/changes?pageToken=tok-tab'),
       env: { SESSIONS: { get: vi.fn().mockResolvedValue(null), put } },
-    }
-    return { ctx, put }
-  }
-
-  it('initialises the start page token and returns empty changes when none is stored', async () => {
-    const session: Record<string, unknown> = {}
-    const { ctx } = changesContext(session)
+    })
 
     const res = await onChanges(ctx as any)
 
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ changes: [], newStartPageToken: 'tok-init' })
-    expect(drive.getStartPageToken).toHaveBeenCalledOnce()
+    expect(res.status).toBe(410)
+    expect(drive.getStartPageToken).not.toHaveBeenCalled()
     expect(drive.getChanges).not.toHaveBeenCalled()
-    expect(sessionStore.saveSession).toHaveBeenCalledOnce()
-  })
-
-  it('returns changes and persists newStartPageToken when a token is stored', async () => {
-    const session: Record<string, unknown> = { changes_start_page_token: 'tok-old' }
-    const { ctx } = changesContext(session)
-
-    const res = await onChanges(ctx as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ changes: [{ fileId: 'f1', removed: false }], newStartPageToken: 'tok-next' })
-    expect(drive.getChanges).toHaveBeenCalledWith('tok', 'tok-old')
-    expect(sessionStore.saveSession).toHaveBeenCalledOnce()
-  })
-
-  it('skips saving the session when newStartPageToken has not changed', async () => {
-    vi.mocked(drive.getChanges).mockResolvedValueOnce({ changes: [], newStartPageToken: 'tok-same' })
-    const session: Record<string, unknown> = { changes_start_page_token: 'tok-same' }
-    const { ctx } = changesContext(session)
-
-    const res = await onChanges(ctx as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ changes: [], newStartPageToken: 'tok-same' })
     expect(sessionStore.saveSession).not.toHaveBeenCalled()
-  })
-
-  it('resets the token and returns empty changes when the stored token is stale (400)', async () => {
-    vi.mocked(drive.getChanges).mockRejectedValueOnce(new drive.DriveError(400, 'Invalid pageToken'))
-    const session: Record<string, unknown> = { changes_start_page_token: 'tok-stale' }
-    const { ctx } = changesContext(session)
-
-    const res = await onChanges(ctx as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ changes: [], newStartPageToken: 'tok-init', reset: true })
-    expect(drive.getStartPageToken).toHaveBeenCalledOnce()
-  })
-
-  it('uses an explicit pageToken query parameter without mutating the shared session cursor', async () => {
-    const session: Record<string, unknown> = { changes_start_page_token: 'tok-session' }
-    const { ctx } = changesContext(session)
-    ctx.request = new Request('http://localhost/api/drive/changes?pageToken=tok-tab')
-
-    const res = await onChanges(ctx as any)
-
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ changes: [{ fileId: 'f1', removed: false }], newStartPageToken: 'tok-next' })
-    expect(drive.getChanges).toHaveBeenCalledWith('tok', 'tok-tab')
-    expect(sessionStore.saveSession).not.toHaveBeenCalled()
-    expect(session.changes_start_page_token).toBe('tok-session')
   })
 })
 
 describe('get revision content handler', () => {
-  it('rejects fileId shorter than 10 characters', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/revisions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileId: 'short', revisionId: 'rev1' }),
-      }),
-    })
-    const res = await onRevisions(ctx as any)
-    expect(res.status).toBe(400)
-    expect(await res.json()).toMatchObject({ error: 'Invalid file ID' })
-  })
-
-  it('rejects revisionId with invalid characters', async () => {
-    const ctx = makeContext({
-      request: new Request('http://localhost/api/drive/revisions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'bad/rev' }),
-      }),
-    })
-    const res = await onRevisions(ctx as any)
-    expect(res.status).toBe(400)
-    expect(await res.json()).toMatchObject({ error: 'Invalid revision ID' })
-  })
-
-  it('authorizes metadata-only revision downloads and rejects legacy content proxying with 410', async () => {
-    const legacyCtx = makeContext({
-      request: new Request('http://localhost/api/drive/revisions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'rev-1' }),
-      }),
-    })
-    const legacyRes = await onRevisions(legacyCtx as any)
-    expect(legacyRes.status).toBe(410)
+  it('returns 410 Gone for both legacy and metadata revision requests without touching Drive', async () => {
+    for (const payload of [
+      { fileId: 'validFileId1234567890', revisionId: 'rev-1' },
+      { fileId: 'validFileId1234567890', revisionId: 'rev-1', metadata: true },
+    ]) {
+      const ctx = makeContext({
+        request: new Request('http://localhost/api/drive/revisions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }),
+      })
+      const res = await onRevisions(ctx as any)
+      expect(res.status).toBe(410)
+    }
     expect(drive.getDiaryFileMeta).not.toHaveBeenCalled()
-
-    const metaCtx = makeContext({
-      request: new Request('http://localhost/api/drive/revisions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileId: 'validFileId1234567890', revisionId: 'rev-1', metadata: true }),
-      }),
-    })
-    const metaRes = await onRevisions(metaCtx as any)
-    expect(metaRes.status).toBe(200)
-    expect(await metaRes.json()).toEqual({ ok: true })
-    expect(drive.getDiaryFileMeta).toHaveBeenCalledOnce()
   })
 })

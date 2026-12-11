@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { HistoryModal } from '../src/components/HistoryModal'
 import { EntryConflictError } from '../src/hooks/useDiary'
+import { clearCachedFolderId } from '../src/api/driveEntries'
 import type { LoadedDiaryEntry } from '../src/types'
 import { setOAuthCredentials } from '../src/lib/oauthCredentials'
 import { I18nProvider } from '../src/i18n'
@@ -24,19 +25,31 @@ let closeCalls = 0
 let expiredCalls = 0
 let saveReject: 'conflict' | 'error' | null = null
 
-const CONTENT_RE = /\/drive\/v3\/files\/[^/]+\/revisions\/([^/]+)\?alt=media$/
+const REV_LIST_RE = /\/drive\/v3\/files\/[^/]+\/revisions\?/
+const FILE_META_RE = /\/drive\/v3\/files\/([^/?]+)\?fields=/
+const CONTENT_RE = /\/drive\/v3\/files\/[^/]+\/revisions\/([^/?]+)\?alt=media$/
 setOAuthCredentials({ accessToken: 'history-test-token', idToken: 'history-test-id', expiresAt: Date.now() + 60 * 60 * 1000 })
 
 globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input)
   fetchCalls.push({ url, method: String(init?.method ?? 'GET') })
 
-  if (url === '/api/drive/revisions' && typeof init?.body === 'string') {
-    const payload = JSON.parse(init.body) as { metadata?: boolean }
-    if (payload.metadata) return Response.json({ ok: true })
+  if (url === '/api/drive/folders?current=1') {
+    return Response.json({ folderId: 'folder-1' })
   }
-  const match = url.match(CONTENT_RE)
-  const resp = match ? contentResponses.get(match[1]) : listResponse
+  const metaMatch = url.match(FILE_META_RE)
+  if (metaMatch) {
+    return Response.json({
+      id: decodeURIComponent(metaMatch[1]),
+      name: 'diary-2026-05-01.txt',
+      mimeType: 'text/plain',
+      parents: ['folder-1'],
+      trashed: false,
+    })
+  }
+  const contentMatch = url.match(CONTENT_RE)
+  const isList = REV_LIST_RE.test(url)
+  const resp = contentMatch ? contentResponses.get(contentMatch[1]) : (isList ? listResponse : null)
 
   // Unconfigured content (e.g. a revision the test didn't supply) resolves as 404
   // so background prefetch fails quietly without throwing.
@@ -45,9 +58,13 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (effective.delayMs) {
     await new Promise(r => setTimeout(r, effective.delayMs))
   }
-  if (match && effective.status === 200) {
+  if (contentMatch && effective.status === 200) {
     const body = effective.body as { date?: string; content: string }
     return new Response(body.date ? `---\ndate: ${body.date}\n---\n${body.content}` : body.content)
+  }
+  if (isList && effective.status === 200 && effective.body && typeof effective.body === 'object' && 'revisions' in effective.body) {
+    const revisions = (effective.body as { revisions: unknown[] }).revisions
+    return Response.json({ revisions: [...revisions].reverse() }, { status: effective.status })
   }
   return Response.json(effective.body ?? null, { status: effective.status })
 }
@@ -116,6 +133,7 @@ window.historyHarness = {
     for (const [id, resp] of Object.entries(responses)) contentResponses.set(id, resp)
   },
   render: (opts: RenderOpts = {}) => {
+    clearCachedFolderId()
     fetchCalls.splice(0)
     saveCalls.splice(0)
     fullSaveCalls.splice(0)
@@ -127,7 +145,7 @@ window.historyHarness = {
       <I18nProvider>
         <App
           date={opts.date ?? '2026-05-01'}
-          fileId={opts.fileId ?? 'file-123'}
+          fileId={opts.fileId ?? 'file-123456'}
           baseVersion={opts.baseVersion ?? null}
           text={opts.text ?? ''}
           savedText={opts.savedText ?? ''}

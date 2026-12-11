@@ -20,12 +20,13 @@ test('valid session skips login screen and shows diary directly', async ({ page 
   await page.route('/auth/session', async route => {
     await route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } })
   })
-  await page.route('/api/drive/entries', async route => {
-    await route.fulfill({ json: { files: [] } })
+  await page.route('/api/drive/folders?current=1', async route => {
+    await route.fulfill({ json: { folderId: 'folder-1' } })
   })
   await page.route('/api/drive/entry', async route => {
-    await route.fulfill({ status: 404, body: '' })
+    await route.fulfill({ json: { fileId: null } })
   })
+  await mockGoogleDrive(page, { entries: [] })
 
   await page.goto(baseUrl)
 
@@ -85,33 +86,56 @@ async function checkStartupEntry(page: Page, failure?: 401 | 404 | 503) {
     await route.fulfill({ json: { accessToken, idToken: 'restored-id', expiresAt: Date.now() + 3600_000 } })
   })
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email, googleSub } }))
-  await page.route('/api/drive/entries', async route => {
-    // Hold the list until the editor finishes so only its own lookup can recover.
-    if (reloading && failure !== undefined) await entryList.promise
-    await route.fulfill({ json: { files: [reloading ? freshMeta : meta] } })
-  })
-  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
-  await page.route('/api/drive/entry', async route => {
-    const payload = route.request().postDataJSON() as { date?: string; fileId?: string } | null
-    if (payload?.date !== date) return route.fulfill({ status: 404 })
-    if (!reloading) return route.fulfill({ json: { meta } })
-
-    requestedEntry.resolve()
-    await entryLookup.promise
-    if (failure === 404 && payload?.fileId === meta.id) {
-      return route.fulfill({ status: 404 })
-    }
-    if (failure === 401 && route.request().headers().authorization !== 'Bearer recovered-access') {
-      return route.fulfill({ status: 401 })
-    }
-    if (failure === 503) return route.fulfill({ status: 503, headers: { 'Retry-After': '0' } })
-    await route.fulfill({ json: { meta: freshMeta } })
-  })
+  const driveHeaders = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+  }
+  const normalizeMeta = (m: typeof meta) => ({ ...m, mimeType: 'text/plain', parents: ['folder-1'], trashed: false })
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
   await mockGoogleDrive(page, {
     read: id => {
       const currentMeta = reloading ? freshMeta : meta
       if (id === currentMeta.id) return reloading ? freshContent : cachedContent
     },
+  })
+  await page.route(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files/, async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: driveHeaders })
+    if (url.searchParams.get('alt') === 'media') return route.fallback()
+    if (url.pathname === '/drive/v3/files') {
+      const q = url.searchParams.get('q') ?? ''
+      if (q.includes("name='milestones.json'")) return route.fallback()
+      const dateMatch = q.match(/name='diary-(\d{4}-\d{2}-\d{2})\.(?:md|txt)'/)
+      if (dateMatch) {
+        if (dateMatch[1] !== date) return route.fulfill({ status: 200, headers: driveHeaders, json: { files: [] } })
+        if (!reloading) return route.fulfill({ status: 200, headers: driveHeaders, json: { files: [normalizeMeta(meta)] } })
+        requestedEntry.resolve()
+        await entryLookup.promise
+        if (failure === 401 && request.headers().authorization !== 'Bearer recovered-access') {
+          return route.fulfill({ status: 401, headers: driveHeaders })
+        }
+        if (failure === 503) return route.fulfill({ status: 503, headers: { ...driveHeaders, 'Retry-After': '0' } })
+        return route.fulfill({ status: 200, headers: driveHeaders, json: { files: [normalizeMeta(freshMeta)] } })
+      }
+      if (reloading && failure !== undefined) await entryList.promise
+      return route.fulfill({ status: 200, headers: driveHeaders, json: { files: [normalizeMeta(reloading ? freshMeta : meta)] } })
+    }
+    const requestedFileId = decodeURIComponent(url.pathname.slice('/drive/v3/files/'.length))
+    if (requestedFileId === 'folder-1') return route.fallback()
+    if (!reloading) return route.fulfill({ status: 200, headers: driveHeaders, json: normalizeMeta(meta) })
+    requestedEntry.resolve()
+    await entryLookup.promise
+    if (failure === 404 && requestedFileId === meta.id) {
+      return route.fulfill({ status: 404, headers: driveHeaders })
+    }
+    if (failure === 401 && request.headers().authorization !== 'Bearer recovered-access') {
+      return route.fulfill({ status: 401, headers: driveHeaders })
+    }
+    if (failure === 503) return route.fulfill({ status: 503, headers: { ...driveHeaders, 'Retry-After': '0' } })
+    return route.fulfill({ status: 200, headers: driveHeaders, json: normalizeMeta(freshMeta) })
   })
 
   try {
@@ -198,8 +222,9 @@ test('asks the user to close older tabs before upgrading legacy draft storage', 
     req.onerror = () => reject(req.error)
   }))
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
-  await page.route('/api/drive/entry', route => route.fulfill({ status: 404, body: '' }))
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
+  await mockGoogleDrive(page, { entries: [] })
   await page.goto(baseUrl)
   await expect(page.getByRole('alert')).toContainText('close every other Linger tab')
   await page.getByRole('button', { name: 'I closed the other tabs' }).click()
@@ -242,17 +267,21 @@ test('reload requires fresh auth while preserving the cached draft', async ({ pa
     await window.diaryHarness.seedDrafts([{ date, content: 'Unsaved offline draft', baseVersion: '1', baseContent: content, savedAt: Date.now() }])
   }, { email, content, date })
 
-  await mockGoogleDrive(page, { read: id => id === 'cached-file' ? content : undefined })
   let releaseDrive!: () => void
   const gate = new Promise<void>(resolve => { releaseDrive = resolve })
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email, googleSub: 'cached-reader' } }))
-  await page.route('/api/drive/entries', async route => {
-    await gate
-    await route.fulfill({ json: { files: [{ id: 'cached-file', name: `diary-${date}.txt`, version: '1' }] } })
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
+  await mockGoogleDrive(page, {
+    entries: [{ id: 'cached-file', name: `diary-${date}.txt`, version: '1', content }],
   })
-  await page.route('/api/drive/entry', async route => {
-    await gate
-    await route.fulfill({ json: { meta: { id: 'cached-file', name: `diary-${date}.txt`, version: '1' } } })
+  await page.route(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files/, async route => {
+    const url = new URL(route.request().url())
+    if (url.pathname !== '/drive/v3/files' && url.searchParams.get('alt') === 'media') return route.fallback()
+    if (url.pathname === '/drive/v3/files' || url.searchParams.has('fields')) {
+      if (!url.pathname.endsWith('/folder-1')) await gate
+    }
+    return route.fallback()
   })
   // The first mount has in-memory credentials. Reload creates a fresh module
   // instance with no credentials, so it must request sign-in while retaining
@@ -297,12 +326,13 @@ test('keeps editor header typography stable between skeleton and loaded states',
   await page.route('/auth/session', async route => {
     await route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } })
   })
-  await page.route('/api/drive/entries', async route => {
-    await route.fulfill({ json: { files: [] } })
-  })
-  await page.route('/api/drive/entry', async route => {
-    await entryGate
-    await route.fulfill({ status: 404, body: '' })
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
+  await mockGoogleDrive(page, { entries: [] })
+  await page.route(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files\?q=/, async route => {
+    const q = new URL(route.request().url()).searchParams.get('q') ?? ''
+    if (q.includes("name='diary-")) await entryGate
+    return route.fallback()
   })
 
   await page.goto(baseUrl)
@@ -383,9 +413,9 @@ test('popup sign-in accepts exact-origin credentials in memory and a reload requ
       window.close();
     </script>`,
   }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
-  await page.route('/api/drive/entry', route => route.fulfill({ status: 404, body: '' }))
-  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
+  await mockGoogleDrive(page, { entries: [] })
 
   await page.goto(baseUrl)
   await expect(page.locator('.login-screen')).toBeVisible()
@@ -431,47 +461,39 @@ test('loads the selected entry and shows its content', async ({ page }) => {
     await route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } })
   })
 
-  await page.route('/api/drive/entries', async route => {
-    await route.fulfill({
-      json: {
-        files: [
-          { id: 'file-selected', name: `diary-${selectedDate}.json`, version: '11' },
-          { id: 'file-older', name: `diary-${olderDate}.json`, version: '10' },
-        ],
-      },
-    })
-  })
-
   const driveContent = new Map([
     ['file-selected', 'selected entry content'],
     ['file-older', 'older entry content'],
   ])
-  await mockGoogleDrive(page, { read: id => driveContent.get(id) })
-  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
-  await page.route('/api/drive/entry', async route => {
-    const date = (route.request().postDataJSON() as { date?: string } | null)?.date
-    if (date === selectedDate) {
-      requestLog.push('selected')
-      await selectedEntryGate
-      await route.fulfill({
-        json: {
-          meta: { id: 'file-selected', name: `diary-${selectedDate}.json`, version: '11' },
-        },
-      })
-      return
-    }
-
-    if (date === olderDate) {
-      requestLog.push('older')
-      await route.fulfill({
-        json: {
-          meta: { id: 'file-older', name: `diary-${olderDate}.json`, version: '10' },
-        },
-      })
-      return
-    }
-
-    await route.fulfill({ status: 404, body: '' })
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
+  await mockGoogleDrive(page, {
+    entries: [
+      { id: 'file-selected', name: `diary-${selectedDate}.txt`, version: '11' },
+      { id: 'file-older', name: `diary-${olderDate}.txt`, version: '10' },
+    ],
+    read: id => driveContent.get(id),
+    lookupEntry: async entryDate => {
+      if (entryDate === selectedDate) {
+        requestLog.push('selected')
+        await selectedEntryGate
+        return { id: 'file-selected', name: `diary-${selectedDate}.txt`, version: '11' }
+      }
+      if (entryDate === olderDate) {
+        requestLog.push('older')
+        return { id: 'file-older', name: `diary-${olderDate}.txt`, version: '10' }
+      }
+      return null
+    },
+  })
+  await page.route(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/file-selected\?fields=/, async route => {
+    requestLog.push('selected')
+    await selectedEntryGate
+    return route.fallback()
+  })
+  await page.route(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/file-older\?fields=/, async route => {
+    requestLog.push('older')
+    return route.fallback()
   })
 
   await page.goto(baseUrl)

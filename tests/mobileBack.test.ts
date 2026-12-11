@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { baseUrl } from './baseUrl'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
+import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 
 function adjacentDate(date: string): string {
   const [year, month, day] = date.split('-').map(Number)
@@ -21,15 +22,13 @@ test.beforeEach(async ({ page }) => {
   await page.route('/auth/session', async route => {
     await route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } })
   })
-  await page.route('/api/drive/entries', async route => {
-    await route.fulfill({ json: { files: [] } })
+  await page.route('/api/drive/folders?current=1', async route => {
+    await route.fulfill({ json: { folderId: 'folder-1' } })
   })
   await page.route('/api/drive/entry', async route => {
-    await route.fulfill({ status: 404, body: '' })
+    await route.fulfill({ json: { fileId: null } })
   })
-  await page.route('/api/drive/milestones**', async route => {
-    await route.fulfill({ json: { folderId: 'folder-1', fileId: null } })
-  })
+  await mockGoogleDrive(page, { entries: [] })
 })
 
 test('mobile pagehide flushes the latest edit and keeps it visible on pageshow', async ({ page }) => {

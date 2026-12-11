@@ -35,6 +35,11 @@ export interface Env {
   DIARY_WRITER?: {
     getByName(name: string): {
       getEntryMeta(input: DiaryWriterAuth & { date: string }): Promise<DriveFileMeta | null>
+      getFolderId(input: DiaryWriterAuth): Promise<string | null>
+      claimFolder(input: DiaryWriterAuth & { folderId: string }): Promise<string>
+      invalidateFolder(input: DiaryWriterAuth & { expectedFolderId?: string }): Promise<string | null>
+      markEntryDeleted(input: DiaryWriterAuth & { date: string }): Promise<void>
+      getEntryFileIdHint(input: DiaryWriterAuth & { date: string }): Promise<string | null>
       fetch(request: Request): Promise<Response>
       ensureFolder(input: { sessionId: string; accountKey: string; accessToken: string; expiresAt: number; idToken?: string; vaultKey?: string }): Promise<string>
       selectFolder(input: DiaryFolderSelection): Promise<string>

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { legacyAuthEnabled, sanitizeSession, sessionStorageId } from '../../functions/_shared/authStore'
 import { createSession, getSession } from '../../functions/_shared/session'
 import { clearOAuthCredentials, getAccessToken, getIdToken, setOAuthCredentials } from '../../src/lib/oauthCredentials'
-import { apiFetch, checkEntryMetadata, deleteEntry, getEntryByDate, saveEntry, searchEntries } from '../../src/api/driveEntries'
+import { apiFetch, checkEntryMetadata, clearCachedFolderId, deleteEntry, getEntryByDate, saveEntry, searchEntries } from '../../src/api/driveEntries'
 import { getRevisionContent, listRevisions } from '../../src/api/driveRevisions'
 import { continueS3Backfill, getS3EntryStatus, restoreS3Entry, retryS3EntrySync } from '../../src/api/s3Settings'
 import { inspectDiaryFolder } from '../../src/api/diaryFolders'
@@ -334,25 +334,29 @@ describe('browser credential lifetime', () => {
     expect(getIdToken()).toBeNull()
   })
 
-  it('does not send credentials to external or non-API URLs', async () => {
+  it('does not send credentials to external or non-API URLs, and only sends Google tokens to upload and S3 APIs', async () => {
     setOAuthCredentials({ accessToken, idToken, expiresAt: Date.now() + 60_000 })
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'))
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'))
     await expect(apiFetch('https://attacker.example/collect')).rejects.toThrow(/Authenticated API requests/)
     await expect(apiFetch('//attacker.example/collect')).rejects.toThrow(/Authenticated API requests/)
     await expect(apiFetch('/not-api')).rejects.toThrow(/Authenticated API requests/)
     expect(fetchSpy).not.toHaveBeenCalled()
-    await apiFetch('/api/drive/entries')
-    expect(fetchSpy).toHaveBeenCalledWith('/api/drive/entries', expect.objectContaining({
+    await apiFetch('/api/drive/folders?current=1')
+    expect(fetchSpy).toHaveBeenCalledWith('/api/drive/folders?current=1', expect.objectContaining({
       redirect: 'error',
       headers: expect.any(Headers),
     }))
-    expect((fetchSpy.mock.calls[0][1]?.headers as Headers).get('Authorization')).toBe(`Bearer ${accessToken}`)
+    expect((fetchSpy.mock.calls[0][1]?.headers as Headers).has('Authorization')).toBe(false)
+    expect((fetchSpy.mock.calls[0][1]?.headers as Headers).has('X-Linger-Google-ID-Token')).toBe(false)
+    await apiFetch('/api/drive/upload', { method: 'POST', body: '{}' })
+    expect((fetchSpy.mock.calls[1][1]?.headers as Headers).get('Authorization')).toBe(`Bearer ${accessToken}`)
+    expect((fetchSpy.mock.calls[1][1]?.headers as Headers).get('X-Linger-Google-ID-Token')).toBe(idToken)
     fetchSpy.mockRestore()
   })
 
   it('documents that the API receives a vault key capable of opening stored metadata', async () => {
     const userId = '11111111-1111-4111-8111-111111111111'
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'))
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'))
     await apiFetch('/api/drive/entries')
     const headers = fetchSpy.mock.calls[0][1]?.headers as Headers
     const key = headers.get('X-Linger-Vault-Key')
@@ -379,21 +383,48 @@ describe('browser credential lifetime', () => {
   })
 
   it('never places diary dates, file IDs, or revision IDs in application API URLs', async () => {
+    clearCachedFolderId()
     setOAuthCredentials({ accessToken, idToken, expiresAt: Date.now() + 60_000 })
     const secretDate = '2026-05-01'
     const secretFileId = 'secretFileId123456'
     const secretFolderId = 'secretFolderId654321'
     const secretRevisionId = 'secretRevId789'
+    const entryMeta = {
+      id: secretFileId,
+      name: `diary-${secretDate}.txt`,
+      mimeType: 'text/plain',
+      parents: [secretFolderId],
+      trashed: false,
+      version: '1',
+    }
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = String(input)
-      if (url === '/api/drive/entry') return new Response(JSON.stringify({ meta: { id: secretFileId, name: `diary-${secretDate}.txt`, version: '1' } }), { status: 200 })
-      if (url === '/api/drive/upload') return new Response(JSON.stringify({ meta: { id: secretFileId, name: `diary-${secretDate}.txt`, version: '2' } }), { status: 200 })
-      if (url === '/api/drive/revisions') return new Response(JSON.stringify({ ok: true }), { status: 200 })
-      if (url === '/api/drive/folders') return new Response(JSON.stringify({ id: secretFolderId, name: 'Diary', canAddChildren: true, sharing: 'private', entryCount: 1, firstEntryDate: secretDate, lastEntryDate: secretDate }), { status: 200 })
+      if (url === '/api/drive/folders?current=1') return new Response(JSON.stringify({ folderId: secretFolderId }), { status: 200 })
+      if (url === '/api/drive/entry') return new Response(null, { status: 204 })
+      if (url === '/api/drive/upload') return new Response(JSON.stringify({ meta: { ...entryMeta, version: '2' } }), { status: 200 })
+      if (url === '/api/drive/folders') return new Response(JSON.stringify({ selectedFolderId: secretFolderId }), { status: 200 })
       if (url === '/api/s3/entry-status') return new Response(JSON.stringify({ status: 'synced' }), { status: 200 })
       if (url === '/api/s3/entry-resync') return new Response(JSON.stringify({ ok: true }), { status: 200 })
       if (url === '/api/s3/restore') return new Response(JSON.stringify({ ok: true }), { status: 200 })
       if (url === '/api/s3/backfill-continue') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      if (url.includes(`/drive/v3/files/${secretFolderId}?fields=`)) {
+        return new Response(JSON.stringify({ id: secretFolderId, name: 'Diary', mimeType: 'application/vnd.google-apps.folder', capabilities: { canAddChildren: true }, permissions: [], trashed: false }), { status: 200 })
+      }
+      if (url.includes('/drive/v3/files?q=')) {
+        return new Response(JSON.stringify({ files: [entryMeta] }), { status: 200 })
+      }
+      if (url.includes(`/drive/v3/files/${secretFileId}/revisions?`)) {
+        return new Response(JSON.stringify({ revisions: [] }), { status: 200 })
+      }
+      if (url.includes(`/drive/v3/files/${secretFileId}?fields=`)) {
+        return new Response(JSON.stringify(entryMeta), { status: 200 })
+      }
+      if (url.includes(`/drive/v3/files/${secretFileId}`) && url.includes('alt=media')) {
+        return new Response('diary text', { status: 200 })
+      }
+      if (url.startsWith(`https://www.googleapis.com/drive/v3/files/${secretFileId}`)) {
+        return new Response(JSON.stringify(entryMeta), { status: 200 })
+      }
       return new Response('ok', { status: 200 })
     })
 
@@ -410,15 +441,18 @@ describe('browser credential lifetime', () => {
     await continueS3Backfill({ total: 10, done: 5, failed: [], updatedAt: '2026-05-01T00:00:00.000Z' })
 
     const appUrls = fetchSpy.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/'))
-    expect(appUrls.length).toBeGreaterThanOrEqual(11)
+    expect(appUrls.length).toBeGreaterThanOrEqual(7)
     for (const url of appUrls) {
       expect(url).not.toContain(secretDate)
       expect(url).not.toContain(secretFileId)
       expect(url).not.toContain(secretFolderId)
       expect(url).not.toContain(secretRevisionId)
-      expect(url).not.toContain('?')
+      if (url !== '/api/drive/folders?current=1') {
+        expect(url).not.toContain('?')
+      }
     }
     fetchSpy.mockRestore()
+    clearCachedFolderId()
   })
 
   it('accepts popup credentials only from the same-origin popup window', async () => {

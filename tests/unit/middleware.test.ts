@@ -38,7 +38,7 @@ describe('API auth middleware', () => {
       ...seeded.headers, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at',
     })
     return {
-      request: new Request('https://example.com/api/drive/entries', { headers }),
+      request: new Request('https://example.com/api/drive/upload', { headers }),
       data: {} as Record<string, unknown>, next: vi.fn().mockResolvedValue(new Response('ok')),
       ...rest,
       env: { ...baseEnv, ...envOverride },
@@ -46,13 +46,13 @@ describe('API auth middleware', () => {
   }
 
   it('returns 401 when no session cookie', async () => {
-    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/entries', { headers: { Authorization: 'Bearer at' } }) })
+    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/upload', { headers: { Authorization: 'Bearer at' } }) })
     expect((await onRequest(ctx as any)).status).toBe(401)
     expect(ctx.next).not.toHaveBeenCalled()
   })
 
   it('rejects cross-site mutation requests before resolving the session', async () => {
-    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/entry', {
+    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/upload', {
       method: 'POST', headers: {
         Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at',
         Origin: 'https://attacker.example', 'Sec-Fetch-Site': 'cross-site',
@@ -79,13 +79,45 @@ describe('API auth middleware', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('requires a request-scoped bearer token and does not call the handler without one', async () => {
-    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/entries', {
+  it('requires a request-scoped bearer token on upload/s3 routes and does not call the handler without one', async () => {
+    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/upload', {
       headers: { Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a' },
     }) })
     const response = await onRequest(ctx as any)
     expect(response.status).toBe(401)
     expect(ctx.next).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    '/api/drive/folders?current=1',
+    '/api/drive/milestones',
+    '/api/drive/entry',
+    '/api/drive/ws-ticket',
+  ])('allows token-free Drive coordination route %s without calling Google tokeninfo', async (path) => {
+    const seeded = await createPasskeyTestEnv(makeSession(), { clientId: 'id' })
+    const headers = new Headers({
+      ...seeded.headers,
+      Cookie: 'linger_session=sid123',
+      'X-Linger-Account': 'sub:account-a',
+      Origin: 'https://example.com',
+    })
+    const ctx = {
+      request: new Request(`https://example.com${path}`, { headers }),
+      data: {} as Record<string, unknown>,
+      next: vi.fn().mockResolvedValue(new Response('ok')),
+      env: {
+        ...seeded.env,
+        SESSIONS: { get: vi.fn(), put: vi.fn(), delete: vi.fn() },
+        GOOGLE_CLIENT_ID: 'id',
+        GOOGLE_CLIENT_SECRET: 'secret',
+        SESSION_DOMAIN: 'https://example.com',
+      },
+    }
+    const response = await onRequest(ctx as any)
+    expect(response.status).toBe(200)
+    expect(ctx.next).toHaveBeenCalledOnce()
+    expect(ctx.data.accessToken).toBe('')
     expect(fetch).not.toHaveBeenCalled()
   })
 

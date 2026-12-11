@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { baseUrl } from './baseUrl'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
+import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 
 // Default storageState (storageState.en.json) does NOT include linger_had_session,
 // so each test starts without a prior-session hint unless explicitly set.
@@ -39,15 +40,13 @@ test('app shell shown during auth check when prior session hint is set', async (
     await sessionGate
     await route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } })
   })
-  await page.route('/api/drive/entries', async route => {
-    await route.fulfill({ json: { files: [] } })
+  await page.route('/api/drive/folders?current=1', async route => {
+    await route.fulfill({ json: { folderId: 'folder-1' } })
   })
   await page.route('/api/drive/entry', async route => {
-    await route.fulfill({ status: 404, body: '' })
+    await route.fulfill({ json: { fileId: null } })
   })
-  await page.route('/api/drive/milestones**', async route => {
-    await route.fulfill({ json: { folderId: 'folder-1', fileId: null } })
-  })
+  await mockGoogleDrive(page, { entries: [] })
 
   await page.goto(baseUrl)
 
@@ -62,15 +61,13 @@ test('sets linger_had_session to true after successful session check', async ({ 
   await page.route('/auth/session', async route => {
     await route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } })
   })
-  await page.route('/api/drive/entries', async route => {
-    await route.fulfill({ json: { files: [] } })
+  await page.route('/api/drive/folders?current=1', async route => {
+    await route.fulfill({ json: { folderId: 'folder-1' } })
   })
   await page.route('/api/drive/entry', async route => {
-    await route.fulfill({ status: 404, body: '' })
+    await route.fulfill({ json: { fileId: null } })
   })
-  await page.route('/api/drive/milestones**', async route => {
-    await route.fulfill({ json: { folderId: 'folder-1', fileId: null } })
-  })
+  await mockGoogleDrive(page, { entries: [] })
 
   await page.goto(baseUrl)
   await expect(page.locator('.editor-textarea')).toBeVisible()
@@ -99,15 +96,13 @@ test('clears linger_had_session on sign-out', async ({ page }) => {
   await page.route('/auth/session', async route => {
     await route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } })
   })
-  await page.route('/api/drive/entries', async route => {
-    await route.fulfill({ json: { files: [] } })
+  await page.route('/api/drive/folders?current=1', async route => {
+    await route.fulfill({ json: { folderId: 'folder-1' } })
   })
   await page.route('/api/drive/entry', async route => {
-    await route.fulfill({ status: 404, body: '' })
+    await route.fulfill({ json: { fileId: null } })
   })
-  await page.route('/api/drive/milestones**', async route => {
-    await route.fulfill({ json: { folderId: 'folder-1', fileId: null } })
-  })
+  await mockGoogleDrive(page, { entries: [] })
   await page.route('/auth/logout', async route => {
     await route.fulfill({ status: 200, body: '' })
   })

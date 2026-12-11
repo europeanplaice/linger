@@ -144,7 +144,7 @@ test.describe('HistoryModal — preview', () => {
     // Wait for all revisions to be prefetched so the next selection is a cache hit.
     await expect.poll(async () => {
       const urls = (await page.evaluate(() => window.historyHarness.calls())).map(c => c.url)
-      return ['rev-3', 'rev-2', 'rev-1'].every(id => urls.includes(`https://www.googleapis.com/drive/v3/files/file-123/revisions/${id}?alt=media`))
+      return ['rev-3', 'rev-2', 'rev-1'].every(id => urls.includes(`https://www.googleapis.com/drive/v3/files/file-123456/revisions/${id}?alt=media`))
     }).toBe(true)
 
     await page.locator('.history-revision-item').nth(1).click()
@@ -487,10 +487,11 @@ test.describe('HistoryModal — API calls', () => {
     await renderModal(page, { fileId: 'my-file-id' })
 
     const calls = await page.evaluate(() => window.historyHarness.calls())
-    expect(calls[0].url).toBe('/api/drive/revisions')
-    expect(calls[0].method).toBe('POST')
     const urls = calls.map(c => c.url)
+    expect(urls).toContain('/api/drive/folders?current=1')
+    expect(urls.some(u => u.startsWith('https://www.googleapis.com/drive/v3/files/my-file-id/revisions?'))).toBe(true)
     expect(urls).toContain('https://www.googleapis.com/drive/v3/files/my-file-id/revisions/rev-3?alt=media')
+    expect(urls).not.toContain('/api/drive/revisions')
   })
 })
 

@@ -5,7 +5,7 @@ import { activePasskeySessionHandles, durableSessionHandle } from '../../../func
 import type { BackfillProgress, BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent, DiarySyncChange } from '../../../src/types'
 import { removeDiaryEntry, saveDiaryEntry } from '../../../functions/_shared/entryMutation'
 import { mirrorCurrentEntry, mirrorEntryDelete, mirrorEntrySave } from '../../../functions/_shared/s3Settings'
-import { beginEntryUpload, cancelEntryUpload, DriveConflictError, DriveError, ensureFolder, entryUploadStatus, findEntryMeta, generateFileIds, getDiaryFileMeta, getEntryContent, getEntryMeta, inspectDriveFolder, listDriveFolders, saveEntry } from '../../../functions/_shared/drive'
+import { beginEntryUpload, cancelEntryUpload, DriveConflictError, DriveError, ensureFolder, entryUploadStatus, findEntryMeta, generateFileIds, getDiaryFileMeta, getEntryContent, getEntryMeta, saveEntry } from '../../../functions/_shared/drive'
 import type { DiaryEntry, DriveFileMeta } from '../../../functions/_shared/drive'
 import { invalidateFolderScopedS3Cache, jsonResponse, saveSession } from '../../../functions/_shared/session'
 import type { SessionData } from '../../../functions/_shared/session'
@@ -30,6 +30,7 @@ const MIGRATION_TTL_MS = 30 * 60_000
 interface WsAttachment {
   editingDate?: string | null
   importId?: string | null
+  bulkKind?: 'import' | 'migrate' | null
 }
 
 interface DiaryConnection {
@@ -44,7 +45,8 @@ function readWsAttachment(ws: WebSocket): WsAttachment {
     const record = raw as Record<string, unknown>
     const editingDate = typeof record.editingDate === 'string' && DATE_RE.test(record.editingDate) ? record.editingDate : null
     const importId = typeof record.importId === 'string' && BULK_ID_RE.test(record.importId) ? record.importId : null
-    return { editingDate, importId }
+    const bulkKind = record.bulkKind === 'migrate' ? 'migrate' : record.bulkKind === 'import' ? 'import' : null
+    return { editingDate, importId, bulkKind }
   } catch {
     return {}
   }
@@ -124,7 +126,7 @@ function parseClientMessage(raw: string): DiarySocketClientMessage | null {
     return null
   }
   if (msg.type === 'BULK_STATE') {
-    if (msg.kind === 'import' && typeof msg.operationId === 'string' && BULK_ID_RE.test(msg.operationId)
+    if ((msg.kind === 'import' || msg.kind === 'migrate') && typeof msg.operationId === 'string' && BULK_ID_RE.test(msg.operationId)
       && (msg.state === 'started' || msg.state === 'finished')) {
       const count = typeof msg.count === 'number' && Number.isFinite(msg.count) ? Math.max(0, Math.floor(msg.count)) : undefined
       return { type: 'BULK_STATE', operationId: msg.operationId, kind: msg.kind, state: msg.state, ...(count !== undefined ? { count } : {}) }
@@ -253,24 +255,25 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     })
   }
 
-  private closeRevokedSocket(socket: WebSocket): string | null {
-    const importId = this.clearSocketImport(socket)
+  private closeRevokedSocket(socket: WebSocket): { operationId: string; kind: 'import' | 'migrate' } | null {
+    const bulk = this.clearSocketImport(socket)
     try { socket.send(JSON.stringify({ type: 'SESSION_REVOKED' } satisfies DiarySocketEvent)) } catch { /* already closed */ }
     try { socket.close(4401, 'Session revoked') } catch { /* already closed */ }
-    return importId
+    return bulk
   }
 
-  private clearSocketImport(ws: WebSocket): string | null {
+  private clearSocketImport(ws: WebSocket): { operationId: string; kind: 'import' | 'migrate' } | null {
     const attachment = readWsAttachment(ws)
     if (!attachment.importId) return null
-    writeWsAttachment(ws, { ...attachment, importId: null })
-    return attachment.importId
+    const kind = attachment.bulkKind ?? 'import'
+    writeWsAttachment(ws, { ...attachment, importId: null, bulkKind: null })
+    return { operationId: attachment.importId, kind }
   }
 
-  private broadcastFinishedImports(sockets: DiaryConnection[], ids: (string | null)[]): void {
-    for (const operationId of ids) {
-      if (!operationId) continue
-      this.sendTo(sockets, serializePublicSyncEvent({ type: 'BULK_OPERATION_FINISHED', kind: 'import', operationId, count: 0 }))
+  private broadcastFinishedImports(sockets: DiaryConnection[], items: ({ operationId: string; kind: 'import' | 'migrate' } | null)[]): void {
+    for (const item of items) {
+      if (!item) continue
+      this.sendTo(sockets, serializePublicSyncEvent({ type: 'BULK_OPERATION_FINISHED', kind: item.kind, operationId: item.operationId, count: 0 }))
     }
   }
 
@@ -287,7 +290,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       .map(socket => ({ socket, handle: this.ctx.getTags(socket)[0] }))
     const active = await activePasskeySessionHandles([...new Set(sockets.map(({ handle }) => handle).filter(Boolean))], this.env)
     const authorized: DiaryConnection[] = []
-    const finishedImports: (string | null)[] = []
+    const finishedImports: ({ operationId: string; kind: 'import' | 'migrate' } | null)[] = []
     for (const connection of sockets) {
       if (!active.has(connection.handle)) finishedImports.push(this.closeRevokedSocket(connection.socket))
       else if (connection.socket.readyState === WebSocket.OPEN) authorized.push(connection)
@@ -356,7 +359,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         case 'BULK_STATE': {
           const starting = parsed.state === 'started'
           if (starting ? Boolean(attachment.importId) : attachment.importId !== parsed.operationId) return
-          writeWsAttachment(ws, { ...attachment, importId: starting ? parsed.operationId : null })
+          writeWsAttachment(ws, { ...attachment, importId: starting ? parsed.operationId : null, bulkKind: starting ? parsed.kind : null })
           const event: DiarySyncChange = starting
             ? { type: 'BULK_OPERATION_STARTED', kind: parsed.kind, operationId: parsed.operationId }
             : { type: 'BULK_OPERATION_FINISHED', kind: parsed.kind, operationId: parsed.operationId, count: parsed.count ?? 0 }
@@ -405,10 +408,15 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     try { return await run } finally { this.queued-- }
   }
 
+  private async authorizedSessionOnly(auth: DiaryWriterAuth): Promise<SessionData> {
+    // Recheck after waiting in the queue: logout must cancel queued writes.
+    return authorizedSession(this.env, auth)
+  }
+
   private async session(auth: DiaryWriterAuth): Promise<SessionData> {
     // Recheck after waiting in the queue: logout must cancel queued writes.
-    const session = await authorizedSession(this.env, auth)
-    if (!auth.accessToken || auth.expiresAt <= Date.now()) throw new Error('Google access token expired')
+    const session = await this.authorizedSessionOnly(auth)
+    if (!auth.accessToken || !auth.expiresAt || auth.expiresAt <= Date.now()) throw new Error('Google access token expired')
     session.access_token = auth.accessToken
     session.expires_at = auth.expiresAt
     session.id_token = auth.idToken
@@ -416,7 +424,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     return session
   }
 
-  private async folder(auth: DiaryWriterAuth, session: SessionData, verifyExisting = true): Promise<string> {
+  private async folder(auth: DiaryWriterAuth & { accessToken: string }, session: SessionData, verifyExisting = true): Promise<string> {
     await this.migrateLegacyMetadata(auth)
     const token = auth.accessToken
     const sessionFolderId = session.folder_id
@@ -474,7 +482,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   async ensureFolder(auth: DiaryWriterAuth): Promise<string> {
     return this.serialize(async () => {
       const session = await this.session(auth)
-      const folderId = await this.folder(auth, session)
+      const folderId = await this.folder({ ...auth, accessToken: auth.accessToken! }, session)
       // A page may close after the upload but before reporting completion.
       // Reading or opening the app still works while another tab is uploading.
       await this.recoverPendingUploads(auth, session).catch(() => {})
@@ -482,15 +490,109 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     })
   }
 
+  async getFolderId(auth: DiaryWriterAuth): Promise<string | null> {
+    return this.serialize(async () => {
+      const session = await this.authorizedSessionOnly(auth)
+      await this.migrateLegacyMetadata(auth)
+      const stored = await this.readMetadata<string>('folder', auth)
+      if (stored) {
+        if (session.folder_id !== stored) {
+          session.folder_id = stored
+          invalidateFolderScopedS3Cache(session)
+          await saveSession(auth.sessionId, session, this.env)
+        }
+        return stored
+      }
+      if (session.folder_id) {
+        await this.writeMetadata('folder', auth, session.folder_id)
+        return session.folder_id
+      }
+      return null
+    })
+  }
+
+  async claimFolder(input: DiaryWriterAuth & { folderId: string }): Promise<string> {
+    if (!input.folderId || !/^[a-zA-Z0-9_-]{1,256}$/.test(input.folderId)) {
+      throw new DriveError(400, 'FOLDER_UNAVAILABLE')
+    }
+    return this.serialize(async () => {
+      const session = await this.authorizedSessionOnly(input)
+      await this.migrateLegacyMetadata(input)
+      const stored = await this.readMetadata<string>('folder', input)
+      if (stored) {
+        if (session.folder_id !== stored) {
+          session.folder_id = stored
+          invalidateFolderScopedS3Cache(session)
+          await saveSession(input.sessionId, session, this.env)
+        }
+        return stored
+      }
+      await this.writeMetadata('folder', input, input.folderId)
+      if (session.folder_id !== input.folderId) {
+        session.folder_id = input.folderId
+        invalidateFolderScopedS3Cache(session)
+        await saveSession(input.sessionId, session, this.env)
+      }
+      return input.folderId
+    })
+  }
+
+  async invalidateFolder(input: DiaryWriterAuth & { expectedFolderId?: string }): Promise<string | null> {
+    return this.serialize(async () => {
+      const session = await this.authorizedSessionOnly(input)
+      await this.migrateLegacyMetadata(input)
+      const stored = await this.readMetadata<string>('folder', input)
+      if (input.expectedFolderId && stored && stored !== input.expectedFolderId) {
+        return stored
+      }
+      await this.ctx.storage.delete('folder')
+      if (session.folder_id) {
+        session.folder_id = undefined
+        session.changes_start_page_token = undefined
+        invalidateFolderScopedS3Cache(session)
+        await saveSession(input.sessionId, session, this.env)
+      }
+      return null
+    })
+  }
+
+  async getEntryFileIdHint(input: DiaryWriterAuth & { date: string }): Promise<string | null> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new Error('Invalid date')
+    return this.serialize(async () => {
+      await this.authorizedSessionOnly(input)
+      await this.migrateLegacyMetadata(input)
+      if (!input.vaultKey) throw new Error('Vault key required to access protected Drive metadata')
+      const dateKey = await vaultLookupKey(input.vaultKey, input.accountKey, 'diary-writer-date', input.date)
+      return (await this.readMetadata<string>(`file:v2:${dateKey}`, input)) ?? null
+    })
+  }
+
+  async markEntryDeleted(input: DiaryWriterAuth & { date: string }): Promise<void> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new Error('Invalid date')
+    return this.serialize(async () => {
+      await this.authorizedSessionOnly(input)
+      await this.migrateLegacyMetadata(input)
+      if (!input.vaultKey) throw new Error('Vault key required to access protected Drive metadata')
+      const dateKey = await vaultLookupKey(input.vaultKey, input.accountKey, 'diary-writer-date', input.date)
+      await this.ctx.storage.delete([
+        `file:v2:${dateKey}`,
+        `create:v2:${dateKey}`,
+        `${UPLOAD_RECEIPT_PREFIX}${dateKey}`,
+        `${PENDING_UPLOAD_PREFIX}${dateKey}`,
+      ])
+      this.queueSyncEvent({ type: 'DIARY_REMOVED', date: input.date }, input.sessionId)
+    })
+  }
+
   async getEntryMeta(input: DiaryWriterAuth & { date: string }): Promise<DriveFileMeta | null> {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new Error('Invalid date')
     return this.serialize(async () => {
       const session = await this.session(input)
-      await this.folder(input, session, false)
+      await this.folder({ ...input, accessToken: input.accessToken! }, session, false)
       if (!input.vaultKey) throw new Error('Vault key required to access protected Drive metadata')
       const dateKey = await vaultLookupKey(input.vaultKey, input.accountKey, 'diary-writer-date', input.date)
       const key = `file:v2:${dateKey}`
-      return this.findIndexedEntry(input, session, input.date, key)
+      return this.findIndexedEntry({ ...input, accessToken: input.accessToken! }, session, input.date, key)
     })
   }
 
@@ -499,26 +601,18 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     // account queue. Later writes queue behind the completed rebind and use its
     // new pointer.
     if (this.queued !== 0) throw new DriveError(409, 'Diary activity is in progress; try selecting the folder again')
+    if (!input.folderId || !/^[a-zA-Z0-9_-]{1,256}$/.test(input.folderId)) {
+      throw new DriveError(400, 'A Drive folder must be selected')
+    }
     return this.serialize(async () => {
-      const session = await this.session(input)
+      const session = await this.authorizedSessionOnly(input)
+      await this.migrateLegacyMetadata(input)
       if (!await this.recoverPendingUploads(input, session)) {
         throw new DriveError(409, 'Diary activity is in progress; try selecting the folder again')
       }
-      const candidates = await listDriveFolders(input.accessToken)
-      if (!candidates.some(folder => folder.id === input.folderId)) {
-        throw new DriveError(400, 'Selected folder is not available to this Google account')
-      }
-      // Recheck permissions and contents inside the writer queue, even when
-      // the client already inspected this folder.
-      const inspection = await inspectDriveFolder(input.accessToken, input.folderId)
-      if (!inspection.canAddChildren) throw new Error('FOLDER_READ_ONLY')
 
       const currentFolder = await this.readMetadata<string>('folder', input)
       if (currentFolder === input.folderId) return currentFolder
-      if (inspection.entryCount === 0 && input.allowEmpty !== true) throw new Error('FOLDER_EMPTY')
-      if (inspection.sharing !== 'private' && input.acknowledgeSharing !== inspection.sharing) {
-        throw new Error('FOLDER_SHARING_CONFIRMATION')
-      }
 
       // Clear old-folder S3 status only after the request has passed all
       // checks and the writer queue is clear. resetAllData refuses to proceed
@@ -545,16 +639,6 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       await saveSession(input.sessionId, session, this.env)
       this.queueSyncEvent({ type: 'FOLDER_CHANGED' }, input.sessionId)
       return input.folderId
-    }).catch(error => {
-      // Custom Error properties do not survive every service/DO RPC boundary.
-      // Keep expected Drive failures recognizable by the Pages handler.
-      if (error instanceof DriveError) {
-        if (error.status === 401) throw new Error('FOLDER_AUTH_EXPIRED')
-        if (error.status === 403) throw new Error('FOLDER_PERMISSION_DENIED')
-        if (error.status === 404) throw new Error('FOLDER_UNAVAILABLE')
-        if (error.status === 429) throw new Error('FOLDER_RATE_LIMITED')
-      }
-      throw error
     })
   }
 
@@ -650,7 +734,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     })
   }
 
-  private async findIndexedEntry(auth: DiaryWriterAuth, session: SessionData, date: string, key: string): Promise<DriveFileMeta | null> {
+  private async findIndexedEntry(auth: DiaryWriterAuth & { accessToken: string }, session: SessionData, date: string, key: string): Promise<DriveFileMeta | null> {
     const known = await this.readMetadata<string>(key, auth)
     if (known) {
       const meta = await this.lookupEntry(auth, session, date, known)
@@ -662,7 +746,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     return meta
   }
 
-  private async lookupEntry(auth: DiaryWriterAuth, session: SessionData, date: string, id: string): Promise<DriveFileMeta | null> {
+  private async lookupEntry(auth: DiaryWriterAuth & { accessToken: string }, session: SessionData, date: string, id: string): Promise<DriveFileMeta | null> {
     try {
       return await getDiaryFileMeta(auth.accessToken, auth.sessionId, session, this.env, id, date, { withinCoordinator: true })
     } catch (error) {
@@ -671,7 +755,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     }
   }
 
-  private async reserveEntryId(auth: DiaryWriterAuth, folderId: string, key: string): Promise<string> {
+  private async reserveEntryId(auth: DiaryWriterAuth & { accessToken: string }, folderId: string, key: string): Promise<string> {
     const reservation = await this.readMetadata<{ id: string; folderId: string }>(key, auth)
     if (reservation?.folderId === folderId) return reservation.id
     let pool = await this.readMetadata<string[]>(FILE_ID_POOL_KEY, auth) ?? []
@@ -714,8 +798,8 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         writeWsAttachment(server, { editingDate: null, importId: null })
         const operations: BulkOperation[] = []
         for (const { socket } of sockets) {
-          const operationId = readWsAttachment(socket).importId
-          if (operationId) operations.push({ operationId, kind: 'import' })
+          const att = readWsAttachment(socket)
+          if (att.importId) operations.push({ operationId: att.importId, kind: att.bulkKind ?? 'import' })
         }
         for (const key of migrations.keys()) {
           operations.push({ operationId: key.slice(MIGRATION_PREFIX.length), kind: 'migrate' })
@@ -831,11 +915,13 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       await txn.put({ [fileKey]: fileEnvelope, [receiptKey]: receiptEnvelope })
       await txn.delete([pendingKey, `create:v2:${dateKey}`])
     })
-    this.ctx.waitUntil(
-      mirrorCurrentEntry(auth.accessToken, auth.sessionId, session, this.env, upload.date)
-        .then(() => this.notifySyncEvent({ type: 'S3_STATUS_UPDATED', date: upload.date }))
-        .catch(() => {})
-    )
+    if (auth.accessToken) {
+      this.ctx.waitUntil(
+        mirrorCurrentEntry(auth.accessToken, auth.sessionId, session, this.env, upload.date)
+          .then(() => this.notifySyncEvent({ type: 'S3_STATUS_UPDATED', date: upload.date }))
+          .catch(() => {})
+      )
+    }
     this.queueSyncEvent({ type: 'DIARY_UPDATED', date: upload.date, version: result.version }, auth.sessionId)
     return result
   }

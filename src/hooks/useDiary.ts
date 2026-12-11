@@ -190,7 +190,7 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
-export function useDiary(authStatus: AuthStatus, email: string | null, onExpired: () => void, onEntriesEvicted?: (dates: string[]) => void, selectedDate?: string, googleSub: string | null = null, externalEditingDates?: readonly string[]): DiaryState {
+export function useDiary(authStatus: AuthStatus, email: string | null, onExpired: () => void, onEntriesEvicted?: (dates: string[]) => void, selectedDate?: string, googleSub: string | null = null, externalEditingDates?: readonly string[], onEntryDeleted?: (date: string) => void): DiaryState {
   const isSignedIn = authStatus === 'signedIn'
   const [loading, setLoading] = useState(false)
   const [freshListLoaded, setFreshListLoaded] = useState(false)
@@ -215,6 +215,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const replayingDraftsRef = useRef(false)
   const onExpiredRef = useLatestRef(onExpired)
   const onEvictedRef = useLatestRef(onEntriesEvicted)
+  const onEntryDeletedRef = useLatestRef(onEntryDeleted)
 
   const storageAdapter = useMemo(() => new LocalStorageAdapter(), [])
   const syncQueue = useMemo(() => new SyncQueueManager(email ?? undefined), [email])
@@ -944,6 +945,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
             if (!item.fileId || !item.baseVersion) { setDeletionCancelled(true); return true }
             await deleteEntry(item.date, scope.controller.signal, { fileId: item.fileId, baseVersion: item.baseVersion })
             if (!scope.active) return false
+            onEntryDeletedRef.current?.(item.date)
             updateCache(prev => {
               const next = new Map(prev)
               next.delete(item.date)
@@ -1069,6 +1071,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     try {
       await deleteEntry(date, scope.controller.signal, expected)
       if (!scope.active) return
+      onEntryDeletedRef.current?.(date)
       updateCache(prev => {
         const next = new Map(prev)
         next.delete(date)

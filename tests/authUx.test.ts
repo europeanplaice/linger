@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test'
 import { baseUrl } from './baseUrl'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
 import { installMockTurnstile } from './helpers/mockTurnstile'
+import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 
 test.beforeEach(async ({ page }) => {
   await installMockTurnstile(page)
@@ -95,7 +96,8 @@ test('requires a passkey again after registration and reload', async ({ page }) 
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, userId, email: 'person@example.com', googleSub: 'google-a', googleClientId: 'client' } }))
   await page.route('/auth/refresh', route => route.fulfill({ json: { accessToken: 'renewed', idToken: 'renewed-id', expiresAt: Date.now() + 3600000 } }))
   await page.route('/api/**', route => route.fulfill({ status: 404, body: '{}' }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await mockGoogleDrive(page, { entries: [] })
   await page.goto(baseUrl)
   await expect(page.getByRole('button', { name: 'Get started with a Google account' })).toHaveClass(/passkey-primary/)
   await page.getByRole('button', { name: 'Get started with a Google account' }).click()
@@ -150,7 +152,8 @@ test('opts in to skip passkey on this browser and restores after reload', async 
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, userId, email: 'person@example.com', googleSub: 'google-a', googleClientId: 'client' } }))
   await page.route('/auth/refresh', route => route.fulfill({ json: { accessToken: 'renewed', idToken: 'renewed-id', expiresAt: Date.now() + 3600000 } }))
   await page.route('/api/**', route => route.fulfill({ status: 404, body: '{}' }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await mockGoogleDrive(page, { entries: [] })
 
   await page.goto(baseUrl)
   await page.getByRole('checkbox', { name: 'Open my diary automatically next time on this browser' }).check()

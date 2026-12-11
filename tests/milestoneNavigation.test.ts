@@ -13,55 +13,38 @@ test.beforeEach(async ({ context }) => {
     localStorage.setItem('linger_autosave', 'false')
   })
   await context.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
-  await context.route('/api/drive/entries', route => route.fulfill({
-    json: {
-      folderId: 'folder-1',
-      files: [
-        { id: `${currentDate}-file`, name: `diary-${currentDate}.txt`, version: '1' },
-        { id: `${milestoneDate}-file`, name: `diary-${milestoneDate}.txt`, version: '1' },
-      ],
-    },
-  }))
-  await context.route('/api/drive/milestones**', route => route.fulfill({
-    json: { folderId: 'folder-1', fileId: 'milestones-file', isLegacy: false },
-  }))
+  await context.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await context.route('/api/drive/milestones', route => route.fulfill({ json: { ok: true } }))
   await mockGoogleDrive(context, {
-    read: id => {
-      if (id === 'milestones-file') return JSON.stringify([{ id: 'birthday', label: 'Birthday', date: milestoneDate }])
-      return id === `${milestoneDate}-file` ? 'Milestone entry' : 'Current entry'
-    },
+    entries: [
+      { id: `${currentDate}-file`, name: `diary-${currentDate}.txt`, version: '1', content: 'Current entry' },
+      { id: `${milestoneDate}-file`, name: `diary-${milestoneDate}.txt`, version: '1', content: 'Milestone entry' },
+    ],
+    milestones: [{ id: 'birthday', label: 'Birthday', date: milestoneDate }],
   })
-  await context.route('/api/drive/entry', route => {
-    const date = (route.request().postDataJSON() as { date?: string } | null)?.date
-    return route.fulfill({
-      json: {
-        meta: { id: `${date}-file`, name: `diary-${date}.txt`, version: '1' },
-      },
-    })
-  })
+  await context.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
 })
 
 test('a confirmed milestone appears in another tab through the shared encrypted cache', async ({ page, context }) => {
   let saved = false
-  let milestonesJson = JSON.stringify([{ id: 'birthday', label: 'Birthday', date: milestoneDate }])
+  let milestonesList = [{ id: 'birthday', label: 'Birthday', date: milestoneDate }]
   await mockGoogleDrive(context, {
-    read: id => {
-      if (id === 'milestones-file') return milestonesJson
-      return id === `${milestoneDate}-file` ? 'Milestone entry' : 'Current entry'
-    },
+    entries: [
+      { id: `${currentDate}-file`, name: `diary-${currentDate}.txt`, version: '1', content: 'Current entry' },
+      { id: `${milestoneDate}-file`, name: `diary-${milestoneDate}.txt`, version: '1', content: 'Milestone entry' },
+    ],
+    milestones: () => milestonesList,
     updateFile: (_fileId, body) => {
       saved = true
-      milestonesJson = body
-      return { id: 'milestones-file', name: 'milestones.json', version: '2' }
+      milestonesList = JSON.parse(body)
+      return { id: 'milestones-file-1', name: 'milestones.json', version: '2' }
     },
   })
-  await context.route('/api/drive/milestones**', route => {
-    if (route.request().method() === 'POST') {
-      return route.fulfill({ json: { ok: true } })
-    }
+  await context.route('https://www.googleapis.com/drive/v3/files/milestones-file-1?alt=media', route => {
     if (saved) return route.fulfill({ status: 503, json: { error: 'Drive reread unavailable' } })
     return route.fallback()
   })
+  await context.route('/api/drive/milestones', route => route.fulfill({ json: { ok: true } }))
   const second = await context.newPage()
   for (const tab of [page, second]) {
     await tab.goto(`${baseUrl}/#${currentDate}`)

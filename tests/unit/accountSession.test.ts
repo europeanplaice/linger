@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { apiFetch, deleteEntry } from '../../src/api/driveEntries'
+import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { accountRequest, announceAccount, AUTH_EVENT_KEY, getAccountSnapshot, matchesAuthEventAccount, readAuthEvent, setActiveAccount, subscribeAccountChanges } from '../../src/lib/accountSession'
 
 vi.mock('../../src/utils/tabSync', () => ({ broadcastMessage: vi.fn(), subscribeTabSync: () => () => {} }))
 
-beforeEach(() => { localStorage.clear(); setActiveAccount('sub:a') })
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+beforeEach(() => { localStorage.clear(); setActiveAccount('sub:a'); setOAuthCredentials({ accessToken: 'tok', idToken: 'id', expiresAt: Date.now() + 60_000 }) })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); clearOAuthCredentials() })
 
 it('captures the account for a request rather than reading the cookie account later', () => {
   const request = accountRequest()
@@ -39,10 +40,11 @@ it.each([
   const invalidated = vi.fn()
   const unsubscribe = subscribeAccountChanges(vi.fn(), invalidated)
   try {
-    await expect(method === 'DELETE' ? deleteEntry('2026-05-01') : apiFetch('/api/drive/entries')).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(method === 'DELETE' ? apiFetch('/api/drive/entry', { method: 'POST', body: JSON.stringify({ action: 'deleted', date: '2026-05-01' }) }) : apiFetch('/api/drive/folders?current=1')).rejects.toMatchObject({ name: 'AbortError' })
     expect(getAccountSnapshot().account).toBeNull()
     expect(invalidated).toHaveBeenCalledOnce()
   } finally { unsubscribe() }
+  void deleteEntry
 })
 
 it('does not return a successful body if the account changed while reading it', async () => {

@@ -6,12 +6,14 @@ export interface DiaryWriterAuth {
   vaultKey?: string // request-scoped; never persisted
   sessionId: string
   accountKey: string
-  accessToken: string
-  expiresAt: number
+  accessToken?: string
+  expiresAt?: number
   idToken?: string
 }
 
 export interface DiaryMutationInput extends DiaryWriterAuth {
+  accessToken: string
+  expiresAt: number
   date: string
   method: 'POST' | 'DELETE'
   body?: string
@@ -25,7 +27,7 @@ export interface DiaryFolderSelection extends DiaryWriterAuth {
   acknowledgeSharing?: Exclude<DiaryFolderSharing, 'private'>
 }
 
-export type DiaryUploadInput = DiaryWriterAuth & { date: string; operationId: string } & (
+export type DiaryUploadInput = DiaryWriterAuth & { accessToken: string; expiresAt: number; date: string; operationId: string } & (
   | { action: 'prepare'; origin: string; bytes: number; fileId?: string; baseVersion?: string | null; force?: boolean }
   | { action: 'complete' }
 )
@@ -68,10 +70,15 @@ export function diaryUploadResponse(result: DiaryUploadResult): Response {
 
 export interface DiaryWriterService {
   getDiaryEntryMeta(input: DiaryWriterAuth & { date: string }): Promise<DriveFileMeta | null>
+  getDiaryFolderId(input: DiaryWriterAuth): Promise<string | null>
+  claimDiaryFolder(input: DiaryWriterAuth & { folderId: string }): Promise<string>
+  invalidateDiaryFolder(input: DiaryWriterAuth & { expectedFolderId?: string }): Promise<string | null>
   ensureDiaryFolder(input: DiaryWriterAuth): Promise<string>
   selectDiaryFolder(input: DiaryFolderSelection): Promise<string>
   mutateDiaryEntry(input: DiaryMutationInput): Promise<Response>
   uploadDiaryEntry(input: DiaryUploadInput): Promise<DiaryUploadResult>
+  markEntryDeleted(input: DiaryWriterAuth & { date: string }): Promise<void>
+  getEntryFileIdHint(input: DiaryWriterAuth & { date: string }): Promise<string | null>
   issueWsTicket(input: DiaryWriterAuth): Promise<string>
   notifySyncEvent(input: DiaryWriterAuth & { event: DiarySyncChange }): Promise<void>
 }

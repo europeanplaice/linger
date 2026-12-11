@@ -12,18 +12,16 @@ test('imports unattributed milestones only after a user decision and stores them
   })
   let saves = 0
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
-  await page.route('/api/drive/entry', route => route.fulfill({ status: 404 }))
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
   await mockGoogleDrive(page, {
+    entries: [],
     createFile: () => {
       saves++
       return { id: 'milestones-file', name: 'milestones.json', version: '1' }
     },
   })
-  await page.route('/api/drive/milestones**', route => {
-    if (route.request().method() === 'POST') { return route.fulfill({ json: { ok: true } }) }
-    return route.fulfill({ json: { folderId: 'folder-1', fileId: null, isLegacy: false } })
-  })
+  await page.route('/api/drive/milestones', route => route.fulfill({ json: { ok: true } }))
   await page.goto(baseUrl)
   const button = page.getByRole('button', { name: 'Import older milestones' })
   await expect(button).toBeEnabled()
@@ -58,9 +56,9 @@ test('requires a user decision before importing older cache, diary copies, and q
     await window.diaryHarness.seedIdb([{ date: '2020-01-02', meta: { id: 'old-file', name: 'old-name', version: '1' }, content: { date: '2020-01-02', content: 'Private old cache' } }])
   })
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: [] } }))
-  await page.route('/api/drive/entry', route => route.fulfill({ status: 404 }))
-  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
+  await mockGoogleDrive(page, { entries: [] })
   await page.goto(baseUrl)
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
   const cacheNotice = page.locator('.sidebar-status').filter({ hasText: 'Older cached diary data' })

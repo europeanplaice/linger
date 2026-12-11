@@ -13,24 +13,19 @@ async function setupSearchApp(page: Page, options: { manyResults?: boolean } = {
       return { id: `search-entry-${day}`, name: `diary-2026-04-${day}.txt`, version: '1' }
     })
     : [{ id: 'search-entry-01', name: 'diary-2026-04-01.txt', version: '1' }]
-  const metaByDate = new Map(metas.map(meta => [meta.name.slice(6, 16), meta]))
-  const metaById = new Map(metas.map(meta => [meta.id, meta]))
+  const entries = metas.map(meta => ({
+    ...meta,
+    content: `alpha diary from April ${meta.name.slice(6, 16)}`,
+  }))
   await page.route('/api/**', route => route.fulfill({ status: 404, json: {} }))
   await page.route('/api/s3/entry-status', route => route.fulfill({ json: { status: 'disabled' } }))
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email: 'person@example.com', googleSub: 'person' } }))
-  await page.route('/api/drive/entries', route => route.fulfill({ json: { files: metas, folderId: 'folder-1' } }))
-  await page.route('/api/drive/milestones**', route => route.fulfill({ json: { folderId: 'folder-1', fileId: null } }))
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
   await mockGoogleDrive(page, {
-    read: id => metaById.has(id) ? `alpha diary from April ${metaById.get(id)!.name.slice(6, 16)}` : undefined,
+    entries,
     search: () => metas,
   })
-  await page.route('/api/drive/entry', route => {
-    const requestedDate = (route.request().postDataJSON() as { date?: string } | null)?.date
-    const meta = requestedDate ? metaByDate.get(requestedDate) : undefined
-    return meta
-      ? route.fulfill({ json: { meta } })
-      : route.fulfill({ status: 404, json: {} })
-  })
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
 
   await page.goto(baseUrl)
 }

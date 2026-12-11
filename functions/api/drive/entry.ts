@@ -1,12 +1,11 @@
 import type { Env, Data } from '../../_shared/session'
 import { jsonResponse } from '../../_shared/session'
-import { findCurrentEntryMeta, findEntryMeta, getDiaryFileMeta, describeDriveError, DriveError } from '../../_shared/drive'
 import { readBoundedText } from '../../_shared/requestBody'
 
 const MAX_ENTRY_REQUEST_BYTES = 4 * 1024
 
 export const onRequestPost: PagesFunction<Env, string, Data> = async (context) => {
-  const { accessToken, sessionId, session } = context.data
+  const { sessionId, session } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
   const raw = await readBoundedText(context.request, MAX_ENTRY_REQUEST_BYTES)
@@ -36,81 +35,33 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
   if (action === undefined || action === 'save') {
     return jsonResponse({ error: 'Direct Google Drive upload is required; please reload the app.' }, 410)
   }
-  if (action !== 'metadata' && action !== 'delete') {
-    return jsonResponse({ error: 'Invalid action' }, 400)
-  }
   if (body.content !== undefined) {
     return jsonResponse({ error: 'Diary content is not accepted on this endpoint' }, 400)
   }
-
-  if (action === 'metadata') {
-    try {
-      const fileIdParam = typeof body.fileId === 'string' ? body.fileId : null
-      const trustedFileId = fileIdParam && /^[a-zA-Z0-9_-]{10,200}$/.test(fileIdParam) ? fileIdParam : null
-
-      let meta = null
-      if (body.current === true) {
-        meta = await findCurrentEntryMeta(accessToken, sessionId, session, context.env, date)
-      } else if (trustedFileId) {
-        try { meta = await getDiaryFileMeta(accessToken, sessionId, session, context.env, trustedFileId, date) } catch (e) {
-          if (e instanceof DriveError && e.status === 404) return jsonResponse({ error: 'not_found' }, 404)
-          throw e
-        }
-      } else {
-        meta = await findEntryMeta(accessToken, sessionId, session, context.env, date)
-      }
-      if (!meta) return jsonResponse({ error: 'not_found' }, 404)
-
-      const ifNoneMatch = context.request.headers.get('If-None-Match')
-      if (ifNoneMatch && meta.version && ifNoneMatch === meta.version) {
-        return new Response(null, { status: 304 })
-      }
-      return jsonResponse({ meta })
-    } catch (e) {
-      if (e instanceof DriveError) {
-        if (e.status === 404) return jsonResponse({ error: 'not_found' }, 404)
-        return jsonResponse({ error: describeDriveError(e) }, e.status)
-      }
-      return jsonResponse({ error: 'Internal error' }, 500)
-    }
+  if (action === 'metadata' || action === 'delete') {
+    return jsonResponse({ error: 'Direct Google Drive access is required; please reload the app.' }, 410)
+  }
+  if (action !== 'deleted' && action !== 'file-hint') {
+    return jsonResponse({ error: 'Invalid action' }, 400)
   }
 
   const accountKey = session.user_id
   if (!accountKey) return jsonResponse({ error: 'Please sign in again' }, 401)
-  const writer = context.env.S3_WORKFLOW_SERVICE
-  if (!writer) return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
+  const service = context.env.S3_WORKFLOW_SERVICE
+  const writer = context.env.DIARY_WRITER
+  if (!service && !writer) return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
 
-  if (body.fileId !== undefined && typeof body.fileId !== 'string') {
-    return jsonResponse({ error: 'Invalid file ID' }, 400)
-  }
-  if (body.baseVersion !== undefined && body.baseVersion !== null && typeof body.baseVersion !== 'string') {
-    return jsonResponse({ error: 'Invalid baseVersion' }, 400)
-  }
-  const fileId = typeof body.fileId === 'string'
-    ? body.fileId
-    : context.request.headers.get('X-Linger-File-Id') ?? undefined
-  const baseVersion = typeof body.baseVersion === 'string'
-    ? body.baseVersion
-    : context.request.headers.get('If-Match') ?? undefined
-  if (fileId !== undefined && !/^[a-zA-Z0-9_-]{1,200}$/.test(fileId)) {
-    return jsonResponse({ error: 'Invalid file ID' }, 400)
-  }
-  if (baseVersion !== undefined && baseVersion.length > 64) {
-    return jsonResponse({ error: 'Invalid baseVersion' }, 400)
-  }
+  const auth = { sessionId, accountKey, vaultKey: session.vault_key, date }
   try {
-    return await writer.mutateDiaryEntry({
-      sessionId,
-      accountKey,
-      vaultKey: session.vault_key,
-      accessToken,
-      expiresAt: session.expires_at ?? 0,
-      idToken: context.data.idToken,
-      date,
-      method: 'DELETE',
-      fileId,
-      baseVersion,
-    })
+    if (action === 'file-hint') {
+      const fileId = service
+        ? await service.getEntryFileIdHint(auth)
+        : await writer!.getByName(accountKey).getEntryFileIdHint(auth)
+      return jsonResponse({ fileId })
+    }
+    if (service) await service.markEntryDeleted(auth)
+    else await writer!.getByName(accountKey).markEntryDeleted(auth)
+    return new Response(null, { status: 204 })
   } catch {
     return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
   }

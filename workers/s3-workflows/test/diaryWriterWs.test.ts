@@ -140,10 +140,10 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       request: new Request('https://linger.example.com/api/drive/milestones', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fileId: 'milestones-file' }),
+        body: JSON.stringify({}),
       }),
       env: pagesEnv,
-      data: { sessionId: 'session-a', accessToken: 'token-a', session },
+      data: { sessionId: 'session-a', session },
       waitUntil: (task: Promise<unknown>) => { pending.push(task) },
     } as never)
     expect(notify.status).toBe(200)
@@ -154,10 +154,9 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     const refreshed = await loadMilestones({
       request: new Request('https://linger.example.com/api/drive/milestones?metadata=1'),
       env: pagesEnv,
-      data: { sessionId: 'session-b', accessToken: 'token-b', session: { ...session } },
+      data: { sessionId: 'session-b', session: { ...session } },
     } as never)
-    expect(refreshed.status).toBe(200)
-    expect(await refreshed.json()).toEqual({ folderId: 'folder', fileId: 'milestones-file', isLegacy: false })
+    expect(refreshed.status).toBe(410)
 
     // Revocation without a logout RPC still blocks the next account broadcast.
     const closedB = new Promise<number>(resolve => {

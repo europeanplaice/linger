@@ -27,6 +27,12 @@ async function setup(context: BrowserContext, options: { blockFirstNotifications
   })
   const uploads = new Map<string, string>()
   await mockGoogleDrive(context, {
+    lookupEntry: async (entryDate) => {
+      if (entryDate !== date) return null
+      const account = await requestAccount(baseUrl)
+      if (!account) return null
+      return { id: `file-account-${account}-${entryDate}`, name: `diary-${entryDate}.txt`, version: '1' }
+    },
     read: id => {
       const account = /^file-account-([AB])-/.exec(id)?.[1]
       return account && `Account ${account} private diary`
@@ -46,8 +52,9 @@ async function setup(context: BrowserContext, options: { blockFirstNotifications
       await route.fulfill({ status: 401, json: { code: 'account_changed' }, headers: { 'X-Linger-Account-Changed': '1' } }); return
     }
     const url = new URL(route.request().url())
-    if (url.pathname.endsWith('/entries')) { await route.fulfill({ json: { files: [] } }); return }
-    if (url.pathname.endsWith('/changes')) { await route.fulfill({ json: { changes: [], newStartPageToken: 'x' } }); return }
+    if (url.pathname.endsWith('/folders') && url.searchParams.get('current') === '1') {
+      await route.fulfill({ json: { folderId: 'folder-1' } }); return
+    }
     const payload = route.request().method() === 'POST'
       ? (route.request().postDataJSON() ?? {}) as { action?: string; date?: string; operationId?: string }
       : {}
@@ -55,17 +62,15 @@ async function setup(context: BrowserContext, options: { blockFirstNotifications
     const meta = { id: `file-account-${account}-${requestDate}`, name: `diary-${requestDate}.txt`, version: '1' }
     if (route.request().method() === 'POST') {
       if (url.pathname.endsWith('/entry')) {
-        if (payload.action === 'delete') { deletions.push(requestDate); await route.fulfill({ status: 204 }); return }
-        if (requestDate !== date) { await route.fulfill({ status: 404, json: {} }); return }
-        await route.fulfill({ json: { meta } }); return
+        if (payload.action === 'deleted') { deletions.push(requestDate); await route.fulfill({ status: 204 }); return }
+        if (payload.action === 'file-hint') { await route.fulfill({ json: { fileId: null } }); return }
+        await route.fulfill({ status: 410, json: {} }); return
       }
       const { action, operationId } = payload
       if (action === 'prepare' && operationId) uploads.set(operationId, account)
       await route.fulfill({ json: action === 'prepare' ? { uploadUrl: mockUploadUrl(operationId!) } : { meta } }); return
     }
-    if (route.request().method() === 'DELETE') { deletions.push(requestDate); await route.fulfill({ status: 204 }); return }
-    if (requestDate !== date) { await route.fulfill({ status: 404, json: {} }); return }
-    await route.fulfill({ json: { meta } })
+    await route.fulfill({ status: 410, json: {} })
   })
   const first = await context.newPage()
   const second = await context.newPage()
@@ -138,12 +143,12 @@ test('server account binding rejects an old tab even when all notifications are 
 test('independent offline deletes survive and replay once across two tabs', async ({ context }) => {
   const { first, second, deletions } = await setup(context)
   await Promise.all([
-    first.evaluate(() => window.multitabHarness.queue.enqueue({ id: 'a', type: 'REMOVE', date: '2026-05-01', timestamp: 1 })),
+    first.evaluate(() => window.multitabHarness.queue.enqueue({ id: 'a', type: 'REMOVE', date: '2026-05-03', timestamp: 1 })),
     second.evaluate(() => window.multitabHarness.queue.enqueue({ id: 'b', type: 'REMOVE', date: '2026-05-02', timestamp: 2 })),
   ])
   expect((await first.evaluate(() => window.multitabHarness.queue.getPending())).map(item => item.id)).toEqual(['a', 'b'])
   await Promise.all([first.evaluate(() => window.multitabHarness.processQueue()), second.evaluate(() => window.multitabHarness.processQueue())])
-  expect(deletions.sort()).toEqual(['2026-05-01', '2026-05-02'])
+  expect(deletions.sort()).toEqual(['2026-05-02', '2026-05-03'])
   expect(await second.evaluate(() => window.multitabHarness.queue.getPending())).toEqual([])
 })
 

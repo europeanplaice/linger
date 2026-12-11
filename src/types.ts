@@ -14,6 +14,8 @@ export interface DriveFileMeta {
   name: string
   modifiedTime?: string
   version?: string
+  mimeType?: string
+  parents?: string[]
   trashed?: boolean
 }
 
@@ -61,7 +63,7 @@ export type DiarySocketEvent =
 
 export type DiarySocketClientMessage =
   | { type: 'EDITING_STATE'; date: string | null }
-  | { type: 'BULK_STATE'; operationId: string; kind: 'import'; state: 'started' | 'finished'; count?: number }
+  | { type: 'BULK_STATE'; operationId: string; kind: 'import' | 'migrate'; state: 'started' | 'finished'; count?: number }
   | { type: 'SHARE_APPENDED'; date: string }
   | { type: 'FOLDER_SHARING_REPORT'; sharing: DiaryFolderSharing }
 

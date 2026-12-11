@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EntryConflictError, useDiary } from '../../src/hooks/useDiary'
-import { TokenExpiredError } from '../../src/api/driveEntries'
+import { TokenExpiredError, clearCachedFolderId } from '../../src/api/driveEntries'
 import { clearCache as clearLegacyCache, getAllDrafts as getLegacyDrafts, deleteDraft as deleteLegacyDraft } from '../../src/lib/diaryCache'
 import { clearCache, getAllCached } from '../../src/lib/secureCache'
 import { SyncQueueManager } from '../../src/lib/syncQueue'
@@ -18,7 +18,12 @@ import { todayYmd } from '../../src/utils/date'
 const date = '2026-05-01'
 const email = 'user@example.com'
 const meta = (day = date, version = '1'): DriveFileMeta => ({
-  id: `file-${day}`, name: `diary-${day}.txt`, version,
+  id: `file-${day}`,
+  name: `diary-${day}.txt`,
+  version,
+  mimeType: 'text/plain',
+  parents: ['folder-1'],
+  trashed: false,
 })
 const entry = (day = date, version = '1', content = 'hello') => ({
   entry: { date: day, content }, meta: meta(day, version),
@@ -48,6 +53,7 @@ beforeEach(async () => {
   setActiveAccount(`email:${encodeURIComponent(email)}`, false, email)
   setOAuthCredentials({ accessToken: 'test-token', idToken: 'test-id', expiresAt: Date.now() + 60_000 })
   await clearCache()
+  clearCachedFolderId()
   await new SyncQueueManager(email).clear()
   for (const draft of await getAllDrafts(email)) await deleteDraft(draft.date, email)
   // Node's BroadcastChannel would connect unrelated jsdom tests. Actual tab
@@ -62,32 +68,61 @@ beforeEach(async () => {
   const uploads = new Map<string, Promise<Response>>()
   fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
     const url = new URL(String(input), window.location.origin)
-    if (url.pathname === '/api/drive/entries') return json({ files, folderId: 'folder-1' })
     if (url.pathname === '/api/drive/folders' && url.searchParams.get('current') === '1') return json({ folderId: 'folder-1' })
-    if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/files') return json({ files })
-    if (url.pathname === '/api/drive/changes') return json({ changes, newStartPageToken: 'tok-2' })
-    const day = url.pathname.split('/').pop()!
-    if (url.pathname === '/api/drive/entry') {
-      const payload = JSON.parse(String(init?.body ?? '{}')) as { date?: string; fileId?: string }
-      const entryDate = payload.date ?? ''
-      const requestedFileId = payload.fileId ?? null
+    if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/changes/startPageToken') {
+      return json({ startPageToken: 'tok-start' })
+    }
+    if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/changes') {
+      return json({ changes, newStartPageToken: 'tok-2' })
+    }
+    if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/files') {
+      const q = url.searchParams.get('q') ?? ''
+      const dateMatch = q.match(/name='diary-(\d{4}-\d{2}-\d{2})\.(?:md|txt)'/)
+      if (dateMatch) {
+        const entryDate = dateMatch[1]
+        const response = await read(entryDate)
+        if (response.status === 404) return json({ files: [] })
+        if (!response.ok) return response
+        const loaded = await response.json() as LoadedDiaryEntry
+        contents.set(loaded.meta.id, loaded.entry.content)
+        return json({ files: [loaded.meta] })
+      }
+      return json({ files })
+    }
+    if (url.origin === 'https://www.googleapis.com' && url.pathname.startsWith('/drive/v3/files/')) {
+      const requestedFileId = url.pathname.slice('/drive/v3/files/'.length)
+      if (requestedFileId === 'folder-1') {
+        return json({ id: 'folder-1', name: 'linger_diary', mimeType: 'application/vnd.google-apps.folder', trashed: false })
+      }
+      if (init?.method === 'PATCH') {
+        return json({ id: requestedFileId })
+      }
+      if (url.searchParams.get('alt') === 'media') {
+        await pendingReads.get(requestedFileId)
+        return new Response(contents.get(requestedFileId))
+      }
+      const entryDate = requestedFileId.startsWith('file-20')
+        ? requestedFileId.slice('file-'.length)
+        : (files.find(f => f.id === requestedFileId)?.name.match(/diary-(\d{4}-\d{2}-\d{2})/)?.[1] ?? date)
       let releaseRead!: () => void
       const readGate = new Promise<void>(resolve => { releaseRead = resolve })
-      if (requestedFileId) pendingReads.set(requestedFileId, readGate)
+      pendingReads.set(requestedFileId, readGate)
       try {
         const response = await read(entryDate)
         if (!response.ok) return response
         const loaded = await response.json() as LoadedDiaryEntry
         contents.set(loaded.meta.id, loaded.entry.content)
-        return json({ meta: loaded.meta })
+        return json(loaded.meta)
       } finally {
         releaseRead()
-        if (requestedFileId && pendingReads.get(requestedFileId) === readGate) pendingReads.delete(requestedFileId)
+        if (pendingReads.get(requestedFileId) === readGate) pendingReads.delete(requestedFileId)
       }
     }
-    if (url.pathname.startsWith('/drive/v3/files/')) {
-      await pendingReads.get(day)
-      return new Response(contents.get(day))
+    if (url.pathname === '/api/drive/entry') {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { action?: string }
+      if (payload.action === 'deleted') return new Response(null, { status: 204 })
+      if (payload.action === 'file-hint') return json({ fileId: null })
+      return json({ error: 'unexpected action' }, 400)
     }
     if (url.pathname === '/api/drive/upload') {
       const { action, date: uploadDate, operationId, ...metadata } = JSON.parse(String(init?.body))
@@ -145,7 +180,13 @@ describe('useDiary HTTP and storage integration', () => {
     const list = deferred<Response>()
     const reading = deferred<Response>()
     const originalFetch = fetchMock.getMockImplementation()!
-    fetchMock.mockImplementation((input, init) => String(input) === '/api/drive/entries' ? list.promise : originalFetch(input, init))
+    fetchMock.mockImplementation((input, init) => {
+      const url = new URL(String(input), window.location.origin)
+      if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/files' && !(url.searchParams.get('q') ?? '').includes("name='diary-")) {
+        return list.promise
+      }
+      return originalFetch(input, init)
+    })
     read.mockReturnValue(reading.promise)
     const { result } = renderHook(() => useDiary('signedIn', email, vi.fn()))
     await waitFor(() => expect(read).toHaveBeenCalledExactlyOnceWith(today))
@@ -317,8 +358,7 @@ describe('useDiary HTTP and storage integration', () => {
       expect(await result.current.getContent(date, { forceNetwork: true })).toEqual(entry(date, '2', 'fresh text'))
     })
     expect(fetchMock).toHaveBeenCalledTimes(2)
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/entry')
-    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ action: 'metadata', date, fileId: meta().id })
+    expect(fetchMock.mock.calls[0][0]).toContain(`https://www.googleapis.com/drive/v3/files/${meta().id}?fields=`)
     fetchMock.mockClear()
     await act(async () => {
       expect((await result.current.getContent(date))?.entry.content).toBe('fresh text')
@@ -345,10 +385,10 @@ describe('useDiary HTTP and storage integration', () => {
       hintedLookup.resolve(json(null, 404))
       expect(await reading).toEqual(replacement)
     })
-    expect(fetchMock).toHaveBeenCalledWith('/api/drive/entry', expect.objectContaining({
-      method: 'POST',
-      body: JSON.stringify({ action: 'metadata', date }),
-    }))
+    expect(fetchMock.mock.calls.some(([url]) => (
+      String(url).startsWith('https://www.googleapis.com/drive/v3/files?q=')
+      && decodeURIComponent(String(url)).includes(`name='diary-${date}.txt'`)
+    ))).toBe(true)
     expect(await result.current.getContent(date)).toEqual(replacement)
   })
 
@@ -383,7 +423,7 @@ describe('useDiary HTTP and storage integration', () => {
     let reading!: ReturnType<typeof result.current.getContent>
     act(() => { reading = result.current.getContent(date, { forceNetwork: true }) })
     await waitFor(() => expect(read).toHaveBeenCalledOnce())
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    read.mockResolvedValueOnce(json(entry()))
     await act(async () => { await result.current.remove(date) })
     await act(async () => {
       delayed.resolve(json(entry()))
@@ -562,7 +602,7 @@ describe('useDiary HTTP and storage integration', () => {
     await act(async () => { await result.current.refreshEntries() })
     expect(result.current.dates).toEqual(['2026-05-03', '2026-05-02', date])
     expect(fetchMock).toHaveBeenCalledOnce()
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/changes')
+    expect(fetchMock.mock.calls[0][0]).toContain('https://www.googleapis.com/drive/v3/changes?pageToken=tok-start')
     await waitFor(async () => expect((await getAllCached()).map(cached => cached.date).sort()).toEqual([date, '2026-05-02', '2026-05-03']))
   })
 
@@ -571,7 +611,7 @@ describe('useDiary HTTP and storage integration', () => {
     await act(async () => { await result.current.refreshEntries() })
     expect(result.current.dates).toEqual([date])
     expect(fetchMock).toHaveBeenCalledOnce()
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/changes')
+    expect(fetchMock.mock.calls[0][0]).toContain('https://www.googleapis.com/drive/v3/changes?pageToken=tok-start')
   })
 
   it('applies socket updates and deletions without consuming the shared cursor', async () => {
@@ -579,9 +619,11 @@ describe('useDiary HTTP and storage integration', () => {
     read.mockResolvedValueOnce(json(entry(date, '2')))
     await act(async () => { await result.current.refreshSocketEntries(date) })
     expect(result.current.dates).toEqual([date])
-    expect(fetchMock.mock.calls.map(([url, init]) => ({ url, body: JSON.parse(String(init?.body)) }))).toEqual([
-      { url: '/api/drive/entry', body: { action: 'metadata', date, current: true } },
+    expect(fetchMock.mock.calls[0]).toEqual([
+      '/api/drive/entry',
+      expect.objectContaining({ body: JSON.stringify({ action: 'file-hint', date }) }),
     ])
+    expect(fetchMock.mock.calls[1][0]).toContain('https://www.googleapis.com/drive/v3/files?q=')
     await waitFor(async () => expect((await getAllCached())[0]?.meta.version).toBe('2'))
 
     await act(async () => { await result.current.refreshSocketEntries(date) })
@@ -595,8 +637,8 @@ describe('useDiary HTTP and storage integration', () => {
     await act(async () => { await result.current.refreshSocketEntries() })
     expect(result.current.dates).toEqual(['2026-05-02'])
     expect(fetchMock).toHaveBeenCalledOnce()
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/entries')
-    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Linger-Changes-Baseline')).toBe('skip')
+    expect(fetchMock.mock.calls[0][0]).toContain('https://www.googleapis.com/drive/v3/files?q=')
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/changes/'))).toBe(false)
   })
 
   it('rebuilds the stored list from the selected folder after a folder change', async () => {
@@ -607,7 +649,10 @@ describe('useDiary HTTP and storage integration', () => {
 
     expect(result.current.dates).toEqual([newDate])
     expect((await getAllCached()).map(entry => entry.date)).toEqual([newDate])
-    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Linger-Current-Folder')).toBe('1')
+    const urls = fetchMock.mock.calls.map(([url]) => String(url))
+    expect(urls).toContain('/api/drive/folders?current=1')
+    expect(urls.some(u => u.includes('https://www.googleapis.com/drive/v3/files/folder-1?fields='))).toBe(true)
+    expect(urls.some(u => u.includes('https://www.googleapis.com/drive/v3/files?q='))).toBe(true)
   })
 
   it.each(['same', 'updated', 'removed'] as const)('reconciles %s cached content and reports evictions', async kind => {
@@ -713,24 +758,29 @@ describe('useDiary HTTP and storage integration', () => {
     let changed!: boolean
     await act(async () => { changed = await result.current.refreshEntries() })
     expect(changed).toBe(false)
-    expect(fetchMock.mock.calls[0][0]).toBe('/api/drive/changes')
+    expect(fetchMock.mock.calls[0][0]).toContain('https://www.googleapis.com/drive/v3/changes?pageToken=tok-start')
 
     changes = [{ fileId: meta('2026-05-02').id, removed: false, file: meta('2026-05-02') }]
     await act(async () => { changed = await result.current.refreshEntries() })
     expect(changed).toBe(true)
-    expect(fetchMock.mock.calls[1][0]).toBe('/api/drive/changes?pageToken=tok-2')
+    expect(fetchMock.mock.calls[1][0]).toContain('https://www.googleapis.com/drive/v3/changes?pageToken=tok-2')
   })
 
   it('performs a full entry list refresh when changes reports a reset token', async () => {
     const { result } = await start([meta()])
     const baseImpl = fetchMock.getMockImplementation()!
+    let startTokenCount = 0
     fetchMock.mockImplementation(async (input, init) => {
       const url = new URL(String(input), window.location.origin)
-      if (url.pathname === '/api/drive/changes') {
-        return json({ changes: [], newStartPageToken: 'tok-reset', reset: true })
+      if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/changes') {
+        return json({ error: 'Invalid pageToken' }, 400)
       }
-      if (url.pathname === '/api/drive/entries') {
-        return json({ files: [meta(), meta('2026-05-03')], folderId: 'folder-1', startPageToken: 'tok-listed' })
+      if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/changes/startPageToken') {
+        startTokenCount += 1
+        return json({ startPageToken: startTokenCount === 1 ? 'tok-reset' : 'tok-listed' })
+      }
+      if (url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/files') {
+        return json({ files: [meta(), meta('2026-05-03')] })
       }
       return baseImpl(input, init)
     })
@@ -742,7 +792,7 @@ describe('useDiary HTTP and storage integration', () => {
 
     fetchMock.mockImplementation(baseImpl)
     await act(async () => { await result.current.refreshEntries() })
-    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/drive/changes?pageToken=tok-listed')
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toContain('https://www.googleapis.com/drive/v3/changes?pageToken=tok-listed')
   })
 
   it('skips replaying drafts for dates actively edited in a sibling tab', async () => {

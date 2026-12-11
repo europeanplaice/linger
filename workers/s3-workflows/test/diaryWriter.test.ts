@@ -208,58 +208,61 @@ describe('account-scoped diary mutations', () => {
     expect(await openVaultValue<string>(auth.vaultKey, auth.accountKey, 'diary-writer:folder', stored!)).toBe(folderId)
   })
 
-  it('rejects a folder id that is not visible to the authenticated Google account', async () => {
+  it('updates folder pointer token-free without calling Drive APIs and keeps S3 index clean on selectDiaryFolder', async () => {
     const { auth, service } = await account()
-    vi.mocked(drive.listDriveFolders).mockResolvedValue([{ id: 'visible-folder', name: 'Diary' }])
-    await expect(service.selectDiaryFolder({ ...auth, folderId: 'another-account-folder' })).rejects.toThrow('not available')
-  })
-
-  it('rejects visible IDs that resolve to a file or a trashed folder', async () => {
-    const { auth, service } = await account()
-    vi.mocked(drive.listDriveFolders).mockResolvedValue([{ id: 'bad-folder', name: 'Diary' }])
-    vi.mocked(drive.getEntryMeta)
-      .mockResolvedValueOnce({ id: 'bad-folder', name: 'diary.txt', mimeType: 'text/plain' })
-      .mockResolvedValueOnce({ id: 'bad-folder', name: 'Diary', mimeType: 'application/vnd.google-apps.folder', trashed: true })
-    await expect(service.selectDiaryFolder({ ...auth, folderId: 'bad-folder' })).rejects.toThrow('available Drive folder')
-    await expect(service.selectDiaryFolder({ ...auth, folderId: 'bad-folder' })).rejects.toThrow('available Drive folder')
-  })
-
-
-  it('requires empty-folder confirmation and preserves the current pointer and backup index on rejection', async () => {
-    const { auth, service } = await account()
-    const previous = await service.ensureDiaryFolder(auth)
     const index = env.S3_SYNC_INDEX.getByName(auth.accountKey)
     await index.updateProtectedEntry(auth, date, 'pending', '7', new Date().toISOString())
-    vi.mocked(drive.listDriveFolders).mockResolvedValue([{ id: 'empty', name: 'Empty' }])
-    vi.mocked(drive.inspectDriveFolder).mockResolvedValue({ id: 'empty', name: 'Empty', canAddChildren: true, sharing: 'private', entryCount: 0, firstEntryDate: null, lastEntryDate: null })
-    await expect(service.selectDiaryFolder({ ...auth, folderId: 'empty' })).rejects.toThrow('FOLDER_EMPTY')
-    expect((await getSession(auth.sessionId, env, auth.vaultKey))!.folder_id).toBe(previous)
-    expect(await index.getProtectedEntry(auth, date)).not.toBeNull()
-    expect(await service.selectDiaryFolder({ ...auth, folderId: 'empty', allowEmpty: true })).toBe('empty')
-    expect((await getSession(auth.sessionId, env, auth.vaultKey))!.folder_id).toBe('empty')
-  })
 
-  it('rechecks write permissions before changing any folder or backup state', async () => {
-    const { auth, service } = await account()
-    const previous = await service.ensureDiaryFolder(auth)
-    vi.mocked(drive.listDriveFolders).mockResolvedValue([{ id: 'readonly', name: 'Read only' }])
-    vi.mocked(drive.inspectDriveFolder).mockResolvedValue({ id: 'readonly', name: 'Read only', canAddChildren: false, sharing: 'private', entryCount: 1, firstEntryDate: date, lastEntryDate: date })
-    await expect(service.selectDiaryFolder({ ...auth, folderId: 'readonly', allowEmpty: true })).rejects.toThrow('FOLDER_READ_ONLY')
-    expect((await getSession(auth.sessionId, env, auth.vaultKey))!.folder_id).toBe(previous)
-  })
-
-  it('requires confirmation matching the current sharing status before changing folders', async () => {
-    const { auth, service } = await account()
-    const previous = await service.ensureDiaryFolder(auth)
-    vi.mocked(drive.listDriveFolders).mockResolvedValue([{ id: 'shared-folder', name: 'Shared' }])
-    vi.mocked(drive.inspectDriveFolder).mockResolvedValue({
-      id: 'shared-folder', name: 'Shared', sharing: 'shared', canAddChildren: true, entryCount: 1,
-      firstEntryDate: date, lastEntryDate: date,
+    const selected = await service.selectDiaryFolder({
+      sessionId: auth.sessionId,
+      accountKey: auth.accountKey,
+      vaultKey: auth.vaultKey,
+      folderId: 'chosen-folder',
     })
-    await expect(service.selectDiaryFolder({ ...auth, folderId: 'shared-folder' })).rejects.toThrow('FOLDER_SHARING_CONFIRMATION')
-    await expect(service.selectDiaryFolder({ ...auth, folderId: 'shared-folder', acknowledgeSharing: 'unknown' })).rejects.toThrow('FOLDER_SHARING_CONFIRMATION')
-    expect((await getSession(auth.sessionId, env, auth.vaultKey))!.folder_id).toBe(previous)
-    expect(await service.selectDiaryFolder({ ...auth, folderId: 'shared-folder', acknowledgeSharing: 'shared' })).toBe('shared-folder')
+    expect(selected).toBe('chosen-folder')
+    expect(drive.listDriveFolders).not.toHaveBeenCalled()
+    expect(drive.inspectDriveFolder).not.toHaveBeenCalled()
+    expect((await getSession(auth.sessionId, env, auth.vaultKey))!.folder_id).toBe('chosen-folder')
+    expect(await index.getProtectedEntry(auth, date)).toBeNull()
+  })
+
+  it('supports token-free getDiaryFolderId, atomic first-writer claimDiaryFolder, and matching invalidateDiaryFolder', async () => {
+    const { auth, service } = await account()
+    const tokenFree = { sessionId: auth.sessionId, accountKey: auth.accountKey, vaultKey: auth.vaultKey }
+
+    expect(await service.getDiaryFolderId(tokenFree)).toBeNull()
+    expect(await service.claimDiaryFolder({ ...tokenFree, folderId: 'folder-first' })).toBe('folder-first')
+    expect(await service.claimDiaryFolder({ ...tokenFree, folderId: 'folder-second' })).toBe('folder-first')
+    expect(await service.getDiaryFolderId(tokenFree)).toBe('folder-first')
+
+    // Mismatched invalidation leaves the current folder intact
+    await service.invalidateDiaryFolder({ ...tokenFree, expectedFolderId: 'folder-other' })
+    expect(await service.getDiaryFolderId(tokenFree)).toBe('folder-first')
+
+    // Matching invalidation clears it so a new folder can be claimed
+    await service.invalidateDiaryFolder({ ...tokenFree, expectedFolderId: 'folder-first' })
+    expect(await service.getDiaryFolderId(tokenFree)).toBeNull()
+    expect(await service.claimDiaryFolder({ ...tokenFree, folderId: 'folder-replacement' })).toBe('folder-replacement')
+  })
+
+  it('tracks fileId hints and token-free markEntryDeleted without calling Drive APIs', async () => {
+    const { auth, service, input, writer } = await account()
+    const saved = await (await service.mutateDiaryEntry(input('hello'))).json() as DriveFileMeta
+    const tokenFree = { sessionId: auth.sessionId, accountKey: auth.accountKey, vaultKey: auth.vaultKey, date }
+
+    expect(await service.getEntryFileIdHint(tokenFree)).toBe(saved.id)
+
+    vi.mocked(drive.trashEntry).mockClear()
+    await service.markEntryDeleted(tokenFree)
+    expect(drive.trashEntry).not.toHaveBeenCalled()
+    expect(await service.getEntryFileIdHint(tokenFree)).toBeNull()
+
+    const dateKey = await vaultLookupKey(auth.vaultKey, auth.accountKey, 'diary-writer-date', date)
+    const remaining = await runInDurableObject(writer, async (_instance: DiaryWriter, state) => ({
+      file: await state.storage.get(`file:v2:${dateKey}`),
+      create: await state.storage.get(`create:v2:${dateKey}`),
+    }))
+    expect(remaining).toEqual({ file: undefined, create: undefined })
   })
 
   it('rejects a folder selection with credentials for a different account', async () => {

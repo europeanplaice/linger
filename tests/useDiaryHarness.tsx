@@ -9,6 +9,7 @@ import type { CachedEntry } from '../src/lib/diaryCache'
 import type { DiaryExportResult, LoadedDiaryEntry } from '../src/types'
 import type { ImportResult } from '../src/hooks/useDiary'
 import { setOAuthCredentials } from '../src/lib/oauthCredentials'
+import { clearCachedFolderId } from '../src/api/driveEntries'
 import { mockUploadUrl } from './helpers/mockGoogleDrive'
 import { todayYmd } from '../src/utils/date'
 
@@ -20,6 +21,7 @@ type QueuedResponse = { status: number; body: unknown; delayMs?: number }
 const fetchCalls: FetchCall[] = []
 const queue: QueuedResponse[] = []
 const contentById = new Map<string, string>()
+const pendingReads = new Map<string, Promise<void>>()
 const uploadById = new Map<string, unknown>()
 let startupToday: QueuedResponse | undefined
 let startupList: QueuedResponse | undefined
@@ -27,31 +29,108 @@ const evictedCalls: string[][] = []
 let currentEmail: string | null = 'user@example.com'
 let _setSelectedDate: ((date: string | undefined) => void) | null = null
 
+const normalizeDriveFile = (file: Record<string, unknown>) => ({
+  mimeType: 'text/plain',
+  parents: ['folder-1'],
+  trashed: false,
+  ...file,
+})
+
 globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input)
   const body = typeof init?.body === 'string' ? init.body : undefined
-  if (url.startsWith('https://www.googleapis.com/drive/v3/files/')) {
-    const id = new URL(url).pathname.split('/').pop()!
-    const text = contentById.get(id)
-    return new Response(text, { status: text === undefined ? 404 : 200 })
+  if (url === '/api/drive/folders?current=1') {
+    return Response.json({ folderId: 'folder-1' })
+  }
+  if (url.startsWith('https://www.googleapis.com/drive/v3/changes/startPageToken')) {
+    return Response.json({ startPageToken: 'tok-start' })
   }
   if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files')) return new Response(null, { status: 200 })
+
+  const parsedUrl = new URL(url, window.location.origin)
+  if (parsedUrl.origin === 'https://www.googleapis.com' && parsedUrl.pathname.startsWith('/drive/v3/files/')) {
+    const id = decodeURIComponent(parsedUrl.pathname.slice('/drive/v3/files/'.length))
+    if (id === 'folder-1' && parsedUrl.searchParams.has('fields')) {
+      return Response.json({ id: 'folder-1', name: 'linger_diary', mimeType: 'application/vnd.google-apps.folder', trashed: false })
+    }
+    if (init?.method === 'PATCH') {
+      return Response.json({ id })
+    }
+    if (parsedUrl.searchParams.get('alt') === 'media') {
+      await pendingReads.get(id)
+      const text = contentById.get(id)
+      return new Response(text, { status: text === undefined ? 404 : 200 })
+    }
+    if (parsedUrl.searchParams.has('fields')) {
+      const dateMatch = id.match(/^file-(\d{4}-\d{2}-\d{2})$/)
+      fetchCalls.push({ url, method: 'GET', body: dateMatch ? JSON.stringify({ date: dateMatch[1] }) : undefined })
+      let releaseRead!: () => void
+      const readGate = new Promise<void>(resolve => { releaseRead = resolve })
+      pendingReads.set(id, readGate)
+      try {
+        const resp = dateMatch?.[1] === todayYmd() && startupToday
+          ? (() => { const r = startupToday; startupToday = undefined; return r })()
+          : queue.shift()
+        if (!resp) throw new Error(`Unexpected fetch: ${url}`)
+        if (resp.delayMs) await new Promise(r => setTimeout(r, resp.delayMs))
+        if (resp.status === 200) {
+          const loaded = resp.body as LoadedDiaryEntry
+          contentById.set(loaded.meta.id, loaded.entry.content)
+          return Response.json(normalizeDriveFile(loaded.meta as unknown as Record<string, unknown>))
+        }
+        return Response.json(resp.body ?? null, { status: resp.status })
+      } finally {
+        releaseRead()
+        if (pendingReads.get(id) === readGate) pendingReads.delete(id)
+      }
+    }
+  }
+
+  if (parsedUrl.origin === 'https://www.googleapis.com' && parsedUrl.pathname === '/drive/v3/files') {
+    const q = parsedUrl.searchParams.get('q') ?? ''
+    const dateMatch = q.match(/name='diary-(\d{4}-\d{2}-\d{2})\.(?:md|txt)'/)
+    if (dateMatch) {
+      fetchCalls.push({ url, method: 'GET', body: JSON.stringify({ date: dateMatch[1] }) })
+      const resp = dateMatch[1] === todayYmd() && startupToday
+        ? (() => { const r = startupToday; startupToday = undefined; return r })()
+        : queue.shift()
+      if (!resp) throw new Error(`Unexpected fetch: ${url}`)
+      if (resp.delayMs) await new Promise(r => setTimeout(r, resp.delayMs))
+      if (resp.status === 404) return Response.json({ files: [] })
+      if (resp.status === 200) {
+        const loaded = resp.body as LoadedDiaryEntry
+        contentById.set(loaded.meta.id, loaded.entry.content)
+        return Response.json({ files: [normalizeDriveFile(loaded.meta as unknown as Record<string, unknown>)] })
+      }
+      return Response.json(resp.body ?? null, { status: resp.status })
+    }
+    fetchCalls.push({ url, method: 'GET', body })
+    const resp = !q.includes('fullText contains') && startupList
+      ? (() => { const r = startupList; startupList = undefined; return r })()
+      : queue.shift()
+    if (!resp) throw new Error(`Unexpected fetch: ${url}`)
+    if (resp.delayMs) await new Promise(r => setTimeout(r, resp.delayMs))
+    if (resp.status === 200 && resp.body && typeof resp.body === 'object' && 'files' in resp.body) {
+      const files = ((resp.body as { files?: Array<Record<string, unknown>> }).files ?? []).map(normalizeDriveFile)
+      return Response.json({ ...(resp.body as Record<string, unknown>), files })
+    }
+    return Response.json(resp.body ?? null, { status: resp.status })
+  }
+
+  if (url === '/api/drive/entry') {
+    const entryPayload = JSON.parse(body ?? '{}') as { action?: string }
+    if (entryPayload.action === 'file-hint') return Response.json({ fileId: null })
+    if (entryPayload.action === 'deleted') return new Response(null, { status: 204 })
+  }
+
   const upload = url === '/api/drive/upload' ? JSON.parse(body ?? '{}') : undefined
-  const entryPayload = url === '/api/drive/entry' ? JSON.parse(body ?? '{}') as { date?: string } : undefined
   if (upload?.action === 'complete') {
     const meta = uploadById.get(upload.operationId)
     uploadById.delete(upload.operationId)
     return Response.json({ meta })
   }
   fetchCalls.push({ url, method: String(init?.method ?? 'GET'), body })
-  let resp: QueuedResponse | undefined
-  if (url === '/api/drive/entries' && startupList) {
-    resp = startupList
-    startupList = undefined
-  } else if (entryPayload?.date === todayYmd() && startupToday) {
-    resp = startupToday
-    startupToday = undefined
-  } else resp = queue.shift()
+  const resp = queue.shift()
   if (!resp) throw new Error(`Unexpected fetch: ${String(input)}`)
   if (resp.delayMs) {
     await new Promise(r => setTimeout(r, resp.delayMs))
@@ -64,16 +143,8 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     if (resp.status === 409) {
       const { conflict } = resp.body as { conflict: LoadedDiaryEntry | null }
       if (conflict) contentById.set(conflict.meta.id, conflict.entry.content)
-      return Response.json({ conflict: conflict?.meta ?? null }, { status: 409 })
+      return Response.json({ conflict: conflict ? normalizeDriveFile(conflict.meta as unknown as Record<string, unknown>) : null }, { status: 409 })
     }
-  }
-  if (resp.status === 200 && url === '/api/drive/entry') {
-    const loaded = resp.body as LoadedDiaryEntry
-    contentById.set(loaded.meta.id, loaded.entry.content)
-    return Response.json({ meta: loaded.meta })
-  }
-  if (resp.status === 200 && url === '/api/drive/entries' && resp.body && typeof resp.body === 'object' && !('folderId' in resp.body)) {
-    return Response.json({ folderId: 'folder-1', ...(resp.body as Record<string, unknown>) })
   }
   if (resp.status === 304) return new Response(null, { status: 304 })
   return Response.json(resp.body ?? null, { status: resp.status })
@@ -130,6 +201,7 @@ window.diaryHarness = {
   calls: () => [...fetchCalls],
   clearCalls: () => fetchCalls.splice(0),
   start: async () => {
+    clearCachedFolderId()
     // The initial list and today read can arrive in either order, or today's
     // read can be served by cache. Keep their fixtures separate from the FIFO.
     if (queue[0]?.status === 404 && queue[1]?.status === 200) {
@@ -199,6 +271,7 @@ window.diaryHarness = {
   },
   progressCalls: () => [...progressCalls],
   resetFolderState: () => {
+    clearCachedFolderId()
     contentById.clear()
     uploadById.clear()
     queue.splice(0)

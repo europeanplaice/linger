@@ -27,8 +27,8 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('account binding before private handlers', () => {
   it.each([
-    ['GET', '/api/drive/entries'], ['POST', '/api/drive/entry'],
-    ['POST', '/api/drive/upload'], ['PUT', '/api/drive/milestones'],
+    ['GET', '/api/drive/folders?current=1'], ['POST', '/api/drive/entry'],
+    ['POST', '/api/drive/upload'], ['POST', '/api/drive/milestones'],
     ['PUT', '/api/s3/settings'], ['POST', '/api/s3/restore'],
   ])('rejects account A intent with account B cookies for %s %s', async (method, path) => {
     const ctx = await context(path, method, 'sub:account-A')
