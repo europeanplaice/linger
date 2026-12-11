@@ -108,7 +108,41 @@ export async function getStoredFolderId(signal?: AbortSignal): Promise<string | 
   return folderId
 }
 
+let pendingFolderResolution: { key: string; promise: Promise<string> } | null = null
+
 export async function resolveCurrentFolderId(
+  signal?: AbortSignal,
+  refresh = false,
+  forceVerify = false,
+): Promise<string> {
+  signal?.throwIfAborted()
+  const existingCached = getCachedFolderId()
+  if (!refresh && !forceVerify && existingCached) {
+    return existingCached
+  }
+
+  // Concurrent callers (e.g. the initial entry list and milestone load on a
+  // fresh account) must share one search/create/claim sequence. Without
+  // this, each caller can create its own diary folder before any of them
+  // claims one, leaving duplicate folders behind if the loser's cleanup
+  // trash fails.
+  const key = `${folderCacheKey()}:${refresh ? 'r' : ''}${forceVerify ? 'v' : ''}`
+  if (pendingFolderResolution?.key === key) {
+    const folderId = await pendingFolderResolution.promise
+    signal?.throwIfAborted()
+    return folderId
+  }
+
+  const promise = resolveCurrentFolderIdUncached(signal, refresh, forceVerify)
+  pendingFolderResolution = { key, promise }
+  try {
+    return await promise
+  } finally {
+    if (pendingFolderResolution?.promise === promise) pendingFolderResolution = null
+  }
+}
+
+async function resolveCurrentFolderIdUncached(
   signal?: AbortSignal,
   refresh = false,
   forceVerify = false,
@@ -889,7 +923,6 @@ export interface MigrateExtensionsResult {
 
 export interface MigrateExtensionsOptions {
   onBulkState?: (state: 'started' | 'finished', operationId: string, count?: number) => void
-  s3Enabled?: boolean
 }
 
 const MIGRATION_REFRESH_MS = 5 * 60_000
@@ -929,8 +962,11 @@ export async function migrateExtensions(options?: MigrateExtensionsOptions): Pro
     options?.onBulkState?.('finished', operationId, migratedDates.length)
   }
 
+  // Always let the server decide: it re-reads the S3 config authoritatively
+  // and rejects when backup is disabled. Gating on this client's possibly
+  // still-loading enabled flag would silently skip the re-mirror.
   let s3Resyncing = false
-  if (migratedDates.length > 0 && options?.s3Enabled) {
+  if (migratedDates.length > 0) {
     try {
       await apiFetch('/api/s3/resync', {
         method: 'POST',

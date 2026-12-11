@@ -4,7 +4,9 @@ import { canRecoverLegacyOwner, LEGACY_QUEUE_KEY, LEGACY_QUEUE_OWNER_KEY, readLe
 
 export interface QueueItem {
   id: string
-  type: 'SAVE' | 'REMOVE'
+  // S3_REMOVE: the Drive entry is already deleted; only its S3 mirror
+  // deletion still needs to be replayed.
+  type: 'SAVE' | 'REMOVE' | 'S3_REMOVE'
   date: string
   content?: string
   baseVersion?: string | null
@@ -18,7 +20,7 @@ function validItem(value: unknown): value is QueueItem {
   if (!value || typeof value !== 'object') return false
   const item = value as Partial<QueueItem>
   return typeof item.id === 'string' && typeof item.date === 'string' &&
-    (item.type === 'SAVE' || item.type === 'REMOVE') && typeof item.timestamp === 'number'
+    (item.type === 'SAVE' || item.type === 'REMOVE' || item.type === 'S3_REMOVE') && typeof item.timestamp === 'number'
 }
 
 export class SyncQueueManager {

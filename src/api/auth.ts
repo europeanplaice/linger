@@ -1,5 +1,5 @@
 import { accountRequest, invalidateAccount } from '../lib/accountSession'
-import { clearOAuthCredentials, getAccessToken, getIdToken, setOAuthCredentials } from '../lib/oauthCredentials'
+import { clearOAuthCredentials, getAccessToken, getIdToken, setOAuthCredentials, type OAuthCredentials } from '../lib/oauthCredentials'
 import { clearVaultKey, getVaultRevision, getVaultUserId, setVaultKeyHeader } from '../lib/passkeyVault'
 import { AuthFlowError } from '../lib/authFeedback'
 import { rememberPasskeyRegistration } from '../lib/passkeyRegistrationHistory'
@@ -123,20 +123,31 @@ function googlePopup(options: GoogleSignInOptions, retirePrevious = false): Prom
       }
       if (receivedCredential) return
       receivedCredential = true
-      try { setOAuthCredentials({ accessToken: credential.accessToken, idToken: credential.idToken, expiresAt: credential.expiresAt }) }
-      catch (error) { finish(error instanceof Error ? error : new Error('Google sign-in failed')); return }
-      setPendingGoogleCredential(credential.hasRefreshToken === true, options.setup ? null : getVaultUserId())
+      const candidate: OAuthCredentials = { accessToken: credential.accessToken, idToken: credential.idToken, expiresAt: credential.expiresAt }
       if (options.setup) {
+        // Setup has no signed-in session to mix credentials with, and passkey
+        // registration re-verifies this credential server-side before binding.
+        try { setOAuthCredentials(candidate) }
+        catch (error) { finish(error instanceof Error ? error : new Error('Google sign-in failed')); return }
+        setPendingGoogleCredential(credential.hasRefreshToken === true, null)
         if (typeof credential.email !== 'string' || !credential.email) { finish(new Error('Google did not return a verified email')); return }
         try { channel?.postMessage({ type: 'linger-oauth-ack', channelId }) } catch { /* Optional acknowledgement. */ }
         finish(undefined, { signedIn: false, email: credential.email, googleSub: null, googleClientId: null, userId: null })
         return
       }
-      checkSession({ failOnUnavailable: true }).then(info => {
+      // Do not publish the popup credential until the server has verified it
+      // against the unlocked account. Direct Drive calls made by a still
+      // signed-in tab (e.g. during re-authentication) must never run with an
+      // unverified token that a popup may have just replaced in memory.
+      checkSession({ failOnUnavailable: true, credential: candidate }).then(info => {
+        if (finished) return
         if (!info.signedIn) throw new Error('Google sign-in could not be verified')
+        try { setOAuthCredentials(candidate) }
+        catch (error) { finish(error instanceof Error ? error : new Error('Google sign-in failed')); return }
+        setPendingGoogleCredential(credential.hasRefreshToken === true, getVaultUserId())
         try { channel?.postMessage({ type: 'linger-oauth-ack', channelId }) } catch { /* Sign-in can finish without the acknowledgement. */ }
         finish(undefined, info)
-      }).catch(error => finish(error instanceof Error ? error : new Error('Google sign-in failed')))
+      }).catch(error => { if (!finished) finish(error instanceof Error ? error : new Error('Google sign-in failed')) })
     }
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin || event.source !== popup) return
@@ -232,14 +243,20 @@ export interface SessionInfo {
   userId: string | null
 }
 
-export async function checkSession({ failOnUnavailable = false }: { failOnUnavailable?: boolean } = {}): Promise<SessionInfo> {
-  const accessToken = getAccessToken()
+export async function checkSession({ failOnUnavailable = false, credential }: { failOnUnavailable?: boolean; credential?: OAuthCredentials } = {}): Promise<SessionInfo> {
+  // An explicit credential is verified against the server without publishing
+  // it to the in-memory store first (see googlePopup). Match the expiry
+  // window getAccessToken applies to stored credentials.
+  if (credential && (!credential.accessToken || !credential.idToken || !Number.isFinite(credential.expiresAt) || credential.expiresAt <= Date.now() + 5_000)) {
+    return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
+  }
+  const accessToken = credential?.accessToken ?? getAccessToken()
   if (!accessToken) return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
   const requestVaultUserId = getVaultUserId()
   try {
     const headers = new Headers({ Authorization: `Bearer ${accessToken}` })
     setVaultKeyHeader(headers)
-    const idToken = getIdToken()
+    const idToken = credential?.idToken ?? getIdToken()
     if (idToken) headers.set('X-Linger-Google-ID-Token', idToken)
     const resp = await fetch('/auth/session', { credentials: 'include', headers, cache: 'no-store', redirect: 'error' })
     if (resp.status === 401) return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
@@ -253,7 +270,9 @@ export async function checkSession({ failOnUnavailable = false }: { failOnUnavai
       if (requestVaultUserId === unlockedUserId) {
         clearPendingGoogleCredential()
         clearVaultKey()
-        clearOAuthCredentials()
+        // An explicit candidate was never published; only clear the stored
+        // credentials when they are the ones that just failed verification.
+        if (!credential || getAccessToken() === credential.accessToken) clearOAuthCredentials()
       }
       return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
     }

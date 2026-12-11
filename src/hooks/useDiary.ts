@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError, DriveHttpError } from '../api/driveEntries'
+import { retryS3EntrySync } from '../api/s3Settings'
 import { extractBestSnippet } from '../utils/tfidf'
 import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch } from '../lib/secureCache'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
@@ -923,6 +924,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       await syncQueue.process(async (item) => {
         if (!scope.active) return false
         try {
+          if (item.type === 'S3_REMOVE') {
+            // The Drive entry is already gone; replay only its S3 mirror
+            // deletion. Failures keep the item queued for the next pass.
+            await retryS3EntrySync(item.date)
+            return scope.active
+          }
           if (item.type === 'SAVE') {
             // Old queues can contain unsynced text. Preserve it as a draft for
             // review instead of acknowledging a SAVE without applying it.
@@ -1041,7 +1048,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       if (stopped || (typeof navigator !== 'undefined' && !navigator.onLine)) return
       const drafts = await getAllDrafts(email ?? undefined).catch(() => [] as DraftEntry[])
       if (stopped) return
-      if (!drafts.some(d => !d.conflicted)) return
+      if (!drafts.some(d => !d.conflicted)) {
+        // A queued S3 mirror deletion has no draft to piggyback on; replay
+        // the sync queue when one is pending so it retries after a blip.
+        const pending = await syncQueue.getPending().catch(() => [])
+        if (stopped || !pending.some(item => item.type === 'S3_REMOVE')) return
+      }
       await replayDraftsRef.current().catch(() => {})
       schedule()
     }
@@ -1054,7 +1066,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       unsubscribe()
       window.removeEventListener('online', schedule)
     }
-  }, [isSignedIn, email])
+  }, [isSignedIn, email, syncQueue])
 
   const remove = useCallback(async (date: string, target?: { fileId: string; baseVersion: string }): Promise<void> => {
     const scope = getScope()

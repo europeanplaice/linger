@@ -492,6 +492,8 @@ describe('browser credential lifetime', () => {
     }))
     popup.closed = true
     await new Promise(resolve => setTimeout(resolve, 275))
+    // The popup credential must not be published before the server verifies it.
+    expect(getAccessToken()).toBeNull()
     finishVerification(new Response(JSON.stringify({ signedIn: true }), { status: 200 }))
     await expect(pending).resolves.toMatchObject({ signedIn: true })
     expect(getAccessToken()).toBe(accessToken)

@@ -12,6 +12,7 @@ import {
   deleteEntry,
   getChanges,
   migrateExtensions,
+  resolveCurrentFolderId,
 } from '../../src/api/driveEntries'
 import { FetchMock, jsonResponse, textResponse } from '../helpers/mockFetch'
 import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
@@ -407,7 +408,7 @@ test.describe('driveEntries direct & coordinator API', () => {
       jsonResponse({ ok: true }),
     )
 
-    const result = await migrateExtensions({ onBulkState, s3Enabled: true })
+    const result = await migrateExtensions({ onBulkState })
 
     expect(result).toEqual({ migrated: 1, s3Resyncing: true })
     expect(onBulkState).toHaveBeenNthCalledWith(1, 'started', expect.any(String))
@@ -418,6 +419,33 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect(fetchMock.calls[3].url).toBe('/api/s3/resync')
     expect(new Headers(fetchMock.calls[3].init?.headers).get('Authorization')).toBe('Bearer test-access-token')
     expect(JSON.parse(String(fetchMock.calls[3].init?.body))).toEqual({ dates: ['2026-05-01'] })
+  })
+
+  test('concurrent folder resolutions share one search/create/claim sequence', async () => {
+    const calls: Array<{ url: string; method: string }> = []
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>(async (url, init) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET' })
+      if (url === '/api/drive/folders?current=1') return jsonResponse({ folderId: null })
+      if (url === '/api/drive/folders') return jsonResponse({ folderId: 'created-folder-1' })
+      if (String(url).startsWith('https://www.googleapis.com/drive/v3/files?')) return jsonResponse({ files: [] })
+      if (String(url) === 'https://www.googleapis.com/drive/v3/files') return jsonResponse({ id: 'created-folder-1' })
+      return textResponse('unexpected', 500)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const [first, second] = await Promise.all([resolveCurrentFolderId(), resolveCurrentFolderId()])
+
+    expect(first).toBe('created-folder-1')
+    expect(second).toBe('created-folder-1')
+    expect(calls.filter(c => c.url === '/api/drive/folders?current=1')).toHaveLength(1)
+    expect(calls.filter(c => c.url.startsWith('https://www.googleapis.com/drive/v3/files?'))).toHaveLength(1)
+    expect(calls.filter(c => c.url === 'https://www.googleapis.com/drive/v3/files' && c.method === 'POST')).toHaveLength(1)
+    expect(calls.filter(c => c.url === '/api/drive/folders')).toHaveLength(1)
+
+    // Settled resolutions are served from the cache without new requests.
+    const callsAfterSettle = calls.length
+    await expect(resolveCurrentFolderId()).resolves.toBe('created-folder-1')
+    expect(calls).toHaveLength(callsAfterSettle)
   })
 
   test('throws TokenExpiredError on 401', async () => {

@@ -8,6 +8,7 @@ import { SyncQueueManager } from '../../src/lib/syncQueue'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
 import { deleteDraft, getDraft, putDraft } from '../../src/lib/draftStorage'
+import * as s3Settings from '../../src/api/s3Settings'
 
 vi.mock('../../src/api/driveEntries', async original => ({
   ...await original<typeof import('../../src/api/driveEntries')>(),
@@ -15,6 +16,7 @@ vi.mock('../../src/api/driveEntries', async original => ({
   getChanges: vi.fn().mockResolvedValue({ changes: [], newStartPageToken: '' }),
 }))
 vi.mock('../../src/utils/tabSync', () => ({ broadcastMessage: vi.fn() }))
+vi.mock('../../src/api/s3Settings', () => ({ retryS3EntrySync: vi.fn() }))
 
 const date = '2026-10-31'
 const meta = { id: 'file-original', name: `diary-${date}.txt`, version: '7' }
@@ -32,6 +34,7 @@ beforeEach(async () => {
   vi.mocked(api.listEntries).mockResolvedValue([meta])
   vi.mocked(api.getEntryByDate).mockResolvedValue(loaded)
   vi.mocked(api.deleteEntry).mockResolvedValue(undefined)
+  vi.mocked(s3Settings.retryS3EntrySync).mockResolvedValue(undefined)
 })
 afterEach(async () => { cleanup(); await clearCache(); setActiveAccount(null); clearVaultKey() })
 
@@ -106,6 +109,23 @@ it('surfaces a deletion conflict without removing the entry or queuing a retry',
   await act(async () => { await expect(hook.result.current.remove(date)).rejects.toBeInstanceOf(EntryConflictError) })
   expect(hook.result.current.dates).toContain(date)
   expect(await new SyncQueueManager(owner).getPending()).toEqual([])
+})
+
+it('replays a queued S3 mirror deletion and clears it on success', async () => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 's3-remove-1', type: 'S3_REMOVE', date, timestamp: 1 })
+  await diary()
+  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date))
+  await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+})
+
+it('keeps a queued S3 mirror deletion when the retry fails', async () => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 's3-remove-failing', type: 'S3_REMOVE', date, timestamp: 1 })
+  vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValue(new Error('s3 unavailable'))
+  await diary()
+  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date))
+  expect(await queue.getPending()).toMatchObject([{ type: 'S3_REMOVE', date }])
 })
 
 it('rejects an expired-session delete so the editor does not treat it as successful', async () => {

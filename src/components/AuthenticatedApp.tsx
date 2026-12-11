@@ -234,7 +234,6 @@ export function AuthenticatedApp({
   const selectDateRef = useRef<(d: string) => void>(() => {})
 
   const s3Backfill = useS3Backfill(isSignedIn, handleExpired, tokenExpired, socketConnected)
-  const backupEnabledRef = useLatestRef(s3Backfill.backupEnabled)
   const [initialLoadComplete, setInitialLoadComplete] = useState(false)
   const folderSharing = useDiaryFolderSharing(
     isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null,
@@ -252,10 +251,25 @@ export function AuthenticatedApp({
       setEntryRefreshSignal(v => v + 1)
     }
   }, []), selectedDate, googleSub, tabEditingDates, useCallback((deletedDate: string) => {
-    if (backupEnabledRef.current === true) {
-      void retryS3EntrySync(deletedDate).catch(() => {})
-    }
-  }, [backupEnabledRef]))
+    // Always attempt the S3 mirror deletion and let the server decide from
+    // its authoritative config whether backup is enabled. Gating on this
+    // tab's still-loading enabled flag could leave a deleted entry behind
+    // in the backup. Failures are queued durably and replayed by useDiary.
+    void (async () => {
+      try {
+        await retryS3EntrySync(deletedDate)
+      } catch (error) {
+        if (error instanceof TokenExpiredError) handleExpired()
+        const timestamp = Date.now()
+        await new SyncQueueManager(email ?? undefined).enqueue({
+          id: `s3-remove-${deletedDate}-${timestamp}`,
+          type: 'S3_REMOVE',
+          date: deletedDate,
+          timestamp,
+        }).catch(() => {})
+      }
+    })()
+  }, [email, handleExpired]))
 
   const hasBackgroundSaves = diary.savingCount > 0 || editorBgSaving
   const hasBackgroundSavesRef = useLatestRef(hasBackgroundSaves)
@@ -485,7 +499,6 @@ export function AuthenticatedApp({
 
     migrationAttemptedRef.current = true
     migrateExtensions({
-      s3Enabled: backupEnabledRef.current === true,
       onBulkState: (state, operationId, count) => {
         sendSocketRef.current({ type: 'BULK_STATE', operationId, kind: 'migrate', state, ...(count !== undefined ? { count } : {}) })
       },
@@ -702,7 +715,10 @@ export function AuthenticatedApp({
       new SyncQueueManager(email ?? undefined).getPending(),
       hasPendingMilestones(),
     ])
-    return !editorDirtyRef.current && !hasBackgroundSavesRef.current && !pendingMilestones && drafts.length === 0 && pending.length === 0
+    // Queued S3 mirror deletions do not block a folder rebind: replaying one
+    // after the switch reconciles against the new folder's current state.
+    const blockingPending = pending.filter(item => item.type !== 'S3_REMOVE')
+    return !editorDirtyRef.current && !hasBackgroundSavesRef.current && !pendingMilestones && drafts.length === 0 && blockingPending.length === 0
   }, [email, tokenExpired, waitForMilestoneChanges, hasBackgroundSavesRef])
 
   const handleDiaryFolderSelected = useCallback(async () => {
