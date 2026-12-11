@@ -4571,7 +4571,7 @@ dialog.milestone-form-dialog::backdrop {
 }
 .editor-save-status--saving .editor-save-status-inner {
   color: var(--accent);
-  animation: save-status-pulse 1.6s ease-in-out infinite;
+  animation: save-status-pulse 1.6s ease-in-out 0.25s infinite;
 }
 .editor-meta-today {
   color: var(--today-text);
@@ -4669,6 +4669,7 @@ dialog.milestone-form-dialog::backdrop {
   outline-offset: 2px;
 }
 .editor-meta-end {
+  position: relative;
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
@@ -4687,6 +4688,10 @@ dialog.milestone-form-dialog::backdrop {
   align-items: center;
   flex-shrink: 0;
   gap: 0.6rem;
+}
+
+.editor-meta-sync--exiting {
+  display: contents;
 }
 
 .editor-meta-sync:empty {

@@ -2585,6 +2585,26 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // save action, visible status (saving/error/offline/paused/conflict), or
   // offline indicator needs attention.
   const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline
+  const showDriveBadge = !demoMode && !isDirty && !loading && !loadFailed && baseVersion !== null
+  const showS3Badge = !isDirty && !loading && !loadFailed && baseVersion !== null && Boolean(s3Status)
+  const syncBadgesExiting = !showDriveBadge && !showS3Badge
+  const statusEnterDelay = reducedMotion
+    ? 0
+    : savePhase === 'saving'
+      ? 0.08
+      : savePhase === 'error'
+        ? 0.07
+        : (savePhase === 'waiting' || savePhase === 'offline') && baseVersion !== null
+          ? 0.06
+          : 0
+  const saveActionEnterDelay = reducedMotion
+    ? 0
+    : saveAction === 'retry'
+      ? 0.07
+      : saveAction === 'save' && baseVersion !== null
+        ? 0.06
+        : 0
+  const syncEnterDelay = reducedMotion || justSaved ? 0 : 0.07
 
   return (
     <>
@@ -2997,24 +3017,29 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               aria-live="polite"
             >
               {saveStatusVisible ? (
-                <motion.span
-                  key={savePhase}
-                  className="editor-save-status-inner"
-                  initial={{ opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                >
-                  {savePhase === 'saving' ? (
-                    <span className="editor-save-spinner" aria-hidden="true" />
-                  ) : (
-                    <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
-                  )}
-                  {saveStatusText}
-                </motion.span>
+                <AnimatePresence mode="popLayout" anchorX="right">
+                  <motion.span
+                    key={savePhase}
+                    className="editor-save-status-inner"
+                    initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={reducedMotion
+                      ? { opacity: 0, transition: { duration: 0.08 } }
+                      : { opacity: 0, y: -2, transition: { duration: 0.095, ease: 'easeOut' } }}
+                    transition={{ duration: 0.2, ease: EASE_LINGER, delay: statusEnterDelay }}
+                  >
+                    {savePhase === 'saving' ? (
+                      <span className="editor-save-spinner" aria-hidden="true" />
+                    ) : (
+                      <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
+                    )}
+                    {saveStatusText}
+                  </motion.span>
+                </AnimatePresence>
               ) : saveStatusText}
             </span>
           )}
-          <AnimatePresence mode="popLayout" initial={false}>
+          <AnimatePresence mode="popLayout" anchorX="right" initial={false}>
             {saveAction && (
               <motion.button
                 key={saveAction}
@@ -3023,27 +3048,31 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 onPointerDown={preventFocusSteal}
                 onClick={autoSave ? handleManualAutoSave : handleExplicitSave}
                 title={saveAction === 'retry' ? undefined : isMac ? '⌘S' : 'Ctrl+S'}
-                initial={{ opacity: 0, scale: 0.94, x: -4 }}
-                animate={{ opacity: 1, scale: 1, x: 0 }}
-                exit={{ opacity: 0, scale: 0.94, x: -4 }}
-                whileTap={{ scale: 0.96 }}
-                transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={reducedMotion
+                  ? { opacity: 0, transition: { duration: 0.08 } }
+                  : { opacity: 0, y: -2, scale: 0.94, transition: { duration: 0.11, ease: 'easeOut' } }}
+                whileTap={reducedMotion ? undefined : { scale: 0.96 }}
+                transition={{ duration: 0.2, ease: EASE_LINGER, delay: saveActionEnterDelay }}
               >
                 {saveAction === 'save' && <CloudUpload className="btn-icon" aria-hidden="true" size={13} strokeWidth={2} />}
                 {saveAction === 'retry' ? t.entry.saveRetry : saveAction === 'save-now' ? t.entry.saveNow : t.entry.save}
               </motion.button>
             )}
           </AnimatePresence>
-          <div className="editor-meta-sync">
-            <AnimatePresence initial={false}>
-              {!demoMode && !isDirty && !loading && !loadFailed && baseVersion !== null && (
+          <div className={`editor-meta-sync${syncBadgesExiting ? ' editor-meta-sync--exiting' : ''}`}>
+            <AnimatePresence mode="popLayout" anchorX="right" initial={false}>
+              {showDriveBadge && (
                 <motion.span
                   key="drive"
                   className="editor-meta-drive-slot"
-                  initial={{ opacity: 0, scale: 0.85, y: 2 }}
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: 2 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.88, y: -2 }}
-                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                  exit={reducedMotion
+                    ? { opacity: 0, transition: { duration: 0.08 } }
+                    : { opacity: 0, scale: 0.84, y: -2, transition: { duration: 0.1, ease: 'easeOut' } }}
+                  transition={{ duration: 0.2, ease: EASE_LINGER, delay: syncEnterDelay }}
                 >
                   <SyncBadge
                     status="synced"
@@ -3056,18 +3085,20 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 </motion.span>
               )}
             </AnimatePresence>
-            <AnimatePresence initial={false}>
-              {!isDirty && !loading && !loadFailed && baseVersion !== null && s3Status && (
+            <AnimatePresence mode="popLayout" anchorX="right" initial={false}>
+              {showS3Badge && (
                 <motion.span
                   key="s3"
                   className="editor-meta-s3-slot"
-                  initial={{ opacity: 0, scale: 0.85, y: 2 }}
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: 2 }}
                   animate={{ opacity: 1, scale: 1, y: 0 }}
-                  exit={{ opacity: 0, scale: 0.88, y: -2 }}
-                  transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                  exit={reducedMotion
+                    ? { opacity: 0, transition: { duration: 0.08 } }
+                    : { opacity: 0, scale: 0.84, y: -2, transition: { duration: 0.1, ease: 'easeOut' } }}
+                  transition={{ duration: 0.2, ease: EASE_LINGER, delay: syncEnterDelay }}
                 >
                   <SyncBadge
-                    status={s3Status}
+                    status={s3Status!}
                     title={s3BadgeLabel}
                     label={s3BadgeLabel}
                     onClick={s3Retryable && !s3Retrying ? handleS3Retry : undefined}

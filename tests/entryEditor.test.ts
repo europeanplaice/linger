@@ -3752,6 +3752,115 @@ test.describe('EntryEditor — save button appearance', () => {
     await expect(save).toHaveText('Save')
     expect(await save.evaluate(el => getComputedStyle(el).position)).toBe('relative')
   })
+
+  test('save button appears and disappears without snapping horizontally or colliding with neighbors', async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 700 })
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: false })
+
+    await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
+    await expect.poll(() => page.locator('.editor-meta-drive-slot').evaluate(el => getComputedStyle(el).transform)).toBe('none')
+
+    // Record animation frames across clean -> dirty (save button appears).
+    await page.evaluate(() => {
+      const samples: Array<{ saveCenterX: number | null; saveOpacity: number; driveOpacity: number; overlap: boolean }> = []
+      ;(window as unknown as { __animSamples?: typeof samples; __animStop?: boolean }).__animSamples = samples
+      ;(window as unknown as { __animStop?: boolean }).__animStop = false
+      const rectsOverlap = (a: DOMRect, b: DOMRect) =>
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+      const step = () => {
+        const save = document.querySelector('.editor-meta button.btn-save')
+        const drive = document.querySelector('.editor-meta-drive-slot')
+        const saveRect = save?.getBoundingClientRect() ?? null
+        const driveRect = drive?.getBoundingClientRect() ?? null
+        const saveOpacity = save ? parseFloat(getComputedStyle(save).opacity) : 0
+        const driveOpacity = drive ? parseFloat(getComputedStyle(drive).opacity) : 0
+        samples.push({
+          saveCenterX: saveRect ? (saveRect.left + saveRect.right) / 2 : null,
+          saveOpacity,
+          driveOpacity,
+          overlap: !!(saveRect && driveRect && rectsOverlap(saveRect, driveRect)),
+        })
+        if (!(window as unknown as { __animStop?: boolean }).__animStop) requestAnimationFrame(step)
+      }
+      requestAnimationFrame(step)
+    })
+
+    await page.locator('textarea.editor-textarea').fill('edited content')
+    await expect(page.locator('.editor-meta button.btn-save')).toBeVisible()
+    await expect.poll(() => page.locator('.editor-meta button.btn-save').evaluate(el => getComputedStyle(el).transform)).toBe('none')
+    await expect(page.locator('.editor-meta-drive-slot')).toHaveCount(0)
+
+    const settledSaveCenterX = await page.evaluate(() => {
+      const rect = document.querySelector('.editor-meta button.btn-save')?.getBoundingClientRect()
+      if (!rect) throw new Error('missing save button')
+      return (rect.left + rect.right) / 2
+    })
+
+    const enterSamples = await page.evaluate(() => {
+      ;(window as unknown as { __animStop?: boolean }).__animStop = true
+      return (window as unknown as { __animSamples: Array<{ saveCenterX: number | null; saveOpacity: number; driveOpacity: number; overlap: boolean }> }).__animSamples
+    })
+
+    expect(enterSamples.some(s => s.saveCenterX !== null)).toBe(true)
+    for (const s of enterSamples) {
+      if (s.saveCenterX !== null) {
+        expect(Math.abs(s.saveCenterX - settledSaveCenterX)).toBeLessThanOrEqual(2)
+      }
+      if (s.overlap) {
+        expect(Math.min(s.saveOpacity, s.driveOpacity)).toBeLessThanOrEqual(0.35)
+      }
+    }
+
+    // Record animation frames across dirty -> saving (save button disappears).
+    await page.evaluate(() => window.editorHarness.blockSave())
+    await page.evaluate(() => {
+      const samples: Array<{ saveCenterX: number | null; saveOpacity: number; statusOpacity: number; overlap: boolean }> = []
+      ;(window as unknown as { __exitSamples?: typeof samples; __exitStop?: boolean }).__exitSamples = samples
+      ;(window as unknown as { __exitStop?: boolean }).__exitStop = false
+      const rectsOverlap = (a: DOMRect, b: DOMRect) =>
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+      const step = () => {
+        const save = document.querySelector('.editor-meta button.btn-save')
+        const statusInner = document.querySelector('.editor-save-status[data-phase="saving"] .editor-save-status-inner')
+        const saveRect = save?.getBoundingClientRect() ?? null
+        const statusRect = statusInner?.getBoundingClientRect() ?? null
+        const saveOpacity = save ? parseFloat(getComputedStyle(save).opacity) : 0
+        const statusOpacity = statusInner ? parseFloat(getComputedStyle(statusInner).opacity) : 0
+        samples.push({
+          saveCenterX: saveRect ? (saveRect.left + saveRect.right) / 2 : null,
+          saveOpacity,
+          statusOpacity,
+          overlap: !!(saveRect && statusRect && rectsOverlap(saveRect, statusRect)),
+        })
+        if (!(window as unknown as { __exitStop?: boolean }).__exitStop) requestAnimationFrame(step)
+      }
+      requestAnimationFrame(step)
+    })
+
+    await page.locator('.editor-meta button.btn-save').click()
+    await expect(page.locator('.editor-meta button.btn-save')).toHaveCount(0)
+    await expect(page.locator('.editor-save-status')).toHaveAttribute('data-phase', 'saving')
+    await expect.poll(() => page.locator('.editor-save-status-inner').evaluate(el => getComputedStyle(el).transform)).toBe('none')
+
+    const exitSamples = await page.evaluate(() => {
+      ;(window as unknown as { __exitStop?: boolean }).__exitStop = true
+      return (window as unknown as { __exitSamples: Array<{ saveCenterX: number | null; saveOpacity: number; statusOpacity: number; overlap: boolean }> }).__exitSamples
+    })
+
+    expect(exitSamples.some(s => s.saveCenterX !== null)).toBe(true)
+    for (const s of exitSamples) {
+      if (s.saveCenterX !== null) {
+        expect(Math.abs(s.saveCenterX - settledSaveCenterX)).toBeLessThanOrEqual(2)
+      }
+      if (s.overlap) {
+        expect(Math.min(s.saveOpacity, s.statusOpacity)).toBeLessThanOrEqual(0.35)
+      }
+    }
+
+    await page.evaluate(() => window.editorHarness.unblockSave())
+    await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
+  })
 })
 
 test.describe('EntryEditor — Today FAB', () => {
