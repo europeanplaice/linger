@@ -7,7 +7,7 @@ import { clearCache, getAllCached } from '../../src/lib/secureCache'
 import { SyncQueueManager } from '../../src/lib/syncQueue'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
-import { deleteDraft, getDraft, putDraft } from '../../src/lib/draftStorage'
+import { deleteDraft, getAllDrafts, getDraft, putDraft } from '../../src/lib/draftStorage'
 import * as s3Settings from '../../src/api/s3Settings'
 
 vi.mock('../../src/api/driveEntries', async original => ({
@@ -38,8 +38,8 @@ beforeEach(async () => {
 })
 afterEach(async () => { cleanup(); await clearCache(); setActiveAccount(null); clearVaultKey() })
 
-async function diary() {
-  const hook = renderHook(() => useDiary('signedIn', owner, vi.fn()))
+async function diary(onExpired: () => void = vi.fn()) {
+  const hook = renderHook(() => useDiary('signedIn', owner, onExpired))
   await waitFor(() => expect(hook.result.current.freshListLoaded).toBe(true))
   return hook
 }
@@ -126,6 +126,67 @@ it('keeps a queued S3 mirror deletion when the retry fails', async () => {
   await diary()
   await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date))
   expect(await queue.getPending()).toMatchObject([{ type: 'S3_REMOVE', date }])
+})
+
+it('does not let a failing S3 mirror deletion block later queued operations', async () => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 's3-remove-first', type: 'S3_REMOVE', date, timestamp: 1 })
+  await queue.enqueue({ id: 'remove-second', type: 'REMOVE', date, fileId: meta.id, baseVersion: '7', timestamp: 2 })
+  vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValue(new Error('s3 unavailable'))
+  const hook = await diary()
+  await waitFor(() => expect(api.deleteEntry).toHaveBeenCalled())
+  await waitFor(async () => expect(await queue.getPending()).toMatchObject([{ type: 'S3_REMOVE', date }]))
+  await waitFor(() => expect(hook.result.current.queueError).toBe(true))
+})
+
+it('stops the queue pass on an expired-token S3 mirror deletion and reports expiry', async () => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 's3-remove-expired', type: 'S3_REMOVE', date, timestamp: 1 })
+  await queue.enqueue({ id: 'remove-after-expired', type: 'REMOVE', date, fileId: meta.id, baseVersion: '7', timestamp: 2 })
+  vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValue(new api.TokenExpiredError())
+  const onExpired = vi.fn()
+  await diary(onExpired)
+  await waitFor(() => expect(onExpired).toHaveBeenCalled())
+  expect(api.deleteEntry).not.toHaveBeenCalled()
+  expect(await queue.getPending()).toMatchObject([
+    { type: 'S3_REMOVE', date },
+    { type: 'REMOVE', date },
+  ])
+})
+
+it('wakes the retry poll when an S3 mirror deletion is queued and backs off on failure', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    await diary()
+    vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValue(new Error('s3 unavailable'))
+    for (const draft of await getAllDrafts(owner)) await deleteDraft(draft.date, owner, draft.content, draft.savedAt)
+    // Let the initial poll tick expire with an empty queue so its timer
+    // chain stops; only the enqueue notification can restart it.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    // Let the in-flight poll finish its (empty) queue checks and exit.
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(s3Settings.retryS3EntrySync).not.toHaveBeenCalled()
+    await new SyncQueueManager(owner).enqueue({ id: 's3-remove-wake', type: 'S3_REMOVE', date, timestamp: 1 })
+
+    // First poll attempt after the base delay.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(1))
+
+    // Backoff: no retry at the next base tick, then a retry once the doubled
+    // delay elapses. Step the fake clock in base increments (letting each
+    // async poll settle) so the assertions do not depend on exactly when
+    // the first poll's asynchronous completion scheduled its timer.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(1)
+    for (let i = 0; i < 6 && vi.mocked(s3Settings.retryS3EntrySync).mock.calls.length < 2; i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+    expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('rejects an expired-session delete so the editor does not treat it as successful', async () => {

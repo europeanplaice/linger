@@ -14,6 +14,9 @@ const FILES_PAGE_SIZE = 1000
 const DIARY_FILE_FIELDS = encodeURIComponent('id,name,modifiedTime,version,mimeType,parents,trashed')
 
 let cachedFolder: { key: string; folderId: string } | null = null
+// Bumped on every explicit clear; an in-flight resolution that started
+// before the clear must not repopulate the cache when it settles.
+let folderCacheGeneration = 0
 
 function folderCacheKey(): string {
   return `${getAccountSnapshot().account ?? ''}:${getVaultRevision()}`
@@ -21,6 +24,7 @@ function folderCacheKey(): string {
 
 export function clearCachedFolderId(): void {
   cachedFolder = null
+  folderCacheGeneration++
 }
 
 function getCachedFolderId(): string | null {
@@ -108,7 +112,31 @@ export async function getStoredFolderId(signal?: AbortSignal): Promise<string | 
   return folderId
 }
 
-let pendingFolderResolution: { key: string; promise: Promise<string> } | null = null
+interface PendingFolderResolution {
+  promise: Promise<string>
+  controller: AbortController
+  waiters: number
+}
+
+const pendingFolderResolutions = new Map<string, PendingFolderResolution>()
+
+// A caller's own signal governs only its waiting: aborting rejects that
+// caller promptly without cancelling the shared resolution for the other
+// waiters. The underlying work is cancelled only once every waiter has
+// aborted (reference-counted controller), so a lone caller's abort still
+// stops its retries from being resent under a changed session.
+function rejectOnCallerAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Request cancelled', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      error => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
+}
 
 export async function resolveCurrentFolderId(
   signal?: AbortSignal,
@@ -122,23 +150,37 @@ export async function resolveCurrentFolderId(
   }
 
   // Concurrent callers (e.g. the initial entry list and milestone load on a
-  // fresh account) must share one search/create/claim sequence. Without
-  // this, each caller can create its own diary folder before any of them
-  // claims one, leaving duplicate folders behind if the loser's cleanup
-  // trash fails.
+  // fresh account) must share one search/create/claim sequence per
+  // account+refresh key. Without this, each caller can create its own
+  // diary folder before any of them claims one, leaving duplicate folders
+  // behind if the loser's cleanup trash fails.
   const key = `${folderCacheKey()}:${refresh ? 'r' : ''}${forceVerify ? 'v' : ''}`
-  if (pendingFolderResolution?.key === key) {
-    const folderId = await pendingFolderResolution.promise
-    signal?.throwIfAborted()
-    return folderId
+  let pending = pendingFolderResolutions.get(key)
+  if (!pending) {
+    const controller = new AbortController()
+    const promise = resolveCurrentFolderIdUncached(controller.signal, refresh, forceVerify)
+    pending = { promise, controller, waiters: 0 }
+    pendingFolderResolutions.set(key, pending)
+    const cleanup = () => {
+      if (pendingFolderResolutions.get(key) === pending) pendingFolderResolutions.delete(key)
+    }
+    promise.then(cleanup, cleanup)
   }
-
-  const promise = resolveCurrentFolderIdUncached(signal, refresh, forceVerify)
-  pendingFolderResolution = { key, promise }
+  pending.waiters++
+  let released = false
+  const release = (abortUnderlying: boolean) => {
+    if (released) return
+    released = true
+    pending!.waiters--
+    if (abortUnderlying && pending!.waiters <= 0) pending!.controller.abort()
+  }
   try {
-    return await promise
-  } finally {
-    if (pendingFolderResolution?.promise === promise) pendingFolderResolution = null
+    const folderId = await rejectOnCallerAbort(pending.promise, signal)
+    release(false)
+    return folderId
+  } catch (error) {
+    release(signal?.aborted === true)
+    throw error
   }
 }
 
@@ -151,6 +193,15 @@ async function resolveCurrentFolderIdUncached(
   if (!refresh && !forceVerify && existingCached) {
     return existingCached
   }
+
+  // The shared resolution runs on its own reference-counted signal;
+  // capture the account/cache identity up front so a mid-flight account
+  // switch or an external cache clear cannot let this result pollute the
+  // new cache.
+  const resolutionCacheKey = folderCacheKey()
+  let resolutionGeneration = folderCacheGeneration
+  const account = accountRequest()
+  account.assertCurrent()
 
   const { data } = await apiFetch<{ folderId?: string | null }>(`${BASE}/folders?current=1`, { signal })
   let folderId = typeof data?.folderId === 'string' && data.folderId ? data.folderId : null
@@ -176,6 +227,9 @@ async function resolveCurrentFolderIdUncached(
         signal,
       })
       clearCachedFolderId()
+      // Our own invalidation re-bases the generation guard; external
+      // clears after this point still suppress the final cache write.
+      resolutionGeneration = folderCacheGeneration
       folderId = null
     }
   }
@@ -212,6 +266,7 @@ async function resolveCurrentFolderIdUncached(
       createdId = created.id
     }
 
+    account.assertCurrent()
     const { data: claimed } = await apiFetch<{ folderId?: string }>(`${BASE}/folders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -229,7 +284,10 @@ async function resolveCurrentFolderIdUncached(
     folderId = finalFolderId
   }
 
-  setCachedFolderId(folderId)
+  account.assertCurrent()
+  if (folderCacheGeneration === resolutionGeneration && folderCacheKey() === resolutionCacheKey) {
+    setCachedFolderId(folderId)
+  }
   return folderId
 }
 
@@ -938,6 +996,7 @@ export async function migrateExtensions(options?: MigrateExtensionsOptions): Pro
   options?.onBulkState?.('started', operationId)
   let refreshAt = Date.now() + MIGRATION_REFRESH_MS
   const migratedDates: string[] = []
+  let renameError: unknown
   try {
     const fields = encodeURIComponent('id')
     for (const { file, date } of legacy) {
@@ -958,14 +1017,20 @@ export async function migrateExtensions(options?: MigrateExtensionsOptions): Pro
         options?.onBulkState?.('started', operationId)
       }
     }
+  } catch (error) {
+    renameError = error
   } finally {
     options?.onBulkState?.('finished', operationId, migratedDates.length)
   }
 
   // Always let the server decide: it re-reads the S3 config authoritatively
   // and rejects when backup is disabled. Gating on this client's possibly
-  // still-loading enabled flag would silently skip the re-mirror.
+  // still-loading enabled flag would silently skip the re-mirror. Dates
+  // renamed before a partial failure are resynced too, so they are not
+  // stranded on a stale pre-rename S3 version; the rename error is then
+  // rethrown to signal the remaining files still need migration.
   let s3Resyncing = false
+  let resyncError: unknown
   if (migratedDates.length > 0) {
     try {
       await apiFetch('/api/s3/resync', {
@@ -974,9 +1039,15 @@ export async function migrateExtensions(options?: MigrateExtensionsOptions): Pro
         body: JSON.stringify({ dates: migratedDates }),
       })
       s3Resyncing = true
-    } catch {
-      // Best-effort S3 re-mirror after Drive rename.
+    } catch (error) {
+      resyncError = error
     }
   }
+  // An expired Google token is not a best-effort failure: surface it so the
+  // caller does not mark the migration complete or lose the re-auth prompt.
+  // Other resync failures stay best-effort (the lazy per-entry reconcile on
+  // open recovers them).
+  if (resyncError instanceof TokenExpiredError) throw resyncError
+  if (renameError) throw renameError
   return { migrated: migratedDates.length, s3Resyncing }
 }

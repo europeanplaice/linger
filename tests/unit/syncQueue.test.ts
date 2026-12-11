@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setActiveAccount } from '../../src/lib/accountSession';
 import { unlockVaultWithKey } from '../../src/lib/passkeyVault';
-import { SyncQueueManager } from '../../src/lib/syncQueue';
+import { SyncQueueManager, subscribeSyncQueueChanges } from '../../src/lib/syncQueue';
 
 describe('SyncQueueManager', () => {
   let queueManager: SyncQueueManager;
@@ -32,13 +32,44 @@ describe('SyncQueueManager', () => {
     expect((await other.getPending()).map(item => item.id)).toEqual(['b']);
   });
 
-  it('preserves a replacement queued while an earlier operation is processing', async () => {
+  it('processes items queued while an earlier operation is processing', async () => {
     await queueManager.enqueue({ id: 'a', type: 'REMOVE', date: '2026-05-01', timestamp: 1 });
-    await queueManager.process(async () => {
-      await new SyncQueueManager().enqueue({ id: 'b', type: 'REMOVE', date: '2026-05-01', timestamp: 2 });
+    const handler = vi.fn(async (item: { id: string }) => {
+      if (item.id === 'a') {
+        await new SyncQueueManager().enqueue({ id: 'b', type: 'REMOVE', date: '2026-05-01', timestamp: 2 });
+      }
       return true;
     });
-    expect((await queueManager.getPending()).map(item => item.id)).toEqual(['b']);
+    await queueManager.process(handler);
+    expect(handler.mock.calls.map(([item]) => item.id)).toEqual(['a', 'b']);
+    expect(await queueManager.getPending()).toEqual([]);
+  });
+
+  it('does not retry a failing item again within the same process pass', async () => {
+    await queueManager.enqueue({ id: 'a', type: 'S3_REMOVE', date: '2026-05-01', timestamp: 1 });
+    await queueManager.enqueue({ id: 'b', type: 'S3_REMOVE', date: '2026-05-02', timestamp: 2 });
+    const handler = vi.fn(async (item: { id: string }) => {
+      if (item.id === 'a') throw new Error('s3 unavailable');
+      return true;
+    });
+    await expect(queueManager.process(handler)).rejects.toThrow('Failed to sync some queued diary changes');
+    expect(handler).toHaveBeenCalledTimes(2);
+    expect((await queueManager.getPending()).map(item => item.id)).toEqual(['a']);
+  });
+
+  it('notifies subscribers when items are enqueued and dequeued', async () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeSyncQueueChanges(listener);
+    try {
+      await queueManager.enqueue({ id: 'a', type: 'S3_REMOVE', date: '2026-05-01', timestamp: 1 });
+      expect(listener).toHaveBeenCalledTimes(1);
+      await queueManager.dequeue('a');
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
+    await queueManager.enqueue({ id: 'b', type: 'S3_REMOVE', date: '2026-05-01', timestamp: 2 });
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 
   it('partitions queues by account and prevents reading another account', async () => {

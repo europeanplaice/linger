@@ -448,6 +448,105 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect(calls).toHaveLength(callsAfterSettle)
   })
 
+  test('concurrent resolutions with different refresh flags dedupe per key', async () => {
+    const calls: Array<{ url: string; method: string }> = []
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>(async (url, init) => {
+      calls.push({ url: String(url), method: init?.method ?? 'GET' })
+      if (url === '/api/drive/folders?current=1') return jsonResponse({ folderId: FOLDER_ID })
+      if (String(url).startsWith(`https://www.googleapis.com/drive/v3/files/${FOLDER_ID}?`)) {
+        return jsonResponse({ id: FOLDER_ID, name: 'linger_diary', mimeType: 'application/vnd.google-apps.folder', trashed: false })
+      }
+      return textResponse('unexpected', 500)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const results = await Promise.all([
+      resolveCurrentFolderId(),
+      resolveCurrentFolderId(undefined, true, true),
+      resolveCurrentFolderId(),
+    ])
+
+    expect(results).toEqual([FOLDER_ID, FOLDER_ID, FOLDER_ID])
+    // One lookup per distinct key (plain + refresh/verify), not one per caller.
+    expect(calls.filter(c => c.url === '/api/drive/folders?current=1')).toHaveLength(2)
+  })
+
+  test('aborting the creator signal does not poison a joiner', async () => {
+    let finishFolder!: (res: unknown) => void
+    const folderResponse = new Promise<unknown>(resolve => { finishFolder = resolve })
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>(async (url) => {
+      if (url === '/api/drive/folders?current=1') return folderResponse
+      return textResponse('unexpected', 500)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const creator = new AbortController()
+    const creatorPromise = resolveCurrentFolderId(creator.signal)
+    const joinerPromise = resolveCurrentFolderId()
+    creator.abort()
+    await expect(creatorPromise).rejects.toMatchObject({ name: 'AbortError' })
+
+    finishFolder(jsonResponse({ folderId: FOLDER_ID }))
+    await expect(joinerPromise).resolves.toBe(FOLDER_ID)
+  })
+
+  test('aborting a joiner rejects promptly without cancelling the shared resolution', async () => {
+    let finishFolder!: (res: unknown) => void
+    const folderResponse = new Promise<unknown>(resolve => { finishFolder = resolve })
+    const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>(async (url) => {
+      if (url === '/api/drive/folders?current=1') return folderResponse
+      return textResponse('unexpected', 500)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const creatorPromise = resolveCurrentFolderId()
+    const joiner = new AbortController()
+    const joinerPromise = resolveCurrentFolderId(joiner.signal)
+    joiner.abort()
+
+    const settled = await Promise.race([
+      joinerPromise.then(() => 'joiner', (e: unknown) => (e as { name?: string })?.name),
+      new Promise<string>(resolve => setTimeout(() => resolve('pending'), 50)),
+    ])
+    expect(settled).toBe('AbortError')
+
+    finishFolder(jsonResponse({ folderId: FOLDER_ID }))
+    await expect(creatorPromise).resolves.toBe(FOLDER_ID)
+  })
+
+  test('migrateExtensions resyncs already-migrated dates before rethrowing a rename failure', async () => {
+    const onBulkState = vi.fn()
+    fetchMock.mock(
+      jsonResponse({ folderId: FOLDER_ID }),
+      jsonResponse({ files: [
+        { id: 'f-md-1', name: 'diary-2026-05-01.md', version: '1' },
+        { id: 'f-md-2', name: 'diary-2026-05-02.md', version: '1' },
+      ] }),
+      jsonResponse({ id: 'f-md-1' }),
+      textResponse('forbidden', 403),
+      jsonResponse({ ok: true }),
+    )
+
+    const error = await migrateExtensions({ onBulkState }).catch(e => e)
+
+    expect(error).toBeInstanceOf(DriveHttpError)
+    expect(onBulkState).toHaveBeenCalledWith('finished', expect.any(String), 1)
+    const resyncCall = fetchMock.calls.find(c => c.url === '/api/s3/resync')
+    expect(resyncCall).toBeTruthy()
+    expect(JSON.parse(String(resyncCall!.init?.body))).toEqual({ dates: ['2026-05-01'] })
+  })
+
+  test('migrateExtensions propagates TokenExpiredError from the S3 resync', async () => {
+    fetchMock.mock(
+      jsonResponse({ folderId: FOLDER_ID }),
+      jsonResponse({ files: [{ id: 'f-md-1', name: 'diary-2026-05-01.md', version: '1' }] }),
+      jsonResponse({ id: 'f-md-1' }),
+      textResponse('expired', 401),
+    )
+
+    await expect(migrateExtensions()).rejects.toBeInstanceOf(TokenExpiredError)
+  })
+
   test('throws TokenExpiredError on 401', async () => {
     fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), textResponse('expired', 401))
 

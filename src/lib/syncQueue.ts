@@ -16,6 +16,19 @@ export interface QueueItem {
 
 const ITEM_PREFIX = 'linger_pending_sync_item:'
 
+const syncQueueListeners = new Set<() => void>()
+
+export function subscribeSyncQueueChanges(listener: () => void): () => void {
+  syncQueueListeners.add(listener)
+  return () => { syncQueueListeners.delete(listener) }
+}
+
+function notifySyncQueueChanges(): void {
+  for (const listener of syncQueueListeners) {
+    try { listener() } catch { /* isolate listener errors */ }
+  }
+}
+
 function validItem(value: unknown): value is QueueItem {
   if (!value || typeof value !== 'object') return false
   const item = value as Partial<QueueItem>
@@ -105,25 +118,41 @@ export class SyncQueueManager {
       if (current && JSON.stringify(current) !== JSON.stringify(item)) throw new Error('Sync operation ID already exists')
       return current ?? item
     })
+    notifySyncQueueChanges()
   }
 
   async dequeue(id: string): Promise<void> {
     await this.records.remove(id)
+    notifySyncQueueChanges()
   }
 
   async clear(): Promise<void> {
     for (const item of await this.getPending()) await this.records.remove(item.id, current => JSON.stringify(current) === JSON.stringify(item))
+    notifySyncQueueChanges()
   }
 
   async process(handler: (item: QueueItem) => Promise<boolean>): Promise<void> {
     const run = async () => {
       const errors: unknown[] = []
-      for (const item of await this.getPending()) {
-        if (!(await this.getPending()).some(pending => pending.id === item.id)) continue
-        try {
-          if (!await handler(item)) break
-          await this.records.remove(item.id, current => JSON.stringify(current) === JSON.stringify(item))
-        } catch (error) { errors.push(error) }
+      // Re-snapshot after each pass so items enqueued while an earlier item
+      // was processing are picked up in this pass too. The attempted set
+      // bounds each pass to one attempt per item id, so a persistently
+      // failing item is retained for the next pass instead of looping here.
+      const attempted = new Set<string>()
+      for (;;) {
+        const pending = (await this.getPending()).filter(item => !attempted.has(item.id))
+        if (pending.length === 0) break
+        let stopped = false
+        for (const item of pending) {
+          attempted.add(item.id)
+          if (!(await this.getPending()).some(pendingItem => pendingItem.id === item.id)) continue
+          try {
+            if (!await handler(item)) { stopped = true; break }
+            await this.records.remove(item.id, current => JSON.stringify(current) === JSON.stringify(item))
+            notifySyncQueueChanges()
+          } catch (error) { errors.push(error) }
+        }
+        if (stopped) break
       }
       if (errors.length) throw new AggregateError(errors, 'Failed to sync some queued diary changes')
     }

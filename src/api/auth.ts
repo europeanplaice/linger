@@ -140,7 +140,7 @@ function googlePopup(options: GoogleSignInOptions, retirePrevious = false): Prom
       // signed-in tab (e.g. during re-authentication) must never run with an
       // unverified token that a popup may have just replaced in memory.
       checkSession({ failOnUnavailable: true, credential: candidate }).then(info => {
-        if (finished) return
+        if (finished || generation !== signInGeneration) return
         if (!info.signedIn) throw new Error('Google sign-in could not be verified')
         try { setOAuthCredentials(candidate) }
         catch (error) { finish(error instanceof Error ? error : new Error('Google sign-in failed')); return }
@@ -279,6 +279,11 @@ export async function checkSession({ failOnUnavailable = false, credential }: { 
     if (data.signedIn && unlockedUserId && data.userId === unlockedUserId) {
       updatePasskeyAccountName(data.userId, data.email ?? null)
       if (data.email) await rememberPasskeyRegistration(data.email)
+      // The vault may have changed while the registration lookup awaited;
+      // do not report this verification as belonging to the new account.
+      if (getVaultUserId() !== unlockedUserId) {
+        return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
+      }
     }
     return {
       signedIn: Boolean(data.signedIn),

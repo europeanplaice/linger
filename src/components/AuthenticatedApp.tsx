@@ -513,8 +513,11 @@ export function AuthenticatedApp({
         // drive it forward.
         if (s3Resyncing) s3Backfill.startBackfill()
       })
-      .catch(() => { migrationAttemptedRef.current = false })
-  }, [isSignedIn, initialLoadComplete, diary.hasLegacyMdFiles, socketConnectedRef, refreshDiary, s3Backfill.startBackfill])
+      .catch(error => {
+        migrationAttemptedRef.current = false
+        if (error instanceof TokenExpiredError) handleExpired()
+      })
+  }, [isSignedIn, initialLoadComplete, diary.hasLegacyMdFiles, socketConnectedRef, refreshDiary, s3Backfill.startBackfill, handleExpired])
 
   useEffect(() => {
     if (recollectionOpen) return

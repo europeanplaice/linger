@@ -7,7 +7,7 @@ import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCache
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
-import { SyncQueueManager } from '../lib/syncQueue'
+import { SyncQueueManager, subscribeSyncQueueChanges } from '../lib/syncQueue'
 import { mergeConflictTexts } from '../utils/conflictDiff'
 import { broadcastMessage } from '../utils/tabSync'
 import { accountIdentity, getAccountSnapshot, readAuthEvent } from '../lib/accountSession'
@@ -100,6 +100,10 @@ const SEARCH_RESULT_LIMIT = 30
 
 // Cadence for the while-online draft replay poll (see the poll effect below).
 const DRAFT_RETRY_INTERVAL_MS = 5_000
+// Cap for the exponential backoff applied while an S3 mirror deletion
+// keeps failing, so a persistently broken backup does not hammer the
+// server every poll tick.
+const S3_REMOVE_RETRY_MAX_MS = 300_000
 const SEARCH_REMOTE_FETCH_LIMIT = 30
 const MAX_IN_MEMORY_CONTENT = 16
 
@@ -923,13 +927,24 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     const runReplay = async () => {
       await syncQueue.process(async (item) => {
         if (!scope.active) return false
-        try {
-          if (item.type === 'S3_REMOVE') {
-            // The Drive entry is already gone; replay only its S3 mirror
-            // deletion. Failures keep the item queued for the next pass.
+        if (item.type === 'S3_REMOVE') {
+          // The Drive entry is already gone; replay only its S3 mirror
+          // deletion. A non-auth failure throws so the pass keeps the item
+          // queued but continues with later items (and surfaces queueError
+          // via process's AggregateError) instead of starving the queue
+          // behind it. Token expiry stops the pass until re-authentication.
+          try {
             await retryS3EntrySync(item.date)
-            return scope.active
+          } catch (error) {
+            if (error instanceof TokenExpiredError) {
+              if (scope.active) onExpiredRef.current()
+              return false
+            }
+            throw error
           }
+          return scope.active
+        }
+        try {
           if (item.type === 'SAVE') {
             // Old queues can contain unsynced text. Preserve it as a draft for
             // review instead of acknowledging a SAVE without applying it.
@@ -1040,8 +1055,15 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (!isSignedIn) return
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const schedule = () => {
-      if (!stopped && timer === undefined) timer = setTimeout(poll, DRAFT_RETRY_INTERVAL_MS)
+    let s3RetryDelay = DRAFT_RETRY_INTERVAL_MS
+    const schedule = (delay: number = DRAFT_RETRY_INTERVAL_MS) => {
+      if (!stopped && timer === undefined) timer = setTimeout(poll, delay)
+    }
+    // New drafts, queue changes, and reconnects restart polling promptly
+    // and reset any S3 backoff earned so far.
+    const scheduleFromChange = () => {
+      s3RetryDelay = DRAFT_RETRY_INTERVAL_MS
+      schedule()
     }
     const poll = async () => {
       timer = undefined
@@ -1055,16 +1077,29 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         if (stopped || !pending.some(item => item.type === 'S3_REMOVE')) return
       }
       await replayDraftsRef.current().catch(() => {})
-      schedule()
+      if (stopped) return
+      const pendingAfter = await syncQueue.getPending().catch(() => [])
+      if (pendingAfter.some(item => item.type === 'S3_REMOVE')) {
+        // Still failing: back off exponentially instead of hammering the
+        // server every tick. Queue changes / reconnects reset the delay
+        // via scheduleFromChange, and a successful pass resets it here.
+        s3RetryDelay = Math.min(s3RetryDelay * 2, S3_REMOVE_RETRY_MAX_MS)
+        schedule(s3RetryDelay)
+      } else {
+        s3RetryDelay = DRAFT_RETRY_INTERVAL_MS
+        schedule()
+      }
     }
     schedule()
-    const unsubscribe = subscribeDraftChanges(schedule)
-    window.addEventListener('online', schedule)
+    const unsubscribe = subscribeDraftChanges(scheduleFromChange)
+    const unsubscribeQueue = subscribeSyncQueueChanges(scheduleFromChange)
+    window.addEventListener('online', scheduleFromChange)
     return () => {
       stopped = true
       if (timer !== undefined) clearTimeout(timer)
       unsubscribe()
-      window.removeEventListener('online', schedule)
+      unsubscribeQueue()
+      window.removeEventListener('online', scheduleFromChange)
     }
   }, [isSignedIn, email, syncQueue])
 
