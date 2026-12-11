@@ -585,6 +585,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const [draftKeyMismatch, setDraftKeyMismatch] = useState(false)
   const [draftWriteFailed, setDraftWriteFailed] = useState(false)
   const draftWriteGenRef = useRef(0)
+  const draftMayExistRef = useRef(false)
+  const saveDraftOverwrittenRef = useRef(false)
   const [offlineDraftWrite, setOfflineDraftWrite] = useState<{ date: string; content: string; state: 'pending' | 'saved' | 'failed' } | null>(null)
   useEffect(() => {
     const warn = () => setDraftWriteFailed(true)
@@ -706,13 +708,20 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [])
   const editorLockUnavailable = editorLockState === 'checking' || editorLockState === 'blocked'
   const clearedConflictRef = useRef(false)
+  const laggingLocalBaseRef = useRef(false)
+  const keptLocalRef = useRef(false)
+  const textEditGenRef = useRef(0)
   const [followupMergeBase, setFollowupMergeBase] = useState<string | null>(null)
   const lastFreshnessCheckRef = useRef<{ date: string; at: number } | null>(null)
   const onCheckRemoteFreshnessRef = useLatestRef(onCheckRemoteFreshness)
   // Set when a save couldn't reach Drive because the device is offline; the
   // edits stay dirty and are retried automatically once connectivity returns.
-  const [pendingOfflineSave, setPendingOfflineSave] = useState(false)
+  const [pendingOfflineSave, setPendingOfflineSaveState] = useState(false)
   const pendingOfflineSaveRef = useLatestRef(pendingOfflineSave)
+  const setPendingOfflineSave = useCallback((value: boolean) => {
+    pendingOfflineSaveRef.current = value
+    setPendingOfflineSaveState(value)
+  }, [pendingOfflineSaveRef])
   const expiredEntryLoadRef = useRef<{ date: string; forceNetwork: boolean } | null>(null)
   const weekday = weekdayLabel(date, locale)
   const dateParts = diaryDateParts(date, locale, true)
@@ -843,7 +852,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // (before React commits the state update) sees the new value.
   // Conflict undo applies only while the just-loaded text and Drive base are current.
   const setText = useCallback((value: string) => {
-    if (textRef.current !== value) clearConflictUndo()
+    if (textRef.current !== value) {
+      clearConflictUndo()
+      textEditGenRef.current += 1
+    }
     textRef.current = value
     setTextState(value)
   }, [clearConflictUndo, textRef])
@@ -1033,6 +1045,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [pollS3Status])
 
   const applyLoadedEntry = useCallback((entry: LoadedDiaryEntry | null) => {
+    clearedConflictRef.current = false
+    laggingLocalBaseRef.current = false
+    keptLocalRef.current = false
     const driveText = entry?.entry.content ?? ''
     setText(driveText)
     setSavedTextValue(driveText)
@@ -1044,13 +1059,16 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // Restore the draft's original file identity, version, and text so that
   // a later save checks for changes since the draft was made.
   const applyDraft = useCallback((draft: DraftEntry) => {
+    draftMayExistRef.current = true
+    laggingLocalBaseRef.current = true
+    keptLocalRef.current = false
     setText(draft.content)
     setSavedTextValue(draft.baseContent)
     setBaseVersionValue(draft.baseVersion)
     setFileIdValue(draft.baseFileId ?? null)
     setPendingOfflineSave(true)
     setStatus(t.entry.draftRestored)
-  }, [setBaseVersionValue, setFileIdValue, setSavedTextValue, setText, t])
+  }, [setBaseVersionValue, setFileIdValue, setPendingOfflineSave, setSavedTextValue, setText, t])
 
   const dateKnownAbsent = diaryListLoaded === true && knownDates !== undefined && !knownDates.has(date)
   const isNewEmptyEntry = dateKnownAbsent && text === '' && savedText === '' && baseVersion === null
@@ -1099,6 +1117,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setRefreshing(false)
     setRemoteUpdateAvailable(false)
     if (resumeBgSave) {
+      draftMayExistRef.current = true
+      saveDraftOverwrittenRef.current = Boolean(pendingBgSave.draftOverwritten)
       void preloadEntryFonts(pendingBgSave.latestText, writingLanguageRef.current)
       setText(pendingBgSave.latestText)
       setSavedTextValue(pendingBgSave.savedText)
@@ -1131,9 +1151,19 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setDraftKeyMismatch(false)
     setDraftWriteFailed(false)
     setOfflineDraftWrite(null)
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
     draftWriteGenRef.current++
+    if (!resumeBgSave) {
+      draftMayExistRef.current = false
+      saveDraftOverwrittenRef.current = false
+    }
     setHasConflict(false)
     clearedConflictRef.current = false
+    laggingLocalBaseRef.current = false
+    keptLocalRef.current = false
     setConflictRemote(null)
     setFollowupMergeBase(null)
     setAutoSavePausedValue(false)
@@ -1340,6 +1370,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const draftTimerRef = useRef<number | null>(null)
   const savingContentRef = useRef<string | null>(null)
 
+  const cancelPendingDraftWrite = useCallback(() => {
+    if (draftTimerRef.current !== null) {
+      window.clearTimeout(draftTimerRef.current)
+      draftTimerRef.current = null
+    }
+    draftWriteGenRef.current += 1
+  }, [])
+
   const persistLocalDraft = useCallback(async (content: string, forDate: string, conflicted = false, options?: { force?: boolean }): Promise<boolean> => {
     if (!draftOwner) return false
     if (currentDateRef.current !== forDate) return true
@@ -1348,12 +1386,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     // state flips to 'blocked', so it is unaffected.
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return true
     // An online Drive request in flight is already the recovery path for its
-    // snapshot. Offline edits still need a completed encrypted local write.
-    // Takeover flushes pass force=true so an in-flight save is still persisted
-    // to IDB before handing the lock to the taking tab.
+    // snapshot (unless a newer draft already overwrote it). Offline edits still
+    // need a completed encrypted local write. Takeover flushes pass force=true
+    // so an in-flight save is still persisted to IDB before handing over.
     const alreadyPreserved = () => !conflicted && !options?.force && (
       content === savedTextRef.current ||
-      (isOnline && savingRef.current && savingContentRef.current === content)
+      (isOnline && savingRef.current && savingContentRef.current === content && !saveDraftOverwrittenRef.current)
     )
     if (alreadyPreserved()) return true
     const gen = ++draftWriteGenRef.current
@@ -1364,6 +1402,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     try {
       const existing = await getDraft(forDate, draftOwner)
       if (!isCurrent() || alreadyPreserved()) return true
+      draftMayExistRef.current = true
+      saveDraftOverwrittenRef.current = true
       const nextConflicted = conflicted ? true : (clearedConflictRef.current ? false : existing?.conflicted)
       await putDraft({
         owner: draftOwner,
@@ -1400,11 +1440,47 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     return persistLocalDraft(textRef.current, currentDateRef.current, conflicted, options).then(ok => ok && !conflicted)
   }, [hasConflictRef, loadingRef, persistLocalDraft, savedTextRef, textRef])
 
-  // Keep a small, account-scoped local recovery point while typing. This runs
-  // independently of Drive auto-save, so an expired session or failed request
-  // cannot be the first time we try to preserve the editor contents.
+  // Keep a small, account-scoped local recovery point while typing, and remove
+  // any stale non-conflicted draft if the user edits back to the saved text.
   useEffect(() => {
-    if (!draftOwner || (!isDirty && !hasConflict) || loading || isComposing) return
+    if (!draftOwner || loading || isComposing || editorLockUnavailable) return
+    if (!isDirty && !hasConflict) {
+      if (!draftMayExistRef.current) return
+      cancelPendingDraftWrite()
+      const gen = draftWriteGenRef.current
+      const forDate = date
+      const expectedCleanText = text
+      if (laggingLocalBaseRef.current) {
+        const keepCurrentCleanDraft = keptLocalRef.current
+        // A restored draft's baseContent or keepLocal base can lag Drive; avoid
+        // dropping a kept-local draft equal to the clean editor text, and replace
+        // or drop any stale non-conflicted edit that differs from it.
+        void getDraft(forDate, draftOwner).then(existing => {
+          if (!existing || existing.conflicted || existing.content === expectedCleanText) return
+          if (draftWriteGenRef.current !== gen || currentDateRef.current !== forDate || textRef.current !== expectedCleanText) return
+          if (keepCurrentCleanDraft) {
+            return putDraft({
+              owner: draftOwner,
+              date: forDate,
+              content: expectedCleanText,
+              baseFileId: fileIdRef.current,
+              baseVersion: baseVersionRef.current,
+              baseContent: baseContentRef.current,
+              savedAt: nextDraftCheckpointTime(),
+            })
+          }
+          return deleteDraft(forDate, draftOwner, existing.content, existing.savedAt)
+        }).then(() => {
+          if (!keepCurrentCleanDraft && draftWriteGenRef.current === gen && currentDateRef.current === forDate && textRef.current === expectedCleanText) {
+            draftMayExistRef.current = false
+          }
+        }).catch(() => {})
+        return
+      }
+      draftMayExistRef.current = false
+      void deleteDraft(forDate, draftOwner).catch(() => {})
+      return
+    }
     const content = text
     if (!isOnline && isDirty) setOfflineDraftWrite({ date, content, state: 'pending' })
     const timer = window.setTimeout(() => {
@@ -1416,7 +1492,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       window.clearTimeout(timer)
       if (draftTimerRef.current === timer) draftTimerRef.current = null
     }
-  }, [date, draftOwner, isDirty, loading, hasConflict, isComposing, text, persistLocalDraft, isOnline])
+  }, [date, draftOwner, isDirty, loading, hasConflict, isComposing, editorLockUnavailable, text, cancelPendingDraftWrite, persistLocalDraft, isOnline, pendingOfflineSaveRef, textRef])
 
   // Flush the 350ms debounced local draft immediately when the tab is hidden or
   // leaving so keystrokes typed in the last moments are still recovered locally.
@@ -1448,6 +1524,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const previousSavedText = savedTextRef.current
 
     const newVersion = reauthSaveResult.meta.version ?? null
+    clearedConflictRef.current = false
+    laggingLocalBaseRef.current = false
+    keptLocalRef.current = false
     setSavedTextValue(content)
     setBaseVersionValue(newVersion)
 
@@ -1476,6 +1555,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       setHasConflict(true)
       setConflictRemote(reauthSaveFailure.error.remote)
     }
+    if (reauthSaveFailure.draftRetained) draftMayExistRef.current = true
     setStatus(reauthSaveFailure.draftRetained ? t.session.saveStillDraft : t.session.saveStillUnsaved)
   }, [date, reauthSaveFailure, setHasConflict, t.session.saveStillDraft, t.session.saveStillUnsaved])
 
@@ -1502,6 +1582,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     savedText: string | null
     baseVersion: string | null
     fileId: string | null
+    draftOverwritten?: boolean
   }
 
   const saveInFlightRef = useRef<Promise<boolean> | null>(null)
@@ -1570,7 +1651,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setPendingOfflineSave(false)
     setAutoSavePausedValue(false)
     setRemoteUpdateAvailable(false)
-    if (!needsReview) triggerJustSaved()
+    if (!needsReview) {
+      clearedConflictRef.current = false
+      laggingLocalBaseRef.current = false
+      keptLocalRef.current = false
+      triggerJustSaved()
+    }
     // Captured only once the Drive save itself has resolved — the mirror is
     // scheduled server-side after that response, so starting the clock any
     // earlier would burn part of the poll/grace budget on the Drive round
@@ -1590,6 +1676,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setStatus(merged ? t.entry.mergedAndSaved : savedStatus)
     if (rebased && draftOwner && textRef.current !== savedContent && !isComposingRef.current) {
       await persistLocalDraft(textRef.current, forDate)
+    } else if (!saveDraftOverwrittenRef.current && textRef.current === savedContent) {
+      draftMayExistRef.current = false
     }
     if (explicit) haptics.success()
     return true
@@ -1640,11 +1728,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     if (saveInFlightRef.current) return saveInFlightRef.current
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return Promise.resolve(false)
     if (savingRef.current || loadFailedRef.current || hasConflictRef.current) return Promise.resolve(false)
-    if (draftTimerRef.current !== null) {
-      window.clearTimeout(draftTimerRef.current)
-      draftTimerRef.current = null
-    }
-    draftWriteGenRef.current += 1
+    cancelPendingDraftWrite()
+    saveDraftOverwrittenRef.current = false
+    draftMayExistRef.current = true
     const currentText = textRef.current
     const sharedAppend = captureShareAppend(date, currentText)
     const currentFileId = fileIdRef.current
@@ -1779,13 +1865,56 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       const prevPromise = saveInFlightResultRef.current
       const prevText = savingContentRef.current
       if (latestText === prevText && prevPromise) {
-        trackBackgroundSave(leavingDate, saveInFlightRef.current, {
-          resultPromise: prevPromise,
-          latestText,
-          savedText: savedAtLeave,
-          baseVersion: leaveBaseVersion,
-          fileId: leaveFileId,
-        })
+        if (saveDraftOverwrittenRef.current && draftOwner) {
+          const origFileId = leaveFileId
+          const origBaseVersion = leaveBaseVersion
+          const origBaseContent = baseContentRef.current
+          const checkpointTime = nextDraftCheckpointTime()
+          const checkpointPromise = putDraft({
+            owner: draftOwner,
+            date: leavingDate,
+            content: latestText,
+            baseFileId: origFileId,
+            baseVersion: origBaseVersion,
+            baseContent: origBaseContent,
+            savedAt: checkpointTime,
+          }).catch(() => {})
+          const cleanupTask = (async () => {
+            const [prevResult] = await Promise.all([prevPromise, checkpointPromise])
+            if (prevResult.kind === 'saved') {
+              if (currentDateRef.current !== leavingDate) {
+                await deleteDraft(leavingDate, draftOwner, latestText, checkpointTime).catch(() => {})
+              }
+            } else if (prevResult.kind === 'conflict') {
+              await markDraftConflicted({
+                owner: draftOwner,
+                date: leavingDate,
+                content: latestText,
+                baseFileId: origFileId,
+                baseVersion: origBaseVersion,
+                baseContent: origBaseContent,
+                savedAt: checkpointTime,
+              }).catch(() => {})
+            }
+          })()
+          trackBackgroundSave(leavingDate, cleanupTask, {
+            resultPromise: prevPromise,
+            latestText,
+            savedText: savedAtLeave,
+            baseVersion: leaveBaseVersion,
+            fileId: leaveFileId,
+            draftOverwritten: true,
+          })
+        } else {
+          trackBackgroundSave(leavingDate, saveInFlightRef.current, {
+            resultPromise: prevPromise,
+            latestText,
+            savedText: savedAtLeave,
+            baseVersion: leaveBaseVersion,
+            fileId: leaveFileId,
+            draftOverwritten: false,
+          })
+        }
       } else if (prevPromise) {
         const origFileId = leaveFileId
         const origBaseVersion = leaveBaseVersion
@@ -1886,6 +2015,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           savedText: savedAtLeave,
           baseVersion: leaveBaseVersion,
           fileId: leaveFileId,
+          draftOverwritten: true,
         })
       }
     }
@@ -1897,6 +2027,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     // The exiting conflict panel can still dispatch clicks until it unmounts.
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     if (!hasConflictRef.current || currentDateRef.current !== date) return
+    cancelPendingDraftWrite()
+    draftMayExistRef.current = false
+    clearedConflictRef.current = false
+    laggingLocalBaseRef.current = false
+    keptLocalRef.current = false
     const discardedDraft = textRef.current
     const snapshot = {
       text: discardedDraft,
@@ -1922,7 +2057,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setRemoteUpdateAvailable(false)
     setAutoSavePausedValue(false)
     setPendingOfflineSave(false)
-    if (draftOwner) deleteDraft(date, draftOwner, discardedDraft).catch(() => setDraftWriteFailed(true))
+    if (draftOwner) deleteDraft(date, draftOwner).catch(() => setDraftWriteFailed(true))
     setStatus(conflictRemote ? t.entry.loadedLatest : t.entry.remoteDeleted)
     setDiscardedText(null)
     if (discardToastTimerRef.current) { clearTimeout(discardToastTimerRef.current); discardToastTimerRef.current = null }
@@ -1954,6 +2089,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const keepLocal = () => {
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     clearedConflictRef.current = true
+    laggingLocalBaseRef.current = true
+    keptLocalRef.current = true
     setHasConflict(false)
     setConflictRemote(null)
     setFollowupMergeBase(null)
@@ -1977,6 +2114,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       return
     }
     clearedConflictRef.current = true
+    laggingLocalBaseRef.current = false
+    keptLocalRef.current = false
     setText(merged.text)
     setSavedTextValue(conflictRemote.entry.content)
     setBaseVersionValue(conflictRemote.meta.version ?? null)
@@ -2008,10 +2147,17 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const overwriteRemote = async () => {
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
+    if (savingRef.current) return
+    cancelPendingDraftWrite()
+    saveDraftOverwrittenRef.current = false
+    draftMayExistRef.current = true
+    const currentText = textRef.current
+    savingContentRef.current = currentText
+    savingRef.current = true
     setSaving(true)
     setStatus('')
+    const dateGeneration = dateGenerationRef.current
     try {
-      const currentText = textRef.current
       const sharedAppend = captureShareAppend(date, currentText)
       // Save against the remote version the user just reviewed instead of blind
       // force=true, so a newer edit arriving while the conflict panel was open
@@ -2022,6 +2168,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         baseFileId: conflictRemote?.meta.id ?? null,
       })
       notifySavedShare(sharedAppend, saved)
+      if (dateGenerationRef.current !== dateGeneration) {
+        lastSaveAtRef.current = { date, at: saved.meta.modifiedTime ?? new Date().toISOString() }
+        return
+      }
       const newVersion = saved.meta.version ?? null
       setSavedTextValue(currentText)
       setBaseVersionValue(newVersion)
@@ -2032,6 +2182,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       setRemoteUpdateAvailable(false)
       setAutoSavePausedValue(false)
       setPendingOfflineSave(false)
+      clearedConflictRef.current = false
+      laggingLocalBaseRef.current = false
+      keptLocalRef.current = false
+      if (!saveDraftOverwrittenRef.current && textRef.current === currentText) {
+        draftMayExistRef.current = false
+      }
       setStatus(savedStatus)
       triggerJustSaved()
       // Same rationale as save() above: this is a genuine write, so give the
@@ -2042,6 +2198,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       lastSaveAtRef.current = { date, at: attemptStartedAt }
       resetS3ForVersion(date, newVersion, attemptStartedAt)
     } catch (e) {
+      if (dateGenerationRef.current !== dateGeneration) {
+        reportBackgroundSaveError(date, e)
+        return
+      }
       if (e instanceof EntryConflictError) {
         setHasConflict(true)
         setConflictRemote(e.remote)
@@ -2051,7 +2211,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         setStatus(t.entry.saveFailed)
       }
     } finally {
-      setSaving(false)
+      if (dateGenerationRef.current === dateGeneration) {
+        savingContentRef.current = null
+        savingRef.current = false
+        setSaving(false)
+      }
     }
   }
 
@@ -2060,6 +2224,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     const capturedDate = date
     const capturedGeneration = dateGenerationRef.current
     const capturedText = textRef.current
+    const capturedTextEditGen = textEditGenRef.current
     const capturedSavedText = savedTextRef.current
     const capturedVersion = baseVersionRef.current
     const capturedFileId = fileIdRef.current
@@ -2072,9 +2237,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       const draft = draftOwner && (mode !== 'compare' || entry?.entry.content === textRef.current)
         ? await getDraft(date, draftOwner)
         : undefined
-      if (dateGenerationRef.current !== capturedGeneration || (silent && loadingRef.current) || savingRef.current || hasConflictRef.current) return
+      if (dateGenerationRef.current !== capturedGeneration || (silent && (loadingRef.current || isComposingRef.current)) || savingRef.current || hasConflictRef.current) return
       if (savedTextRef.current !== capturedSavedText || baseVersionRef.current !== capturedVersion || fileIdRef.current !== capturedFileId) return
-      if (mode !== 'compare' && textRef.current !== capturedText) return
+      if (mode !== 'compare' && (textRef.current !== capturedText || textEditGenRef.current !== capturedTextEditGen)) return
       const remoteChanged = (entry?.entry.content ?? '') !== savedTextRef.current
       const fileChanged = (capturedFileId !== null || capturedVersion === null) && (entry?.meta.id ?? null) !== capturedFileId
       const dirty = textRef.current !== savedTextRef.current
@@ -2109,7 +2274,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       else {
         applyLoadedEntry(entry)
         setPendingOfflineSave(false)
-        if (draftOwner && draft && entry?.entry.content === draft.content) {
+        if (draftOwner && draft && (entry?.entry.content ?? '') === draft.content) {
           void deleteDraft(capturedDate, draftOwner, draft.content, draft.savedAt).catch(() => {
             if (dateGenerationRef.current === capturedGeneration) setDraftWriteFailed(true)
           })
@@ -2353,13 +2518,18 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const handleDiscardClick = () => {
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
+    cancelPendingDraftWrite()
+    draftMayExistRef.current = false
+    clearedConflictRef.current = false
+    laggingLocalBaseRef.current = false
+    keptLocalRef.current = false
     const previous = text
     discardedShareAppend.current = shareAppends.current.get(date)
     shareAppends.current.delete(date)
     setText(savedTextRef.current)
     setAutoSavePausedValue(false)
     setStatus('')
-    if (draftOwner) deleteDraft(date, draftOwner, previous).catch(() => setDraftWriteFailed(true))
+    if (draftOwner) deleteDraft(date, draftOwner).catch(() => setDraftWriteFailed(true))
     if (pendingOfflineSaveRef.current) {
       setPendingOfflineSave(false)
       // A restored draft's base may lag the latest cached entry — reload it.
@@ -2396,11 +2566,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const confirmDelete = async () => {
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     setDeleting(true)
+    cancelPendingDraftWrite()
     try {
       const target = deleteTargetRef.current
       if (!target || target.date !== date) throw new Error('Reload the entry before deleting it')
       const { fileId, baseVersion } = target
       await onDelete(date, { fileId, baseVersion })
+      draftMayExistRef.current = false
       shareAppends.current.delete(date)
       setShowDeleteModal(false)
       setRemoteUpdateAvailable(false)
@@ -2814,6 +2986,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             readOnly={editorLockUnavailable}
             onSave={onSave}
             onRestored={(result) => {
+              cancelPendingDraftWrite()
+              draftMayExistRef.current = false
+              clearedConflictRef.current = false
+              laggingLocalBaseRef.current = false
+              keptLocalRef.current = false
               const content = result.entry.content
               const newVersion = result.meta.version ?? null
               setText(content)

@@ -1,0 +1,378 @@
+import 'fake-indexeddb/auto'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ComponentProps } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EntryEditor } from '../../src/components/EntryEditor'
+import { EntryConflictError } from '../../src/hooks/useDiary'
+import { I18nProvider } from '../../src/i18n'
+import { setActiveAccount } from '../../src/lib/accountSession'
+import { deleteDraft, getDraft, putDraft } from '../../src/lib/draftStorage'
+import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
+import { deferred } from '../helpers/deferred'
+import type { LoadedDiaryEntry } from '../../src/types'
+
+vi.mock('../../src/api/s3Settings', () => ({
+  getS3EntryStatus: vi.fn().mockResolvedValue({ status: 'disabled' }),
+  retryS3EntrySync: vi.fn(),
+}))
+
+const date = '2026-05-01'
+const noop = () => {}
+
+let owner = ''
+let userId = ''
+
+function renderEditor(overrides?: Partial<ComponentProps<typeof EntryEditor>>) {
+  return render(
+    <I18nProvider initialLanguage="en">
+      <EntryEditor
+        date={date}
+        getContent={async () => ({
+          entry: { date, content: 'saved content' },
+          meta: { id: 'file-1', name: `diary-${date}.md`, version: '1' },
+        })}
+        onSave={vi.fn()}
+        onDelete={vi.fn()}
+        onMenuClick={noop}
+        onDirtyChange={noop}
+        autoSave={false}
+        onPrevDay={noop}
+        onNextDay={noop}
+        onSelectDate={noop}
+        pendingNavDate={null}
+        onPendingNavigate={noop}
+        onCancelNavigation={noop}
+        reauthSaveResult={null}
+        isSignedIn
+        draftOwner={owner}
+        isOnline
+        onExpired={noop}
+        {...overrides}
+      />
+    </I18nProvider>,
+  )
+}
+
+beforeEach(() => {
+  owner = `${crypto.randomUUID()}@example.com`
+  userId = crypto.randomUUID()
+  unlockVaultWithKey(userId, new Uint8Array(32).fill(5))
+  setActiveAccount(`email:${owner}`, false, owner)
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  })
+})
+
+afterEach(async () => {
+  cleanup()
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  try {
+    await deleteDraft(date, owner)
+  } catch { /* ignore */ }
+  clearVaultKey()
+  setActiveAccount(null)
+})
+
+describe('EntryEditor draft cleanup', () => {
+  it('deletes the local draft when edits are reverted back to the saved text', async () => {
+    const { rerender } = renderEditor()
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    expect((textbox as HTMLTextAreaElement).value).toBe('saved content')
+
+    fireEvent.change(textbox, { target: { value: 'saved content + edit' } })
+    await waitFor(async () => {
+      expect((await getDraft(date, owner))?.content).toBe('saved content + edit')
+    }, { timeout: 5000 })
+
+    // User undoes / backspaces back to the exact saved text without clicking Discard.
+    fireEvent.change(textbox, { target: { value: 'saved content' } })
+    await waitFor(async () => {
+      expect(await getDraft(date, owner)).toBeUndefined()
+    }, { timeout: 5000 })
+
+    // Subsequent silent refresh (e.g., S3_STATUS_UPDATED / window focus) must not restore the reverted edit.
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor
+          date={date}
+          getContent={async () => ({
+            entry: { date, content: 'saved content' },
+            meta: { id: 'file-1', name: `diary-${date}.md`, version: '1' },
+          })}
+          onSave={vi.fn()}
+          onDelete={vi.fn()}
+          onMenuClick={noop}
+          onDirtyChange={noop}
+          autoSave={false}
+          onPrevDay={noop}
+          onNextDay={noop}
+          onSelectDate={noop}
+          pendingNavDate={null}
+          onPendingNavigate={noop}
+          onCancelNavigation={noop}
+          reauthSaveResult={null}
+          isSignedIn
+          draftOwner={owner}
+          isOnline
+          onExpired={noop}
+          refreshSignal={1}
+        />
+      </I18nProvider>,
+    )
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    })
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('saved content')
+    expect(screen.queryByText('Restored unsaved changes from this device.')).toBeNull()
+  })
+
+  it('cleans up a newer draft written during an in-flight save if the user reverts before it finishes', async () => {
+    const firstSave = deferred<LoadedDiaryEntry>()
+    let savedTextOnDrive = 'initial'
+    const onSave = vi.fn().mockImplementation(async () => firstSave.promise)
+    const getContent = async () => ({
+      entry: { date, content: savedTextOnDrive },
+      meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+    })
+
+    const { rerender } = renderEditor({ getContent, onSave })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+
+    fireEvent.change(textbox, { target: { value: 'first' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    // Type further while the first save is in flight so a local draft is written,
+    // then revert back to what is already being saved.
+    fireEvent.change(textbox, { target: { value: 'first + extra' } })
+    await waitFor(async () => {
+      expect((await getDraft(date, owner))?.content).toBe('first + extra')
+    }, { timeout: 5000 })
+
+    fireEvent.change(textbox, { target: { value: 'first' } })
+    await waitFor(async () => {
+      expect((await getDraft(date, owner))?.content).toBe('first')
+    }, { timeout: 5000 })
+
+    savedTextOnDrive = 'first'
+    await act(async () => {
+      firstSave.resolve({
+        entry: { date, content: 'first' },
+        meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+      })
+    })
+
+    await waitFor(async () => {
+      expect(await getDraft(date, owner)).toBeUndefined()
+    }, { timeout: 5000 })
+
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor
+          date={date}
+          getContent={getContent}
+          onSave={onSave}
+          onDelete={vi.fn()}
+          onMenuClick={noop}
+          onDirtyChange={noop}
+          autoSave={false}
+          onPrevDay={noop}
+          onNextDay={noop}
+          onSelectDate={noop}
+          pendingNavDate={null}
+          onPendingNavigate={noop}
+          onCancelNavigation={noop}
+          reauthSaveResult={null}
+          isSignedIn
+          draftOwner={owner}
+          isOnline
+          onExpired={noop}
+          refreshSignal={1}
+        />
+      </I18nProvider>,
+    )
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    })
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('first')
+    expect(screen.queryByText('Restored unsaved changes from this device.')).toBeNull()
+  })
+
+  it('preserves a kept-local draft after reload when its content equals its baseContent', async () => {
+    await putDraft({
+      owner,
+      date,
+      content: 'local version',
+      baseFileId: 'file-1',
+      baseVersion: '1',
+      baseContent: 'local version',
+      savedAt: 100,
+    })
+
+    renderEditor({
+      getContent: async () => ({
+        entry: { date, content: 'remote version' },
+        meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+      }),
+    })
+
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    expect((textbox as HTMLTextAreaElement).value).toBe('local version')
+    expect(screen.getByText('Restored unsaved changes from this device.')).toBeTruthy()
+
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 50))
+    })
+    expect((await getDraft(date, owner))?.content).toBe('local version')
+  })
+
+  it('cleans up an overwritten draft when navigating away during an in-flight save after reverting', async () => {
+    const firstSave = deferred<LoadedDiaryEntry>()
+    const onSave = vi.fn().mockImplementation(async () => firstSave.promise)
+    const onPendingNavigate = vi.fn()
+    const baseProps: Partial<ComponentProps<typeof EntryEditor>> = {
+      autoSave: true,
+      onSave,
+      onPendingNavigate,
+      getContent: async () => ({
+        entry: { date, content: 'initial' },
+        meta: { id: 'file-1', name: `diary-${date}.md`, version: '1' },
+      }),
+    }
+
+    const { rerender } = renderEditor(baseProps)
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+
+    fireEvent.change(textbox, { target: { value: 'first' } })
+    await act(async () => {
+      fireEvent.blur(textbox)
+    })
+    expect(onSave).toHaveBeenCalledTimes(1)
+
+    // Edit further while the save is in flight so IDB gets overwritten,
+    // then revert back to the in-flight text and navigate away before 350ms.
+    fireEvent.change(textbox, { target: { value: 'first + extra' } })
+    await waitFor(async () => {
+      expect((await getDraft(date, owner))?.content).toBe('first + extra')
+    }, { timeout: 5000 })
+
+    fireEvent.change(textbox, { target: { value: 'first' } })
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor
+          date={date}
+          getContent={baseProps.getContent!}
+          onSave={onSave}
+          onDelete={vi.fn()}
+          onMenuClick={noop}
+          onDirtyChange={noop}
+          autoSave
+          onPrevDay={noop}
+          onNextDay={noop}
+          onSelectDate={noop}
+          pendingNavDate="2026-05-02"
+          onPendingNavigate={onPendingNavigate}
+          onCancelNavigation={noop}
+          reauthSaveResult={null}
+          isSignedIn
+          draftOwner={owner}
+          isOnline
+          onExpired={noop}
+        />
+      </I18nProvider>,
+    )
+    expect(onPendingNavigate).toHaveBeenCalledTimes(1)
+
+    // Complete navigation to the next day before the save resolves.
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor
+          date="2026-05-02"
+          getContent={async () => null}
+          onSave={onSave}
+          onDelete={vi.fn()}
+          onMenuClick={noop}
+          onDirtyChange={noop}
+          autoSave
+          onPrevDay={noop}
+          onNextDay={noop}
+          onSelectDate={noop}
+          pendingNavDate={null}
+          onPendingNavigate={onPendingNavigate}
+          onCancelNavigation={noop}
+          reauthSaveResult={null}
+          isSignedIn
+          draftOwner={owner}
+          isOnline
+          onExpired={noop}
+        />
+      </I18nProvider>,
+    )
+
+    await act(async () => {
+      firstSave.resolve({
+        entry: { date, content: 'first' },
+        meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+      })
+    })
+
+    await waitFor(async () => {
+      expect(await getDraft(date, owner)).toBeUndefined()
+    }, { timeout: 5000 })
+  })
+
+  it('deletes the earlier debounced draft when Discard is clicked within 350ms of a further edit', async () => {
+    renderEditor()
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+
+    fireEvent.change(textbox, { target: { value: 'edit 1' } })
+    await waitFor(async () => {
+      expect((await getDraft(date, owner))?.content).toBe('edit 1')
+    }, { timeout: 5000 })
+
+    fireEvent.change(textbox, { target: { value: 'edit 2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+
+    await waitFor(async () => {
+      expect(await getDraft(date, owner)).toBeUndefined()
+    }, { timeout: 5000 })
+    expect((textbox as HTMLTextAreaElement).value).toBe('saved content')
+  })
+
+  it('cleans up drafts on revert after resolving a conflict with Combine both', async () => {
+    const remoteEntry: LoadedDiaryEntry = {
+      entry: { date, content: 'saved content\nremote line' },
+      meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+    }
+    const onSave = vi.fn().mockRejectedValueOnce(new EntryConflictError(remoteEntry))
+
+    renderEditor({ onSave })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+
+    fireEvent.change(textbox, { target: { value: 'local line\nsaved content' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    })
+
+    const combineBtn = await screen.findByRole('button', { name: 'Combine both' }, { timeout: 5000 })
+    await act(async () => {
+      fireEvent.click(combineBtn)
+    })
+
+    await waitFor(async () => {
+      const stored = await getDraft(date, owner)
+      expect(stored?.content).toContain('remote line')
+      expect(stored?.content).toContain('local line')
+    }, { timeout: 5000 })
+
+    // Reverting to the remote content after Combine both must remove the draft.
+    fireEvent.change(textbox, { target: { value: remoteEntry.entry.content } })
+    await waitFor(async () => {
+      expect(await getDraft(date, owner)).toBeUndefined()
+    }, { timeout: 5000 })
+  })
+})

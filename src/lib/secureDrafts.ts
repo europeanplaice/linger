@@ -53,7 +53,40 @@ async function migrate(owner: string, userId: string, guard: DraftKeyGuard, asse
   throw new Error('A legacy draft keeps changing; retry after closing other tabs')
 }
 
+function writeQueueKey(userId: string, owner: string, date: string): string {
+  return JSON.stringify([userId, owner.trim().toLowerCase(), date])
+}
+
+async function withDraftWriteLock<T>(
+  owner: string,
+  date: string,
+  task: (captured: { userId: string; assertCurrent: () => void }) => Promise<T>,
+): Promise<T> {
+  const captured = context(owner)
+  const key = writeQueueKey(captured.userId, owner, date)
+  const previous = pendingWrites.get(key) ?? Promise.resolve()
+  const pending = previous.catch(() => {}).then(async () => {
+    captured.assertCurrent()
+    return task(captured)
+  })
+  const settled = pending.then(() => {}, () => {})
+  pendingWrites.set(key, settled)
+  try {
+    return await pending
+  } finally {
+    if (pendingWrites.get(key) === settled) pendingWrites.delete(key)
+  }
+}
+
 export async function getSecureDraft(owner: string, date: string): Promise<DraftEntry | undefined> {
+  const captured = context(owner)
+  const key = writeQueueKey(captured.userId, owner, date)
+  while (true) {
+    const pending = pendingWrites.get(key)
+    if (!pending) break
+    await pending
+    captured.assertCurrent()
+  }
   const state = await prepare(owner)
   await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
   const result = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
@@ -63,6 +96,16 @@ export async function getSecureDraft(owner: string, date: string): Promise<Draft
 }
 
 export async function getAllSecureDrafts(owner: string): Promise<DraftEntry[]> {
+  const captured = context(owner)
+  const ownerPrefix = JSON.stringify([captured.userId, owner.trim().toLowerCase()]).slice(0, -1) + ','
+  while (true) {
+    const active = Array.from(pendingWrites.entries())
+      .filter(([key]) => key.startsWith(ownerPrefix))
+      .map(([, promise]) => promise)
+    if (active.length === 0) break
+    await Promise.all(active)
+    captured.assertCurrent()
+  }
   const state = await prepare(owner)
   await migrate(owner, state.userId, state.guard, state.assertCurrent)
   const result = await listEncryptedLocal<DraftEntry>(state.userId, KIND)
@@ -74,11 +117,7 @@ export async function getAllSecureDrafts(owner: string): Promise<DraftEntry[]> {
 export async function putSecureDraft(draft: DraftEntry): Promise<void> {
   if (!draft.owner) throw new Error('A verified draft owner is required')
   const owner = draft.owner
-  const captured = context(owner)
-  const key = JSON.stringify([captured.userId, owner, draft.date])
-  const previous = pendingWrites.get(key) ?? Promise.resolve()
-  const pending = previous.catch(() => {}).then(async () => {
-    captured.assertCurrent()
+  await withDraftWriteLock(owner, draft.date, async () => {
     const state = await prepare(owner)
     await migrate(owner, state.userId, state.guard, state.assertCurrent, draft.date)
     for (let attempt = 0; attempt < 4; attempt++) {
@@ -99,55 +138,60 @@ export async function putSecureDraft(draft: DraftEntry): Promise<void> {
       }
     }
   })
-  pendingWrites.set(key, pending)
-  try { await pending } finally { if (pendingWrites.get(key) === pending) pendingWrites.delete(key) }
 }
 
 export async function deleteSecureDraft(owner: string, date: string, expectedContent?: string, expectedSavedAt?: number): Promise<void> {
-  const state = await prepare(owner)
-  await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
-  const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
-  state.assertCurrent()
-  if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
-  if (!existing || (expectedContent !== undefined && existing.value.content !== expectedContent)) return
-  if (expectedSavedAt !== undefined && existing.value.savedAt !== expectedSavedAt) return
-  await deleteEncryptedLocal(state.userId, KIND, date, existing.revision, state.guard, state.assertCurrent)
-  state.assertCurrent()
+  await withDraftWriteLock(owner, date, async () => {
+    const state = await prepare(owner)
+    await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
+    const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
+    state.assertCurrent()
+    if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
+    if (!existing || (expectedContent !== undefined && existing.value.content !== expectedContent)) return
+    if (expectedSavedAt !== undefined && existing.value.savedAt !== expectedSavedAt) return
+    await deleteEncryptedLocal(state.userId, KIND, date, existing.revision, state.guard, state.assertCurrent)
+    state.assertCurrent()
+  })
 }
 
 export async function markSecureDraftConflicted(expected: DraftEntry): Promise<boolean> {
   if (!expected.owner) return false
-  const state = await prepare(expected.owner)
-  await migrate(expected.owner, state.userId, state.guard, state.assertCurrent, expected.date)
-  const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, expected.date)
-  state.assertCurrent()
-  if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, expected.owner))) throw new Error('Stored draft owner does not match')
-  if (!existing || existing.value.content !== expected.content || existing.value.savedAt !== expected.savedAt ||
-      existing.value.baseFileId !== expected.baseFileId ||
-      existing.value.baseVersion !== expected.baseVersion || existing.value.baseContent !== expected.baseContent ||
-      existing.value.conflicted !== expected.conflicted) return false
-  await writeEncryptedLocal(state.userId, KIND, expected.date, { ...existing.value, conflicted: true }, existing.revision, state.guard, state.assertCurrent)
-  state.assertCurrent()
-  return true
+  const owner = expected.owner
+  return withDraftWriteLock(owner, expected.date, async () => {
+    const state = await prepare(owner)
+    await migrate(owner, state.userId, state.guard, state.assertCurrent, expected.date)
+    const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, expected.date)
+    state.assertCurrent()
+    if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
+    if (!existing || existing.value.content !== expected.content || existing.value.savedAt !== expected.savedAt ||
+        existing.value.baseFileId !== expected.baseFileId ||
+        existing.value.baseVersion !== expected.baseVersion || existing.value.baseContent !== expected.baseContent ||
+        existing.value.conflicted !== expected.conflicted) return false
+    await writeEncryptedLocal(state.userId, KIND, expected.date, { ...existing.value, conflicted: true }, existing.revision, state.guard, state.assertCurrent)
+    state.assertCurrent()
+    return true
+  })
 }
 
 export async function clearSecureDraftConflict(owner: string, date: string): Promise<boolean> {
-  const state = await prepare(owner)
-  await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
-    state.assertCurrent()
-    if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
-    if (!existing || !existing.value.conflicted) return false
-    const { conflicted: _conflicted, ...rest } = existing.value
-    try {
-      await writeEncryptedLocal(state.userId, KIND, date, rest, existing.revision, state.guard, state.assertCurrent)
+  return withDraftWriteLock(owner, date, async () => {
+    const state = await prepare(owner)
+    await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
       state.assertCurrent()
-      return true
-    } catch (error) {
-      if (!(error instanceof LocalWriteConflictError) || attempt === 3) throw error
-      state.assertCurrent()
+      if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
+      if (!existing || !existing.value.conflicted) return false
+      const { conflicted: _conflicted, ...rest } = existing.value
+      try {
+        await writeEncryptedLocal(state.userId, KIND, date, rest, existing.revision, state.guard, state.assertCurrent)
+        state.assertCurrent()
+        return true
+      } catch (error) {
+        if (!(error instanceof LocalWriteConflictError) || attempt === 3) throw error
+        state.assertCurrent()
+      }
     }
-  }
-  return false
+    return false
+  })
 }

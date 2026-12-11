@@ -60,4 +60,39 @@ describe('secure drafts', () => {
     unlock(owner, userId)
     expect((await getSecureDraft(owner, draft.date))?.content).toBe(draft.content)
   })
+
+  it('serializes deleteSecureDraft behind an in-flight putSecureDraft for the same draft', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    const userId = crypto.randomUUID()
+    const draft = { owner, date: '2026-01-04', content: 'in-flight edit', baseVersion: '1', baseContent: 'saved', savedAt: 10 }
+    unlock(owner, userId)
+
+    const putPromise = putSecureDraft(draft)
+    const deletePromise = deleteSecureDraft(owner, draft.date, draft.content)
+    const [readOne, readAll] = await Promise.all([
+      getSecureDraft(owner, draft.date),
+      getAllSecureDrafts(owner),
+      putPromise,
+      deletePromise,
+    ])
+
+    expect(readOne).toBeUndefined()
+    expect(readAll).toEqual([])
+  })
+
+  it('serializes markSecureDraftConflicted and clearSecureDraftConflict behind putSecureDraft', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    const userId = crypto.randomUUID()
+    const draft = { owner, date: '2026-01-05', content: 'conflict edit', baseVersion: '1', baseContent: 'saved', savedAt: 10 }
+    unlock(owner, userId)
+
+    const putPromise = putSecureDraft(draft)
+    const markPromise = markSecureDraftConflicted(draft)
+    const clearPromise = clearSecureDraftConflict(owner, draft.date)
+    const [, marked, cleared] = await Promise.all([putPromise, markPromise, clearPromise])
+
+    expect(marked).toBe(true)
+    expect(cleared).toBe(true)
+    expect(await getSecureDraft(owner, draft.date)).toEqual(draft)
+  })
 })
