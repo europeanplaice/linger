@@ -1259,6 +1259,7 @@ export function AuthenticatedApp({
           onGoBack={handleGoBack}
           pendingSharedText={pendingSharedText}
           s3BackupEnabled={s3Backfill.backupEnabled}
+          sharedEntryId={diary.sharedEntryId}
           folderSharing={folderSharing.sharing}
           editingElsewhere={editingPresenceDates.includes(selectedDate) || tabEditingDates.includes(selectedDate)}
           onConsumeSharedText={handleConsumeSharedText}

@@ -164,6 +164,34 @@ async function start(initialFiles: DriveFileMeta[] = []) {
 }
 
 describe('useDiary HTTP and storage integration', () => {
+  it('tracks file sharing independently of text revisions and the selected date', async () => {
+    files = [{ ...meta(), shared: true, ownedByMe: true }]
+    const { result, rerender } = renderHook((day: string) => useDiary('signedIn', email, vi.fn(), undefined, day), { initialProps: date })
+    await waitFor(() => expect(result.current.sharedEntryId).toBe(meta().id))
+    rerender('2026-05-02')
+    expect(result.current.sharedEntryId).toBeNull()
+    rerender(date)
+    const loaded = entry()
+    read.mockImplementation(async () => json(loaded))
+    await act(async () => { await result.current.getContent(date, { forceNetwork: true }) })
+    fetchMock.mockClear()
+    loaded.meta.shared = true
+    await act(async () => { expect(await result.current.checkEntryFreshness(date, '1')).toBe(false) })
+    expect(result.current.sharedEntryId).toBe(meta().id)
+    const requests = fetchMock.mock.calls.map(([url]) => new URL(String(url), window.location.origin))
+    expect(requests.some(url => url.searchParams.get('fields')?.includes('shared,ownedByMe,driveId'))).toBe(true)
+    expect(requests.some(url => url.searchParams.has('alt'))).toBe(false)
+
+    changes = [{ removed: false, fileId: meta().id, file: { ...meta(), shared: false, ownedByMe: true } }]
+    await act(async () => { expect(await result.current.refreshEntries()).toBe(false) })
+    expect(result.current.sharedEntryId).toBeNull()
+    expect((await result.current.getContent(date))?.entry.content).toBe('hello')
+    loaded.meta.shared = false
+    loaded.meta.ownedByMe = false
+    await act(async () => { await result.current.refreshSocketEntries(date) })
+    expect(result.current.sharedEntryId).toBe(meta().id)
+  })
+
   it.each([true, undefined])('keeps manual drafts local across startup and reconnect (recoveryOnly=%s)', async recoveryOnly => {
     const manual = { owner: email, date, content: 'not submitted', baseFileId: null,
       baseVersion: null, baseContent: null, savedAt: Date.now(), recoveryOnly }

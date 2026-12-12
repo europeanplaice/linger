@@ -1,3 +1,4 @@
+import { verificationOrigin } from '../../src/utils/verificationOrigin'
 import {
   generateAuthenticationOptions,
   generateRegistrationOptions,
@@ -276,7 +277,7 @@ async function verifyTurnstile(request: Request, env: Env, action: 'login' | 're
   const token = action === 'login' ? providedToken : (await readJson(request.clone() as unknown as Request))?.['cf-turnstile-response']
   if (!env.TURNSTILE_SECRET || typeof token !== 'string' || !token.length || token.length > 2048) return false
   try {
-    const hostname = new URL(env.SESSION_DOMAIN).hostname
+    const hostname = new URL(verificationOrigin(env.VITE_TURNSTILE_FRAME_ORIGIN) ?? env.SESSION_DOMAIN).hostname
     const payload = new URLSearchParams({ secret: env.TURNSTILE_SECRET, response: token })
     const ip = request.headers.get('CF-Connecting-IP')
     if (ip) payload.set('remoteip', ip)

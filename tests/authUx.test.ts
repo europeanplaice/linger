@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { verificationFrame } from '../functions/_shared/verificationFrame'
 import { baseUrl } from './baseUrl'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
 import { installMockTurnstile } from './helpers/mockTurnstile'
@@ -104,6 +105,8 @@ test('requires a passkey again after registration and reload', async ({ page }) 
   await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()
   await page.getByRole('button', { name: 'Create my first Linger passkey', exact: true }).click()
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
+  await expect(page.locator('iframe[title="Cloudflare Turnstile"]')).toHaveCount(0)
+  expect(await page.evaluate(() => typeof window.turnstile)).toBe('undefined')
   await expect(page.getByRole('complementary', { name: 'Automatic diary unlock' })).toHaveCount(0)
   expect(await page.evaluate(() => localStorage.getItem('linger_device_session_v1'))).toBeNull()
   await page.reload()
@@ -171,4 +174,33 @@ test('opts in to skip passkey on this browser and restores after reload', async 
   await expect(page.locator('textarea.editor-textarea')).toBeVisible()
   expect(sessionChecks).toBe(1)
   expect(await page.evaluate(() => (window as unknown as { __loginCalls?: number }).__loginCalls ?? 0)).toBe(0)
+})
+
+test('a dedicated verification origin can return a token without reading the app document', async ({ page }) => {
+  const app = new URL(baseUrl).origin
+  const widget = 'https://verify.example.org'
+  await page.route(widget + '/verify-human', async route => {
+    const frame = verificationFrame(app)
+    await route.fulfill({ headers: Object.fromEntries(frame.headers), body: await frame.text() })
+  })
+  await page.route(app + '/frame-test', route => route.fulfill({
+    headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "default-src 'none'; frame-src " + widget + '/verify-human' },
+    body: '<title>App</title>',
+  }))
+  await page.goto(app + '/frame-test')
+  await page.evaluate(origin => {
+    const frame = document.createElement('iframe')
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
+    frame.src = origin + '/verify-human#request=one&action=login&language=en&sitekey=test'
+    window.addEventListener('message', event => {
+      if (event.origin === origin && event.source === frame.contentWindow && event.data.request === 'one' &&
+          event.data.token === 'test-login-token') document.title = 'Verified'
+    })
+    document.body.appendChild(frame)
+  }, widget)
+  await expect(page).toHaveTitle('Verified')
+  const frame = page.frame({ url: /verify\.example\.org/ })!
+  expect(await frame.evaluate(() => {
+    try { return parent.document.title } catch (error) { return (error as Error).name }
+  })).toBe('SecurityError')
 })

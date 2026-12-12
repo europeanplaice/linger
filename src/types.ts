@@ -10,6 +10,9 @@ export interface DiaryExportResult {
 }
 
 export interface DriveFileMeta {
+  shared?: boolean
+  ownedByMe?: boolean
+  driveId?: string
   sha256Checksum?: string
   id: string
   name: string

@@ -1,3 +1,4 @@
+import { verificationFrame } from './functions/_shared/verificationFrame.ts'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import license from 'rollup-plugin-license'
@@ -203,6 +204,18 @@ export default defineConfig({
         const packages = Object.keys(dependencies).filter(name => /^@fontsource(?:-variable)?\//.test(name))
         const licenses = packages.map(name => `${name}\n\n${readFileSync(require.resolve(`${name}/LICENSE`), 'utf8').trim()}`)
         this.emitFile({ type: 'asset', fileName: 'assets/fonts/LICENSES.txt', source: `${licenses.join('\n\n')}\n` })
+      },
+    },
+    {
+      name: 'verification-frame',
+      apply: 'serve',
+      configureServer(server) {
+        server.middlewares.use((req, res, next) => {
+          if (req.url !== '/verify-human') return next()
+          const frame = verificationFrame()
+          frame.headers.forEach((value, name) => res.setHeader(name, value))
+          void frame.text().then(html => res.end(html), next)
+        })
       },
     },
     {

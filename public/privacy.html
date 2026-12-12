@@ -110,6 +110,9 @@
   <p>
     Linger checks whether your diary folder is shared before connecting to an existing folder
     and while you use the app. Files saved in a shared folder can inherit its access permissions.
+    Linger also uses file sharing and ownership flags from Drive to warn when an individual
+    entry is shared, even inside a private folder. This check does not request collaborator names
+    or email addresses. Offline warnings reflect the last available metadata.
     When the installed app receives text or links through the system share menu, its service
     worker keeps the shared content in memory and passes it to the editor for your confirmation.
   </p>
@@ -293,17 +296,13 @@
     font service.
   </p>
   <p>
-    The website includes Cloudflare Web Analytics for aggregate page-visit and performance
-    measurements, such as page views, referrer, country, browser/device category, and Core Web Vitals.
-    Cloudflare says Web Analytics does not track individual users across websites and does not collect
-    visitors' personal data. It does not use an analytics cookie. Cloudflare keeps unsampled beacon
-    data for seven days, then aggregates it; analytics are available for up to six months. See
-    <a href="https://developers.cloudflare.com/web-analytics/about/" target="_blank" rel="noopener">Cloudflare Web Analytics</a> and its
-    <a href="https://developers.cloudflare.com/web-analytics/faq/" target="_blank" rel="noopener">retention details</a>.
+    The site's Content Security Policy blocks the external Cloudflare Web Analytics script.
+    Cloudflare still handles requests to the site as the hosting provider.
   </p>
   <p>
-    Sign-in and passkey registration/unlock pages also load Cloudflare Turnstile
-    (<code>challenges.cloudflare.com</code>) and Cloudflare bot-detection scripts for automated abuse
+    Sign-in and registration use a temporary frame to load Cloudflare Turnstile
+    (<code>challenges.cloudflare.com</code>). Linger removes the frame when it receives a token.
+    Cloudflare may also run its own bot-detection scripts for automated abuse
     protection. Cloudflare may process device and connection signals under
     <a href="https://www.cloudflare.com/privacypolicy/" target="_blank" rel="noopener">Cloudflare's Privacy Policy</a>.
   </p>

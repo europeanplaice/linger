@@ -206,8 +206,7 @@
       <a href="https://securityheaders.com/?q=linger.europeanplaice.com&followRedirects=on" target="_blank" rel="noopener noreferrer">securityheaders.com</a>
       and enter <code>linger.europeanplaice.com</code>.
       The <strong>Content-Security-Policy</strong> header restricts browser connections to a short
-      allowlist. It includes Google for sign-in and Drive, Cloudflare for Turnstile abuse protection and
-      aggregate analytics, and
+      allowlist. It includes Google Drive, optional AWS backups and
       <code>api.github.com</code> for the optional deployment check. That check runs only when you
       press its button and requests public workflow metadata; it does not send diary or account data
       to GitHub. The policy blocks connections to unlisted origins, but it is not a guarantee against
@@ -228,8 +227,8 @@
       between your browser and <code>www.googleapis.com</code> (Google Drive), while metadata and
       authentication requests go to <code>/api/drive/…</code> (the Cloudflare coordination proxy on
       this domain) and <code>accounts.google.com</code> (Google OAuth), alongside
-      <code>challenges.cloudflare.com</code> (Turnstile abuse protection) and aggregate Cloudflare
-      Web Analytics. Fonts are served from this site, so no third-party font request is made.
+      <code>challenges.cloudflare.com</code> for abuse protection inside a temporary verification frame.
+      The diary page blocks the Cloudflare Web Analytics script. Fonts are served from this site.
       If you choose the deployment check, your browser
       also requests public status metadata from <code>api.github.com</code>. GitHub receives normal
       connection metadata such as your IP address, but not diary contents, Google account details,

@@ -30,6 +30,10 @@ interface EntryCache {
   snippet?: string
 }
 
+function sharedFile(meta: DriveFileMeta): boolean {
+  return meta.shared === true || meta.ownedByMe === false || Boolean(meta.driveId)
+}
+
 interface DiaryScope {
   active: boolean
   ready: boolean
@@ -65,6 +69,7 @@ export interface DiaryState {
   queueError: boolean
   s3QueueError: boolean
   dates: string[]                                      // sorted desc
+  sharedEntryId: string | null
   entryLengths: ReadonlyMap<string, number>
   localDraftDates: string[]
   conflictedDates: string[]                            // sorted desc; offline drafts that hit a conflict
@@ -349,7 +354,7 @@ export function useDiary(
       )
       if (!canReuseContent && existing?.content) evicted.push(date)
       next.set(date, canReuseContent || metaUnchanged ? { ...existing!, meta: f } : { meta: f })
-      if (syncPersistentCache && !metaUnchanged) {
+      if (syncPersistentCache && (!metaUnchanged || (existing?.content && sharedFile(existing.meta) !== sharedFile(f)))) {
         toUpsert.push(canReuseContent && existing?.content
           ? { date, meta: f, content: existing.content, snippet: existing.snippet }
           : { date, meta: f })
@@ -669,6 +674,8 @@ export function useDiary(
       const toDelete: string[] = []
       const evicted: string[] = []
 
+      // Permission-only changes update the warning but must not reload the editor.
+      let contentChanged = false
       // Compute the next cache from the current snapshot (side-effect-free updater).
       const next = new Map(cacheRef.current)
       for (const change of changes) {
@@ -695,19 +702,27 @@ export function useDiary(
           name: change.file!.name,
           modifiedTime: change.file!.modifiedTime,
           version: change.file!.version,
+          shared: change.file!.shared,
+          ownedByMe: change.file!.ownedByMe,
+          driveId: change.file!.driveId,
         }
         const existing = next.get(date)
         if (existing) {
           // Version changed → evict content so it is re-fetched on next access.
           if (existing.meta.id !== meta.id || existing.meta.version !== meta.version) {
+            contentChanged = true
             if (existing.content) evicted.push(date)
             next.set(date, { meta })
             toUpsert.push({ date, meta })
           } else {
+            if (existing.content && sharedFile(existing.meta) !== sharedFile(meta)) {
+              toUpsert.push({ date, meta, content: existing.content, snippet: existing.snippet })
+            }
             next.set(date, { ...existing, meta })
           }
         } else {
           // New file added on another device.
+          contentChanged = true
           next.set(date, { meta })
           toUpsert.push({ date, meta })
         }
@@ -720,13 +735,24 @@ export function useDiary(
         const ownedUpserts = toUpsert.map(e => ({ ...e, owner }))
         syncCachedBatch(ownedUpserts, toDelete).catch(() => {})
       }
-      return toUpsert.length > 0 || toDelete.length > 0 || evicted.length > 0
+      return contentChanged || toDelete.length > 0
     } catch (e) {
       if (!scope.active) return false
       if (e instanceof TokenExpiredError) { onExpiredRef.current(); return false }
       throw e
     }
   }, [isSignedIn, email, loadEntryList, updateCache, getScope])
+
+  // Drive can change permissions without changing the text. Keep the
+  // verified content paired with its version when updating the warning.
+  const refreshSharing = useCallback((date: string, meta: DriveFileMeta) => {
+    const current = cacheRef.current.get(date)
+    if (!current || current.meta.id !== meta.id || current.meta.version !== meta.version ||
+        sharedFile(current.meta) === sharedFile(meta)) return
+    const entry = { ...current, meta: { ...current.meta, shared: meta.shared, ownedByMe: meta.ownedByMe, driveId: meta.driveId } }
+    updateCache(previous => new Map(previous).set(date, entry))
+    if (email && entry.content) void putCached({ owner: email, date, ...entry }).catch(() => {})
+  }, [email, updateCache])
 
   const refreshSocketEntries = useCallback((date?: string, currentFolder = false): Promise<void> => {
     const scope = getScope()
@@ -757,7 +783,10 @@ export function useDiary(
       // Preserve a save or deletion that completed while this read was pending.
       if (latest !== before && (!latest || !meta || latest.meta.id !== meta.id
         || Number(latest.meta.version ?? 0) > Number(meta.version ?? 0))) return
-      if (meta && latest?.meta.id === meta.id && latest.meta.version === meta.version) return
+      if (meta && latest?.meta.id === meta.id && latest.meta.version === meta.version) {
+        if (latest === before) refreshSharing(date, meta)
+        return
+      }
       if (!meta && !latest) return
 
       updateCache(previous => {
@@ -776,7 +805,7 @@ export function useDiary(
     })
     scope.socketRefresh = refresh.catch(() => {})
     return refresh
-  }, [getScope, isSignedIn, loadEntryList, updateCache, onExpiredRef])
+  }, [getScope, isSignedIn, loadEntryList, updateCache, refreshSharing, onExpiredRef])
 
   const save = useCallback(async (date: string, content: string, baseVersion: string | null, force = false, baseContent?: string | null, options?: SaveOptions): Promise<LoadedDiaryEntry> => {
     const scope = getScope()
@@ -1283,9 +1312,10 @@ export function useDiary(
     if (!isSignedIn || !scope) return false
     if (typeof navigator !== 'undefined' && !navigator.onLine) return false
     const cached = cacheRef.current.get(date)
+    const revision = scope.folderRevision
     try {
-      const result = await checkEntryMetadata(date, knownVersion ?? undefined, cached?.meta.id, scope.controller.signal)
-      if (!scope.active) return false
+      const result = await checkEntryMetadata(date, undefined, cached?.meta.id, scope.controller.signal)
+      if (!scope.active || scope.folderRevision !== revision || cacheRef.current.get(date) !== cached) return false
       if (result === 'not-modified') return false
       if (result === null) {
         if (knownVersion !== null) {
@@ -1299,7 +1329,7 @@ export function useDiary(
         }
         return false
       }
-      if (result.version !== knownVersion) {
+      if (result.version !== knownVersion || (cached && result.id !== cached.meta.id)) {
         updateCache(prev => {
           const next = new Map(prev)
           next.set(date, { meta: result })
@@ -1307,13 +1337,14 @@ export function useDiary(
         })
         return true
       }
+      refreshSharing(date, result)
       return false
     } catch (e) {
       if (!scope.active) return false
       if (e instanceof TokenExpiredError) onExpiredRef.current()
       return false
     }
-  }, [isSignedIn, getScope, updateCache])
+  }, [isSignedIn, getScope, updateCache, refreshSharing])
 
   // Surface drafts that need user action even when the date has no Drive file.
   useEffect(() => {
@@ -1359,5 +1390,7 @@ export function useDiary(
   }, [cache, getScope])
   const hasLegacyMdFiles = useMemo(() => Boolean(getScope()) && Array.from(cache.values()).some(e => /\.md$/.test(e.meta.name)), [cache, getScope])
 
-  return { loading, freshListLoaded, error, deletionCancelled, s3DeletionCancelled, queueError: queueError || failedWrites.size > 0, s3QueueError, dates, entryLengths, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
+  const selected = selectedDate && getScope() ? cache.get(selectedDate)?.meta : undefined
+  const sharedEntryId = selected && sharedFile(selected) ? selected.id : null
+  return { sharedEntryId, loading, freshListLoaded, error, deletionCancelled, s3DeletionCancelled, queueError: queueError || failedWrites.size > 0, s3QueueError, dates, entryLengths, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
 }

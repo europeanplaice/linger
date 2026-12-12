@@ -78,6 +78,13 @@ afterEach(async () => {
 })
 
 describe('EntryEditor draft cleanup', () => {
+  it('links to a shared entry even in a private folder', async () => {
+    renderEditor({ sharedEntryId: 'shared-file', folderSharing: 'private' })
+    await screen.findByText(/This entry is shared in Google Drive/)
+    expect(screen.getByRole('link', { name: /Open in Google Drive|Open in Drive/ }).getAttribute('href'))
+      .toBe('https://drive.google.com/file/d/shared-file/view')
+  })
+
   it('shows the download limit instead of opening a blank editable entry', async () => {
     const save = vi.fn()
     renderEditor({ getContent: async () => { throw new ResponseTooLargeError() }, onSave: save })

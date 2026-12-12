@@ -17,12 +17,13 @@ function parseCspDirectives(headersText: string): Map<string, string[]> {
 }
 
 describe('public/_headers CSP', () => {
-  it('allowlists Cloudflare Web Analytics origins in script-src and connect-src', () => {
+  it('keeps external scripts, analytics and direct Turnstile connections out of the app document', () => {
     const headersText = readFileSync('public/_headers', 'utf8')
     const directives = parseCspDirectives(headersText)
 
-    expect(directives.get('script-src')).toContain('https://static.cloudflareinsights.com')
-    expect(directives.get('connect-src')).toContain('https://cloudflareinsights.com')
+    expect(directives.get('script-src')).toEqual(["'self'", '__INLINE_SCRIPT_HASHES__'])
+    expect(directives.get('frame-src')).toEqual(["'self'"])
+    expect(headersText).not.toMatch(/cloudflareinsights|challenges\.cloudflare\.com/)
   })
 
   it('keeps privacy policy and home page aligned with Cloudflare Web Analytics usage', () => {
@@ -30,8 +31,8 @@ describe('public/_headers CSP', () => {
     const homeHtml = readFileSync('public/home.html', 'utf8')
 
     expect(privacyHtml).toContain('Cloudflare Web Analytics')
-    expect(privacyHtml).not.toContain('does not load Cloudflare Web Analytics')
-    expect(homeHtml).toContain('aggregate analytics')
+    expect(privacyHtml).toContain('blocks the external Cloudflare Web Analytics script')
+    expect(homeHtml).toContain('blocks the Cloudflare Web Analytics script')
   })
 
   it('keeps privacy policy and landing copy aligned with self-hosted fonts', () => {

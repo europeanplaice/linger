@@ -10,6 +10,7 @@ export interface DirectDriveEntryFixture {
   id: string
   name: string
   version?: string
+  shared?: boolean
   modifiedTime?: string
   content?: string
 }
@@ -116,7 +117,7 @@ export async function mockGoogleDrive(
           headers: corsHeaders,
           json: {
             files: found
-              ? [{ id: found.id, name: found.name, version: found.version ?? '1', modifiedTime: found.modifiedTime, mimeType: 'text/plain', parents: [folderId], trashed: false }]
+              ? [{ id: found.id, name: found.name, version: found.version ?? '1', modifiedTime: found.modifiedTime, shared: found.shared, mimeType: 'text/plain', parents: [folderId], trashed: false }]
               : [],
           },
         })
@@ -131,6 +132,7 @@ export async function mockGoogleDrive(
               name: e.name,
               version: e.version ?? '1',
               modifiedTime: e.modifiedTime,
+              shared: e.shared,
               mimeType: 'text/plain',
               parents: [folderId],
               trashed: false,
@@ -164,7 +166,7 @@ export async function mockGoogleDrive(
         return route.fulfill({
           status: 200,
           headers: corsHeaders,
-          json: { id: listed.id, name: listed.name, version: listed.version ?? '1', modifiedTime: listed.modifiedTime, mimeType: 'text/plain', parents: [folderId], trashed: false },
+          json: { id: listed.id, name: listed.name, version: listed.version ?? '1', modifiedTime: listed.modifiedTime, shared: listed.shared, mimeType: 'text/plain', parents: [folderId], trashed: false },
         })
       }
       const dateMatch = fileId.match(/(\d{4}-\d{2}-\d{2})/)

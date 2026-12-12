@@ -33,6 +33,7 @@ export const ja: Dictionary = {
     databaseUpgradeConfirm: '端末内データの保護を更新する前に、このブラウザーで開いている他のLingerのタブやウィンドウをすべて閉じてください。未保存の編集は閉じる前に保存してください。旧版のタブでは更新後に端末へ保存できなくなる場合があります。',
     databaseUpgradeContinue: '他のタブを閉じました',
     loadError: '日記の読み込みに失敗しました。接続を確認して、もう一度お試しください。',
+    diaryFileShared: 'この日の日記は Google ドライブで共有されています。アクセス権のある人は追記した内容も読めます。',
     diaryFolderShared: '日記の保存先が Google Drive で共有されています。フォルダへのアクセス権がある人は、日記を読める場合があります。',
     diaryFolderSharingUnknown: '日記の保存先が非公開か確認できません。Google Drive で共有設定をご確認ください。',
     deletionReview: (date: string, version: string) => `${date} の削除が中断し、その後に日記が更新されました。Google ドライブで第${version}版の内容を確認してから、古い削除要求を取り消してください。`,

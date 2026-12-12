@@ -1,29 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { verificationOrigin } from '../utils/verificationOrigin'
 import { useI18n } from '../i18n'
 import { useLatestRef } from '../hooks/useEvent'
-
-type TurnstileApi = {
-  render: (element: HTMLElement, options: Record<string, unknown>) => string
-  remove: (id: string) => void
-  reset: (id: string) => void
-}
-declare global { interface Window { turnstile?: TurnstileApi } }
-
-let loading: Promise<TurnstileApi> | undefined
-function loadTurnstile(): Promise<TurnstileApi> {
-  if (window.turnstile) return Promise.resolve(window.turnstile)
-  if (!loading) {
-    loading = new Promise<TurnstileApi>((resolve, reject) => {
-      const script = document.createElement('script')
-      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-      script.async = true
-      script.onload = () => window.turnstile ? resolve(window.turnstile) : reject(new Error('Turnstile unavailable'))
-      script.onerror = () => reject(new Error('Turnstile unavailable'))
-      document.head.appendChild(script)
-    }).catch(error => { loading = undefined; throw error })
-  }
-  return loading!
-}
 
 const DEFAULT_TURNSTILE_SITE_KEY = '0x4AAAAAAGBh2FPKQPWYBSp1'
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || DEFAULT_TURNSTILE_SITE_KEY
@@ -31,25 +9,55 @@ const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || DE
 export function Turnstile({ action, onToken, onFailure, resetKey, language }: { action: 'login' | 'register'; onToken: (token: string) => void; onFailure?: () => void; resetKey: number; language: string }) {
   const { t } = useI18n()
   const element = useRef<HTMLDivElement>(null)
-  const widget = useRef<string | null>(null)
   const callback = useLatestRef(onToken)
   const failure = useLatestRef(onFailure)
+  const [renew, setRenew] = useState(0)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
-    let active = true
-    let api: TurnstileApi | undefined
-    void loadTurnstile().then(instance => {
-      if (!active || !element.current) return
-      api = instance
-      widget.current = instance.render(element.current, {
-        sitekey: TURNSTILE_SITE_KEY, action, language,
-        callback: (token: string) => callback.current(token),
-        'expired-callback': () => callback.current(''),
-        'error-callback': () => { callback.current(''); failure.current?.(); setFailed(true) },
-      })
-    }).catch(() => { if (active) { failure.current?.(); setFailed(true) } })
-    return () => { active = false; if (widget.current && api) api.remove(widget.current); widget.current = null; callback.current('') }
-  }, [action, language])
-  useEffect(() => { if (resetKey && widget.current) window.turnstile?.reset(widget.current) }, [resetKey])
+    const container = element.current
+    if (!container) return
+    const request = crypto.randomUUID()
+    const frame = document.createElement('iframe')
+    frame.title = 'Cloudflare Turnstile'
+    const origin = verificationOrigin(import.meta.env.VITE_TURNSTILE_FRAME_ORIGIN) ?? location.origin
+    frame.setAttribute('sandbox', 'allow-scripts allow-same-origin')
+    frame.referrerPolicy = 'no-referrer'
+    frame.src = origin + '/verify-human#' + new URLSearchParams({ request, action, language, sitekey: TURNSTILE_SITE_KEY })
+    const fail = () => {
+      callback.current('')
+      failure.current?.()
+      setFailed(true)
+    }
+    let timer = window.setTimeout(fail, 20_000)
+    const receive = (message: MessageEvent) => {
+      if (!frame.contentWindow || message.source !== frame.contentWindow || message.origin !== origin) return
+      const data = message.data
+      if (!data || data.request !== request) return
+      if (data.event === 'ready') window.clearTimeout(timer)
+      if (data.event === 'error') {
+        window.clearTimeout(timer)
+        fail()
+      }
+      if (data.event === 'expired') callback.current('')
+      if (data.event === 'token' && typeof data.token === 'string' && data.token.length > 0 && data.token.length <= 2048) {
+        window.clearTimeout(timer)
+        // Dispose of all vendor code before the passkey can unlock the vault.
+        frame.remove()
+        window.removeEventListener('message', receive)
+        // Refresh before the five-minute token lifetime if sign-in is idle.
+        timer = window.setTimeout(() => setRenew(n => n + 1), 240_000)
+        setFailed(false)
+        callback.current(data.token)
+      }
+    }
+    window.addEventListener('message', receive)
+    container.appendChild(frame)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('message', receive)
+      frame.remove()
+      callback.current('')
+    }
+  }, [action, language, resetKey, renew, callback, failure])
   return <><div ref={element} />{failed && <p className="notice notice-error" role="alert">{t.login.turnstileLoadError}</p>}</>
 }

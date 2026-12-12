@@ -1,3 +1,4 @@
+import { onRequestGet } from '../../functions/verify-human'
 import { describe, expect, it } from 'vitest'
 import { onRequest } from '../../functions/_middleware'
 
@@ -98,4 +99,25 @@ it('restricts regional AWS connections to STS and bucket endpoints', async () =>
   expect(policy).toContain('https://*.s3.ap-northeast-1.amazonaws.com')
   expect(policy).not.toContain('https://*.amazonaws.com')
   expect(scriptSrc(policy)).not.toContain('amazonaws')
+})
+
+it.each([undefined, 'https://verify.example.org'])('separates frame and application policies (origin %s)', async frame => {
+  const app = 'https://diary.example.org'
+  const env = { SESSION_DOMAIN: app, VITE_TURNSTILE_FRAME_ORIGIN: frame }
+  const request = new Request((frame ?? app) + '/verify-human')
+  const widget = await onRequestGet({ env, request } as never)
+  const policy = widget.headers.get('Content-Security-Policy')
+  expect(scriptSrc(policy)).toContain('https://challenges.cloudflare.com')
+  expect(policy).toContain("default-src 'none'")
+  expect(policy).toContain('frame-ancestors ' + (frame ? app : "'self'"))
+  expect(policy).not.toMatch(/amazonaws|googleapis|cloudflareinsights/)
+  expect(widget.headers.get('Cache-Control')).toBe('no-store')
+  expect(await widget.text()).toContain('nonce="' + nonceOf(policy) + '"')
+  const next = async () => htmlResponse({ headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "script-src 'self'; frame-src 'self'" } })
+  const response = await onRequest({ request: new Request(app), env, next } as never)
+  expect(response.headers.get('Content-Security-Policy')).toContain('frame-src ' + (frame ?? app) + '/verify-human')
+  if (frame) {
+    expect((await onRequest({ request: new Request(frame + '/api/drive/folders'), env, next } as never)).status).toBe(404)
+    expect((await onRequestGet({ request: new Request(app + '/verify-human'), env } as never)).status).toBe(404)
+  }
 })

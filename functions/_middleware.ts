@@ -1,3 +1,6 @@
+import { verificationOrigin } from '../src/utils/verificationOrigin'
+import type { Env } from './_shared/session'
+
 // Root middleware: attach a per-request CSP nonce to HTML responses.
 //
 // Cloudflare Bot Fight Mode (JavaScript Detections) injects an inline script
@@ -31,7 +34,12 @@ function randomNonce(): string {
   return btoa(bin)
 }
 
-export const onRequest: PagesFunction = async (context) => {
+export const onRequest: PagesFunction<Env> = async (context) => {
+  const origin = verificationOrigin(context.env?.VITE_TURNSTILE_FRAME_ORIGIN)
+  const url = new URL(context.request.url)
+  if (origin && url.origin === origin && url.pathname !== '/verify-human') {
+    return new Response(null, { status: 404 })
+  }
   const response = await context.next()
 
   const contentType = response.headers.get('Content-Type') ?? ''
@@ -49,7 +57,9 @@ export const onRequest: PagesFunction = async (context) => {
   )
 
   const headers = new Headers(response.headers)
-  headers.set('Content-Security-Policy', withNonce.replace(/connect-src 'self'/, `connect-src 'self' ${awsConnections}`))
+  headers.set('Content-Security-Policy', withNonce
+    .replace("frame-src 'self'", `frame-src ${origin ?? url.origin}/verify-human`)
+    .replace(/connect-src 'self'/, `connect-src 'self' ${awsConnections}`))
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

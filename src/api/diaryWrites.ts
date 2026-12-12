@@ -3,13 +3,13 @@ import { diaryCrypto } from '../lib/diaryCrypto'
 import type { WriteCommand, WriteReply } from '../lib/diaryProtocol'
 import type { DiaryEntry, DriveFileMeta } from '../types'
 import {
-  apiFetch, checkedUploadUrl, DRIVE_FILES_URL as FILES, DriveHttpError, driveFetch,
+  apiFetch, checkedUploadUrl, DIARY_SUMMARY_FIELDS, DRIVE_FILES_URL as FILES, DriveHttpError, driveFetch,
   SaveConflictError, TokenExpiredError, type SaveEntryOptions,
 } from './driveClient'
 import { findEntryMetaDirect, getDiaryFileMetaDirect, readVerifiedEntry, resolveCurrentFolderId } from './driveFiles'
 
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
-const FIELDS = 'id,name,modifiedTime,version,sha256Checksum'
+const FIELDS = DIARY_SUMMARY_FIELDS + ',sha256Checksum'
 const ID = /^[\w-]{10,200}$/
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 type Upload = { date: string; fileId: string; url: string; bytes: number }

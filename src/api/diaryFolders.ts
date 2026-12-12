@@ -55,9 +55,6 @@ async function folderRequest<T>(url: string, init?: RequestInit): Promise<T> {
 
 type DriveFolderMeta = DriveFileMeta & {
   capabilities?: { canAddChildren?: boolean }
-  shared?: boolean
-  ownedByMe?: boolean
-  driveId?: string
   permissions?: { role: string; deleted?: boolean }[]
 }
 

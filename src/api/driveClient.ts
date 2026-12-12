@@ -7,6 +7,10 @@ import { parseDriveEntry } from '../utils/parseDriveEntry'
 
 export const GOOGLE_DRIVE = 'https://www.googleapis.com'
 export const DRIVE_FILES_URL = `${GOOGLE_DRIVE}/drive/v3/files`
+// Use the same exposure indicators on list, change, read and upload responses.
+// No collaborator identities or permission lists are needed.
+export const DIARY_SUMMARY_FIELDS = 'id,name,modifiedTime,version,shared,ownedByMe,driveId'
+
 interface DriveReadAuthorization {
   accessToken?: string | null
   verifyRefreshedToken?: () => Promise<string | null>

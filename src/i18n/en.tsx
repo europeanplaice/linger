@@ -32,6 +32,7 @@ export const en = {
     databaseUpgradeConfirm: 'Before updating local data protection, save your edits and close every other Linger tab or window on this browser. Older tabs may stop saving local data after the update.',
     databaseUpgradeContinue: 'I closed the other tabs',
     loadError: 'Failed to load entries. Check your connection and try again.',
+    diaryFileShared: 'This entry is shared in Google Drive. People with access can read new edits too.',
     diaryFolderShared: 'Your diary folder is shared in Google Drive. People with access to the folder may be able to read entries saved there.',
     diaryFolderSharingUnknown: 'Linger could not verify that your diary folder is private. Check its sharing settings in Google Drive.',
     deletionReview: (date: string, version: string) => `The entry for ${date} changed after a deletion was interrupted. Check the latest text in Drive (version ${version}) before cancelling the old deletion request.`,

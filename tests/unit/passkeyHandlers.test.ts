@@ -111,6 +111,15 @@ describe('passkey handlers', () => {
     db.close()
   })
 
+  it('binds Siteverify to the configured frame hostname without changing the passkey origin', async () => {
+    const { env, db } = await createPasskeyTestEnv()
+    env.VITE_TURNSTILE_FRAME_ORIGIN = 'https://verify.example.com'
+    expect((await registrationOptions(request('/auth/passkey/register/options'), env)).status).toBe(403)
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ success: true, action: 'register', hostname: 'verify.example.com' }))
+    expect((await registrationOptions(request('/auth/passkey/register/options'), env)).status).toBe(200)
+    db.close()
+  })
+
   it('accepts the staging hostname only for the staging deployment', async () => {
     const staging = 'https://staging.linger.europeanplaice.com'
     const { env, db } = await createPasskeyTestEnv({}, { domain: staging })

@@ -3,10 +3,10 @@ import { getVaultRevision } from '../lib/passkeyVault'
 import { folderNameForOrigin } from '../utils/folderName'
 import { parseDriveEntry } from '../utils/parseDriveEntry'
 import type { DriveFileMeta, LoadedDiaryEntry } from '../types'
-import { apiFetch, DRIVE_FILES_URL, driveFetch, driveJson, DriveHttpError, readDriveBytes } from './driveClient'
+import { apiFetch, DIARY_SUMMARY_FIELDS, DRIVE_FILES_URL, driveFetch, driveJson, DriveHttpError, readDriveBytes } from './driveClient'
 
 const BASE = '/api/drive'
-const DIARY_FILE_FIELDS = encodeURIComponent('id,name,modifiedTime,version,mimeType,parents,trashed,sha256Checksum')
+const DIARY_FILE_FIELDS = DIARY_SUMMARY_FIELDS + ',mimeType,parents,trashed,sha256Checksum'
 
 let cachedFolder: { key: string; folderId: string } | null = null
 // Bumped on every explicit clear; an in-flight resolution that started
@@ -249,7 +249,7 @@ export async function getDiaryFileMetaDirect(
   const [folderId, res] = await Promise.all([
     resolveCurrentFolderId(signal),
     driveFetch(
-      `${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?fields=${DIARY_FILE_FIELDS}`,
+      `${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(DIARY_FILE_FIELDS)}`,
       { method: 'GET' },
       { signal, priority, acceptStatuses: [404], errorMessage: 'Could not read entry metadata from Google Drive' },
     ),
@@ -277,7 +277,7 @@ export async function findEntryMetaDirect(
   const run = async (refresh: boolean): Promise<DriveFileMeta | null> => {
     const folderId = await resolveCurrentFolderId(signal, refresh, refresh)
     const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and (name='diary-${date}.md' or name='diary-${date}.txt')`)
-    const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version,mimeType,parents,trashed,sha256Checksum)')
+    const fields = encodeURIComponent(`nextPageToken,files(${DIARY_FILE_FIELDS})`)
     const res = await driveFetch(
       `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&pageSize=2`,
       { method: 'GET' },

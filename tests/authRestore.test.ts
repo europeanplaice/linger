@@ -241,10 +241,15 @@ test('removes legacy remembered keys and requires a passkey on reload', async ({
   await page.route('/auth/refresh', route => route.fulfill({ status: 401, json: { error: 'Google authorization required' } }))
   await page.goto(baseUrl)
   // Seed before the reload's app scripts, so the initial page cannot clear it.
-  await page.addInitScript(() => sessionStorage.setItem('linger_tab_session_v1', JSON.stringify({
-    userId: 'user', key: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))), expiresAt: Date.now() + 3600_000,
-    oauth: { accessToken: 'restored-access', idToken: 'restored-id', expiresAt: Date.now() + 1800_000 },
-  })))
+  await page.addInitScript(() => {
+    // Playwright also runs init scripts in child frames. Only seed the
+    // reload itself, never recreate a legacy value after cleanup.
+    if (window !== window.top) return
+    sessionStorage.setItem('linger_tab_session_v1', JSON.stringify({
+      userId: 'user', key: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))), expiresAt: Date.now() + 3600_000,
+      oauth: { accessToken: 'restored-access', idToken: 'restored-id', expiresAt: Date.now() + 1800_000 },
+    }))
+  })
   await page.reload()
   await expect(page.getByRole('button', { name: 'Sign in with a passkey', exact: true })).toBeVisible()
   expect(vaultChecks).toBe(0)
@@ -500,7 +505,7 @@ test('loads the selected entry and shows its content', async ({ page }) => {
   await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
   await mockGoogleDrive(page, {
     entries: [
-      { id: 'file-selected', name: `diary-${selectedDate}.txt`, version: '11' },
+      { id: 'file-selected', shared: true, name: `diary-${selectedDate}.txt`, version: '11' },
       { id: 'file-older', name: `diary-${olderDate}.txt`, version: '10' },
     ],
     read: id => driveContent.get(id),
@@ -508,7 +513,7 @@ test('loads the selected entry and shows its content', async ({ page }) => {
       if (entryDate === selectedDate) {
         requestLog.push('selected')
         await selectedEntryGate
-        return { id: 'file-selected', name: `diary-${selectedDate}.txt`, version: '11' }
+        return { id: 'file-selected', shared: true, name: `diary-${selectedDate}.txt`, version: '11' }
       }
       if (entryDate === olderDate) {
         requestLog.push('older')
@@ -533,4 +538,6 @@ test('loads the selected entry and shows its content', async ({ page }) => {
 
   releaseSelectedEntry()
   await expect(page.locator('.editor-textarea')).toHaveValue('selected entry content')
+  await expect(page.getByText(/This entry is shared in Google Drive/)).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open in Drive' })).toHaveAttribute('href', 'https://drive.google.com/file/d/file-selected/view')
 })

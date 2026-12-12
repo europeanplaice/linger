@@ -22,6 +22,7 @@
     "src/types.ts",
     "src/lib/diaryProtocol.ts",
     "src/utils/folderName.ts",
+    "src/utils/verificationOrigin.ts",
     "src/utils/holidays.ts",
     "src/utils/parseDriveEntry.ts"
   ]

@@ -24,6 +24,7 @@ export interface Env {
   GOOGLE_CLIENT_SECRET: string
   SESSION_DOMAIN: string
   TURNSTILE_SECRET?: string
+  VITE_TURNSTILE_FRAME_ORIGIN?: string
   RISC_INDEX_PEPPER?: string
   CF_PAGES_COMMIT_SHA?: string
   S3_WORKFLOW_SERVICE?: S3WorkflowService

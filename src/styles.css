@@ -613,6 +613,7 @@ html.session-restoring .landing {
 .passkey-gate-card .passkey-remember-help { text-align: left; font-size: .85rem; margin-bottom: 1rem; }
 .passkey-gate-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; }
 .passkey-gate-navigation { flex-direction: column; align-items: stretch; gap: 0.65rem; }
+.passkey-gate-turnstile iframe { display: block; width: 300px; max-width: 100%; height: 65px; border: 0; margin-inline: auto; }
 .passkey-gate-turnstile { margin-block-end: 0.75rem; }
 .passkey-primary {
   justify-content: center;

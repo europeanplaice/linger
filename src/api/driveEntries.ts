@@ -3,7 +3,7 @@ import { accountRequest } from '../lib/accountSession'
 import { getAccessToken } from '../lib/oauthCredentials'
 import { getEntryFileIdHint } from './diaryWrites'
 import {
-  apiFetch, DRIVE_FILES_URL, driveFetch, DriveHttpError, driveJson, GOOGLE_DRIVE, readDriveBytes, TokenExpiredError,
+  apiFetch, DIARY_SUMMARY_FIELDS, DRIVE_FILES_URL, driveFetch, DriveHttpError, driveJson, GOOGLE_DRIVE, readDriveBytes, TokenExpiredError,
 } from './driveClient'
 import {
   clearCachedFolderId, escapeDriveQueryValue, findEntryMetaDirect, getDiaryFileMetaDirect, readVerifiedEntry, resolveCurrentFolderId,
@@ -40,7 +40,7 @@ export async function listEntries(
   const listForFolder = async (refresh: boolean): Promise<DriveFileMeta[]> => {
     const folderId = await resolveCurrentFolderId(signal, refresh, refresh)
     const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and mimeType='text/plain'`)
-    const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version)')
+    const fields = encodeURIComponent(`nextPageToken,files(${DIARY_SUMMARY_FIELDS})`)
     const files: DriveFileMeta[] = []
     let pageToken: string | undefined
     do {
@@ -82,7 +82,7 @@ export async function searchEntries(query: string, signal?: AbortSignal): Promis
   const fullTextClauses = terms
     .map(term => `fullText contains '${escapeDriveQueryValue(term)}'`)
     .join(' and ')
-  const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version)')
+  const fields = encodeURIComponent(`nextPageToken,files(${DIARY_SUMMARY_FIELDS})`)
 
   let refreshFolder = false
   for (let folderAttempt = 0; folderAttempt < 2; folderAttempt++) {
@@ -128,7 +128,7 @@ export async function getChanges(signal?: AbortSignal, pageToken?: string | null
     return { changes: [], newStartPageToken }
   }
 
-  const fields = encodeURIComponent('newStartPageToken,nextPageToken,changes(fileId,removed,file(id,name,modifiedTime,version,mimeType,parents,trashed))')
+  const fields = encodeURIComponent(`newStartPageToken,nextPageToken,changes(fileId,removed,file(${DIARY_SUMMARY_FIELDS},mimeType,parents,trashed))`)
   const rawChanges: DriveChange[] = []
   let cursor = pageToken
   let newStartPageToken = pageToken

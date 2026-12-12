@@ -119,6 +119,7 @@ interface Props {
   onGoBack?: () => void
   pendingSharedText?: string | null | false
   s3BackupEnabled?: boolean | null
+  sharedEntryId?: string | null
   folderSharing?: DiaryFolderSharing | null
   editingElsewhere?: boolean
   onConsumeSharedText?: () => void
@@ -261,7 +262,7 @@ function TodayIcon() {
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, recollectionYearsAgo, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
+export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, recollectionYearsAgo, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -3103,6 +3104,14 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       </div>
       {shareMsgVisible && (
         <div className="editor-share-toast editor-notice notice notice-info" role="status">{t.entry.copiedToClipboard}</div>
+      )}
+      {sharedEntryId && folderSharing !== 'shared' && (
+        <div className="editor-notice notice notice-warning notice-row" role="status">
+          <span>{t.app.diaryFileShared}</span>
+          <a className="notice-action" href={`https://drive.google.com/file/d/${encodeURIComponent(sharedEntryId)}/view`} target="_blank" rel="noopener noreferrer">
+            {t.entry.openInDrive}
+          </a>
+        </div>
       )}
       {(folderSharing === 'shared' || folderSharing === 'unknown') && (
         <div className="editor-notice notice notice-warning" role="status">
