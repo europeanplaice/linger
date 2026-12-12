@@ -145,6 +145,8 @@ export const ja: Dictionary = {
     passkeyForgetDevice: 'このブラウザーでの自動解除をやめる',
     passkeyForgotDevice: 'このブラウザーでの自動解除をオフにしました。',
     passkeyForgetRetry: '解除を再試行',
+    passkeyShareTabs: 'パスキーで開いたタブがある間、このブラウザの新しいタブでも日記を開けるようにする',
+    passkeyShareTabsError: 'タブ間の共有設定を保存できませんでした。',
     passkeyForgetError: '自動解除をオフにできませんでした。もう一度お試しください。',
     passkeyForgetPending: 'このブラウザーでの自動解除は停止しました。サーバーでの解除を再試行してください。',
     passkeyConnectedSessions: (count: number) => `他の端末を含め ${count} 台が接続中`,

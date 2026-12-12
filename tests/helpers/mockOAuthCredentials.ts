@@ -53,6 +53,7 @@ export async function installMockOAuthCredentials(
       export function getVaultRevision() { return revision; }
       export function clearVaultKey() { revision++; current?.rawKey.fill(0); current?.serverKey?.fill(0); current = null; }
       export function disableVaultHandoff(id) { if (current?.internalUserId === id) current.allowHandoff = false; }
+      export function canHandOffVault(id) { return current?.internalUserId === id && current.allowHandoff && current.serverKey !== null; }
       export function getVaultHandoffKey(id) { return current?.allowHandoff ? getVaultKey(id) : null; }
       export function vaultKeyHeader(id) { if (!current || (id && id !== current.internalUserId) || !current.serverKey) return null; const key = new Uint8Array(current.serverKey); try { return b64(key); } finally { key.fill(0); } }
       export function setVaultKeyHeader(headers, id) { headers.delete('X-Linger-Vault-Key'); headers.delete('X-Linger-Vault-User'); const value = vaultKeyHeader(id); const user = id ?? current?.internalUserId; if (value && user) { headers.set('X-Linger-Vault-Key', value); headers.set('X-Linger-Vault-User', user); } }

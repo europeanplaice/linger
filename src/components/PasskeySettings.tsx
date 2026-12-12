@@ -8,7 +8,7 @@ import { authFeedback } from '../lib/authFeedback'
 import type { PasskeyPhase } from '../lib/authFeedback'
 import { forgetDeviceSession, readDeviceSession } from '../lib/tabSession'
 import type { DeviceSessionStatus } from '../lib/tabSession'
-import { subscribeVaultHandoff } from '../lib/vaultHandoff'
+import { handoffEnabled, setHandoffEnabled, subscribeVaultHandoff } from '../lib/vaultHandoff'
 import { formatDeviceUnlockRemaining } from './RememberDeviceChoice'
 import { RememberDevicePrompt } from './RememberDevicePrompt'
 
@@ -23,6 +23,8 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
   const [listError, setListError] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [deviceSession, setDeviceSession] = useState<DeviceSessionStatus | null>(null)
+  const [shareTabs, setShareTabs] = useState(handoffEnabled)
+  const [shareTabsError, setShareTabsError] = useState(false)
   const [forgetError, setForgetError] = useState(false)
   const [choosingSignIn, setChoosingSignIn] = useState(false)
   const [forgetting, setForgetting] = useState(false)
@@ -43,6 +45,8 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
   useEffect(() => {
     if (!userId) return
     let cancelled = false
+    const syncHandoff = () => setShareTabs(handoffEnabled())
+    window.addEventListener('storage', syncHandoff)
     let request = 0
     const sync = () => {
       const latest = ++request
@@ -58,6 +62,7 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
       cancelled = true
       clearTimeout(timer)
       window.removeEventListener('focus', sync)
+      window.removeEventListener('storage', syncHandoff)
       unsubscribe()
     }
   }, [userId, deviceSession?.expiresAt])
@@ -217,6 +222,19 @@ export function PasskeySettings({ userId, busy, error, onAdd, phase, refreshSign
         </li>
       })}
     </ul>}
+    <label className="settings-folder-confirm">
+      <input type="checkbox" checked={shareTabs} onChange={event => {
+        try {
+          setHandoffEnabled(event.target.checked)
+          setShareTabs(event.target.checked)
+          setShareTabsError(false)
+        } catch {
+          setShareTabsError(true)
+        }
+      }} />
+      {t.login.passkeyShareTabs}
+    </label>
+    {shareTabsError && <p className="notice notice-error" role="alert">{t.login.passkeyShareTabsError}</p>}
     {deviceSession && !deviceSession.revocationPending && (() => {
       const remaining = formatDeviceUnlockRemaining(deviceSession.expiresAt, t.login)
       return <p>{t.login.passkeyRememberUntil}: {new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(deviceSession.expiresAt)}{remaining ? ` · ${remaining}` : ''}</p>

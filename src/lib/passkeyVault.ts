@@ -198,8 +198,12 @@ export function disableVaultHandoff(userId: string): void {
   if (current?.internalUserId === userId) current.allowHandoff = false
 }
 
+export function canHandOffVault(userId: string): boolean {
+  return current?.internalUserId === userId && current.allowHandoff && current.serverKey !== null
+}
+
 export function getVaultHandoffKey(userId: string): Bytes | null {
-  return current?.allowHandoff ? getVaultKey(userId) : null
+  return canHandOffVault(userId) ? getVaultKey(userId) : null
 }
 
 function getServerVaultKey(internalUserId?: string): Bytes | null {

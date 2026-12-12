@@ -225,6 +225,7 @@ export function useAuth(startupDate?: string): AuthState {
   }, [])
 
   useEffect(() => subscribeVaultHandoff({
+    respondToRequests: true,
     onLocked: () => {
       lockVaultLocal()
       void clearTabSession({ keepCookie: true })

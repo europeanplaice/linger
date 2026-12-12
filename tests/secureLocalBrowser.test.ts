@@ -94,3 +94,48 @@ test('requires a user decision before importing older cache, diary copies, and q
   })
   for (const value of ['Private old cache', 'Private old mirror', 'Private old queued edit']) expect(stored).not.toContain(value)
 })
+
+test('shares a vault once between tabs and honors the browser setting without disabling lock notifications', async ({ page, context }) => {
+  const url = baseUrl + '/tests/tab-unlock.html'
+  await context.route(url, route => route.fulfill({ contentType: 'text/html', body: '<title>Tab unlock</title>' }))
+  const checks: string[] = []
+  await context.route('**/auth/passkey/session', route => {
+    const headers = route.request().headers()
+    checks.push(headers['x-linger-vault-user'])
+    return route.fulfill({ json: { valid: Boolean(headers['x-linger-vault-key']) } })
+  })
+  await page.goto(url)
+  await page.evaluate(async () => {
+    const vaultPath = '/src/lib/passkeyVault.ts'
+    const channelPath = '/src/lib/vaultHandoff.ts'
+    const vault = await import(/* @vite-ignore */ vaultPath)
+    await vault.unlockVaultWithKey('test-user', new Uint8Array(32).fill(7))
+    const channel = await import(/* @vite-ignore */ channelPath)
+    channel.subscribeVaultHandoff({ respondToRequests: true, onLocked: () => { document.title = 'Locked' } })
+  })
+  const second = await context.newPage()
+  await second.goto(url)
+  const result = await second.evaluate(async () => {
+    const sessionPath = '/src/lib/tabSession.ts'
+    const vaultPath = '/src/lib/passkeyVault.ts'
+    const vault = await import(/* @vite-ignore */ vaultPath)
+    const session = await import(/* @vite-ignore */ sessionPath)
+    const status = await session.restoreTabSession()
+    return { status, user: vault.getVaultUserId(), canShare: vault.canHandOffVault('test-user') }
+  })
+  expect(result).toEqual({ status: 'restored', user: 'test-user', canShare: false })
+  expect(checks).toEqual(['test-user', 'test-user'])
+  await second.evaluate(async () => {
+    const channelPath = '/src/lib/vaultHandoff.ts'
+    const channel = await import(/* @vite-ignore */ channelPath)
+    channel.setHandoffEnabled(false)
+    channel.broadcastVaultLock()
+  })
+  await expect(page).toHaveTitle('Locked')
+  await second.reload()
+  expect(await second.evaluate(async () => {
+    const path = '/src/lib/tabSession.ts'
+    return (await import(/* @vite-ignore */ path)).restoreTabSession()
+  })).toBe('missing')
+  expect(checks).toHaveLength(2)
+})

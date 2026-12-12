@@ -47,8 +47,22 @@ domain (concurrent-login retries and idempotent confirmation use the same
 endpoint); from then on only the subkey is sent.
 Browser keys and plaintext OAuth credentials are memory-only by default. A
 passkey-protected refresh token in D1 can restore Google access after unlock.
-Manually unlocked tabs can share the in-memory vault key over `BroadcastChannel`
-with new same-origin tabs after verification against the active D1 session.
+A manually unlocked tab can open a new same-origin tab without a second
+passkey prompt. The sender verifies its active session using the server
+metadata subkey before sharing. Both tabs generate ephemeral P-256 key pairs
+and derive a one-use AES-256-GCM key with ECDH. The sender binds the encrypted
+vault key to the request ID and account ID. The receiver verifies the recovered
+key against the active session before unlocking and cannot relay it to other
+tabs. Older clients cannot participate in this exchange. Reload older tabs
+to retire the previous protocol.
+
+Tab sharing defaults to on. Turn it off in passkey settings for this browser
+to prevent new exchanges. This leaves existing tabs open and does not affect
+lock notifications or the separate device unlock setting. Same-origin listeners
+on the channel can see public keys, request IDs, the internal user ID and
+ciphertext. Encryption protects against passive listeners. Active code on
+the origin can initiate its own exchange while sharing is enabled.
+
 The optional "Open my diary automatically next time on this browser" setting
 encrypts the vault key with AES-256-GCM in a dedicated IndexedDB database for
 1 or 7 days. The 256-bit wrapping secret is stored only in an `HttpOnly`,

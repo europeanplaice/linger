@@ -1,6 +1,6 @@
 import { disableVaultHandoff, getVaultKey, getVaultRevision, getVaultUserId, setVaultHeadersForKey, unlockVaultWithKey } from './passkeyVault'
 import { migrateLegacyVaultKey } from '../api/passkeys'
-import { broadcastDeviceSessionChanged, requestVaultKeyFromSiblingTab } from './vaultHandoff'
+import { broadcastDeviceSessionChanged, handoffEnabled, requestVaultKeyFromSiblingTab } from './vaultHandoff'
 
 export type RememberDays = 0 | 1 | 7
 export type TabSessionRestore = 'restored' | 'missing' | 'unavailable' | 'expired'
@@ -271,7 +271,8 @@ async function verifyVaultWithServer(userId: string, rawKey: Uint8Array): Promis
       }
     }
     if (response.ok) {
-      const payload = await response.json().catch(() => null) as { googleSub?: unknown } | null
+      const payload = await response.json().catch(() => null) as { valid?: unknown; googleSub?: unknown } | null
+      if (payload?.valid !== true) return { status: 'rejected' }
       return { status: 'ok', googleSub: typeof payload?.googleSub === 'string' ? payload.googleSub : null }
     }
     if (response.status === 408 || response.status === 429 || response.status >= 500) return { status: 'unavailable' }
@@ -513,8 +514,8 @@ export function restoreTabSession(
       if (!isCurrent()) return 'missing'
       const check = await verifyVaultWithServer(handoff.userId, handoff.key)
       if (check.status === 'unavailable') return 'unavailable'
-      if (check.status !== 'ok' || !isCurrent() || await readStoredRecord() || !isCurrent()) return 'missing'
-      await unlockVaultWithKey(handoff.userId, handoff.key)
+      if (check.status !== 'ok' || !isCurrent() || await readStoredRecord() || !isCurrent() || !handoffEnabled()) return 'missing'
+      await unlockVaultWithKey(handoff.userId, handoff.key, false)
       return 'restored'
     } finally {
       handoff.key.fill(0)

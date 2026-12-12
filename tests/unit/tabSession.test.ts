@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearTabSession, enableTabSession, forgetDeviceSession, readDeviceSession, restoreTabSession } from '../../src/lib/tabSession'
 import { clearVaultKey, deriveServerMetadataKey, getVaultHandoffKey, getVaultKey, getVaultUserId, unlockVaultWithKey } from '../../src/lib/passkeyVault'
-import { broadcastVaultLock, subscribeVaultHandoff } from '../../src/lib/vaultHandoff'
+import { broadcastVaultLock, requestVaultKeyFromSiblingTab, setHandoffEnabled, subscribeVaultHandoff } from '../../src/lib/vaultHandoff'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -14,10 +14,10 @@ class MockBroadcastChannel {
   postMessage(data: unknown) {
     for (const ch of channels) {
       if (ch !== this && ch.name === this.name) {
-        // Structured-clone Uint8Array payloads so sender zeroing does not erase receiver bytes.
-        const cloned = data && typeof data === 'object' && 'key' in data && (data as { key?: unknown }).key instanceof Uint8Array
-          ? { ...data, key: new Uint8Array((data as { key: Uint8Array }).key) }
-          : data
+        // Clone byte fields into the receiving jsdom realm.
+        const cloned = Object.fromEntries(Object.entries(data as object).map(([field, value]) =>
+          [field, value instanceof Uint8Array ? new Uint8Array(value) : value],
+        ))
         queueMicrotask(() => ch.listeners.forEach(listener => listener({ data: cloned })))
       }
     }
@@ -314,13 +314,15 @@ describe('split-key device unlock and cross-tab handoff', () => {
     vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
     const userId = 'sibling-user'
     const rawKey = new Uint8Array(32).map((_, i) => 200 - i)
+    // Load a second module instance to give the sender independent vault state.
+    vi.resetModules()
+    const sender = await import('../../src/lib/passkeyVault')
+    const handoff = await import('../../src/lib/vaultHandoff')
+    await sender.unlockVaultWithKey(userId, rawKey)
+    const stop = handoff.subscribeVaultHandoff({ respondToRequests: true })
     const sibling = new MockBroadcastChannel('linger_vault_handoff')
-    sibling.addEventListener('message', event => {
-      const msg = event.data as { type?: string; requestId?: string }
-      if (msg.type === 'VAULT_KEY_REQUEST' && msg.requestId) {
-        sibling.postMessage({ type: 'VAULT_KEY_RESPONSE', requestId: msg.requestId, userId, key: rawKey })
-      }
-    })
+    const seen: unknown[] = []
+    sibling.addEventListener('message', event => { seen.push(event.data) })
 
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/auth/passkey/session') {
@@ -339,12 +341,21 @@ describe('split-key device unlock and cross-tab handoff', () => {
     expect(getVaultUserId()).toBe(userId)
     expect(getVaultKey(userId)).toEqual(rawKey)
 
-    // Sibling tab rejects invalid session check
+    expect(getVaultHandoffKey(userId)).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(seen).toMatchObject([
+      { type: 'HANDOFF_REQUEST' }, { type: 'HANDOFF_CHECKING' }, { type: 'HANDOFF_RESPONSE' },
+    ])
+    expect(seen[2]).not.toHaveProperty('key')
+    expect((seen[2] as { ciphertext: Uint8Array }).ciphertext).toHaveLength(48)
+
+    // Receiver independently rejects invalid sessions after sender approval.
     clearVaultKey()
-    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 401 }))
+    fetchMock.mockResolvedValueOnce(Response.json({ valid: true })).mockResolvedValueOnce(new Response('{}', { status: 401 }))
     expect(await restoreTabSession()).toBe('missing')
     expect(getVaultUserId()).toBeNull()
 
+    fetchMock.mockResolvedValueOnce(Response.json({ valid: true }))
     // Sibling handoff upgrades a legacy vault on 409 vault_key_migration_required
     clearVaultKey()
     const migratedServerKey = encodeBase64Url(await deriveServerMetadataKey(rawKey))
@@ -377,6 +388,69 @@ describe('split-key device unlock and cross-tab handoff', () => {
     expect(onLocked).toHaveBeenCalledOnce()
 
     unsubscribe()
+    stop()
+    sender.clearVaultKey()
     sibling.close()
+  })
+
+  it('binds ciphertext to the intended tab, request and account', async () => {
+    const { handoffKeys, handoffCipher } = await import('../../src/lib/handoffCrypto')
+    const sender = await handoffKeys()
+    const receiver = await handoffKeys()
+    const other = await handoffKeys()
+    const cipher = await handoffCipher(sender.privateKey, receiver.publicKey, 'request', 'owner')
+    const { iv, ciphertext } = await cipher.encrypt(new Uint8Array(32).fill(1))
+    for (const [tab, id, user] of [
+      [other, 'request', 'owner'],
+      [receiver, 'replayed', 'owner'],
+      [receiver, 'request', 'switched'],
+    ] as const) {
+      const wrong = await handoffCipher(tab.privateKey, sender.publicKey, id, user)
+      await expect(wrong.decrypt(iv, ciphertext)).rejects.toThrow()
+    }
+    const correct = await handoffCipher(receiver.privateKey, sender.publicKey, 'request', 'owner')
+    ciphertext[0] ^= 1
+    await expect(correct.decrypt(iv, ciphertext)).rejects.toThrow()
+  })
+
+  it('does not request keys when disabled or accept legacy unwrapped replies', async () => {
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    const listener = vi.fn()
+    const sibling = new MockBroadcastChannel('linger_vault_handoff')
+    sibling.addEventListener('message', event => {
+      listener()
+      const { requestId } = event.data as { requestId: string }
+      sibling.postMessage({ type: 'VAULT_KEY_RESPONSE', requestId, userId: 'user', key: new Uint8Array(32) })
+    })
+    setHandoffEnabled(false)
+    expect(await requestVaultKeyFromSiblingTab()).toBeNull()
+    expect(listener).not.toHaveBeenCalled()
+    setHandoffEnabled(true)
+    expect(await requestVaultKeyFromSiblingTab(30)).toBeNull()
+    expect(listener).toHaveBeenCalledOnce()
+    sibling.close()
+  })
+
+  it.each(['invalid', 'locked', 'disabled', 'switched'])('withholds the encrypted response if the sender is %s', async condition => {
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    await unlockVaultWithKey('sender', new Uint8Array(32).fill(9))
+    const stop = subscribeVaultHandoff({ respondToRequests: true })
+    const { handoffKeys } = await import('../../src/lib/handoffCrypto')
+    const { publicKey } = await handoffKeys()
+    const observer = new MockBroadcastChannel('linger_vault_handoff')
+    const listener = vi.fn()
+    observer.addEventListener('message', event => listener(event.data))
+    const fetchMock = vi.fn(async () => {
+      if (condition === 'locked') clearVaultKey()
+      if (condition === 'disabled') setHandoffEnabled(false)
+      if (condition === 'switched') await unlockVaultWithKey('other', new Uint8Array(32).fill(7))
+      return Response.json({ valid: condition !== 'invalid' })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    observer.postMessage({ type: 'HANDOFF_REQUEST', requestId: crypto.randomUUID(), publicKey })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    expect(listener.mock.calls).toEqual([[expect.objectContaining({ type: 'HANDOFF_CHECKING' })]])
+    observer.close()
+    stop()
   })
 })

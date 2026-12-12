@@ -39,6 +39,20 @@ function renderSettings() {
 }
 
 describe('PasskeySettings', () => {
+  it('remembers disabling tab sharing independently of device unlock', async () => {
+    const first = renderSettings()
+    await screen.findByText('Current sign-in passkey')
+    const checkbox = () => screen.getByRole('checkbox', { name: /Allow new tabs/ }) as HTMLInputElement
+    expect(checkbox().checked).toBe(true)
+    fireEvent.click(checkbox())
+    first.unmount()
+    renderSettings()
+    await screen.findByText('Current sign-in passkey')
+    expect(checkbox().checked).toBe(false)
+    fireEvent.click(checkbox())
+    expect(checkbox().checked).toBe(true)
+  })
+
   it('lets the user enable and forget skipping passkey on this device', async () => {
     const expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000
     const secret = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'

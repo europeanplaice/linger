@@ -157,6 +157,8 @@ export const en = {
     passkeyForgetDevice: 'Turn off automatic unlock on this browser',
     passkeyForgotDevice: 'Automatic unlock is off for this browser.',
     passkeyForgetRetry: 'Retry turning off automatic unlock',
+    passkeyShareTabs: 'Allow new tabs in this browser to unlock while a tab opened with a passkey is still unlocked',
+    passkeyShareTabsError: 'Could not save your tab sharing preference.',
     passkeyForgetError: 'Could not turn off automatic unlock. Try again.',
     passkeyForgetPending: 'Automatic unlock is off in this browser. Retry to revoke it on the server.',
     passkeyConnectedSessions: (count: number) => `${count} active ${count === 1 ? 'session' : 'sessions'} connected`,
