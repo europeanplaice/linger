@@ -132,3 +132,32 @@ test('browser transfers diary text directly between Drive and S3, including rest
   expect(objects.size).toBe(0)
   expect(lingerRequests.join('')).not.toMatch(/private-diary-sentinel|temporary-(ak|secret|st)/)
 })
+
+test('editor retries share the active upload and a busy reservation can be retried', async ({ page }) => {
+  await installMockOAuthCredentials(page)
+  let reservations = 0
+  await page.route('**/api/s3/entry-resync', route => {
+    reservations++
+    return reservations === 1
+      ? route.fulfill({ status: 409, json: { error: 'Another browser is syncing' } })
+      : route.fulfill({ json: { disabled: true } })
+  })
+  await page.goto('/tests/entryEditorHarness.html')
+  const busy = await page.evaluate(async () => {
+    const path = '/src/api/s3Settings.ts'
+    const api = await import(/* @vite-ignore */ path)
+    const date = '2026-12-11'
+    const results = await Promise.allSettled([
+      api.retryS3EntrySync(date, false, 'file-id'),
+      api.retryS3EntrySync(date),
+    ])
+    return results.map(result => result.status === 'rejected' && result.reason instanceof api.S3TransferBusyError)
+  })
+  expect(busy).toEqual([true, true])
+  expect(reservations).toBe(1)
+  await page.evaluate(async () => {
+    const path = '/src/api/s3Settings.ts'
+    await (await import(/* @vite-ignore */ path)).retryS3EntrySync('2026-12-11')
+  })
+  expect(reservations).toBe(2)
+})

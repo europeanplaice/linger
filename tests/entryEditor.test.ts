@@ -67,6 +67,7 @@ async function loadHarness(page: import('@playwright/test').Page) {
         if (!response.ok) throw new Error('Fixture failed')
         return response.json()
       }
+      export class S3TransferBusyError extends Error {}
       export const getS3EntryStatus = (date, version, since) => fixture('entry-status', { date, version, since })
       export const retryS3EntrySync = date => fixture('entry-resync', { date })
     `,

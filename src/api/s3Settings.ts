@@ -1,5 +1,5 @@
 import type { BackfillProgress, S3Settings, S3EntryStatusResult } from '../types'
-import { accountRequest } from '../lib/accountSession'
+import { accountRequest, getAccountSnapshot } from '../lib/accountSession'
 import { getIdToken } from '../lib/oauthCredentials'
 import { apiFetch, checkEntryMetadata, getEntryByDate, listEntries, resolveCurrentFolderId, saveEntry, SaveConflictError, TokenExpiredError } from './driveEntries'
 import {
@@ -8,6 +8,7 @@ import {
 } from './s3Client'
 
 export { TokenExpiredError }
+export class S3TransferBusyError extends Error {}
 export interface S3TestResult { ok: boolean; error?: string }
 export interface S3PrecheckResult extends S3TestResult { collisions?: string[] }
 export type S3RestoreResult = S3TestResult
@@ -134,10 +135,13 @@ async function transfer(date?: string, progress?: BackfillProgress, remove = fal
   const { assertCurrent } = accountRequest()
   const path = date ? 'entry-resync' : 'backfill-continue'
   const started = Date.now()
-  const { data } = await apiFetch<Transfer | { disabled?: boolean; ok?: boolean }>(`/api/s3/${path}`, {
+  const { data, status } = await apiFetch<Transfer | { disabled?: boolean; ok?: boolean }>(`/api/s3/${path}`, {
     method: 'POST', headers: json,
     body: JSON.stringify(date ? { date } : { done: progress?.done, updatedAt: progress?.updatedAt }),
-  })
+  }, [409])
+  // Only a reservation conflict means another transfer is running. A 409
+  // during upload or acknowledgement still needs normal error handling.
+  if (status === 409) throw new S3TransferBusyError('Another S3 transfer is in progress')
   if (!data || !('id' in data)) {
     if (data && (data.disabled || (!date && data.ok))) return
     throw new Error('S3 transfer unavailable')
@@ -177,11 +181,27 @@ export async function continueS3Backfill(progress: BackfillProgress): Promise<vo
   await transfer(undefined, progress)
 }
 
+const activeSaves = new WeakMap<ReturnType<typeof getAccountSnapshot>, Map<string, Promise<void>>>()
+
 export async function retryS3EntrySync(date: string, remove = false, fileId?: string): Promise<void> {
   // A date alone cannot authorize a deletion, even for callers outside the queue.
   if (remove && (typeof fileId !== 'string' || !fileId.trim())) return
   entryKey(date)
-  await transfer(date, undefined, remove, fileId)
+  if (remove) return transfer(date, undefined, true, fileId)
+  // The editor may request a status retry while an upload is still running.
+  // Join that upload, but never skip a queued edit with its own file identity.
+  const account = getAccountSnapshot()
+  let saves = activeSaves.get(account)
+  if (!saves) activeSaves.set(account, saves = new Map())
+  const active = saves.get(date)
+  if (!fileId && active) return active
+  const pending = transfer(date)
+  saves.set(date, pending)
+  try {
+    await pending
+  } finally {
+    if (saves.get(date) === pending) saves.delete(date)
+  }
 }
 
 export async function getS3EntryStatus(date: string, version: string, since: string): Promise<S3EntryStatusResult> {

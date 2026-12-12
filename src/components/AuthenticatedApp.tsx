@@ -5,7 +5,7 @@ import { useDiary, type DiarySaveOptions } from '../hooks/useDiary'
 import { useDiaryFolderSharing } from '../hooks/useDiaryFolderSharing'
 import { clearCache, hasLegacyCache, recoverLegacyCache } from '../lib/secureCache'
 import { getAllDrafts, getDraft } from '../lib/draftStorage'
-import { accountRequest, accountIdentity, announceAccount, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
+import { accountIdentity, announceAccount, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
 import { SyncQueueManager } from '../lib/syncQueue'
 import type { useTheme } from '../hooks/useTheme'
@@ -43,7 +43,6 @@ import { weightedOrder } from '../utils/serendipityWeights'
 import { loadSeen } from '../utils/serendipitySeen'
 import { receiveSharedText } from '../utils/share'
 import { TokenExpiredError, clearCachedFolderId, migrateExtensions } from '../api/driveEntries'
-import { retryS3EntrySync } from '../api/s3Settings'
 import { hasPendingMilestones, useMilestones } from '../hooks/useMilestones'
 import { useTfIdfSearch } from '../hooks/useTfIdfSearch'
 import type { BulkOperation, DiarySocketClientMessage, LoadedDiaryEntry } from '../types'
@@ -256,30 +255,11 @@ export function AuthenticatedApp({
   )
   const loadingSeenRef = useRef(false)
 
-  // Persist the retry first. Closing the tab during STS or S3 I/O must not
-  // discard the only record that this Drive change still needs a mirror.
-  const queueMirror = useCallback(async (date: string, remove: boolean, fileId: string) => {
-    if (!remove && s3Backfill.backupEnabled === false) return
-    const queue = new SyncQueueManager(email ?? undefined)
-    const id = crypto.randomUUID()
-    const { assertCurrent } = accountRequest()
-    try {
-      await queue.enqueue({ id, type: remove ? 'S3_REMOVE' : 'S3_SAVE', date, fileId, timestamp: Date.now() })
-    } catch { /* Still attempt the transfer if local storage is unavailable. */ }
-    try { assertCurrent() } catch { return }
-    void retryS3EntrySync(date, remove, fileId).then(async () => {
-      assertCurrent()
-      await queue.dequeue(id)
-    }).catch(error => {
-      if (error instanceof TokenExpiredError) handleExpired()
-    })
-  }, [email, handleExpired, s3Backfill.backupEnabled])
-
   const diary = useDiary(status, email, handleExpired, useCallback((dates: string[]) => {
     if (selectedDateRef.current && dates.includes(selectedDateRef.current)) {
       setEntryRefreshSignal(v => v + 1)
     }
-  }, []), selectedDate, googleSub, tabEditingDates, queueMirror)
+  }, []), selectedDate, googleSub, tabEditingDates, s3Backfill.backupEnabled)
 
   const hasBackgroundSaves = diary.savingCount > 0 || editorBgSaving
   const hasBackgroundSavesRef = useLatestRef(hasBackgroundSaves)
@@ -1042,6 +1022,7 @@ export function AuthenticatedApp({
         )}
         {diary.error && <div className="sidebar-status error notice notice-error">{t.app.loadError}</div>}
         {diary.queueError && <div className="sidebar-status notice notice-error" role="alert">{t.app.queueStorageError}</div>}
+        {diary.s3QueueError && <div className="sidebar-status notice notice-warning" role="status">{t.app.s3QueueError}</div>}
         {milestonesError && <div className="sidebar-status notice notice-error" role="alert">{t.app.milestonesStorageError}</div>}
         {milestonesSyncError && <div className="sidebar-status notice notice-error" role="status">{t.app.milestonesSyncError}</div>}
         {legacyRecoveryError && <div className="sidebar-status notice notice-error" role="alert">{t.app.legacyRecoveryError}</div>}

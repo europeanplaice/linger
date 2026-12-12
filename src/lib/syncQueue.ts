@@ -16,16 +16,17 @@ export interface QueueItem {
 
 const ITEM_PREFIX = 'linger_pending_sync_item:'
 
-const syncQueueListeners = new Set<() => void>()
+type QueueListener = (added?: QueueItem['type']) => void
+const syncQueueListeners = new Set<QueueListener>()
 
-export function subscribeSyncQueueChanges(listener: () => void): () => void {
+export function subscribeSyncQueueChanges(listener: QueueListener): () => void {
   syncQueueListeners.add(listener)
   return () => { syncQueueListeners.delete(listener) }
 }
 
-function notifySyncQueueChanges(): void {
+function notifySyncQueueChanges(added?: QueueItem['type']): void {
   for (const listener of syncQueueListeners) {
-    try { listener() } catch { /* isolate listener errors */ }
+    try { listener(added) } catch { /* isolate listener errors */ }
   }
 }
 
@@ -118,7 +119,7 @@ export class SyncQueueManager {
       if (current && JSON.stringify(current) !== JSON.stringify(item)) throw new Error('Sync operation ID already exists')
       return current ?? item
     })
-    notifySyncQueueChanges()
+    notifySyncQueueChanges(item.type)
   }
 
   async dequeue(id: string): Promise<void> {
@@ -131,7 +132,9 @@ export class SyncQueueManager {
     notifySyncQueueChanges()
   }
 
-  async process(handler: (item: QueueItem) => Promise<boolean>): Promise<void> {
+  // true completes the item, false pauses the queue (e.g. expired session).
+  // 'retry' keeps just this item pending while unrelated changes proceed.
+  async process(handler: (item: QueueItem) => Promise<boolean | 'retry'>): Promise<void> {
     const run = async () => {
       const errors: unknown[] = []
       // Re-snapshot after each pass so items enqueued while an earlier item
@@ -147,7 +150,9 @@ export class SyncQueueManager {
           attempted.add(item.id)
           if (!(await this.getPending()).some(pendingItem => pendingItem.id === item.id)) continue
           try {
-            if (!await handler(item)) { stopped = true; break }
+            const outcome = await handler(item)
+            if (outcome === 'retry') continue
+            if (!outcome) { stopped = true; break }
             await this.records.remove(item.id, current => JSON.stringify(current) === JSON.stringify(item))
             notifySyncQueueChanges()
           } catch (error) { errors.push(error) }

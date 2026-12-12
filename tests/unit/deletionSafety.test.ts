@@ -12,11 +12,14 @@ import * as s3Settings from '../../src/api/s3Settings'
 
 vi.mock('../../src/api/driveEntries', async original => ({
   ...await original<typeof import('../../src/api/driveEntries')>(),
-  listEntries: vi.fn(), getEntryByDate: vi.fn(), deleteEntry: vi.fn(),
+  listEntries: vi.fn(), getEntryByDate: vi.fn(), deleteEntry: vi.fn(), saveEntry: vi.fn(),
   getChanges: vi.fn().mockResolvedValue({ changes: [], newStartPageToken: '' }),
 }))
 vi.mock('../../src/utils/tabSync', () => ({ broadcastMessage: vi.fn() }))
-vi.mock('../../src/api/s3Settings', () => ({ retryS3EntrySync: vi.fn() }))
+vi.mock('../../src/api/s3Settings', async original => ({
+  ...await original<typeof import('../../src/api/s3Settings')>(),
+  retryS3EntrySync: vi.fn(),
+}))
 
 const date = '2026-10-31'
 const meta = { id: 'file-original', name: `diary-${date}.txt`, version: '7' }
@@ -34,12 +37,13 @@ beforeEach(async () => {
   vi.mocked(api.listEntries).mockResolvedValue([meta])
   vi.mocked(api.getEntryByDate).mockResolvedValue(loaded)
   vi.mocked(api.deleteEntry).mockResolvedValue(undefined)
+  vi.mocked(api.saveEntry).mockResolvedValue({ ...meta, version: '8' })
   vi.mocked(s3Settings.retryS3EntrySync).mockResolvedValue(undefined)
 })
 afterEach(async () => { cleanup(); await clearCache(); setActiveAccount(null); clearVaultKey() })
 
-async function diary(onExpired: () => void = vi.fn()) {
-  const hook = renderHook(() => useDiary('signedIn', owner, onExpired))
+async function diary(onExpired: () => void = vi.fn(), backupEnabled?: boolean) {
+  const hook = renderHook(() => useDiary('signedIn', owner, onExpired, undefined, undefined, null, undefined, backupEnabled))
   await waitFor(() => expect(hook.result.current.freshListLoaded).toBe(true))
   return hook
 }
@@ -150,7 +154,8 @@ it('does not let a failing S3 mirror deletion block later queued operations', as
   const hook = await diary()
   await waitFor(() => expect(api.deleteEntry).toHaveBeenCalled())
   await waitFor(async () => expect(await queue.getPending()).toMatchObject([{ type: 'S3_REMOVE', date }]))
-  await waitFor(() => expect(hook.result.current.queueError).toBe(true))
+  await waitFor(() => expect(hook.result.current.s3QueueError).toBe(true))
+  expect(hook.result.current.queueError).toBe(false)
 })
 
 it('stops the queue pass on an expired-token S3 mirror deletion and reports expiry', async () => {
@@ -218,4 +223,83 @@ it('resumes an interrupted S3 save without deleting missing backups or replaying
   await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date, false, undefined))
   await waitFor(async () => expect(await queue.getPending()).toEqual([]))
   expect(api.deleteEntry).not.toHaveBeenCalled()
+})
+
+it('serializes edits during a slow transfer even when a reconnect wakes the queue', async () => {
+  const hook = await diary(vi.fn(), true)
+  const queue = new SyncQueueManager(owner)
+  let finish!: () => void
+  const slow = new Promise<void>(resolve => { finish = resolve })
+  vi.mocked(s3Settings.retryS3EntrySync).mockReturnValueOnce(slow)
+  await act(async () => { await hook.result.current.save(date, 'edited', '7') })
+  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledExactlyOnceWith(date, false, meta.id))
+  expect(await queue.getPending()).toMatchObject([{ type: 'S3_SAVE', date, fileId: meta.id }])
+  // Another edit arrives before the original upload finishes. Neither the
+  // periodic retry nor an online event should start a parallel transfer.
+  await act(async () => { await hook.result.current.save(date, 'newer edit', '8') })
+  await act(async () => {
+    window.dispatchEvent(new Event('online'))
+    await new Promise(resolve => setTimeout(resolve, 100))
+  })
+  expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(1)
+  await act(async () => { finish() })
+  await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+  expect(api.saveEntry).toHaveBeenCalledTimes(2)
+  expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(2)
+  expect(hook.result.current.queueError).toBe(false)
+  expect(hook.result.current.s3QueueError).toBe(false)
+})
+
+it('retains a busy transfer silently and retries after the other browser finishes', async () => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 'busy', type: 'S3_SAVE', date, fileId: meta.id, timestamp: 1 })
+  vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValueOnce(new s3Settings.S3TransferBusyError())
+  const hook = await diary()
+  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(1))
+  expect(await queue.getPending()).toMatchObject([{ id: 'busy' }])
+  expect(hook.result.current.queueError).toBe(false)
+  expect(hook.result.current.s3QueueError).toBe(false)
+  act(() => { window.dispatchEvent(new Event('online')) })
+  await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+  expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(2)
+})
+
+it('clears the S3 warning when the next retry succeeds without showing a storage error', async () => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 'failed', type: 'S3_SAVE', date, fileId: meta.id, timestamp: 1 })
+  vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValueOnce(new Error('S3 unavailable'))
+  const hook = await diary()
+  await waitFor(() => expect(hook.result.current.s3QueueError).toBe(true))
+  expect(hook.result.current.queueError).toBe(false)
+  expect(await queue.getPending()).toMatchObject([{ id: 'failed' }])
+  act(() => { window.dispatchEvent(new Event('online')) })
+  await waitFor(() => expect(hook.result.current.s3QueueError).toBe(false))
+  expect(await queue.getPending()).toEqual([])
+  expect(hook.result.current.queueError).toBe(false)
+})
+
+it('reports actual local queue failures and clears the warning after recovery', async () => {
+  const read = vi.spyOn(SyncQueueManager.prototype, 'getPending').mockRejectedValueOnce(new Error('Storage unavailable'))
+  try {
+    const hook = await diary()
+    await waitFor(() => expect(hook.result.current.queueError).toBe(true))
+    expect(hook.result.current.s3QueueError).toBe(false)
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await waitFor(() => expect(hook.result.current.queueError).toBe(false))
+  } finally { read.mockRestore() }
+})
+
+it('clears an enqueue failure when the fallback transfer has actually finished', async () => {
+  const hook = await diary(vi.fn(), true)
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  vi.mocked(s3Settings.retryS3EntrySync).mockReturnValueOnce(pending)
+  const write = vi.spyOn(SyncQueueManager.prototype, 'enqueue').mockRejectedValueOnce(new Error('full'))
+  try {
+    await act(async () => { await hook.result.current.save(date, 'edited', '7') })
+    expect(hook.result.current.queueError).toBe(true)
+    expect(hook.result.current.s3QueueError).toBe(false)
+    await act(async () => { finish() })
+    await waitFor(() => expect(hook.result.current.queueError).toBe(false))
+  } finally { write.mockRestore() }
 })
