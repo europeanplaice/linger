@@ -771,7 +771,7 @@ export function AuthenticatedApp({
           requestAnimationFrame(() => searchBarRef.current?.focus())
           return
         }
-        if (e.key === '?') {
+        if (e.key === '?' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLInputElement)) {
           e.preventDefault()
           setShortcutsOpen(v => !v)
           return
