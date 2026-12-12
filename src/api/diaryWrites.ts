@@ -2,11 +2,11 @@ import { diaryCrypto } from '../lib/diaryCrypto'
 import type { WriteCommand, WriteReply } from '../lib/diaryProtocol'
 import type { DiaryEntry, DriveFileMeta } from '../types'
 import {
-  apiFetch, checkedUploadUrl, DriveHttpError, driveFetch, findEntryMetaDirect, getDiaryFileMetaDirect,
-  readDriveEntry, resolveCurrentFolderId, SaveConflictError, TokenExpiredError, type SaveEntryOptions,
-} from './driveEntries'
+  apiFetch, checkedUploadUrl, DRIVE_FILES_URL as FILES, DriveHttpError, driveFetch,
+  SaveConflictError, TokenExpiredError, type SaveEntryOptions,
+} from './driveClient'
+import { findEntryMetaDirect, getDiaryFileMetaDirect, readVerifiedEntry, resolveCurrentFolderId } from './driveFiles'
 
-const FILES = 'https://www.googleapis.com/drive/v3/files'
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
 const FIELDS = 'id,name,modifiedTime,version,sha256Checksum'
 const ID = /^[\w-]{10,200}$/
@@ -14,6 +14,22 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' }
 type Upload = { date: string; fileId: string; url: string; bytes: number }
 type Trash = { date: string; fileId: string; baseVersion: string }
 type Pending = Upload | Trash
+
+// The opaque record distinguishes two interrupted deletions of the same file.
+// Keep it in memory and compare it again under a fresh lease on confirmation.
+export interface DeletionReview {
+  date: string
+  fileId: string
+  version: string
+  pending: string
+}
+
+export class DeletionReviewRequired extends DriveHttpError {
+  constructor(readonly review: DeletionReview) {
+    super(409, 'The entry changed after an interrupted deletion')
+  }
+}
+
 type Vault = ReturnType<typeof diaryCrypto>
 
 async function command(input: WriteCommand, signal?: AbortSignal, keepalive = false) {
@@ -100,7 +116,12 @@ async function existing(fileId: string, date: string, signal?: AbortSignal) {
   }
 }
 
-async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, retryTrash?: Trash, drain = false) {
+type Recovery = { drain: true; keep?: DeletionReview } | { drain?: false; retryTrash?: Trash }
+
+async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, recovery: Recovery = {}) {
+  const { drain } = recovery
+  const keep = drain ? recovery.keep : undefined
+  const retryTrash = !drain ? recovery.retryTrash : undefined
   const check = () => {
     vault.assertCurrent()
     signal?.throwIfAborted()
@@ -140,6 +161,7 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, ret
     }
     try {
       check()
+      if (keep && pending && pending !== keep.pending) throw new DriveHttpError(409, 'Deletion record changed')
       if (!pending) {
         const fileId = hint && await vault.open<string>('hint:' + entryKey, hint)
         if (drain) await lock.release()
@@ -148,12 +170,25 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, ret
       const record = await vault.open<Pending>('pending:' + entryKey, pending)
       if (await vault.entryKey(record.date) !== entryKey) throw new Error('Invalid recovery key')
       check()
+      if (keep && ('url' in record || keep.date !== record.date || keep.fileId !== record.fileId)) {
+        throw new DriveHttpError(409, 'Unexpected deletion record')
+      }
       if ('url' in record) {
         await lock.finish(record, await settle(record, signal))
       } else {
         const target = await existing(record.fileId, record.date, signal)
-        if (!target) await lock.finish(record, 'removed')
-        else if (retryTrash?.fileId === record.fileId && retryTrash.baseVersion === record.baseVersion && target.version === record.baseVersion) {
+        if (!target) {
+          if (keep) throw new DriveHttpError(409, 'Entry no longer available')
+          await lock.finish(record, 'removed')
+        } else if (target.version && /^\d+$/.test(target.version) && /^\d+$/.test(record.baseVersion)
+          && BigInt(target.version) > BigInt(record.baseVersion)) {
+          // Never replay the old trash request or silently discard it. Only
+          // acknowledge the exact newer version the user elected to keep.
+          if (keep?.version !== target.version) {
+            throw new DeletionReviewRequired({ date: record.date, fileId: target.id, version: target.version, pending })
+          }
+          await lock.finish(record, target)
+        } else if (retryTrash?.fileId === record.fileId && retryTrash.baseVersion === record.baseVersion && target.version === record.baseVersion) {
           return { ...lock, fileId: record.fileId, staged: true }
         } else {
           throw new DriveHttpError(409, 'Previous trash request is unresolved. Check Drive before retrying deletion.')
@@ -172,24 +207,32 @@ export async function recoverDiaryWrites(signal?: AbortSignal) {
   const vault = diaryCrypto()
   const { entries = [], active } = await request(vault, { action: 'inspect' }, signal)
   let recovered = false
+  const reviews: DeletionReview[] = []
   for (const entryKey of entries) {
     vault.assertCurrent()
     try {
-      await acquire(vault, entryKey, signal, undefined, true)
+      await acquire(vault, entryKey, signal, { drain: true })
       recovered = true
     } catch (error) {
       if (signal?.aborted || error instanceof TokenExpiredError) throw error
+      if (error instanceof DeletionReviewRequired) reviews.push(error.review)
       // An unresolved operation must not strand unrelated dates. The
       // coordinator will still refuse a folder switch while it is pending.
     }
   }
-  return { recovered, active }
+  return { recovered, active, reviews }
+}
+
+export async function keepUpdatedEntry(review: DeletionReview, signal?: AbortSignal) {
+  const vault = diaryCrypto()
+  const key = await vault.entryKey(review.date)
+  await acquire(vault, key, signal, { drain: true, keep: review })
 }
 
 async function startWrite(vault: Vault, date: string, signal?: AbortSignal, trash?: Trash) {
   const key = await vault.entryKey(date)
   for (let attempt = 0; ; attempt++) {
-    const lock = await acquire(vault, key, signal, trash)
+    const lock = await acquire(vault, key, signal, { retryTrash: trash })
     try {
       const folderId = await resolveCurrentFolderId(signal, true, true)
       lock.check()
@@ -244,15 +287,14 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
     const mismatch = !!options.fileId && options.fileId !== meta?.id
     if (!meta && (mismatch || (!options.force && options.baseVersion != null))) throw new SaveConflictError(null)
     if (meta && (mismatch || (!options.force && (!meta.version || meta.version !== options.baseVersion)))) {
-      const remote = await readDriveEntry(meta.id, date, {}, signal)
+      const remote = await readVerifiedEntry(meta, date, signal)
       lock.check()
-      if (mismatch || !remote || !meta.version) throw new SaveConflictError(remote ? { meta, entry: remote } : null)
-      if (remote.content === entry.content) return meta
-      if (remote.content !== options.baseContent) throw new SaveConflictError({ meta, entry: remote })
+      if (mismatch || !remote?.meta.version) throw new SaveConflictError(remote)
+      if (remote.entry.content === entry.content) return remote.meta
+      if (remote.meta.version !== meta.version || remote.entry.content !== options.baseContent) throw new SaveConflictError(remote)
       const latest = await existing(meta.id, date, signal)
       if (latest?.version !== meta.version) {
-        const changed = latest && await readDriveEntry(latest.id, date, {}, signal)
-        throw new SaveConflictError(latest && changed ? { meta: latest, entry: changed } : null)
+        throw new SaveConflictError(latest && await readVerifiedEntry(latest, date, signal))
       }
     }
     lock.check()
@@ -288,8 +330,7 @@ export async function deleteEntry(date: string, signal?: AbortSignal, target?: {
       return
     }
     if (meta.id !== target.fileId || meta.version !== target.baseVersion) {
-      const remote = await readDriveEntry(meta.id, date, {}, signal)
-      throw new SaveConflictError(remote ? { meta, entry: remote } : null)
+      throw new SaveConflictError(await readVerifiedEntry(meta, date, signal))
     }
     if (!lock.staged) await lock.stage(record)
     lock.check()

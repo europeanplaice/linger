@@ -65,7 +65,11 @@ Before issuing another upload, the browser verifies completion or expiry
 with Drive. If incomplete, it attempts cancellation and checks again. A
 missing confirmation keeps the record pending. An ambiguous trash operation
 blocks further writes to the same date until Drive shows the target gone or
-the same reviewed deletion succeeds. Changes made outside cooperating Linger
+the same reviewed deletion succeeds. If the target file has a newer version,
+the user can review it in Drive and choose to keep it. Under a new lease the
+browser rechecks the exact pending envelope, file ID and reviewed version
+before retiring the old request without writing to Drive. This cannot recall
+an already dispatched Drive request. Changes made outside cooperating Linger
 clients can still race the version check.
 
 Socket presence, sharing append notifications and diary updates carry

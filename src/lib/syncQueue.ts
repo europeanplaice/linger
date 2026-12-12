@@ -148,14 +148,22 @@ export class SyncQueueManager {
         let stopped = false
         for (const item of pending) {
           attempted.add(item.id)
-          if (!(await this.getPending()).some(pendingItem => pendingItem.id === item.id)) continue
+          // A sibling tab may have completed or replaced this operation.
+          // Recheck just its encrypted record instead of decrypting the queue again.
+          const current = await this.records.get(item.id)
+          if (!current || JSON.stringify(current) !== JSON.stringify(item)) continue
+          let outcome: boolean | 'retry'
           try {
-            const outcome = await handler(item)
-            if (outcome === 'retry') continue
-            if (!outcome) { stopped = true; break }
-            await this.records.remove(item.id, current => JSON.stringify(current) === JSON.stringify(item))
-            notifySyncQueueChanges()
-          } catch (error) { errors.push(error) }
+            outcome = await handler(item)
+          } catch (error) {
+            errors.push(error)
+            continue
+          }
+          if (outcome === 'retry') continue
+          if (!outcome) { stopped = true; break }
+          // A storage failure must stop the pass before further mutations.
+          await this.records.remove(item.id, current => JSON.stringify(current) === JSON.stringify(item))
+          notifySyncQueueChanges()
         }
         if (stopped) break
       }

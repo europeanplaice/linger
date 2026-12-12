@@ -1,0 +1,342 @@
+import { accountRequest, getAccountSnapshot } from '../lib/accountSession'
+import { getVaultRevision } from '../lib/passkeyVault'
+import { folderNameForOrigin } from '../utils/folderName'
+import { parseDriveEntry } from '../utils/parseDriveEntry'
+import type { DriveFileMeta, LoadedDiaryEntry } from '../types'
+import { apiFetch, DRIVE_FILES_URL, driveFetch, driveJson, DriveHttpError, readDriveBytes } from './driveClient'
+
+const BASE = '/api/drive'
+const DIARY_FILE_FIELDS = encodeURIComponent('id,name,modifiedTime,version,mimeType,parents,trashed,sha256Checksum')
+
+let cachedFolder: { key: string; folderId: string } | null = null
+// Bumped on every explicit clear; an in-flight resolution that started
+// before the clear must not repopulate the cache when it settles.
+let folderCacheGeneration = 0
+
+function folderCacheKey(): string {
+  return `${getAccountSnapshot().account ?? ''}:${getVaultRevision()}`
+}
+
+export function clearCachedFolderId(): void {
+  cachedFolder = null
+  folderCacheGeneration++
+}
+
+function getCachedFolderId(): string | null {
+  const key = folderCacheKey()
+  return cachedFolder && cachedFolder.key === key ? cachedFolder.folderId : null
+}
+
+function setCachedFolderId(folderId: string | null | undefined): void {
+  if (typeof folderId === 'string' && folderId) {
+    cachedFolder = { key: folderCacheKey(), folderId }
+  }
+}
+
+export async function getStoredFolderId(signal?: AbortSignal): Promise<string | null> {
+  const cached = getCachedFolderId()
+  if (cached) return cached
+  const { data } = await apiFetch<{ folderId?: string | null }>(`${BASE}/folders?current=1`, { signal })
+  const folderId = typeof data?.folderId === 'string' && data.folderId ? data.folderId : null
+  if (folderId) setCachedFolderId(folderId)
+  return folderId
+}
+
+interface PendingFolderResolution {
+  promise: Promise<string>
+  controller: AbortController
+  waiters: number
+}
+
+const pendingFolderResolutions = new Map<string, PendingFolderResolution>()
+
+// A caller's own signal governs only its waiting: aborting rejects that
+// caller promptly without cancelling the shared resolution for the other
+// waiters. The underlying work is cancelled only once every waiter has
+// aborted (reference-counted controller), so a lone caller's abort still
+// stops its retries from being resent under a changed session.
+function rejectOnCallerAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Request cancelled', 'AbortError'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      error => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
+}
+
+export async function resolveCurrentFolderId(
+  signal?: AbortSignal,
+  refresh = false,
+  forceVerify = false,
+): Promise<string> {
+  signal?.throwIfAborted()
+  const existingCached = getCachedFolderId()
+  if (!refresh && !forceVerify && existingCached) {
+    return existingCached
+  }
+
+  // Concurrent callers (e.g. the initial entry list and milestone load on a
+  // fresh account) must share one search/create/claim sequence per
+  // account+refresh key. Without this, each caller can create its own
+  // diary folder before any of them claims one, leaving duplicate folders
+  // behind if the loser's cleanup trash fails.
+  const key = `${folderCacheKey()}:${refresh ? 'r' : ''}${forceVerify ? 'v' : ''}`
+  let pending = pendingFolderResolutions.get(key)
+  if (!pending) {
+    const controller = new AbortController()
+    const promise = resolveCurrentFolderIdUncached(controller.signal, refresh, forceVerify)
+    pending = { promise, controller, waiters: 0 }
+    pendingFolderResolutions.set(key, pending)
+    const cleanup = () => {
+      if (pendingFolderResolutions.get(key) === pending) pendingFolderResolutions.delete(key)
+    }
+    promise.then(cleanup, cleanup)
+  }
+  pending.waiters++
+  let released = false
+  const release = (abortUnderlying: boolean) => {
+    if (released) return
+    released = true
+    pending!.waiters--
+    if (abortUnderlying && pending!.waiters <= 0) pending!.controller.abort()
+  }
+  try {
+    const folderId = await rejectOnCallerAbort(pending.promise, signal)
+    release(false)
+    return folderId
+  } catch (error) {
+    release(signal?.aborted === true)
+    throw error
+  }
+}
+
+async function resolveCurrentFolderIdUncached(
+  signal?: AbortSignal,
+  refresh = false,
+  forceVerify = false,
+): Promise<string> {
+  const existingCached = getCachedFolderId()
+  if (!refresh && !forceVerify && existingCached) {
+    return existingCached
+  }
+
+  // The shared resolution runs on its own reference-counted signal;
+  // capture the account/cache identity up front so a mid-flight account
+  // switch or an external cache clear cannot let this result pollute the
+  // new cache.
+  const resolutionCacheKey = folderCacheKey()
+  let resolutionGeneration = folderCacheGeneration
+  const account = accountRequest()
+  account.assertCurrent()
+
+  const { data } = await apiFetch<{ folderId?: string | null }>(`${BASE}/folders?current=1`, { signal })
+  let folderId = typeof data?.folderId === 'string' && data.folderId ? data.folderId : null
+
+  if (folderId && (refresh || forceVerify)) {
+    const checkRes = await driveFetch(
+      `${DRIVE_FILES_URL}/${encodeURIComponent(folderId)}?fields=${encodeURIComponent('id,name,mimeType,trashed')}`,
+      { method: 'GET' },
+      { signal, acceptStatuses: [404], errorMessage: 'Could not verify diary folder in Google Drive' },
+    )
+    let valid = false
+    if (checkRes.status !== 404) {
+      const meta = await checkRes.json() as DriveFileMeta
+      valid = meta.id === folderId && meta.mimeType === 'application/vnd.google-apps.folder' && !meta.trashed
+    } else {
+      await checkRes.body?.cancel()
+    }
+    if (!valid) {
+      await apiFetch(`${BASE}/folders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'invalidate', folderId }),
+        signal,
+      })
+      clearCachedFolderId()
+      // Our own invalidation re-bases the generation guard; external
+      // clears after this point still suppress the final cache write.
+      resolutionGeneration = folderCacheGeneration
+      folderId = null
+    }
+  }
+
+  if (!folderId) {
+    const folderName = folderNameForOrigin(typeof window !== 'undefined' ? window.location?.origin : undefined)
+    const q = encodeURIComponent(`mimeType='application/vnd.google-apps.folder' and name='${escapeDriveQueryValue(folderName)}' and trashed=false`)
+    const found: { id: string }[] = []
+    let pageToken: string | undefined
+    do {
+      const pageUrl = `${DRIVE_FILES_URL}?q=${q}&fields=${encodeURIComponent('nextPageToken,files(id,name)')}&pageSize=2${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`
+      const page = await driveJson<{ files?: { id: string }[]; nextPageToken?: string }>(pageUrl, undefined, { signal })
+      if (page.files) found.push(...page.files)
+      if (found.length > 1) {
+        throw new DriveHttpError(409, `Multiple Drive folders named "${folderName}" need to be resolved`)
+      }
+      pageToken = page.nextPageToken
+    } while (pageToken)
+
+    let createdId: string | null = null
+    if (found.length > 0) {
+      folderId = found[0].id
+    } else {
+      const created = await driveJson<{ id: string }>(
+        DRIVE_FILES_URL,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: folderName, mimeType: 'application/vnd.google-apps.folder' }),
+        },
+        { signal },
+      )
+      folderId = created.id
+      createdId = created.id
+    }
+
+    account.assertCurrent()
+    const { data: claimed } = await apiFetch<{ folderId?: string }>(`${BASE}/folders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'claim', folderId }),
+      signal,
+    })
+    const finalFolderId = typeof claimed?.folderId === 'string' && claimed.folderId ? claimed.folderId : folderId
+    if (createdId && finalFolderId !== createdId) {
+      void driveFetch(
+        `${DRIVE_FILES_URL}/${encodeURIComponent(createdId)}`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) },
+        { signal },
+      ).then(r => r.body?.cancel()).catch(() => {})
+    }
+    folderId = finalFolderId
+  }
+
+  account.assertCurrent()
+  if (folderCacheGeneration === resolutionGeneration && folderCacheKey() === resolutionCacheKey) {
+    setCachedFolderId(folderId)
+  }
+  return folderId
+}
+
+export function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+}
+
+function isExpectedDiaryFile(meta: DriveFileMeta, folderId: string, date?: string): boolean {
+  const nameMatches = date
+    ? meta.name === `diary-${date}.txt` || meta.name === `diary-${date}.md`
+    : /^diary-\d{4}-\d{2}-\d{2}\.(md|txt)$/.test(meta.name)
+  return nameMatches
+    && meta.mimeType === 'text/plain'
+    && meta.trashed !== true
+    && Array.isArray(meta.parents)
+    && meta.parents.includes(folderId)
+}
+
+export async function getDiaryFileMetaDirect(
+  fileId: string,
+  date?: string,
+  signal?: AbortSignal,
+  priority?: RequestPriority,
+): Promise<DriveFileMeta> {
+  if (!/^[a-zA-Z0-9_-]{10,200}$/.test(fileId)) {
+    throw new DriveHttpError(404, 'not_found')
+  }
+  const usedCachedFolder = Boolean(getCachedFolderId())
+  const [folderId, res] = await Promise.all([
+    resolveCurrentFolderId(signal),
+    driveFetch(
+      `${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?fields=${DIARY_FILE_FIELDS}`,
+      { method: 'GET' },
+      { signal, priority, acceptStatuses: [404], errorMessage: 'Could not read entry metadata from Google Drive' },
+    ),
+  ])
+  if (res.status === 404) {
+    await res.body?.cancel()
+    throw new DriveHttpError(404, 'not_found')
+  }
+  const meta = await res.json() as DriveFileMeta
+  if (!isExpectedDiaryFile(meta, folderId, date)) {
+    if (usedCachedFolder) {
+      const freshFolderId = await resolveCurrentFolderId(signal, true, true)
+      if (isExpectedDiaryFile(meta, freshFolderId, date)) return meta
+    }
+    throw new DriveHttpError(404, 'not_found')
+  }
+  return meta
+}
+
+export async function findEntryMetaDirect(
+  date: string,
+  signal?: AbortSignal,
+  priority?: RequestPriority,
+): Promise<DriveFileMeta | null> {
+  const run = async (refresh: boolean): Promise<DriveFileMeta | null> => {
+    const folderId = await resolveCurrentFolderId(signal, refresh, refresh)
+    const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and (name='diary-${date}.md' or name='diary-${date}.txt')`)
+    const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version,mimeType,parents,trashed,sha256Checksum)')
+    const res = await driveFetch(
+      `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&pageSize=2`,
+      { method: 'GET' },
+      { signal, priority, acceptStatuses: refresh ? [] : [404], errorMessage: 'Could not find diary entry in Google Drive' },
+    )
+    if (res.status === 404) {
+      await res.body?.cancel()
+      clearCachedFolderId()
+      return run(true)
+    }
+    const page = await res.json() as { files?: DriveFileMeta[]; nextPageToken?: string }
+    const files = page.files ?? []
+    if (files.length > 1 || page.nextPageToken) {
+      throw new DriveHttpError(409, 'Multiple diary files exist for this date')
+    }
+    const meta = files[0]
+    if (meta && !isExpectedDiaryFile(meta, folderId, date)) {
+      throw new DriveHttpError(409, 'Diary file metadata does not match the requested date and folder')
+    }
+    return meta ?? null
+  }
+  return run(false)
+}
+
+// Match the original bytes to the metadata before parsing legacy frontmatter.
+// Conflict handling and ordinary loads must agree on the version of the text.
+export async function readVerifiedEntry(
+  initial: DriveFileMeta, date: string, signal?: AbortSignal, priority?: RequestPriority,
+  speculative?: Promise<ArrayBuffer | null>,
+): Promise<LoadedDiaryEntry | null> {
+  const account = accountRequest({ signal })
+  let meta = initial
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const checksum = meta.sha256Checksum
+    const rawBody = attempt === 0 && speculative && checksum
+      ? await speculative : await readDriveBytes(meta.id, {}, signal, undefined, priority)
+    account.assertCurrent()
+    if (!rawBody) return null
+    const parse = () => parseDriveEntry(new TextDecoder().decode(rawBody), date)
+    if (checksum) {
+      const digest = await crypto.subtle.digest('SHA-256', rawBody)
+      account.assertCurrent()
+      signal?.throwIfAborted()
+      if (Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') === checksum.toLowerCase()) {
+        const verified = { ...meta }
+        delete verified.sha256Checksum
+        return { entry: parse(), meta: verified }
+      }
+    }
+    // Without a checksum, bracket a non-speculative read with metadata
+    // checks. A changed version always requires another body download.
+    const after = await getDiaryFileMetaDirect(meta.id, date, signal, priority).catch(error => {
+      if (error instanceof DriveHttpError && error.status === 404) return null
+      throw error
+    })
+    account.assertCurrent()
+    if (!after) return null
+    if (!checksum && meta.version && after.id === meta.id && after.version === meta.version) return { entry: parse(), meta }
+    meta = after
+  }
+  throw new DriveHttpError(409, 'Diary changed while loading. Please retry.')
+}

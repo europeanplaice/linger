@@ -45,6 +45,35 @@ describe('SyncQueueManager', () => {
     expect(await queueManager.getPending()).toEqual([]);
   });
 
+  it('checks individual records between snapshots and skips a concurrent removal', async () => {
+    for (let i = 0; i < 20; i++) {
+      await queueManager.enqueue({ id: String(i), type: 'REMOVE', date: '2026-05-01', timestamp: i });
+    }
+    const snapshot = vi.spyOn(queueManager, 'getPending');
+    const processed: string[] = [];
+    await queueManager.process(async item => {
+      if (item.id === '0') await new SyncQueueManager().dequeue('10');
+      processed.push(item.id);
+      return true;
+    });
+    expect(processed).toHaveLength(19);
+    expect(processed).not.toContain('10');
+    expect(snapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('pauses before the next mutation if completion cannot be persisted', async () => {
+    for (const id of ['a', 'b']) {
+      await queueManager.enqueue({ id, type: 'REMOVE', date: '2026-05-01', timestamp: 1 });
+    }
+    const handler = vi.fn().mockResolvedValue(true);
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementationOnce(() => { throw new Error('write failed'); });
+    try {
+      await expect(queueManager.process(handler)).rejects.toThrow();
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(await queueManager.getPending()).toHaveLength(2);
+    } finally { spy.mockRestore(); }
+  });
+
   it('does not retry a failing item again within the same process pass', async () => {
     await queueManager.enqueue({ id: 'a', type: 'S3_REMOVE', date: '2026-05-01', timestamp: 1 });
     await queueManager.enqueue({ id: 'b', type: 'S3_REMOVE', date: '2026-05-02', timestamp: 2 });

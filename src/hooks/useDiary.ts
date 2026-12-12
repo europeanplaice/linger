@@ -1,13 +1,16 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
-import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError, DriveHttpError } from '../api/driveEntries'
-import { retryS3EntrySync, S3TransferBusyError } from '../api/s3Settings'
+import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError } from '../api/driveEntries'
+import { DeletionReviewRequired, type DeletionReview } from '../api/diaryWrites'
+import { retryS3EntrySync } from '../api/s3Settings'
 import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
 import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch } from '../lib/secureCache'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
-import { SyncQueueManager, subscribeSyncQueueChanges } from '../lib/syncQueue'
+import { isTransientDriveError, replaySyncQueue } from '../lib/replaySyncQueue'
+import { SyncQueueManager } from '../lib/syncQueue'
+import { useDiaryRetry } from './useDiaryRetry'
 import { preserveConflict } from '../lib/conflictBackup'
 import { mergeConflictTexts } from '../utils/conflictDiff'
 import { broadcastMessage } from '../utils/tabSync'
@@ -92,6 +95,13 @@ export interface SearchResult {
   totalCount: number
 }
 
+export class QueuedDeletionError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : 'Deletion queued', { cause })
+    this.name = 'QueuedDeletionError'
+  }
+}
+
 export class EntryConflictError extends Error {
   remote: LoadedDiaryEntry | null
 
@@ -104,12 +114,6 @@ export class EntryConflictError extends Error {
 
 type PendingSave = { date: string; content: string; baseFileId: string | null; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number }
 
-// Cadence for the while-online draft replay poll (see the poll effect below).
-const DRAFT_RETRY_INTERVAL_MS = 5_000
-// Cap for the exponential backoff applied while an S3 backup operation
-// keeps failing, so a persistently broken backup does not hammer the
-// server every poll tick.
-const S3_RETRY_MAX_MS = 300_000
 const SEARCH_REMOTE_FETCH_LIMIT = 30
 const MAX_IN_MEMORY_CONTENT = 16
 const NEIGHBOURS_PER_DIRECTION = 3
@@ -121,15 +125,6 @@ const BG_FETCH_CONCURRENCY = 2
 
 function headSnippet(text: string): string {
   return text.slice(0, 120).replace(/\n/g, ' ')
-}
-
-// A failure worth keeping the edit as a durable local draft: the device is offline
-// or the request died at the network layer (no HTTP response ever came back), or
-// our own proxy answered 5xx — meaning the server-side token refresh failed
-// transiently (see functions/api/_middleware.ts) and the session is still alive,
-// so the save is worth replaying once the blip passes, exactly like offline.
-function isNetworkFailure(e: unknown): boolean {
-  return (typeof navigator !== 'undefined' && !navigator.onLine) || e instanceof TypeError || (e instanceof DriveHttpError && e.status >= 500)
 }
 
 async function mapWithConcurrency<T, R>(
@@ -154,7 +149,17 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
-export function useDiary(authStatus: AuthStatus, email: string | null, onExpired: () => void, onEntriesEvicted?: (dates: string[]) => void, selectedDate?: string, googleSub: string | null = null, externalEditingDates?: readonly string[], s3BackupEnabled?: boolean | null): DiaryState {
+export function useDiary(
+  authStatus: AuthStatus,
+  email: string | null,
+  onExpired: () => void,
+  onEntriesEvicted?: (dates: string[]) => void,
+  selectedDate?: string,
+  googleSub: string | null = null,
+  externalEditingDates?: readonly string[],
+  s3BackupEnabled?: boolean | null,
+  onDeletionReview?: (review: DeletionReview) => void,
+): DiaryState {
   const isSignedIn = authStatus === 'signedIn'
   const [loading, setLoading] = useState(false)
   const [freshListLoaded, setFreshListLoaded] = useState(false)
@@ -183,6 +188,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const [savingCount, setSavingCount] = useState(0)
   const replayingDraftsRef = useRef(false)
   const onExpiredRef = useLatestRef(onExpired)
+  const reviewRef = useLatestRef(onDeletionReview)
   const onEvictedRef = useLatestRef(onEntriesEvicted)
 
   const storageAdapter = useMemo(() => new LocalStorageAdapter(), [])
@@ -255,9 +261,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
   })
 
-  // Wipes shared entry cache, the local entry mirror, and this account's offline
-  // sync queue. Durable drafts are owner-partitioned and retained for restoration
-  // only after that same account is authenticated again.
+  // Keep drafts and pending changes for the next login to the same account.
   const clearLocalData = useCallback(async (): Promise<void> => {
     await Promise.all([
       clearCache(),
@@ -864,14 +868,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           onExpiredRef.current()
           throw e
         }
-        if (email !== null && !(e instanceof SaveConflictError) && isNetworkFailure(e)) {
-          // The save never reached Drive — keep the edit as a durable local
-          // draft so it survives a reload and is synced once back online.
-          // Replay is handled solely by the drafts loop below (it knows how
-          // to skip the date open in the editor and mark conflicts) — do not
-          // also enqueue this in syncQueue, which would replay it a second time.
-          // The pre-request checkpoint already preserves this exact snapshot.
-        }
+        if (e instanceof DeletionReviewRequired) reviewRef.current?.(e.review)
         if (e instanceof SaveConflictError) {
           if (e.remote) {
             updateCache(p => {
@@ -921,6 +918,22 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     return false
   }, [externalEditingDatesRef])
 
+  const applyRemoval = useCallback(async (scope: DiaryScope, date: string, fileId: string) => {
+    resolveWrite(`remove:${date}:${fileId}`)
+    await queueMirrorRef.current(date, true, fileId)
+    if (!scope.active) return
+    const current = cacheRef.current.get(date)
+    if (current && current.meta.id !== fileId) return
+    updateCache(prev => {
+      const next = new Map(prev)
+      next.delete(date)
+      return next
+    })
+    storageAdapter.deleteEntry(date).catch(() => {})
+    deleteCached(date).catch(() => {})
+    broadcastMessage({ type: 'DIARY_REMOVED', date })
+  }, [resolveWrite, queueMirrorRef, cacheRef, updateCache, storageAdapter])
+
   // Push drafts persisted while offline back to Drive. Runs after the initial
   // Drive sync and whenever connectivity returns. The date open in the editor
   // (here or in another open tab) is skipped — that editor owns the draft.
@@ -930,83 +943,25 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     if (typeof navigator !== 'undefined' && !navigator.onLine) return
     replayingDraftsRef.current = true
     const runReplay = async () => {
-      let storageFailed = false
-      let s3Failed = false
-      let paused = false
-      await syncQueue.process(async (item) => {
-        if (!scope.active) return false
-        // Legacy S3 retries only recorded a date. Retire the request without
-        // touching the current bucket, which may now hold a different file.
-        if (item.type === 'S3_REMOVE' && (typeof item.fileId !== 'string' || !item.fileId.trim())) {
-          setS3DeletionCancelled(true)
-          return true
-        }
-        if (item.type === 'S3_REMOVE' || item.type === 'S3_SAVE') {
-          // Drive already succeeded. S3 failures must never masquerade
-          // as errors reading or writing the encrypted local queue.
-          try {
-            await retryS3EntrySync(item.date, item.type === 'S3_REMOVE', item.fileId)
-          } catch (error) {
-            if (error instanceof TokenExpiredError) {
-              if (scope.active) onExpiredRef.current()
-              paused = true
-              return false
-            }
-            // The coordinator rejects overlapping transfers with HTTP 409.
-            // Keep the item for the next pass without warning about storage.
-            if (!(error instanceof S3TransferBusyError)) s3Failed = true
-            return 'retry' as const
-          }
-          return scope.active
-        }
-        try {
-          if (item.type === 'SAVE') {
-            // Old queues can contain unsynced text. Preserve it as a draft for
-            // review instead of acknowledging a SAVE without applying it.
-            try {
-              if (typeof item.content !== 'string' || !scope.email) throw new Error('Legacy queued save cannot be recovered')
-              const existing = await getDraft(item.date, scope.email)
-              if (!scope.active) return false
-              if (existing && existing.content !== item.content) throw new Error('Queued save conflicts with an existing draft')
-              if (!existing) await putDraft({ owner: scope.email, date: item.date, content: item.content,
-                baseVersion: item.baseVersion ?? null, baseContent: null, savedAt: item.timestamp, conflicted: true })
-              return scope.active
-            } catch {
-              storageFailed = true
-              return false
-            }
-          }
-          if (item.type === 'REMOVE') {
-            // Legacy queues lack an identity/version precondition. Cancel them
-            // rather than apply an old intention to a newly created entry.
-            if (!item.fileId || !item.baseVersion) { setDeletionCancelled(true); return true }
-            await deleteEntry(item.date, scope.controller.signal, { fileId: item.fileId, baseVersion: item.baseVersion })
-            if (!scope.active) return false
-            await queueMirrorRef.current(item.date, true, item.fileId)
-            if (!scope.active) return false
-            updateCache(prev => {
-              const next = new Map(prev)
-              next.delete(item.date)
-              return next
-            })
-            storageAdapter.deleteEntry(item.date).catch(() => {})
-            deleteCached(item.date).catch(() => {})
-            broadcastMessage({ type: 'DIARY_REMOVED', date: item.date })
-          }
-          return true
-        } catch (e) {
-          if (e instanceof SaveConflictError) {
-            if (!scope.active) return false
-            setDeletionCancelled(true)
-            return true
-          }
-          paused = true
-          return false
-        }
-      }).catch(() => { storageFailed = true })
+      const result = await replaySyncQueue(syncQueue, {
+        owner: scope.email,
+        signal: scope.controller.signal,
+        onDeleted: async (date, id) => {
+          await applyRemoval(scope, date, id)
+          // The originating tab does not receive its own broadcast.
+          if (scope.active) onEvictedRef.current?.([date])
+        },
+        onReview: reviewRef.current,
+      })
       if (!scope.active) return
-      if (storageFailed || !paused) setQueueError(storageFailed)
-      if (s3Failed || (!paused && !storageFailed)) setS3QueueError(s3Failed)
+      if (result.deletionCancelled) setDeletionCancelled(true)
+      if (result.s3DeletionCancelled) setS3DeletionCancelled(true)
+      if (result.storageFailed || !result.expired) setQueueError(result.storageFailed)
+      if (result.s3Failed || (!result.expired && !result.storageFailed)) setS3QueueError(result.s3Failed)
+      if (result.expired) {
+        onExpiredRef.current()
+        return
+      }
 
       const drafts = await getAllDrafts(scope.email ?? undefined).catch(() => [] as DraftEntry[])
       for (const draft of drafts) {
@@ -1050,103 +1005,9 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     } finally {
       if (scope.active) replayingDraftsRef.current = false
     }
-  }, [isSignedIn, save, syncQueue, storageAdapter, updateCache, getScope, isEditingInSiblingTab])
+  }, [isSignedIn, save, syncQueue, applyRemoval, getScope, isEditingInSiblingTab])
 
-  const replayDraftsRef = useLatestRef(replayDrafts)
-
-  useEffect(() => {
-    if (!freshListLoaded) return
-    replayDraftsRef.current().catch(() => {})
-  }, [freshListLoaded])
-
-  useEffect(() => {
-    if (!isSignedIn) return
-    const onOnline = () => { replayDraftsRef.current().catch(() => {}) }
-    window.addEventListener('online', onOnline)
-    return () => window.removeEventListener('online', onOnline)
-  }, [isSignedIn])
-
-  // Drafts also appear while the browser stays online — a save that exhausted its
-  // retries on a transient 5xx (see isNetworkFailure). No 'online' event fires for
-  // that, so the listener above alone would leave them unreplayed until the next
-  // page load. Poll while any submitted draft lingers instead: it replays the
-  // moment the blip passes, and catches the open date's draft once the user
-  // navigates away from it (replayDrafts deliberately skips the open date — the
-  // editor owns it). Stops as soon as nothing is left to replay.
-  useEffect(() => {
-    if (!isSignedIn) return
-    let stopped = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let s3RetryDelay = DRAFT_RETRY_INTERVAL_MS
-    const schedule = (delay: number = DRAFT_RETRY_INTERVAL_MS) => {
-      if (!stopped && timer === undefined) timer = setTimeout(poll, delay)
-    }
-    // New drafts, queue changes, and reconnects restart polling promptly
-    // and reset any S3 backoff earned so far.
-    const scheduleFromChange = () => {
-      s3RetryDelay = DRAFT_RETRY_INTERVAL_MS
-      schedule()
-    }
-    const readPending = async () => {
-      try {
-        const items = await syncQueue.getPending()
-        if (stopped) return
-        if (!items.length) setQueueError(false)
-        const hasMirror = items.some(item => item.type === 'S3_REMOVE' || item.type === 'S3_SAVE')
-        if (!hasMirror) setS3QueueError(false)
-        return hasMirror
-      } catch {
-        if (!stopped) {
-          setQueueError(true)
-          schedule()
-        }
-      }
-    }
-    const poll = async () => {
-      timer = undefined
-      if (stopped || (typeof navigator !== 'undefined' && !navigator.onLine)) return
-      const drafts = await getAllDrafts(email ?? undefined).catch(() => [] as DraftEntry[])
-      if (stopped) return
-      if (!drafts.some(d => !d.conflicted && !isRecoveryOnly(d))) {
-        // A completed Drive mutation no longer has a draft to trigger replay.
-        if (!await readPending()) return
-      }
-      await replayDraftsRef.current().catch(() => {})
-      if (stopped) return
-      const pendingAfter = await readPending()
-      if (pendingAfter === undefined) return
-      if (pendingAfter) {
-        // Still failing: back off exponentially instead of hammering the
-        // server every tick. Queue changes / reconnects reset the delay
-        // via scheduleFromChange, and a successful pass resets it here.
-        s3RetryDelay = Math.min(s3RetryDelay * 2, S3_RETRY_MAX_MS)
-        schedule(s3RetryDelay)
-      } else {
-        s3RetryDelay = DRAFT_RETRY_INTERVAL_MS
-        schedule()
-      }
-    }
-    schedule()
-    const unsubscribe = subscribeDraftChanges(scheduleFromChange)
-    const unsubscribeQueue = subscribeSyncQueueChanges(added => {
-      if (added === 'S3_SAVE' || added === 'S3_REMOVE') {
-        if (timer !== undefined) clearTimeout(timer)
-        timer = undefined
-        s3RetryDelay = DRAFT_RETRY_INTERVAL_MS
-        schedule(0)
-      } else {
-        scheduleFromChange()
-      }
-    })
-    window.addEventListener('online', scheduleFromChange)
-    return () => {
-      stopped = true
-      if (timer !== undefined) clearTimeout(timer)
-      unsubscribe()
-      unsubscribeQueue()
-      window.removeEventListener('online', scheduleFromChange)
-    }
-  }, [isSignedIn, email, syncQueue])
+  useDiaryRetry({ isSignedIn, freshListLoaded, email, syncQueue, replayDrafts, setQueueError, setS3QueueError })
 
   const remove = useCallback(async (date: string, target?: { fileId: string; baseVersion: string }): Promise<void> => {
     const scope = getScope()
@@ -1164,39 +1025,32 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     try {
       await deleteEntry(date, scope.controller.signal, expected)
       if (!scope.active) return
-      resolveWrite(writeKey)
-      await queueMirrorRef.current(date, true, expected.fileId)
-      if (!scope.active) return
-      updateCache(prev => {
-        const next = new Map(prev)
-        next.delete(date)
-        return next
-      })
-      storageAdapter.deleteEntry(date).catch(() => {})
-      deleteCached(date).catch(() => {})
-      if (draft) await deleteDraft(date, scope.email ?? undefined, draft.content, draft.savedAt).catch(reportDraftStorageError)
-      broadcastMessage({ type: 'DIARY_REMOVED', date })
+      await applyRemoval(scope, date, expected.fileId)
+      if (scope.active && draft) await deleteDraft(date, scope.email ?? undefined, draft.content, draft.savedAt).catch(reportDraftStorageError)
     } catch (e) {
       if (!scope.active) return
       if (e instanceof TokenExpiredError) { onExpiredRef.current(); throw e }
+      if (e instanceof DeletionReviewRequired) {
+        reviewRef.current?.(e.review)
+        throw e
+      }
       if (e instanceof SaveConflictError) throw new EntryConflictError(e.remote)
-      if (isNetworkFailure(e)) {
-        await syncQueue.enqueue({
-          id: `remove-${date}-${Date.now()}`,
-          type: 'REMOVE',
-          date,
-          timestamp: Date.now(),
-          fileId: expected.fileId,
-          baseVersion: expected.baseVersion,
-        }).then(() => {
-          if (scope.active) resolveWrite(writeKey)
-        }).catch(() => {
+      if (isTransientDriveError(e)) {
+        try {
+          await syncQueue.enqueue({
+            id: crypto.randomUUID(), type: 'REMOVE', date, timestamp: Date.now(),
+            fileId: expected.fileId, baseVersion: expected.baseVersion,
+          })
+        } catch {
           if (scope.active) setFailedWrites(previous => new Set(previous).add(writeKey))
-        })
+          throw e
+        }
+        if (scope.active) resolveWrite(writeKey)
+        throw new QueuedDeletionError(e)
       }
       throw e
     }
-  }, [isSignedIn, updateCache, storageAdapter, syncQueue, getScope, resolveWrite])
+  }, [isSignedIn, applyRemoval, syncQueue, getScope, resolveWrite])
 
   const search = useCallback(async (query: string): Promise<SearchResult> => {
     const scope = getScope()

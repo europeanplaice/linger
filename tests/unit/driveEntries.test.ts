@@ -1,5 +1,5 @@
 import { sealVaultValue } from '../../functions/_shared/vaultCrypto'
-import { recoverDiaryWrites } from '../../src/api/diaryWrites'
+import { keepUpdatedEntry, recoverDiaryWrites } from '../../src/api/diaryWrites'
 import { diaryCrypto } from '../../src/lib/diaryCrypto'
 import { clearVaultKey, unlockVaultWithKey, vaultKeyHeader } from '../../src/lib/passkeyVault'
 import { driveChecksum } from '../helpers/driveChecksum'
@@ -291,15 +291,24 @@ test.describe('driveEntries direct & coordinator API', () => {
   })
 
   test('reports a conflict without sending either text through Pages', async () => {
-    fetchMock.mock(lease(), ...folder(), jsonResponse(current), textResponse('remote', 200), ok())
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), textResponse('remote', 200), jsonResponse(current), ok())
     await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: 'base text' }))
       .rejects.toMatchObject({ remote: { entry: { date: day, content: 'remote' }, meta: current } })
     expect(fetchMock.calls[4].url).toContain('?alt=media')
     expect(JSON.stringify(fetchMock.calls)).not.toContain('base text')
   })
 
+  test('returns the verified version when the body changed between conflict reads', async () => {
+    const older = { ...current, sha256Checksum: await driveChecksum('old') }
+    const newer = { ...current, version: '4', sha256Checksum: await driveChecksum(entry.content) }
+    fetchMock.mock(lease(), ...folder(), jsonResponse(older), textResponse(entry.content, 200),
+      jsonResponse(newer), textResponse(entry.content, 200), ok())
+    await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2' })).resolves.toMatchObject({ version: '4' })
+    expect(fetchMock.calls.some(c => c.init?.method === 'PUT')).toBe(false)
+  })
+
   test('rebases when the text still matches the base', async () => {
-    fetchMock.mock(lease(), ...folder(), jsonResponse(current), textResponse('base', 200), jsonResponse(current), prepare(), ok(), jsonResponse({ ...current, version: '4' }), ok())
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), textResponse('base', 200), jsonResponse(current), jsonResponse(current), prepare(), ok(), jsonResponse({ ...current, version: '4' }), ok())
     await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: 'base' })).resolves.toMatchObject({ version: '4' })
   })
 
@@ -315,7 +324,7 @@ test.describe('driveEntries direct & coordinator API', () => {
   })
 
   test('does not delete a replacement with the same version', async () => {
-    fetchMock.mock(lease(), ...folder(), jsonResponse({}, 404), jsonResponse({ files: [current] }), textResponse('updated', 200), ok())
+    fetchMock.mock(lease(), ...folder(), jsonResponse({}, 404), jsonResponse({ files: [current] }), textResponse('updated', 200), jsonResponse(current), ok())
     await expect(deleteEntry(day, undefined, { ...update, fileId: 'old-file-123' })).rejects.toBeInstanceOf(SaveConflictError)
     expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(false)
   })
@@ -378,6 +387,44 @@ test.describe('driveEntries direct & coordinator API', () => {
     await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 409 })
     expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT' || c.init?.method === 'PATCH')).toBe(false)
+  })
+
+  test('keeps a changed entry only after review and never sends a trash request', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + key, { date: day, ...update })
+    const interrupted = () => jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() })
+    const changed = { ...current, version: '4' }
+    const review = { date: day, fileId: id, version: '4', pending }
+    fetchMock.mock(jsonResponse({ status: 'ok', entries: [key] }), interrupted(),
+      jsonResponse({ folderId: FOLDER_ID }), jsonResponse(changed), ok())
+    expect(await recoverDiaryWrites()).toMatchObject({ recovered: false, reviews: [review] })
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
+
+    fetchMock.mock(interrupted(), jsonResponse(changed), ok())
+    await expect(deleteEntry(day, undefined, update)).rejects.toMatchObject({ status: 409, review })
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
+
+    fetchMock.mock(interrupted(), jsonResponse(changed), ok())
+    await keepUpdatedEntry(review)
+    expect(fetchMock.calls.some(c => c.init?.method === 'PATCH' || c.init?.method === 'PUT')).toBe(false)
+    const finish = JSON.parse(String(fetchMock.calls.at(-1)?.init?.body))
+    expect(finish.action).toBe('finish')
+    expect(await vault.open('event', finish.event)).toEqual({ type: 'DIARY_UPDATED', date: day, version: '4' })
+  })
+
+  test('a stale review cannot retire another operation or acknowledge a different version', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + key, { date: day, ...update })
+    const review = { date: day, fileId: id, version: '4', pending }
+    const interrupted = () => jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() })
+    fetchMock.mock(interrupted(), ok())
+    await expect(keepUpdatedEntry({ ...review, pending: 'older' })).rejects.toMatchObject({ status: 409 })
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
+    fetchMock.mock(interrupted(), jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ ...current, version: '5' }), ok())
+    await expect(keepUpdatedEntry(review)).rejects.toMatchObject({ status: 409, review: { version: '5' } })
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
   })
 
   test('settles a pre-upgrade session before acquiring a new lock', async () => {

@@ -1,8 +1,9 @@
 import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
-import { useDiary, EntryConflictError } from '../../src/hooks/useDiary'
+import { useDiary, EntryConflictError, QueuedDeletionError } from '../../src/hooks/useDiary'
 import * as api from '../../src/api/driveEntries'
+import { DeletionReviewRequired } from '../../src/api/diaryWrites'
 import { clearCache, getAllCached } from '../../src/lib/secureCache'
 import { SyncQueueManager } from '../../src/lib/syncQueue'
 import { setActiveAccount } from '../../src/lib/accountSession'
@@ -60,6 +61,55 @@ it('persists the exact file identity and version with an offline deletion', asyn
   vi.mocked(api.deleteEntry).mockRejectedValueOnce(new TypeError('offline'))
   await act(async () => { await expect(hook.result.current.remove(date)).rejects.toThrow('offline') })
   expect(await new SyncQueueManager(owner).getPending()).toMatchObject([{ type: 'REMOVE', date, fileId: meta.id, baseVersion: '7' }])
+})
+
+it('retries a transient Drive deletion while online with no drafts or S3 work', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const hook = await diary()
+    const queue = new SyncQueueManager(owner)
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    vi.mocked(api.deleteEntry).mockRejectedValueOnce(new api.DriveHttpError(503, 'unavailable'))
+    await act(async () => { await expect(hook.result.current.remove(date)).rejects.toBeInstanceOf(QueuedDeletionError) })
+    expect(await queue.getPending()).toMatchObject([{ type: 'REMOVE' }])
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+    expect(api.deleteEntry).toHaveBeenCalledTimes(2)
+    expect(api.deleteEntry).toHaveBeenLastCalledWith(date, expect.any(AbortSignal), { fileId: meta.id, baseVersion: '7' })
+  } finally { vi.useRealTimers() }
+})
+
+it.each([true, false])('handles a queued Drive deletion failure (expired=%s)', async expired => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 'a', type: 'REMOVE', date, fileId: meta.id, baseVersion: '7', timestamp: 1 })
+  await queue.enqueue({ id: 'b', type: 'S3_SAVE', date: '2026-10-29', fileId: 'other', timestamp: 2 })
+  vi.mocked(api.deleteEntry).mockRejectedValueOnce(expired ? new api.TokenExpiredError() : new api.DriveHttpError(503, 'unavailable'))
+  const onExpired = vi.fn()
+  const hook = await diary(onExpired)
+  if (expired) {
+    await waitFor(() => expect(onExpired).toHaveBeenCalledTimes(1))
+    expect(s3Settings.retryS3EntrySync).not.toHaveBeenCalled()
+    expect(await queue.getPending()).toHaveLength(2)
+  } else {
+    await waitFor(async () => expect(await queue.getPending()).toMatchObject([{ id: 'a' }]))
+    expect(s3Settings.retryS3EntrySync).toHaveBeenCalledExactlyOnceWith('2026-10-29', false, 'other')
+    expect(onExpired).not.toHaveBeenCalled()
+  }
+  expect(hook.result.current.queueError).toBe(false)
+})
+
+it('requests review of a changed pending deletion without removing the updated entry', async () => {
+  const queue = new SyncQueueManager(owner)
+  const review = { date, fileId: meta.id, version: '7', pending: 'sealed' }
+  await queue.enqueue({ id: 'old', type: 'REMOVE', date, fileId: meta.id, baseVersion: '5', timestamp: 1 })
+  vi.mocked(api.deleteEntry).mockRejectedValueOnce(new DeletionReviewRequired(review))
+  const onReview = vi.fn()
+  const hook = renderHook(() => useDiary('signedIn', owner, vi.fn(), undefined, undefined, null, undefined, true, onReview))
+  await waitFor(() => expect(onReview).toHaveBeenCalledExactlyOnceWith(review))
+  await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+  expect(hook.result.current.dates).toContain(date)
+  expect(s3Settings.retryS3EntrySync).not.toHaveBeenCalled()
 })
 
 it('cancels an old queued delete when the server reports a newer entry', async () => {

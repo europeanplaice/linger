@@ -1,14 +1,12 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
-import { EntryConflictError, type DiarySaveOptions } from '../hooks/useDiary'
+import { EntryConflictError, QueuedDeletionError, type DiarySaveOptions } from '../hooks/useDiary'
 import { DriveHttpError, TokenExpiredError } from '../api/driveEntries'
 import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftConflicted, clearDraftConflict, nextDraftCheckpointTime } from '../lib/draftStorage'
 import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
 import type { DraftEntry } from '../lib/diaryCache'
-import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry, type S3EntrySyncStatus, type S3EntryStatusResult } from '../types'
-import { isS3Failure, type S3Failure } from '../../functions/_shared/s3'
-import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
+import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry } from '../types'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, sameMonthDayInPastYears, milestonesNearEntry, shiftDate, findAdjacentEntryDate } from '../utils/date'
 import { diffConflictDetailed, mergeConflictTexts, reviewConflict, type ConflictChoice, type DetailedDiffLine } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
@@ -19,6 +17,8 @@ import { preloadEntryFonts } from '../fonts/preloadEntryFonts'
 import { useI18n } from '../i18n'
 import { preserveConflict } from '../lib/conflictBackup'
 import { useConflictBackup } from '../hooks/useConflictBackup'
+import { EASE_LINGER, SKELETON_DELAY_MS, preventFocusSteal, SpinnerIcon, SyncBadgesSlot, SaveActionSlot, SaveStatusSlot } from './EntrySaveStatus'
+import { useEntryBackupStatus } from '../hooks/useEntryBackupStatus'
 import { useSaveProgress } from '../hooks/useSaveProgress'
 import { useEvent, useLatestRef } from '../hooks/useEvent'
 import { isRecoveryOnly, useAutoSave, type AutoSaveSaveOptions } from '../hooks/useAutoSave'
@@ -31,7 +31,7 @@ import { useHolidays } from '../hooks/useHolidays'
 import type { HolidayCountry } from '../utils/holidays'
 import { haptics } from '../utils/haptics'
 import { broadcastMessage, subscribeTabSync } from '../utils/tabSync'
-import { Check, History, TriangleAlert, Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, Search, Share2, Sparkles, Trash2 } from 'lucide-react'
+import { History, Clock3, ExternalLink, Flag, MoreHorizontal, Search, Share2, Sparkles, Trash2 } from 'lucide-react'
 
 const dayNavWhileTap = { scale: 0.82 }
 const dayNavTransition = { type: 'spring' as const, stiffness: 600, damping: 25 }
@@ -39,31 +39,13 @@ const DAY_NAV_LONG_PRESS_MS = 380
 const DAY_NAV_LONG_PRESS_MOVE_PX = 10
 const MILESTONE_DRAG_THRESHOLD_PX = 5
 
-// Backoff schedule for polling AWS S3 mirror status after a save (~27s total —
-// deliberately longer than the server's PENDING_GRACE_MS, ~20s in
-// functions/api/s3/entry-status.ts, so the client's last poll always
-// lands after the grace window expires. Otherwise a fast save's last poll can
-// land just inside the grace window, see 'pending', and stop — stranding the
-// badge on a spinner forever since 'pending' offers no retry).
-const S3_POLL_DELAYS_MS = [1000, 2000, 3000, 5000, 7000, 9000]
 // How long after this tab's own save its `since` timestamp is still trusted
 // for a later open-poll of the same date (see lastSaveAtRef) — comfortably
 // longer than the server's ~20s pending grace window.
 const S3_RECENT_SAVE_CARRY_MS = 30_000
-// Cadence used once the server reports 'backfilling' — a large diary's initial
-// backfill can take much longer than the bounded schedule above (chunked ~20
-// entries per 2s, driven by useS3Backfill), so keep checking back slowly for as
-// long as it stays 'backfilling' instead of giving up on a fixed retry count.
-const S3_BACKFILL_POLL_INTERVAL_MS = 8000
 // Lightweight metadata-only freshness check cadence while an entry stays open.
 const FRESHNESS_POLL_INTERVAL_MS = 30_000
 const FIRST_EDIT_CHECK_COOLDOWN_MS = 30_000
-
-// Keep the textarea focused (and the mobile keyboard open) when tapping a
-// toolbar button, so the keyboard doesn't collapse and shift the toolbar down.
-function preventFocusSteal(e: ReactPointerEvent) {
-  e.preventDefault()
-}
 
 export interface ReauthSaveFailure {
   date: string
@@ -171,8 +153,6 @@ function DiscardIcon() {
 }
 
 
-const EASE_LINGER = [0.22, 0.72, 0.28, 1] as const
-const SKELETON_DELAY_MS = 90
 
 interface EntryTransitionCustom {
   dir: number
@@ -265,10 +245,6 @@ const SAVED_STATUS_VISIBLE_MS = 1600
 const SAVED_STATUS_EXIT_MS = 220
 
 
-function SpinnerIcon() {
-  return <span className="btn-saving-spinner" aria-hidden="true" />
-}
-
 function TodayIcon() {
   return (
     <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
@@ -280,306 +256,6 @@ function TodayIcon() {
     </svg>
   )
 }
-
-function DriveBadgeIcon() {
-  return (
-    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 87.3 78" style={{ flexShrink: 0 }}>
-      <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
-      <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>
-      <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
-      <path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/>
-      <path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/>
-      <path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/>
-    </svg>
-  )
-}
-
-function S3BadgeIcon() {
-  return (
-    <svg aria-hidden="true" width="20" height="20" viewBox="14.7 23 52 36" style={{ flexShrink: 0 }}>
-      <polygon points="27.09 35.764 25.984 40.34 28.182 40.34 27.115 35.764" fill="#F7981F"/>
-      <path d="m16.302 40.744v0.666c0 3.311 3.579 6.66 7.991 6.66h23.533c4.412 0 7.991-3.35 7.991-6.66v-0.666c0-3.078-3.098-6.943-7.081-7.283-0.089-2.752-2.342-4.955-5.113-4.955-1.076 0-2.074 0.334-2.898 0.9-1.58-3.52-5.107-5.977-9.216-5.977-5.579 0-10.101 4.521-10.101 10.102 0 0.1 0.012 0.195 0.015 0.293-2.993 0.867-5.121 4.371-5.121 6.92zm12.699 3.055l-0.572-2.275h-2.717l-0.599 2.275h-1.547l2.639-9.283h1.898l2.444 9.283h-1.546zm9.012 0h-1.716l-1.196-6.994h-0.026l-1.183 6.994h-1.716l-1.795-9.283h1.496l1.221 7.215h0.027l1.221-7.215h1.561l1.248 7.254h0.026l1.209-7.254h1.469l-1.846 9.283zm5.433 0.181c-2.301 0-2.821-1.533-2.821-2.834v-0.221h1.482v0.234c0 1.131 0.494 1.703 1.521 1.703 0.936 0 1.403-0.664 1.403-1.354 0-0.975-0.493-1.404-1.325-1.65l-1.015-0.352c-1.353-0.52-1.937-1.221-1.937-2.547 0-1.691 1.144-2.627 2.886-2.627 2.379 0 2.626 1.482 2.626 2.443v0.209h-1.482v-0.195c0-0.846-0.377-1.34-1.3-1.34-0.637 0-1.248 0.352-1.248 1.34 0 0.793 0.403 1.195 1.392 1.572l1 0.365c1.313 0.467 1.886 1.184 1.886 2.457 1e-3 1.979-1.196 2.797-3.068 2.797z" fill="#F7981F"/>
-      <path d="m26.205 34.516l-2.639 9.283h1.547l0.599-2.275h2.717l0.572 2.275h1.547l-2.444-9.283h-1.899zm-0.221 5.824l1.105-4.576h0.025l1.066 4.576h-2.196z" fill="#fff"/>
-      <polygon points="37.181 41.77 37.154 41.77 35.906 34.516 34.346 34.516 33.125 41.73 33.098 41.73 31.877 34.516 30.381 34.516 32.176 43.799 33.892 43.799 35.074 36.805 35.101 36.805 36.297 43.799 38.013 43.799 39.858 34.516 38.39 34.516" fill="#fff"/>
-      <path d="m44.629 38.729l-1-0.365c-0.988-0.377-1.392-0.779-1.392-1.572 0-0.988 0.611-1.34 1.248-1.34 0.923 0 1.3 0.494 1.3 1.34v0.195h1.482v-0.209c0-0.961-0.247-2.443-2.626-2.443-1.742 0-2.886 0.936-2.886 2.627 0 1.326 0.584 2.027 1.937 2.547l1.015 0.352c0.832 0.246 1.325 0.676 1.325 1.65 0 0.689-0.468 1.354-1.403 1.354-1.027 0-1.521-0.572-1.521-1.703v-0.234h-1.482v0.221c0 1.301 0.521 2.834 2.821 2.834 1.872 0 3.068-0.818 3.068-2.795 0-1.276-0.573-1.993-1.886-2.459z" fill="#fff"/>
-    </svg>
-  )
-}
-
-interface SyncBadgeProps {
-  status: 'synced' | 'pending' | 'failed' | 'backfilling' | 'unconfirmed' | 'unverified'
-  title: string
-  label: string
-  onClick?: () => void
-  busy?: boolean
-  justSaved?: boolean
-  direction?: 'read' | 'write'
-  children: React.ReactNode
-}
-
-function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, children }: SyncBadgeProps) {
-  const Badge = onClick ? 'button' : 'div'
-  return (
-    <Badge
-      type={onClick ? 'button' : undefined}
-      className={`editor-meta-badge editor-meta-badge--${status}${justSaved ? ' editor-meta-badge--just-saved' : ''}`}
-      title={title}
-      aria-label={label}
-      aria-busy={busy || undefined}
-      onClick={onClick}
-    >
-      <span className="editor-meta-badge-icon-wrapper">
-        <AnimatePresence mode="wait" initial={false}>
-          {busy ? (
-            <motion.span
-              key="busy"
-              className="editor-meta-badge-icon-slot"
-              initial={{ opacity: 0, scale: 0.82 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.82 }}
-              transition={{ duration: 0.14, ease: 'easeOut' }}
-            >
-              <SpinnerIcon />
-            </motion.span>
-          ) : (
-            <motion.span
-              key="icon"
-              className="editor-meta-badge-icon-slot"
-              initial={{ opacity: 0, scale: 0.88 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.88 }}
-              transition={{ duration: 0.14, ease: 'easeOut' }}
-            >
-              {children}
-            </motion.span>
-          )}
-        </AnimatePresence>
-        <span className={`editor-meta-badge-status editor-meta-badge-status--${status}${direction ? ` editor-meta-badge-status--${direction}` : ''}`}>
-          {direction && (
-            <svg aria-hidden="true" viewBox="0 0 10 10" className="editor-meta-badge-status-svg">
-              <path d={direction === 'read' ? 'M5 2v6M2.5 5.5L5 8l2.5-2.5' : 'M5 8V2M2.5 4.5L5 2l2.5 2.5'} fill="none" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          )}
-          {status === 'synced' && (
-            <svg viewBox="0 0 10 10" className="editor-meta-badge-status-svg">
-              <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
-            </svg>
-          )}
-          {status === 'failed' && (
-            <svg viewBox="0 0 10 10" className="editor-meta-badge-status-svg">
-              <path d="M3 3L7 7M7 3L3 7" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round"/>
-            </svg>
-          )}
-        </span>
-      </span>
-    </Badge>
-  )
-}
-
-
-interface SyncBadgesSlotProps {
-  showDriveBadge: boolean
-  showS3Badge: boolean
-  driveBadgeLabel: string
-  driveStatus: string
-  justSaved: boolean
-  s3Status: Exclude<S3EntrySyncStatus, 'disabled'> | null
-  s3BadgeLabel: string
-  s3Retryable: boolean
-  s3Retrying: boolean
-  s3PollDirection: 'read' | 'write'
-  onS3Retry: () => void
-  reducedMotion: boolean | null
-  syncEnterDelay: number
-}
-
-function SyncBadgesSlot({
-  showDriveBadge,
-  showS3Badge,
-  driveBadgeLabel,
-  driveStatus,
-  justSaved,
-  s3Status,
-  s3BadgeLabel,
-  s3Retryable,
-  s3Retrying,
-  s3PollDirection,
-  onS3Retry,
-  reducedMotion,
-  syncEnterDelay,
-}: SyncBadgesSlotProps) {
-  const isPresent = useIsPresent()
-  // Keep the icon anchored even when its label changes width. A quick switch
-  // between saved days can cancel the fade before the loading skeleton appears.
-  const fade = {
-    initial: { opacity: 0 },
-    animate: { opacity: 1 },
-    transition: { duration: reducedMotion ? 0.08 : 0.2, ease: EASE_LINGER, delay: syncEnterDelay },
-    variants: {
-      exit: (loadingSavedDay: boolean) => ({
-        opacity: 0,
-        transition: { duration: reducedMotion ? 0.08 : 0.1, delay: loadingSavedDay ? SKELETON_DELAY_MS / 1000 : 0 },
-      }),
-    },
-    exit: 'exit',
-  }
-  return (
-    <div
-      className={`editor-meta-sync${!isPresent ? ' editor-meta-sync--exiting' : ''}`}
-      data-exiting={!isPresent ? '' : undefined}
-      aria-hidden={!isPresent || undefined}
-    >
-      {showDriveBadge && (
-        <motion.span
-          key="drive"
-          className="editor-meta-drive-slot"
-          {...fade}
-        >
-          <SyncBadge
-            status="synced"
-            title={driveBadgeLabel}
-            label={driveBadgeLabel}
-            justSaved={justSaved}
-          >
-            <DriveBadgeIcon />
-          </SyncBadge>
-          <span className="editor-drive-status" aria-hidden="true">{driveStatus}</span>
-        </motion.span>
-      )}
-      {showS3Badge && s3Status && (
-        <motion.span
-          key="s3"
-          className="editor-meta-s3-slot"
-          {...fade}
-        >
-          <SyncBadge
-            status={s3Status}
-            title={s3BadgeLabel}
-            label={s3BadgeLabel}
-            onClick={s3Retryable && !s3Retrying ? onS3Retry : undefined}
-            busy={s3Retrying}
-            direction={s3Status === 'backfilling' ? 'write' : s3Status === 'pending' ? s3PollDirection : undefined}
-          >
-            <S3BadgeIcon />
-          </SyncBadge>
-        </motion.span>
-      )}
-    </div>
-  )
-}
-
-interface SaveActionSlotProps {
-  saveAction: 'save' | 'save-now' | 'retry'
-  autoSave: boolean
-  isMac: boolean
-  label: string
-  onAction: () => void
-  reducedMotion: boolean | null
-  enterDelay: number
-}
-
-function SaveActionSlot({
-  saveAction,
-  autoSave,
-  isMac,
-  label,
-  onAction,
-  reducedMotion,
-  enterDelay,
-}: SaveActionSlotProps) {
-  const isPresent = useIsPresent()
-  return (
-    <span
-      className={`editor-save-action-slot${!isPresent ? ' editor-save-action-slot--exiting' : ''}`}
-      data-exiting={!isPresent ? '' : undefined}
-      aria-hidden={!isPresent || undefined}
-    >
-      <motion.button
-        className={`editor-save-retry${saveAction === 'retry' ? ' editor-save-retry--retry' : ''}${!autoSave ? ' btn-save' : ''}${saveAction === 'save' ? ' editor-save-retry--primary' : ''}`}
-        type="button"
-        onPointerDown={preventFocusSteal}
-        onClick={onAction}
-        title={saveAction === 'retry' ? undefined : isMac ? '⌘S' : 'Ctrl+S'}
-        initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.96 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={reducedMotion
-          ? { opacity: 0, transition: { duration: 0.08 } }
-          : { opacity: 0, y: -2, scale: 0.94, transition: { duration: 0.11, ease: 'easeOut' } }}
-        whileTap={reducedMotion ? undefined : { scale: 0.96 }}
-        transition={{ duration: 0.2, ease: EASE_LINGER, delay: enterDelay }}
-      >
-        {saveAction === 'save' && <CloudUpload className="btn-icon" aria-hidden="true" size={13} strokeWidth={2} />}
-        {label}
-      </motion.button>
-    </span>
-  )
-}
-
-interface SaveStatusSlotProps {
-  savePhase: string
-  saveStatusText: string
-  saveAction: string | null
-  reducedMotion: boolean | null
-  enterDelay: number
-}
-
-function SaveStatusSlot({
-  savePhase,
-  saveStatusText,
-  saveAction,
-  reducedMotion,
-  enterDelay,
-}: SaveStatusSlotProps) {
-  const isPresent = useIsPresent()
-  const slotRef = useRef<HTMLSpanElement>(null)
-  const canShowIconOnly = savePhase === 'waiting' || savePhase === 'local' || savePhase === 'saving' || savePhase === 'saved'
-
-  // Measure our distance from the trailing edge of .editor-meta-end while in flow
-  // (where insetInlineEnd has no effect) so exiting freezes at the exact subpixel
-  // offset without PopChild's offsetWidth/rect.width scaling distortion.
-  useLayoutEffect(() => {
-    if (!isPresent) return
-    const el = slotRef.current
-    const endEl = el?.closest('.editor-meta-end')
-    if (!el || !endEl) return
-    const elRect = el.getBoundingClientRect()
-    const endRect = endEl.getBoundingClientRect()
-    const isRtl = getComputedStyle(endEl).direction === 'rtl'
-    const endOffset = isRtl ? elRect.left - endRect.left : endRect.right - elRect.right
-    el.style.insetInlineEnd = `${endOffset}px`
-    el.style.setProperty('--save-status-width', `${elRect.width}px`)
-  }, [isPresent, saveAction, saveStatusText])
-
-  return (
-    <span
-      ref={slotRef}
-      className={`editor-save-status-slot${!isPresent ? ' editor-save-status-slot--exiting' : ''}`}
-      aria-hidden={!isPresent || undefined}
-    >
-      <motion.span
-        className="editor-save-status-inner"
-        initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={reducedMotion
-          ? { opacity: 0, transition: { duration: 0.08 } }
-          : { opacity: 0, y: -2, transition: { duration: 0.095, ease: 'easeOut' } }}
-        transition={{ duration: 0.2, ease: EASE_LINGER, delay: enterDelay }}
-      >
-        {savePhase === 'saving' ? (
-          <span className="editor-save-spinner" aria-hidden="true" />
-        ) : savePhase === 'local' || savePhase === 'saved' ? (
-          <Check className="editor-save-check" size={15} strokeWidth={2.4} aria-hidden="true" />
-        ) : savePhase === 'error' || savePhase === 'draft-error' ? (
-          <TriangleAlert size={15} aria-hidden="true" />
-        ) : (
-          <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
-        )}
-        {canShowIconOnly ? <span className="editor-save-summary">{saveStatusText}</span> : saveStatusText}
-      </motion.span>
-    </span>
-  )
-}
-
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -655,26 +331,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const [showMoreMenu, setShowMoreMenu] = useState(false)
   const [showMilestoneModal, setShowMilestoneModal] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
-  // AWS S3 backup status for the currently open entry, polled after a save; null
-  // means "not checked yet" or "S3 backup isn't enabled" (s3AvailabilityRef short-circuits
-  // further checks once we learn that, to avoid a status request on every save).
-  // A 'disabled' result from the poll is folded into null below (pollS3Status), so
-  // this state itself never actually holds 'disabled' — narrow the type to match.
-  const [s3Issue, setS3Issue] = useState<S3Failure>()
-  const [s3Status, setS3Status] = useState<Exclude<S3EntrySyncStatus, 'disabled'> | null>(null)
-  const [s3PollDirection, setS3PollDirection] = useState<'read' | 'write'>('read')
-  const s3BackupEnabledRef = useLatestRef(s3BackupEnabled)
-  const s3AvailabilityRef = useRef<'unknown' | 'enabled' | 'disabled'>(
-    s3BackupEnabled === true ? 'enabled' : s3BackupEnabled === false ? 'disabled' : 'unknown',
-  )
-  const s3PollTokenRef = useRef(0)
-  // `${date}|${version}` of the last save-scoped poll that already triggered an
-  // automatic re-mirror attempt (see pollS3Status) — guards against retrying the
-  // same version more than once if it comes back unconfirmed again.
-  const s3AutoRetryKeyRef = useRef<string | null>(null)
-  // True while a manual retry of the 'unconfirmed'/'failed' state is in
-  // flight (see handleS3Retry below).
-  const [s3Retrying, setS3Retrying] = useState(false)
+  const { s3Issue, s3Status, s3PollDirection, s3Retrying, resetBackup, pollS3Status, resetS3ForVersion, handleS3Retry } =
+    useEntryBackupStatus(date, baseVersion, s3BackupEnabled)
 
   const [previewDate, setPreviewDate] = useState<string | null>(null)
   const [previewContent, setPreviewContent] = useState<string | null>(null)
@@ -958,150 +616,6 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     if (!autoSave) setAutoSavePausedValue(false)
   }, [autoSave, setAutoSavePausedValue])
 
-  // Checks /api/s3/entry-status for the AWS S3 mirror status of a given Drive
-  // version. Used two ways, both with `retry: true` (default) so a transient
-  // STS/S3 hiccup on a single check doesn't strand the badge on "pending"
-  // forever: right after a save, with `since` set to when the save attempt
-  // started, so backoff attempts can catch the mirror finishing and scope out
-  // unrelated stale errors; and when an entry is simply opened/displayed, with
-  // no `since` (so any currently-recorded sync error is surfaced immediately,
-  // on the first attempt — there's no specific save attempt to scope it
-  // against). `token` guards against a stale check (from a previous save/load
-  // or a since-abandoned date) clobbering a newer one — see the
-  // s3PollTokenRef bump on date change below.
-  const pollS3Status = useCallback((forDate: string, version: string | null, since = '', opts: { retry?: boolean; staleDetect?: boolean } = {}) => {
-    if (s3AvailabilityRef.current === 'disabled' || s3BackupEnabledRef.current === false || !version) return
-    const retry = opts.retry ?? true
-    // Off for a since-less re-poll that follows a retry attempt (auto or manual) —
-    // those look identical to a plain open-poll (no `since`) but an 'unconfirmed'
-    // there means *that retry* didn't land, not "this date was never mirrored at
-    // all". Without this, a failed retry would wrongly read as the open-path signal
-    // and kick an account-wide resync (see onS3StaleEntryDetected below) every time.
-    const staleDetect = opts.staleDetect ?? true
-    const pollId = ++s3PollTokenRef.current
-    setS3PollDirection(since || !staleDetect ? 'write' : 'read')
-    // Only show the checking badge eagerly once S3 is confirmed enabled; while
-    // availability is still unknown, wait for the first non-'disabled' response so
-    // users without S3 configured never see a brief AWS icon flash.
-    if (s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
-      setS3Status('pending')
-    }
-    // True once any attempt in this polling run got a real reply from the server
-    // (even 'pending') rather than a synthesized one from the .catch below — see
-    // the exhausted branch's unconfirmed/unverified split.
-    let gotRealAnswer = false
-    // Guards the since-less "one soft retry" below to at most once per run — see
-    // its comment.
-    let retriedOpenUnconfirmedOnce = false
-
-    const attempt = async (i: number) => {
-      if (s3PollTokenRef.current !== pollId) return
-      let result: S3EntryStatusResult
-      try {
-        result = await getS3EntryStatus(forDate, version, since)
-        gotRealAnswer = true
-      } catch {
-        result = { status: 'pending' }
-      }
-      if (s3PollTokenRef.current !== pollId) return
-      if (result.status === 'disabled') {
-        s3AvailabilityRef.current = 'disabled'
-        setS3Status(null)
-        return
-      }
-      if (gotRealAnswer) {
-        s3AvailabilityRef.current = 'enabled'
-      }
-
-      // A since-less check (a plain open) getting a real, immediate 'unconfirmed'
-      // straight from the server has no grace window to fall back on (see
-      // entry-status.ts) — unlike a save-scoped check, it gets exactly one
-      // chance. A single stale/inconsistent read (e.g. a HEAD landing on a bucket
-      // read replica a moment behind the mirror's write) would otherwise turn into
-      // an alarming, permanent "not backed up" badge on nothing more than one
-      // read's bad luck. Ask once more, shortly, before treating it as terminal —
-      // bounded to a single retry so a genuinely never-mirrored date still lands
-      // on a terminal badge quickly rather than looping.
-      if (result.status === 'unconfirmed' && !since && !retriedOpenUnconfirmedOnce) {
-        retriedOpenUnconfirmedOnce = true
-        setS3Status('pending')
-        setTimeout(() => { void attempt(i) }, S3_POLL_DELAYS_MS[0])
-        return
-      }
-
-      const exhausted = result.status === 'pending' && i >= S3_POLL_DELAYS_MS.length
-      // Ran out of scheduled attempts while still 'pending' — this can happen either
-      // because a genuinely in-flight mirror outlasted the schedule (shouldn't happen
-      // given the schedule's total comfortably exceeds the server's grace window, but
-      // clocks can drift), or because one or more attempts' own fetch failed and was
-      // synthesized as 'pending' above rather than reflecting a real server answer.
-      // Either way nothing is going to move this forward on its own, and 'pending'
-      // offers no retry affordance — surface a terminal status instead of spinning
-      // forever. Which one depends on whether *any* attempt actually reached the
-      // server: if so, we genuinely know nothing is currently syncing
-      // ('unconfirmed'); if every attempt failed before ever getting a reply, this
-      // device simply couldn't check, which is a materially less alarming thing to
-      // tell the user ('unverified') — see S3EntrySyncStatus's doc comment.
-      const effectiveStatus = exhausted ? (gotRealAnswer ? 'unconfirmed' : 'unverified') : result.status
-
-      // An unconfirmed save or a confirmed missing backup on open gets one silent,
-      // automatic re-mirror attempt before nagging the user to tap retry themselves —
-      // covers a mirror that silently failed without ever recording an error (e.g. a
-      // context.waitUntil task that didn't run to completion) as well as one that's
-      // simply slower than the server's pending grace window. Guarded to at most once
-      // per date+version (s3AutoRetryKeyRef) so a resync that fails again still lands
-      // on a terminal, user-actionable badge instead of looping. The badge is left
-      // showing 'pending' (not 'unconfirmed') while this runs, so it doesn't flash
-      // unconfirmed-then-synced for what's really still one continuous save flow.
-      if (effectiveStatus === 'unconfirmed' && (since || (staleDetect && result.status === 'unconfirmed'))) {
-        const autoRetryKey = `${forDate}|${version}`
-        if (s3AutoRetryKeyRef.current !== autoRetryKey) {
-          s3AutoRetryKeyRef.current = autoRetryKey
-          setS3PollDirection('write')
-          setS3Status('pending')
-          await retryS3EntrySync(forDate).catch(e => console.error('Failed to auto-retry S3 sync:', e))
-          if (s3PollTokenRef.current !== pollId) return
-          pollS3Status(forDate, version, '', { staleDetect: false })
-          return
-        }
-      }
-
-      if (effectiveStatus === 'unverified' && s3AvailabilityRef.current !== 'enabled' && s3BackupEnabledRef.current === null) {
-        return
-      }
-      if (effectiveStatus !== 'pending' || s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
-        setS3Issue(isS3Failure(result.error) ? result.error : undefined)
-        setS3Status(effectiveStatus)
-      }
-      if (!retry) return
-      // 'backfilling' means a server-side process is actively working toward this
-      // date but may take much longer than a single save's mirror — keep checking
-      // back on a slow, unbounded cadence for as long as it stays 'backfilling'
-      // rather than giving up and stranding the badge on a spinner the server will
-      // never update again on its own.
-      if (result.status === 'backfilling') {
-        setTimeout(() => { void attempt(i) }, S3_BACKFILL_POLL_INTERVAL_MS)
-      } else if (result.status === 'pending' && !exhausted) {
-        setTimeout(() => { void attempt(i + 1) }, S3_POLL_DELAYS_MS[i])
-      }
-    }
-    void attempt(0)
-  }, [])
-
-  // Clears the S3 badge and (re)polls for a version that just replaced whatever
-  // s3Status was describing — used anywhere baseVersion changes outside the main
-  // load effect and initial save (a delete, a silent cross-tab/manual refresh, a
-  // conflict overwrite, or a reauth-triggered retry save landing): without this,
-  // s3Status keeps describing the *previous* version/content indefinitely, e.g.
-  // still claiming "Backed up to AWS" for an entry that was just deleted, or for
-  // fresh content pulled in from another device that hasn't actually been
-  // verified as mirrored yet.
-  const resetS3ForVersion = useCallback((forDate: string, newVersion: string | null, since = '') => {
-    setS3Status(null)
-    if (newVersion) pollS3Status(forDate, newVersion, since)
-    else s3PollTokenRef.current += 1 // no new poll to start; just invalidate whatever was in flight
-  }, [pollS3Status])
-
   const applyLoadedEntry = useCallback((entry: LoadedDiaryEntry | null) => {
     clearedConflictRef.current = false
     laggingLocalBaseRef.current = false
@@ -1230,10 +744,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     isComposingRef.current = false
     setIsComposing(false)
     setPendingOfflineSave(false)
-    setS3Status(null)
-    setS3Retrying(false) // a retry in flight belongs to the date we're leaving, not this one
-    s3PollTokenRef.current += 1 // invalidate any in-flight poll for the entry we're leaving
-    s3AutoRetryKeyRef.current = null
+    resetBackup()
     setDiscardedText(null)
     discardedShareAppend.current = undefined
     clearConflictUndo()
@@ -1340,7 +851,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       finishLoading()
     })()
     return () => { cancelled = true }
-  }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
+  }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, resetBackup, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
     if (loading || loadFailed || editorLockUnavailable || !pendingSharedText) return
@@ -1391,44 +902,6 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const dateGenerationRef = useRef(0)
   if (currentDateRef.current !== date) dateGenerationRef.current += 1
   currentDateRef.current = date
-
-  useEffect(() => {
-    if (s3BackupEnabled === false) {
-      s3AvailabilityRef.current = 'disabled'
-      s3PollTokenRef.current += 1
-      setS3Status(null)
-      setS3Retrying(false)
-    } else if (s3BackupEnabled === true) {
-      const wasDisabled = s3AvailabilityRef.current === 'disabled'
-      s3AvailabilityRef.current = 'enabled'
-      if (wasDisabled && baseVersionRef.current) {
-        pollS3Status(currentDateRef.current, baseVersionRef.current)
-      }
-    }
-  }, [s3BackupEnabled, pollS3Status])
-
-  // Manual retry for the 'unconfirmed'/'failed' terminal states — nothing
-  // server-side is going to attempt this date on its own, so re-mirror it on
-  // demand and re-poll once that lands. Pins the date at call time: if the
-  // user navigates away before the retry lands, the date-change effect above
-  // already reset s3Retrying/s3Status for whatever's now open, and polling
-  // with a stale date here would otherwise stomp that with the retried
-  // date's status under a freshly-issued (and thus "current") poll token.
-  const handleS3Retry = useCallback(async () => {
-    if (s3Retrying) return
-    const retryDate = currentDateRef.current
-    setS3Retrying(true)
-    try {
-      await retryS3EntrySync(retryDate)
-    } catch (e) {
-      console.error('Failed to retry S3 sync:', e)
-    } finally {
-      setS3Retrying(false)
-    }
-    if (currentDateRef.current === retryDate && baseVersionRef.current) {
-      pollS3Status(retryDate, baseVersionRef.current, '', { staleDetect: false })
-    }
-  }, [s3Retrying, pollS3Status])
 
   const isDirty = text !== savedText
   const draftTimerRef = useRef<number | null>(null)
@@ -2731,7 +2204,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         setConflictRemote(e.remote)
         setStatus(t.entry.changedElsewhere)
       } else {
-        setStatus(t.entry.deleteFailed)
+        setStatus(e instanceof QueuedDeletionError ? t.entry.deleteQueued : t.entry.deleteFailed)
       }
       setShowDeleteModal(false)
     } finally {

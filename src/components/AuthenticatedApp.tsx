@@ -1,4 +1,4 @@
-import { recoverDiaryWrites } from '../api/diaryWrites'
+import { useDiaryWriteRecovery } from '../hooks/useDiaryWriteRecovery'
 import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import type { useAuth } from '../hooks/useAuth'
@@ -256,11 +256,14 @@ export function AuthenticatedApp({
   )
   const loadingSeenRef = useRef(false)
 
+  const recovery = useDiaryWriteRecovery(
+    isSignedIn && !tokenExpired ? vaultUserId : null, socketConnected, (): void => refreshDiary(), handleExpired,
+  )
   const diary = useDiary(status, email, handleExpired, useCallback((dates: string[]) => {
     if (selectedDateRef.current && dates.includes(selectedDateRef.current)) {
       setEntryRefreshSignal(v => v + 1)
     }
-  }, []), selectedDate, googleSub, tabEditingDates, s3Backfill.backupEnabled)
+  }, []), selectedDate, googleSub, tabEditingDates, s3Backfill.backupEnabled, recovery.report)
 
   const hasBackgroundSaves = diary.savingCount > 0 || editorBgSaving
   const hasBackgroundSavesRef = useLatestRef(hasBackgroundSaves)
@@ -413,23 +416,6 @@ export function AuthenticatedApp({
     void refreshMilestones()
     refreshPreferences()
   }, [refreshMilestones, refreshPreferences, s3Backfill.refreshSettings]))
-
-  useEffect(() => {
-    if (!socket.connected || !vaultUserId) return
-    const controller = new AbortController()
-    let retry: ReturnType<typeof setTimeout> | undefined
-    const check = async () => {
-      const { recovered, active } = await recoverDiaryWrites(controller.signal)
-      if (controller.signal.aborted) return
-      if (recovered) refreshDiary()
-      if (active && !retry) retry = setTimeout(() => { void check().catch(() => {}) }, 61_000)
-    }
-    void check().catch(() => { /* Each write also checks its own pending state. */ })
-    return () => {
-      controller.abort()
-      clearTimeout(retry)
-    }
-  }, [socket.connected, vaultUserId, refreshDiary])
 
   useEffect(() => {
     sendSocketRef.current = socket.send
@@ -1070,6 +1056,17 @@ export function AuthenticatedApp({
             </button>
           </div>
         )}
+        {recovery.reviews.map(review => (
+          <div key={review.date} className="sidebar-status notice notice-warning" role="status">
+            <span>{t.app.deletionReview(review.date, review.version)}</span>
+            {recovery.failed === review.date && <span role="alert">{t.app.deletionReviewFailed}</span>}
+            <div className="notice-actions">
+              <button className="notice-action" type="button" onClick={() => selectDate(review.date)}>{t.app.backgroundSaveOpen}</button>
+              <button className="notice-action" type="button" disabled={recovery.busy}
+                onClick={() => void recovery.keep(review)}>{t.app.keepUpdatedEntry}</button>
+            </div>
+          </div>
+        ))}
         {diary.deletionCancelled && <div className="sidebar-status notice notice-warning" role="status">{t.app.deletionCancelled}</div>}
         {diary.s3DeletionCancelled && <div className="sidebar-status notice notice-warning" role="status">{t.app.s3DeletionCancelled}</div>}
         {!diary.loading && !diary.error && (initialLoadComplete && diary.dates.length === 0 || forceEmptyState) && (
