@@ -1655,6 +1655,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
 .mypicker-grid-wrap {
   display: grid;
   overflow: hidden;
+  touch-action: pan-y pinch-zoom;
 }
 .mypicker-grid-wrap > .mypicker-months,
 .mypicker-grid-wrap > .mypicker-years {

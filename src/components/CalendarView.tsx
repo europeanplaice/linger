@@ -89,6 +89,12 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
   const prevDisabled = view === 'years' ? pageStart <= minYear : pickerYear <= minYear
   const nextDisabled = view === 'years' ? pageStart >= lastPageStart : pickerYear >= maxYear
 
+  useSwipeNav(ref, {
+    onSwipeLeft: navNext,
+    onSwipeRight: navPrev,
+    disabled: !open,
+  })
+
   return (
     <div className="mypicker" ref={ref}>
       <button
