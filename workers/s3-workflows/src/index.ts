@@ -1,3 +1,4 @@
+import { folderPointer, preferenceWrite } from './folderPointers'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { cleanupAuth } from '../../../functions/_shared/authStore'
 import type {
@@ -14,9 +15,9 @@ import { S3BackfillWorkflow } from './workflow'
 import { S3MirrorWorkflow } from './mirrorWorkflow'
 import { S3SyncIndex } from './syncIndex'
 import type { WorkflowEnv } from './types'
-import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth, PreferenceWriteInput, PreferenceWriteResult } from '../../../functions/_shared/diaryWriter'
+import type { DiaryFolderSelection, DiaryWriterAuth, PreferenceWriteInput, PreferenceWriteResult } from '../../../functions/_shared/diaryWriter'
 import { durableSessionHandle } from '../../../functions/_shared/authStore'
-import type { DiarySyncChange } from '../../../src/types'
+import type { PublicChange } from '../../../src/lib/diaryProtocol'
 import { DiaryWriter } from './diaryWriter'
 import type { S3Config } from './runtime'
 import type { S3WorkflowAuth } from '../../../functions/_shared/s3Workflow'
@@ -37,12 +38,7 @@ async function migrateSyncMetadata(env: WorkflowEnv, input: DiaryWriterAuth): Pr
 export default class S3WorkflowsService extends WorkerEntrypoint<WorkflowEnv> {
   async coordinatePreferenceWrite(input: PreferenceWriteInput): Promise<PreferenceWriteResult> {
     await authorizedSession(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).coordinatePreferenceWrite(input)
-  }
-
-  async getDiaryEntryMeta(input: DiaryWriterAuth & { date: string }) {
-    await authorizedSession(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).getEntryMeta(input)
+    return preferenceWrite(this.env, input)
   }
 
   async backup(input: S3BackupRequest): Promise<Response> {
@@ -60,56 +56,30 @@ export default class S3WorkflowsService extends WorkerEntrypoint<WorkflowEnv> {
   }
 
   async ensureDiaryFolder(input: DiaryWriterAuth): Promise<string> {
-    await authorizedSession(this.env, input)
-    await migrateSyncMetadata(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).ensureFolder(input)
+    const id = await this.getDiaryFolderId(input)
+    if (!id) throw new Error('Open the diary to select a folder first')
+    return id
   }
 
   async getDiaryFolderId(input: DiaryWriterAuth): Promise<string | null> {
-    await authorizedSession(this.env, input)
+    const session = await authorizedSession(this.env, input)
     await migrateSyncMetadata(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).getFolderId(input)
+    return folderPointer(this.env, input, session, { action: 'get' })
   }
 
   async claimDiaryFolder(input: DiaryWriterAuth & { folderId: string }): Promise<string> {
-    await authorizedSession(this.env, input)
-    await migrateSyncMetadata(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).claimFolder(input)
+    const session = await authorizedSession(this.env, input)
+    return (await folderPointer(this.env, input, session, { action: 'claim', folderId: input.folderId }))!
   }
 
   async invalidateDiaryFolder(input: DiaryWriterAuth & { expectedFolderId?: string }): Promise<string | null> {
-    await authorizedSession(this.env, input)
-    await migrateSyncMetadata(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).invalidateFolder(input)
+    const session = await authorizedSession(this.env, input)
+    return folderPointer(this.env, input, session, { action: 'invalidate', expectedFolderId: input.expectedFolderId })
   }
 
   async selectDiaryFolder(input: DiaryFolderSelection): Promise<string> {
-    await authorizedSession(this.env, input)
-    await migrateSyncMetadata(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).selectFolder(input)
-  }
-
-  async markEntryDeleted(input: DiaryWriterAuth & { date: string }): Promise<void> {
-    await authorizedSession(this.env, input)
-    await migrateSyncMetadata(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).markEntryDeleted(input)
-  }
-
-  async getEntryFileIdHint(input: DiaryWriterAuth & { date: string }): Promise<string | null> {
-    await authorizedSession(this.env, input)
-    await migrateSyncMetadata(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).getEntryFileIdHint(input)
-  }
-
-  async mutateDiaryEntry(input: DiaryMutationInput): Promise<Response> {
-    await authorizedSession(this.env, input)
-    await migrateSyncMetadata(this.env, input)
-    return this.env.DIARY_WRITER.getByName(input.accountKey).mutate(input)
-  }
-
-  async uploadDiaryEntry(input: DiaryUploadInput): Promise<DiaryUploadResult> {
-    await authorizedSession(this.env, input)
-    return await this.env.DIARY_WRITER.getByName(input.accountKey).upload(input)
+    const session = await authorizedSession(this.env, input)
+    return (await folderPointer(this.env, input, session, { action: 'select', folderId: input.folderId }))!
   }
 
   async issueWsTicket(input: DiaryWriterAuth): Promise<string> {
@@ -117,7 +87,7 @@ export default class S3WorkflowsService extends WorkerEntrypoint<WorkflowEnv> {
     return this.env.DIARY_WRITER.getByName(input.accountKey).issueWsTicket(await durableSessionHandle(input.sessionId, this.env))
   }
 
-  async notifySyncEvent(input: DiaryWriterAuth & { event: DiarySyncChange }): Promise<void> {
+  async notifySyncEvent(input: DiaryWriterAuth & { event: PublicChange }): Promise<void> {
     await authorizedSession(this.env, input)
     await this.env.DIARY_WRITER.getByName(input.accountKey).notifySyncEvent(input.event, await durableSessionHandle(input.sessionId, this.env))
   }

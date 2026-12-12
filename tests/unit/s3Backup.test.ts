@@ -12,7 +12,7 @@ const store = {
 vi.mock('../../functions/_shared/drive', async original => ({
   ...await original<typeof import('../../functions/_shared/drive')>(),
   ensureFolder: vi.fn(async () => 'folder'), findJsonFile: vi.fn(), readJsonFile: vi.fn(),
-  writeJsonFile: vi.fn(), listEntries: vi.fn(), findCurrentEntryMeta: vi.fn(), getEntryContent: vi.fn(),
+  writeJsonFile: vi.fn(), listEntries: vi.fn(), getEntryContent: vi.fn(),
   getEntryMeta: vi.fn(async () => ({ id: 'settings', name: 'settings', trashed: false })),
 }))
 vi.mock('../../functions/_shared/session', async original => ({
@@ -32,7 +32,6 @@ beforeEach(() => {
     return { id: name, name }
   })
   vi.mocked(drive.listEntries).mockResolvedValue(dates.map(date => ({ id: date, name: `diary-${date}.txt`, version: '1' })))
-  vi.mocked(drive.findCurrentEntryMeta).mockImplementation(async (_t, _sid, _s, _e, date) => ({ id: date, name: `diary-${date}.txt`, version: '1' }))
   vi.mocked(drive.getEntryContent).mockResolvedValue({ date: '', content: 'text' })
   lease = null
 })

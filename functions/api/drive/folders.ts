@@ -30,9 +30,6 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async context => {
     if (context.env.S3_WORKFLOW_SERVICE) {
       return jsonResponse({ folderId: await context.env.S3_WORKFLOW_SERVICE.getDiaryFolderId(auth) })
     }
-    if (context.env.DIARY_WRITER) {
-      return jsonResponse({ folderId: await context.env.DIARY_WRITER.getByName(accountKey).getFolderId(auth) })
-    }
     return jsonResponse({ folderId: session.folder_id ?? null })
   } catch (error) {
     console.error('folders.ts: Failed to read diary folder pointer')
@@ -65,8 +62,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async context => 
   const accountKey = session.user_id
   if (!accountKey) return jsonResponse({ error: 'Please sign in again' }, 401)
   const service = context.env.S3_WORKFLOW_SERVICE
-  const writer = context.env.DIARY_WRITER
-  if (!service && !writer) return jsonResponse({ error: 'Folder recovery is temporarily unavailable' }, 503)
+  if (!service) return jsonResponse({ error: 'Folder recovery is temporarily unavailable' }, 503)
 
   const auth = { sessionId, accountKey, vaultKey: session.vault_key }
 
@@ -76,9 +72,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async context => 
       return jsonResponse({ error: 'Invalid folder ID', code: 'unavailable' }, 400)
     }
     try {
-      const folderId = service
-        ? await service.invalidateDiaryFolder({ ...auth, ...(expectedFolderId ? { expectedFolderId } : {}) })
-        : await writer!.getByName(accountKey).invalidateFolder({ ...auth, ...(expectedFolderId ? { expectedFolderId } : {}) })
+      const folderId = await service.invalidateDiaryFolder({ ...auth, ...(expectedFolderId ? { expectedFolderId } : {}) })
       return jsonResponse({ folderId })
     } catch (error) {
       console.error('folders.ts: Failed to invalidate Drive folder pointer')
@@ -93,9 +87,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async context => 
 
   if (action === 'claim') {
     try {
-      const claimed = service
-        ? await service.claimDiaryFolder({ ...auth, folderId })
-        : await writer!.getByName(accountKey).claimFolder({ ...auth, folderId })
+      const claimed = await service.claimDiaryFolder({ ...auth, folderId })
       return jsonResponse({ folderId: claimed })
     } catch (error) {
       console.error('folders.ts: Failed to claim Drive folder pointer')
@@ -104,9 +96,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async context => 
   }
 
   try {
-    const selectedFolderId = service
-      ? await service.selectDiaryFolder({ ...auth, folderId })
-      : await writer!.getByName(accountKey).selectFolder({ ...auth, folderId })
+    const selectedFolderId = await service.selectDiaryFolder({ ...auth, folderId })
     return jsonResponse({ selectedFolderId })
   } catch (error) {
     console.error('folders.ts: Failed to select Drive folder')

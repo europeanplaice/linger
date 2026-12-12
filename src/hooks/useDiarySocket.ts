@@ -1,3 +1,4 @@
+import { diaryCrypto } from '../lib/diaryCrypto'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../api/driveEntries'
 import type { BackfillProgress, BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent } from '../types'
@@ -68,6 +69,26 @@ function isDiarySocketEvent(value: unknown): value is DiarySocketEvent {
   }
 }
 
+async function decodeEvent(value: unknown): Promise<DiarySocketEvent | null> {
+  if (!value || typeof value !== 'object') return null
+  const { type, payload, dates } = value as Record<string, unknown>
+  if (type === 'SEALED_DIARY' && typeof payload === 'string') {
+    const event = await diaryCrypto().open<unknown>('event', payload)
+    return isDiarySocketEvent(event) && (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') ? event : null
+  }
+  if (type === 'SEALED_BACKUP' && typeof payload === 'string') {
+    const event = await diaryCrypto().openServerRecord<unknown>('backup-event', payload)
+    return isDiarySocketEvent(event) && (event.type === 'S3_STATUS_UPDATED' || event.type === 'S3_BACKFILL_PROGRESS') ? event : null
+  }
+  if (type === 'EDITING_PRESENCE' && Array.isArray(dates)) {
+    const opened = await Promise.all(dates.map(d => diaryCrypto().open<string>('presence', d)))
+    const event = { type, dates: [...new Set(opened)].sort() }
+    return isDiarySocketEvent(event) ? event : null
+  }
+  if (type === 'DIARY_UPDATED' || type === 'DIARY_REMOVED' || type === 'S3_STATUS_UPDATED' || type === 'S3_BACKFILL_PROGRESS') return null
+  return isDiarySocketEvent(value) ? value : null
+}
+
 export interface UseDiarySocketResult {
   connected: boolean
   send: (message: DiarySocketClientMessage) => void
@@ -78,14 +99,20 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
   const [connected, setConnected] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
 
+  const outgoing = useRef(Promise.resolve())
   const send = useCallback((message: DiarySocketClientMessage) => {
     const socket = wsRef.current
     if (!socket || socket.readyState !== WebSocket.OPEN) return
-    try {
-      socket.send(JSON.stringify(message))
-    } catch {
-      // Ignore transient send errors while closing
-    }
+    outgoing.current = outgoing.current.then(async () => {
+      if (socket !== wsRef.current) return
+      let wire = message
+      if (message.type === 'EDITING_STATE' && message.date) {
+        wire = { ...message, date: await diaryCrypto().seal('presence', message.date) }
+      } else if (message.type === 'SHARE_APPENDED') {
+        wire = { ...message, date: await diaryCrypto().seal('event', { type: 'DIARY_UPDATED', date: message.date, source: 'share' }) }
+      }
+      if (socket === wsRef.current && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(wire))
+    }).catch(() => { /* Vault locked or socket closed. */ })
   }, [])
 
   useEffect(() => {
@@ -175,6 +202,7 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
           callbacks.current.onOpen()
         })
 
+        let incoming = Promise.resolve()
         socket.addEventListener('message', (message) => {
           if (disposed || revoked || ws !== socket || typeof message.data !== 'string' || message.data === 'pong') return
           let parsed: unknown
@@ -183,9 +211,11 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
           } catch {
             return
           }
-          if (!isDiarySocketEvent(parsed)) return
-          if (parsed.type === 'SESSION_REVOKED') revoke()
-          else callbacks.current.onEvent(parsed)
+          if (isDiarySocketEvent(parsed) && parsed.type === 'SESSION_REVOKED') return revoke()
+          incoming = incoming.then(async () => {
+            const event = await decodeEvent(parsed)
+            if (event && !disposed && !revoked && ws === socket) callbacks.current.onEvent(event)
+          }).catch(() => { /* Ignore tampered or obsolete envelopes. */ })
         })
 
         socket.addEventListener('close', (closeEvent) => {

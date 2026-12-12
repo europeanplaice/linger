@@ -23,7 +23,7 @@ const fetchCalls: FetchCall[] = []
 const queue: QueuedResponse[] = []
 const contentById = new Map<string, string>()
 const pendingReads = new Map<string, Promise<void>>()
-const uploadById = new Map<string, unknown>()
+let writing: QueuedResponse | undefined
 let startupToday: QueuedResponse | undefined
 let startupList: QueuedResponse | undefined
 const evictedCalls: string[][] = []
@@ -46,9 +46,40 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.startsWith('https://www.googleapis.com/drive/v3/changes/startPageToken')) {
     return Response.json({ startPageToken: 'tok-start' })
   }
-  if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files')) return new Response(null, { status: 200 })
-
   const parsedUrl = new URL(url, window.location.origin)
+  if (url === '/api/drive/upload') {
+    const command = JSON.parse(body!)
+    if (command.action === 'acquire') {
+      fetchCalls.push({ url, method: 'POST', body })
+      const response = queue.shift()
+      if (!response) throw new Error('Offline')
+      if (response.delayMs) await new Promise(r => setTimeout(r, response.delayMs))
+      if (![200, 409].includes(response.status)) return Response.json(response.body, { status: response.status })
+      writing = response
+    }
+    if (command.action === 'finish' || command.action === 'release') writing = undefined
+    return Response.json({ status: 'ok', lease: crypto.randomUUID() })
+  }
+  if (writing && parsedUrl.origin === 'https://www.googleapis.com') {
+    const meta = writing.body as { id: string; conflict?: LoadedDiaryEntry; version: string }
+    if (parsedUrl.pathname.startsWith('/upload/drive/')) {
+      if (init?.method === 'PUT') return Response.json(meta)
+      return new Response(null, { headers: { Location: mockUploadUrl('session') } })
+    }
+    if (parsedUrl.pathname.endsWith('/generateIds')) return Response.json({ ids: [meta.id] })
+    if (!parsedUrl.searchParams.has('alt') && !parsedUrl.pathname.endsWith('/folder-1')) {
+      const list = parsedUrl.pathname.endsWith('/files')
+      if (meta.conflict) {
+        const { meta: remote, entry } = meta.conflict
+        contentById.set(remote.id, entry.content)
+        const file = normalizeDriveFile({ ...remote })
+        return Response.json(list ? { files: [file] } : file)
+      }
+      if (list) return Response.json({ files: [] })
+      return Response.json(normalizeDriveFile({ ...meta, version: String(Number(meta.version) - 1) }))
+    }
+  }
+
   if (parsedUrl.origin === 'https://www.googleapis.com' && parsedUrl.pathname.startsWith('/drive/v3/files/')) {
     const id = decodeURIComponent(parsedUrl.pathname.slice('/drive/v3/files/'.length))
     if (id === 'folder-1' && parsedUrl.searchParams.has('fields')) {
@@ -118,34 +149,11 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     return Response.json(resp.body ?? null, { status: resp.status })
   }
 
-  if (url === '/api/drive/entry') {
-    const entryPayload = JSON.parse(body ?? '{}') as { action?: string }
-    if (entryPayload.action === 'file-hint') return Response.json({ fileId: null })
-    if (entryPayload.action === 'deleted') return new Response(null, { status: 204 })
-  }
-
-  const upload = url === '/api/drive/upload' ? JSON.parse(body ?? '{}') : undefined
-  if (upload?.action === 'complete') {
-    const meta = uploadById.get(upload.operationId)
-    uploadById.delete(upload.operationId)
-    return Response.json({ meta })
-  }
   fetchCalls.push({ url, method: String(init?.method ?? 'GET'), body })
   const resp = queue.shift()
   if (!resp) throw new Error(`Unexpected fetch: ${String(input)}`)
   if (resp.delayMs) {
     await new Promise(r => setTimeout(r, resp.delayMs))
-  }
-  if (upload?.action === 'prepare') {
-    if (resp.status === 200) {
-      uploadById.set(upload.operationId, resp.body)
-      return Response.json({ uploadUrl: mockUploadUrl(upload.operationId) })
-    }
-    if (resp.status === 409) {
-      const { conflict } = resp.body as { conflict: LoadedDiaryEntry | null }
-      if (conflict) contentById.set(conflict.meta.id, conflict.entry.content)
-      return Response.json({ conflict: conflict ? normalizeDriveFile(conflict.meta as unknown as Record<string, unknown>) : null }, { status: 409 })
-    }
   }
   if (resp.status === 304) return new Response(null, { status: 304 })
   return Response.json(resp.body ?? null, { status: resp.status })
@@ -274,7 +282,7 @@ window.diaryHarness = {
   resetFolderState: () => {
     clearCachedFolderId()
     contentById.clear()
-    uploadById.clear()
+    writing = undefined
     queue.splice(0)
     startupToday = undefined
     startupList = undefined

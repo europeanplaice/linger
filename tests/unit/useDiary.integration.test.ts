@@ -4,7 +4,7 @@ import 'fake-indexeddb/auto'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EntryConflictError, useDiary } from '../../src/hooks/useDiary'
-import { TokenExpiredError, clearCachedFolderId } from '../../src/api/driveEntries'
+import { DriveHttpError, SaveConflictError, TokenExpiredError, clearCachedFolderId, type SaveEntryOptions } from '../../src/api/driveEntries'
 import { clearCache as clearLegacyCache, getAllDrafts as getLegacyDrafts, deleteDraft as deleteLegacyDraft } from '../../src/lib/diaryCache'
 import { clearCache, getAllCached } from '../../src/lib/secureCache'
 import { SyncQueueManager } from '../../src/lib/syncQueue'
@@ -15,8 +15,20 @@ import type { DriveChange, DriveFileMeta, LoadedDiaryEntry } from '../../src/typ
 import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { todayYmd } from '../../src/utils/date'
 
-// Keep the Hook, API client, storage adapter and IDB cache real. Only the HTTP
-// boundary is replaced; browser lifecycle/cross-tab tests remain in Playwright.
+// Exercise hook replay and conflict handling at the browser writer boundary.
+// driveEntries.test.ts covers the lock protocol and the Drive HTTP exchange.
+vi.mock('../../src/api/diaryWrites', async original => ({
+  ...await original<typeof import('../../src/api/diaryWrites')>(),
+  async saveEntry(day: string, entry: { content: string }, options: SaveEntryOptions) {
+    const response = await write(day, { bytes: new TextEncoder().encode(entry.content).length,
+      fileId: options.fileId, baseVersion: options.baseVersion, force: options.force })
+    if (response.status === 409) throw new SaveConflictError((await response.json() as { conflict: LoadedDiaryEntry | null }).conflict)
+    if (response.status === 401) throw new TokenExpiredError()
+    if (!response.ok) throw new DriveHttpError(response.status, 'Save failed')
+    return response.json()
+  },
+}))
+
 const date = '2026-05-01'
 const email = 'user@example.com'
 const meta = (day = date, version = '1'): DriveFileMeta => ({
@@ -67,7 +79,6 @@ beforeEach(async () => {
   write = vi.fn().mockImplementation(async () => json({ error: 'unexpected write' }, 400))
   const contents = new Map<string, string>()
   const pendingReads = new Map<string, Promise<void>>()
-  const uploads = new Map<string, Promise<Response>>()
   fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
     const url = new URL(String(input), window.location.origin)
     if (url.pathname === '/api/drive/folders' && url.searchParams.get('current') === '1') return json({ folderId: 'folder-1' })
@@ -97,7 +108,7 @@ beforeEach(async () => {
         return json({ id: 'folder-1', name: 'linger_diary', mimeType: 'application/vnd.google-apps.folder', trashed: false })
       }
       if (init?.method === 'PATCH') {
-        return json({ id: requestedFileId })
+        return json({ id: requestedFileId, trashed: true })
       }
       if (url.searchParams.get('alt') === 'media') {
         await pendingReads.get(requestedFileId)
@@ -120,32 +131,7 @@ beforeEach(async () => {
         if (pendingReads.get(requestedFileId) === readGate) pendingReads.delete(requestedFileId)
       }
     }
-    if (url.pathname === '/api/drive/entry') {
-      const payload = JSON.parse(String(init?.body ?? '{}')) as { action?: string }
-      if (payload.action === 'deleted') return new Response(null, { status: 204 })
-      if (payload.action === 'file-hint') return json({ fileId: null })
-      return json({ error: 'unexpected action' }, 400)
-    }
-    if (url.pathname === '/api/drive/upload') {
-      const { action, date: uploadDate, operationId, ...metadata } = JSON.parse(String(init?.body))
-      if (action === 'trash') return json({ deleted: true })
-      if (action === 'prepare') {
-        // The feature tests exercise the hook's storage and replay semantics.
-        // Drive's body transfer itself is asserted in driveEntries.test.ts.
-        uploads.set(operationId, write(uploadDate, metadata))
-        const response = await uploads.get(operationId)!
-        if (response.status === 409) {
-          const { conflict } = await response.json() as { conflict: LoadedDiaryEntry | null }
-          if (conflict) contents.set(conflict.meta.id, conflict.entry.content)
-          return json({ conflict: conflict?.meta ?? null }, 409)
-        }
-        if (!response.ok) return response
-        return json({ uploadUrl: `https://www.googleapis.com/upload/drive/v3/files?upload_id=${operationId}` })
-      }
-      const response = await uploads.get(operationId)!
-      return json({ meta: await response.json() })
-    }
-    if (url.pathname === '/upload/drive/v3/files') return new Response(null, { status: 200 })
+    if (url.pathname === '/api/drive/upload') return json({ status: 'ok', lease: crypto.randomUUID() })
     throw new Error(`Unexpected fetch: ${init?.method ?? 'GET'} ${input}`)
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -338,7 +324,6 @@ describe('useDiary HTTP and storage integration', () => {
     })
     expect(result.current.entryLengths.get(date)).toBe(5)
     expect(write).toHaveBeenCalledExactlyOnceWith(date, { bytes: 5, baseVersion: null, force: false })
-    expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(await getAllCached()).toEqual([expect.objectContaining({ owner: email, date, meta: meta(), content: entry().entry })])
   })
 
@@ -356,7 +341,6 @@ describe('useDiary HTTP and storage integration', () => {
     await act(async () => {
       expect((await result.current.save(date, 'draft with more', baseVersion, false, baseContent)).meta.version).toBe(nextVersion)
     })
-    expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(write).toHaveBeenCalledExactlyOnceWith(date, {
       bytes: 15, fileId: meta().id, baseVersion, force: false,
     })
@@ -377,7 +361,6 @@ describe('useDiary HTTP and storage integration', () => {
         name: EntryConflictError.name, remote,
       })
     })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
     expect((await getAllDrafts(email))[0]).toMatchObject({ date, content: 'my local edits' })
   })
 
@@ -598,7 +581,7 @@ describe('useDiary HTTP and storage integration', () => {
         imported: ['2026-05-03'], skipped: [date, '2026-05-02'], failed: [],
       })
     })
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(write).toHaveBeenCalledOnce()
     expect(write.mock.calls[0][0]).toBe('2026-05-03')
   })
 
@@ -653,8 +636,8 @@ describe('useDiary HTTP and storage integration', () => {
     await act(async () => { await result.current.refreshSocketEntries(date) })
     expect(result.current.dates).toEqual([date])
     expect(fetchMock.mock.calls[0]).toEqual([
-      '/api/drive/entry',
-      expect.objectContaining({ body: JSON.stringify({ action: 'file-hint', date }) }),
+      '/api/drive/upload',
+      expect.objectContaining({ body: expect.stringContaining('hint') }),
     ])
     expect(fetchMock.mock.calls[1][0]).toContain('https://www.googleapis.com/drive/v3/files?q=')
     await waitFor(async () => expect((await getAllCached())[0]?.meta.version).toBe('2'))

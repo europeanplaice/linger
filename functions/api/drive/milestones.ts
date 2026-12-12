@@ -1,3 +1,4 @@
+import { durableSessionHandle } from '../../_shared/authStore'
 import type { Env, Data } from '../../_shared/session'
 import { jsonResponse } from '../../_shared/session'
 import { readBoundedJson } from '../../_shared/requestBody'
@@ -40,7 +41,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
     else await notify
   } else if (session.user_id && context.env.DIARY_WRITER) {
     const notify = context.env.DIARY_WRITER.getByName(session.user_id)
-      .notifySyncEvent({ type: 'MILESTONES_UPDATED' }, sessionId)
+      .notifySyncEvent({ type: 'MILESTONES_UPDATED' }, await durableSessionHandle(sessionId, context.env))
       .catch(() => { console.warn('Milestone socket notification failed') })
     if (typeof context.waitUntil === 'function') context.waitUntil(notify)
     else await notify

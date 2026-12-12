@@ -27,11 +27,9 @@ function makeSession(overrides?: Record<string, unknown>) {
 async function makeEnv(kv: FakeKV) {
   const seeded = await createPasskeyTestEnv(JSON.parse(await kv.get('session:sid123') ?? '{"google_sub":"account-a"}'))
   const base = seeded.env
-  return { ...base, testHeaders: seeded.headers, S3_WORKFLOW_SERVICE: {
+  const coordinate = vi.fn(async () => ({ status: 'ok' }))
+  return { ...base, coordinate, DIARY_WRITER: { getByName: () => ({ coordinate }) }, testHeaders: seeded.headers, S3_WORKFLOW_SERVICE: {
     coordinatePreferenceWrite: vi.fn(async () => ({ status: 'ok' })),
-    markEntryDeleted: vi.fn(async () => {}),
-    getEntryFileIdHint: vi.fn(async () => 'entry-1'),
-    uploadDiaryEntry: vi.fn(async () => ({ status: 200, body: { uploadUrl: 'https://upload.example.com/1' } })),
     ensureDiaryFolder: vi.fn(async () => 'diary-folder'),
   } }
 }
@@ -89,7 +87,7 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('runs token-free deletion notification through real middleware without touching Google tokeninfo', async () => {
+  it('rejects old deletion notification through real middleware without touching Google tokeninfo', async () => {
     const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession({ folder_id: 'diary-folder' })) })
     const env = await makeEnv(kv)
     const fetchMock = vi.fn()
@@ -103,13 +101,10 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
 
     const response = await apiMiddleware(context as never)
 
-    expect(response.status).toBe(204)
+    expect(response.status).toBe(410)
     expect(context.next).toHaveBeenCalledOnce()
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(env.S3_WORKFLOW_SERVICE.markEntryDeleted).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'sid123',
-      date: '2026-05-01',
-    }))
+    expect(env.coordinate).not.toHaveBeenCalled()
     expect(response.headers.get('Set-Cookie')).toContain('linger_session=sid123')
   })
 
@@ -129,17 +124,17 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
 
     expect(response.status).toBe(410)
     expect(context.next).toHaveBeenCalledOnce()
-    expect(env.S3_WORKFLOW_SERVICE.markEntryDeleted).not.toHaveBeenCalled()
+    expect(env.coordinate).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('threads sessionId/accessToken from middleware into drive/upload.ts and returns the upload response', async () => {
+  it('coordinates writes without Google tokens or vault keys in the RPC', async () => {
     const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession()) })
     const env = await makeEnv(kv)
     const request = new Request('https://example.com/api/drive/upload', {
       method: 'POST',
-      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at-123', Origin: 'https://example.com', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'prepare', date: '2026-05-01', operationId: '11111111-1111-4111-8111-111111111111', bytes: 12 }),
+      headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Origin: 'https://example.com', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'acquire', entryKey: 'a'.repeat(43) }),
     })
     const context = makeChainedContext(request, env, onPostUpload as never)
 
@@ -147,13 +142,8 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
 
     expect(response.status).toBe(200)
     expect(context.next).toHaveBeenCalledOnce()
-    expect(env.S3_WORKFLOW_SERVICE.uploadDiaryEntry).toHaveBeenCalledWith(expect.objectContaining({
-      sessionId: 'sid123',
-      accessToken: 'at-123',
-      date: '2026-05-01',
-    }))
-    const body = await response.json() as { uploadUrl: string }
-    expect(body.uploadUrl).toBe('https://upload.example.com/1')
+    expect(env.coordinate).toHaveBeenCalledExactlyOnceWith({ action: 'acquire', entryKey: 'a'.repeat(43) }, expect.stringMatching(/^sha256:/))
+    expect(fetch).not.toHaveBeenCalled()
     expect(response.headers.get('Set-Cookie')).toContain('linger_session=sid123')
     expect(await getPasskeySessionUserId('sid123', env as never)).toBeTruthy()
   })
@@ -172,10 +162,10 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
 
     expect(response.status).toBe(401)
     expect(context.next).not.toHaveBeenCalled()
-    expect(env.S3_WORKFLOW_SERVICE.getEntryFileIdHint).not.toHaveBeenCalled()
+    expect(env.coordinate).not.toHaveBeenCalled()
   })
 
-  it('blocks drive/upload.ts when request credentials are expired and preserves the metadata session', async () => {
+  it('rejects legacy prepare requests and preserves the metadata session', async () => {
     const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession()) })
     const env = await makeEnv(kv)
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
@@ -191,9 +181,8 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
 
     const response = await apiMiddleware(context as never)
 
-    expect(response.status).toBe(401)
-    expect(context.next).not.toHaveBeenCalled()
-    expect(env.S3_WORKFLOW_SERVICE.uploadDiaryEntry).not.toHaveBeenCalled()
+    expect(response.status).toBe(400)
+    expect(env.coordinate).not.toHaveBeenCalled()
     expect(await getPasskeySessionUserId('sid123', env as never)).toBeTruthy()
   })
 })

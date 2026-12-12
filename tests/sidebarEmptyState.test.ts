@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { baseUrl } from './baseUrl'
-import { mockGoogleDrive, mockUploadUrl } from './helpers/mockGoogleDrive'
+import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
 
 test.describe('sidebar empty state', () => {
@@ -44,12 +44,7 @@ test.describe('sidebar empty state', () => {
       save: () => { entryExists = true },
     })
     await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
-    await page.route('/api/drive/upload', route => {
-      const { action, operationId } = route.request().postDataJSON()
-      return route.fulfill({ json: action === 'prepare'
-        ? { uploadUrl: mockUploadUrl(operationId) }
-        : { meta: { id: 'file-123456', name: 'diary-2026-05-15.txt', version: '1' } } })
-    })
+    await page.route('/api/drive/upload', route => route.fulfill({ json: { status: 'ok', lease: crypto.randomUUID() } }))
 
     await page.goto(baseUrl)
     await expect(page.locator('.sidebar-empty-hint')).toBeVisible()

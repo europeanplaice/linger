@@ -20,7 +20,6 @@ vi.mock('../../functions/_shared/drive', async (importOriginal) => ({
   getEntryContent: vi.fn(),
   getDiaryFileMeta: vi.fn(),
   getEntryMeta: vi.fn(),
-  findCurrentEntryMeta: vi.fn(),
 }))
 
 vi.mock('../../functions/_shared/session', async (importOriginal) => ({
@@ -92,7 +91,6 @@ beforeEach(() => {
   // Default: a cached fileId still points to a live (non-trashed) file, with no `version`
   // (see writeJsonFile's mock above for why).
   vi.mocked(drive.getEntryMeta).mockResolvedValue({ id: CONFIG_FILE_ID, name: S3_SETTINGS_FILE_NAME, trashed: false } as any)
-  vi.mocked(drive.findCurrentEntryMeta).mockResolvedValue({ id: 'file-1', name: 'diary-2026-01-01.txt', version: '5' } as any)
   vi.mocked(drive.getEntryContent).mockResolvedValue({ date: '2026-01-01', content: 'hello' })
 })
 

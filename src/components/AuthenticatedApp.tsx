@@ -1,3 +1,4 @@
+import { recoverDiaryWrites } from '../api/diaryWrites'
 import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import type { useAuth } from '../hooks/useAuth'
@@ -412,6 +413,23 @@ export function AuthenticatedApp({
     void refreshMilestones()
     refreshPreferences()
   }, [refreshMilestones, refreshPreferences, s3Backfill.refreshSettings]))
+
+  useEffect(() => {
+    if (!socket.connected || !vaultUserId) return
+    const controller = new AbortController()
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const check = async () => {
+      const { recovered, active } = await recoverDiaryWrites(controller.signal)
+      if (controller.signal.aborted) return
+      if (recovered) refreshDiary()
+      if (active && !retry) retry = setTimeout(() => { void check().catch(() => {}) }, 61_000)
+    }
+    void check().catch(() => { /* Each write also checks its own pending state. */ })
+    return () => {
+      controller.abort()
+      clearTimeout(retry)
+    }
+  }, [socket.connected, vaultUserId, refreshDiary])
 
   useEffect(() => {
     sendSocketRef.current = socket.send

@@ -1,3 +1,5 @@
+import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
+import { diaryCrypto } from '../../src/lib/diaryCrypto'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { apiFetch, TokenExpiredError } from '../../src/api/driveEntries'
@@ -10,6 +12,7 @@ vi.mock('../../src/api/driveEntries', () => ({
 
 afterEach(() => {
   cleanup()
+  clearVaultKey()
   vi.mocked(apiFetch).mockReset()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -104,14 +107,21 @@ it('tracks connected state, sends client messages, and dispatches new socket eve
   act(() => sockets[0].dispatchEvent(new Event('open')))
   expect(result.current.connected).toBe(true)
 
+  await unlockVaultWithKey('account', new Uint8Array(32))
   act(() => result.current.send({ type: 'EDITING_STATE', date: '2026-12-01' }))
-  expect(sockets[0].sent).toEqual([JSON.stringify({ type: 'EDITING_STATE', date: '2026-12-01' })])
+  await vi.waitFor(() => expect(sockets[0].sent).toHaveLength(1))
+  expect(sockets[0].sent[0]).not.toContain('2026-12-01')
+  const sealed = JSON.parse(sockets[0].sent[0]).date
+  const payload = await diaryCrypto().seal('event', { type: 'DIARY_UPDATED', date: '2026-12-01' })
+  sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'SEALED_DIARY', payload }) }))
+  sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'EDITING_PRESENCE', dates: [sealed] }) }))
+  await vi.waitFor(() => expect(onEvent).toHaveBeenCalledWith({ type: 'EDITING_PRESENCE', dates: ['2026-12-01'] }))
+  expect(onEvent).toHaveBeenCalledWith({ type: 'DIARY_UPDATED', date: '2026-12-01' })
+  onEvent.mockClear()
 
   const operationId = crypto.randomUUID()
   const events = [
-    { type: 'EDITING_PRESENCE', dates: ['2026-12-01'] },
     { type: 'CONNECTED_SESSIONS', count: 2 },
-    { type: 'S3_BACKFILL_PROGRESS', progress: { total: 5, done: 2, failed: [] }, lastSyncError: null, lastSyncErrorAt: null },
     { type: 'PASSKEYS_UPDATED', action: 'added' },
     { type: 'FOLDER_CHANGED' },
     { type: 'PREFERENCES_UPDATED' },
@@ -122,7 +132,7 @@ it('tracks connected state, sends client messages, and dispatches new socket eve
   for (const event of events) {
     act(() => sockets[0].dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) })))
   }
-  expect(onEvent).toHaveBeenCalledTimes(events.length)
+  await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(events.length))
   for (const event of events) expect(onEvent).toHaveBeenCalledWith(event)
 
   act(() => sockets[0].close(1006))

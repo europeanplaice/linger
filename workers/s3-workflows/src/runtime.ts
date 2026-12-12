@@ -1,7 +1,7 @@
 import type { WorkflowStep, WorkflowStepConfig } from 'cloudflare:workers'
 import { NonRetryableError } from 'cloudflare:workflows'
 import type { SessionData } from '../../../functions/_shared/session'
-import { getSession, getSessionByStorageId, getValidAccessToken, getValidIdToken, invalidateFolderScopedS3Cache } from '../../../functions/_shared/session'
+import { getSession, getSessionByStorageId, getValidAccessToken, getValidIdToken } from '../../../functions/_shared/session'
 import {
   findEntryMeta,
   findJsonFile,
@@ -11,7 +11,7 @@ import { isAtLeast, safeProviderCode } from '../../../functions/_shared/s3'
 import type { GetEntryStatusInput, GetJobInput, MirrorResult, S3WorkflowAuth } from '../../../functions/_shared/s3Workflow'
 import type { WorkflowEnv } from './types'
 import type { S3SyncIndex } from './syncIndex'
-import type { DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
+import { folderPointer } from './folderPointers'
 
 export interface S3Config {
   enabled: boolean
@@ -65,17 +65,8 @@ export async function ensureAccountDiaryFolder(
   const accountKey = session.user_id
   if (!accountKey) throw new Error('Linger account identity missing; sign in again')
   if (!session.access_token || !session.expires_at) throw new Error('Request-scoped Google credentials are required')
-  const auth: DiaryWriterAuth = {
-    sessionId,
-    accountKey,
-    accessToken: session.access_token,
-    expiresAt: session.expires_at,
-    ...(session.id_token ? { idToken: session.id_token } : {}),
-    ...(vaultKey ? { vaultKey } : {}),
-  }
-  const folderId = await env.DIARY_WRITER.getByName(accountKey).ensureFolder(auth)
-  if (session.folder_id !== folderId) invalidateFolderScopedS3Cache(session)
-  session.folder_id = folderId
+  const folderId = await folderPointer(env, { sessionId, accountKey, vaultKey: vaultKey ?? session.vault_key }, session, { action: 'get' })
+  if (!folderId) throw new Error('Open the diary to select a folder first')
   return folderId
 }
 

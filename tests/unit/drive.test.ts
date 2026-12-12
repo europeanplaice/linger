@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
-import { encodeVaultBytes } from '../../functions/_shared/vaultCrypto'
+import { encodeVaultBytes, sealVaultValue } from '../../functions/_shared/vaultCrypto'
 import {
   inspectDriveFolder, ensureFolder, getEntryContent, saveEntry, trashEntry, generateFileId,
   listRevisions, getDiaryFileMeta, describeDriveError, DriveError, DriveConflictError,
@@ -123,7 +123,7 @@ describe('ensureFolder', () => {
     const result = await ensureFolder('token', 'sid', session, env as any)
 
     expect(service.ensureDiaryFolder).toHaveBeenCalledWith({
-      sessionId: 'sid', accountKey: testUserId, vaultKey: testVaultKey, accessToken: 'token', expiresAt: 1000, idToken: undefined,
+      sessionId: 'sid', accountKey: testUserId, vaultKey: testVaultKey,
     })
     expect(result).toBe('account-folder')
     expect(session.folder_id).toBe('account-folder')
@@ -146,9 +146,20 @@ describe('ensureFolder', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('uses the Workflow Worker DiaryWriter binding when no Pages service binding exists', async () => {
+  it('opens the opaque pointer for S3 without giving DiaryWriter credentials', async () => {
+    const folder = await sealVaultValue(testVaultKey, testUserId, 'diary-writer:folder', 'canonical-folder')
+    const pointers = vi.fn(async () => ({ folder }))
+    const getByName = vi.fn(() => ({ pointers }))
+    const session = { user_id: testUserId, vault_key: testVaultKey, folder_id: 'stale-id' }
+    expect(await ensureFolder('token', 'sid', session, { DIARY_WRITER: { getByName } } as any)).toBe('canonical-folder')
+    expect(getByName).toHaveBeenCalledExactlyOnceWith(testUserId)
+    expect(pointers).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  it('never forwards credentials directly to DiaryWriter when the service binding is missing', async () => {
     const ensureDiaryFolder = vi.fn().mockResolvedValue('worker-account-folder')
-    const getByName = vi.fn().mockReturnValue({ ensureFolder: ensureDiaryFolder })
+    const pointers = vi.fn().mockResolvedValue({})
+    const getByName = vi.fn().mockReturnValue({ ensureFolder: ensureDiaryFolder, pointers })
     const session: any = {
       refresh_token: 'rt', access_token: 'at', expires_at: 1000,
       user_id: testUserId, vault_key: testVaultKey, google_sub: 'google-user', folder_id: 'stale-device-folder',
@@ -158,14 +169,9 @@ describe('ensureFolder', () => {
       DIARY_WRITER: { getByName },
     }
 
-    const result = await ensureFolder('token', 'sid', session, env as any)
-
-    expect(getByName).toHaveBeenCalledWith(testUserId)
-    expect(ensureDiaryFolder).toHaveBeenCalledWith({
-      sessionId: 'sid', accountKey: testUserId, vaultKey: testVaultKey, accessToken: 'token', expiresAt: 1000, idToken: undefined,
-    })
-    expect(result).toBe('worker-account-folder')
-    expect(session.folder_id).toBe('worker-account-folder')
+    await expect(ensureFolder('token', 'sid', session, env as any)).rejects.toMatchObject({ status: 503 })
+    expect(pointers).toHaveBeenCalledExactlyOnceWith()
+    expect(ensureDiaryFolder).not.toHaveBeenCalled()
   })
 
   it('fails closed when the session has no account identity', async () => {

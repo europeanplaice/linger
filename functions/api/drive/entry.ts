@@ -5,7 +5,7 @@ import { readBoundedText } from '../../_shared/requestBody'
 const MAX_ENTRY_REQUEST_BYTES = 4 * 1024
 
 export const onRequestPost: PagesFunction<Env, string, Data> = async (context) => {
-  const { sessionId, session } = context.data
+  const { session } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
 
   const raw = await readBoundedText(context.request, MAX_ENTRY_REQUEST_BYTES)
@@ -45,24 +45,5 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async (context) =
     return jsonResponse({ error: 'Invalid action' }, 400)
   }
 
-  const accountKey = session.user_id
-  if (!accountKey) return jsonResponse({ error: 'Please sign in again' }, 401)
-  const service = context.env.S3_WORKFLOW_SERVICE
-  const writer = context.env.DIARY_WRITER
-  if (!service && !writer) return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
-
-  const auth = { sessionId, accountKey, vaultKey: session.vault_key, date }
-  try {
-    if (action === 'file-hint') {
-      const fileId = service
-        ? await service.getEntryFileIdHint(auth)
-        : await writer!.getByName(accountKey).getEntryFileIdHint(auth)
-      return jsonResponse({ fileId })
-    }
-    if (service) await service.markEntryDeleted(auth)
-    else await writer!.getByName(accountKey).markEntryDeleted(auth)
-    return new Response(null, { status: 204 })
-  } catch {
-    return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
-  }
+  return jsonResponse({ error: 'Reload the app to use private coordination.' }, 410)
 }

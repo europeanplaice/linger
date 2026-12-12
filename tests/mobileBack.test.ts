@@ -143,9 +143,10 @@ test('mobile calendar switches dates immediately while auto-save completes in th
   const saveRequested = new Promise<void>(resolve => { markSaveRequested = resolve })
   let saveCompleted = false
   await page.route('/api/drive/upload', async route => {
+    if (route.request().postDataJSON().action !== 'acquire') return route.fulfill({ json: { status: 'ok' } })
     markSaveRequested()
     await saveGate
-    await route.fulfill({ json: { meta: { id: 'saved-entry', name: 'diary-2026-05-01.txt', version: '1' } } })
+    await route.fulfill({ json: { status: 'ok', lease: crypto.randomUUID() } })
     saveCompleted = true
   })
 

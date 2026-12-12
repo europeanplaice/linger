@@ -1,3 +1,4 @@
+import { recoverDiaryWrites } from './diaryWrites'
 import {
   apiFetch,
   clearCachedFolderId,
@@ -175,11 +176,16 @@ export async function selectDiaryFolder(
   if (inspection.sharing !== 'private' && acknowledgeSharing !== inspection.sharing) {
     throw new DiaryFolderError('sharing_confirmation')
   }
-  const result = await folderRequest<{ selectedFolderId: string }>('/api/drive/folders', {
+  const select = () => folderRequest<{ selectedFolderId: string }>('/api/drive/folders', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'select', folderId }),
     signal,
+  })
+  const result = await select().catch(async error => {
+    if (!(error instanceof DiaryFolderError) || error.code !== 'busy') throw error
+    await recoverDiaryWrites(signal)
+    return select()
   })
   clearCachedFolderId()
   return result

@@ -1,3 +1,7 @@
+import { sealVaultValue } from '../../functions/_shared/vaultCrypto'
+import { recoverDiaryWrites } from '../../src/api/diaryWrites'
+import { diaryCrypto } from '../../src/lib/diaryCrypto'
+import { clearVaultKey, unlockVaultWithKey, vaultKeyHeader } from '../../src/lib/passkeyVault'
 import { driveChecksum } from '../helpers/driveChecksum'
 import { expect, test, vi } from 'vitest'
 import type { DriveFileMeta } from '../../src/types'
@@ -21,7 +25,7 @@ import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthC
 const fetchMock = new FetchMock()
 const FOLDER_ID = 'folder-123'
 const uploadUrl = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=test'
-const prepared = () => jsonResponse({ uploadUrl })
+
 
 const validMeta = (id = 'entry-1', date = '2026-04-29', version = '3') => ({
   id,
@@ -32,12 +36,13 @@ const validMeta = (id = 'entry-1', date = '2026-04-29', version = '3') => ({
   version,
 })
 
-test.beforeEach(() => {
+test.beforeEach(async () => {
+  await unlockVaultWithKey('test-vault', new Uint8Array(32).fill(5))
   fetchMock.reset()
   clearCachedFolderId()
   setOAuthCredentials({ accessToken: 'test-access-token', idToken: 'test-id', expiresAt: Date.now() + 120_000 })
 })
-test.afterEach(() => { fetchMock.restore(); vi.unstubAllGlobals(); clearOAuthCredentials() })
+test.afterEach(() => { clearVaultKey(); fetchMock.restore(); vi.unstubAllGlobals(); clearOAuthCredentials() })
 
 test.describe('driveEntries direct & coordinator API', () => {
   test.each(['read', 'delete'])('retries a stale 401 after credentials are refreshed (%s)', async operation => {
@@ -46,18 +51,18 @@ test.describe('driveEntries direct & coordinator API', () => {
     let finishDrive!: (response: Response) => void
     const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>(async (url) => {
       if (url === '/api/drive/folders?current=1') return jsonResponse({ folderId: FOLDER_ID })
-      if (url === '/api/drive/entry') return new Response(null, { status: 204 })
+      if (url === '/api/drive/upload') return lease()
       if (operation === 'read') {
         if (!finishDrive) {
           return new Promise<Response>(resolve => { finishDrive = resolve })
         }
         return jsonResponse({ files: [] })
       }
-      // The coordinator retries with refreshed credentials.
+      if (url.includes('/files/folder-123')) return jsonResponse({ id: FOLDER_ID, mimeType: 'application/vnd.google-apps.folder' })
       if (!finishDrive) {
         return new Promise<Response>(resolve => { finishDrive = resolve })
       }
-      return jsonResponse({ deleted: true })
+      return url.includes('entry-12345') ? jsonResponse({}, 404) : jsonResponse({ files: [] })
     })
     vi.stubGlobal('fetch', fetch)
 
@@ -67,8 +72,8 @@ test.describe('driveEntries direct & coordinator API', () => {
     finishDrive(new Response(null, { status: 401 }))
     await pending
 
-    const driveCalls = fetch.mock.calls.filter(([u]) => u === '/api/drive/upload' || String(u).startsWith('https://www.googleapis.com/'))
-    expect(driveCalls).toHaveLength(2)
+    const driveCalls = fetch.mock.calls.filter(([u]) => String(u).startsWith('https://www.googleapis.com/') && !String(u).includes('folder-123?'))
+    expect(driveCalls.length).toBeGreaterThanOrEqual(2)
     expect(new Headers(driveCalls[1][1]?.headers).get('Authorization')).toBe('Bearer new')
   })
 
@@ -241,82 +246,152 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect((fetchMock.calls[1].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('low')
   })
 
-  test('sends only the diary text to Drive, then confirms with metadata', async () => {
-    const meta: DriveFileMeta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '1' }
-    fetchMock.mock(prepared(), textResponse('', 200), jsonResponse({ meta }))
+  const day = '2026-04-29'
+  const id = 'entry-12345'
+  const current = validMeta(id, day, '3')
+  const lease = () => jsonResponse({ status: 'ok', lease: crypto.randomUUID() })
+  const folder = () => [jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ id: FOLDER_ID, mimeType: 'application/vnd.google-apps.folder' })]
+  const ok = () => jsonResponse({ status: 'ok' })
+  const prepare = (url = uploadUrl) => jsonResponse({}, 200, { Location: url })
+  const update = { fileId: id, baseVersion: '3' }
+  const entry = { date: day, content: '日記' }
 
-    const entry = { date: '2026-04-29', content: '日記' }
-    expect(await saveEntry(entry.date, entry, { fileId: 'entry-1', baseVersion: '1', baseContent: 'private base' })).toEqual(meta)
-
-    const [prepare, upload, complete] = fetchMock.calls
-    expect(prepare.url).toBe('/api/drive/upload')
-    expect(complete.url).toBe(prepare.url)
-    const prepareBody = JSON.parse(String(prepare.init?.body))
-    expect(prepareBody).toEqual({ action: 'prepare', date: '2026-04-29', bytes: 6, fileId: 'entry-1', baseVersion: '1', operationId: expect.any(String) })
-    expect(upload).toMatchObject({ url: uploadUrl, init: { method: 'PUT', credentials: 'omit', body: '日記' } })
-    expect(new Headers(upload.init?.headers).has('Authorization')).toBe(false)
-    expect(JSON.parse(String(complete.init?.body))).toEqual({ action: 'complete', date: '2026-04-29', operationId: prepareBody.operationId })
+  test('creates with a pre-generated ID and stages ciphertext before sending text directly', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
+    expect(await saveEntry(day, entry)).toEqual(current)
+    const calls = fetchMock.calls
+    expect(JSON.parse(String(calls[5].init?.body))).toMatchObject({ id, parents: [FOLDER_ID], name: current.name })
+    expect(new Headers(calls[5].init?.headers).get('X-Upload-Content-Length')).toBe('6')
+    expect(JSON.parse(String(calls[6].init?.body))).toMatchObject({ action: 'stage', pending: expect.stringMatching(/^v1\./) })
+    expect(calls[7]).toMatchObject({ url: uploadUrl, init: { method: 'PUT', credentials: 'omit', body: '日記' } })
+    expect(new Headers(calls[7].init?.headers).has('Authorization')).toBe(false)
+    for (const call of calls.filter(c => c.url.startsWith('/api/'))) {
+      expect(new Headers(call.init?.headers).has('Authorization')).toBe(false)
+      for (const secret of [day, id, '日記', uploadUrl, FOLDER_ID]) expect(String(call.init?.body)).not.toContain(secret)
+    }
   })
 
-  test('rejects an upload session on an unexpected origin before sending text', async () => {
-    fetchMock.mock(jsonResponse({ uploadUrl: 'https://example.com/upload/drive/v3/files?upload_id=invalid' }))
-    await expect(saveEntry('2026-04-29', { date: '2026-04-29', content: 'secret' })).rejects.toMatchObject({ status: 502 })
-    expect(fetchMock.calls).toHaveLength(1)
+  test('rejects an unexpected session origin and relinquishes the lease', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), prepare('https://example.org/upload/drive/v3/files?upload_id=x'), ok())
+    await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 502 })
+    expect(fetchMock.calls.some(c => c.init?.method === 'PUT')).toBe(false)
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
   })
 
-  test('checks for a successful Drive commit when the upload response was lost', async () => {
-    const meta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '2' }
-    setOAuthCredentials({ accessToken: 'test-token', idToken: 'test-id', expiresAt: Date.now() + 60_000 })
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(prepared())
-      .mockRejectedValueOnce(new TypeError('Connection lost'))
-      .mockResolvedValueOnce(jsonResponse({ meta }))
-    vi.stubGlobal('fetch', fetch)
-
-    await expect(saveEntry('2026-04-29', { date: '2026-04-29', content: 'saved' })).resolves.toEqual(meta)
-    expect(fetch).toHaveBeenCalledTimes(3)
+  test('confirms ambiguous upload results directly with Drive', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), prepare(), ok(), textResponse('lost', 503), jsonResponse(current), ok())
+    await expect(saveEntry(day, entry, update)).resolves.toEqual(current)
+    expect(new Headers(fetchMock.calls[7].init?.headers).get('Content-Range')).toBe('bytes */6')
   })
 
-  test('allows upload keepalive for small bodies only', async () => {
-    const meta: DriveFileMeta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '2' }
-    fetchMock.mock(prepared(), textResponse('', 200), jsonResponse({ meta }), prepared(), textResponse('', 200), jsonResponse({ meta }))
-
-    await saveEntry('2026-04-29', { date: '2026-04-29', content: 'short note' }, { keepalive: true })
-    await saveEntry('2026-04-29', { date: '2026-04-29', content: 'x'.repeat(65_000) }, { keepalive: true })
-    expect(fetchMock.calls[1].init?.keepalive).toBe(true)
-    expect(fetchMock.calls[4].init?.keepalive).toBe(false)
+  test.each([true, false])('keeps only small PUTs alive (%s)', async small => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), prepare(), ok(), jsonResponse(current), ok())
+    await saveEntry(day, { date: day, content: small ? 'small' : 'x'.repeat(65_000) }, { ...update, keepalive: true })
+    expect(fetchMock.calls[6].init?.keepalive).toBe(small)
   })
 
-  test('downloads conflicting text directly and keeps it out of Linger requests', async () => {
-    const conflict = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '3' }
-    fetchMock.mock(jsonResponse({ conflict, canRebase: true }, 409), textResponse('remote', 200))
-
-    const entry = { date: '2026-04-29', content: 'updated' }
-    await expect(saveEntry(entry.date, entry, { fileId: conflict.id, baseVersion: '2', baseContent: 'local base' }))
-      .rejects.toMatchObject({ remote: { entry: { date: entry.date, content: 'remote' }, meta: conflict } })
-
-    expect(fetchMock.calls[0].init?.body).not.toContain('local base')
-    expect(fetchMock.calls[1].url).toBe('https://www.googleapis.com/drive/v3/files/entry-1?alt=media')
+  test('reports a conflict without sending either text through Pages', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), textResponse('remote', 200), ok())
+    await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: 'base text' }))
+      .rejects.toMatchObject({ remote: { entry: { date: day, content: 'remote' }, meta: current } })
+    expect(fetchMock.calls[4].url).toContain('?alt=media')
+    expect(JSON.stringify(fetchMock.calls)).not.toContain('base text')
   })
 
-  test('rechecks the version with Linger when the remote text still matches the base', async () => {
-    const meta = { id: 'entry-1', name: 'diary-2026-04-29.txt', version: '3' }
-    fetchMock.mock(jsonResponse({ conflict: meta, canRebase: true }, 409), textResponse('base', 200),
-      prepared(), textResponse('', 200), jsonResponse({ meta: { ...meta, version: '4' } }))
-
-    await expect(saveEntry('2026-04-29', { date: '2026-04-29', content: 'edit' }, {
-      fileId: meta.id, baseVersion: '2', baseContent: 'base',
-    })).resolves.toMatchObject({ version: '4' })
-    expect(JSON.parse(String(fetchMock.calls[2].init?.body))).toMatchObject({ fileId: meta.id, baseVersion: '3' })
+  test('rebases when the text still matches the base', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), textResponse('base', 200), jsonResponse(current), prepare(), ok(), jsonResponse({ ...current, version: '4' }), ok())
+    await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: 'base' })).resolves.toMatchObject({ version: '4' })
   })
 
-  test('saveEntry maps deleted-entry conflicts to SaveConflictError with null remote', async () => {
-    fetchMock.mock(jsonResponse({ conflict: null }, 409))
-    const entry = { date: '2026-04-29', content: 'updated' }
+  test('does not recreate an entry that disappeared', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse({}, 404), jsonResponse({ files: [] }), ok())
+    await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ name: 'SaveConflictError', remote: null })
+  })
 
-    const err = await saveEntry(entry.date, entry, { fileId: 'entry-1', baseVersion: '2' }).catch(e => e)
-    expect(err).toBeInstanceOf(SaveConflictError)
-    expect((err as SaveConflictError).remote).toBeNull()
+  test('trashes the reviewed ID directly after staging', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), ok(), jsonResponse({ id, trashed: true }), ok())
+    await deleteEntry(day, undefined, update)
+    expect(fetchMock.calls[5]).toMatchObject({ url: expect.stringContaining('/files/' + id), init: { method: 'PATCH', body: '{"trashed":true}' } })
+  })
+
+  test('does not delete a replacement with the same version', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse({}, 404), jsonResponse({ files: [current] }), textResponse('updated', 200), ok())
+    await expect(deleteEntry(day, undefined, { ...update, fileId: 'old-file-123' })).rejects.toBeInstanceOf(SaveConflictError)
+    expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(false)
+  })
+
+  test('a second device cancels and checks the old upload before accepting another writer', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + key, { date: day, fileId: id, bytes: 6, url: uploadUrl })
+    const interrupted = () => jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() })
+    fetchMock.mock(interrupted(), jsonResponse({}, 308), ok(), jsonResponse({}, 308), ok())
+    await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 503 })
+    expect(fetchMock.calls.map(c => c.init?.method)).toEqual(['POST', 'PUT', 'DELETE', 'PUT', 'POST'])
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
+    fetchMock.mock(interrupted(), jsonResponse({}, 308), ok(), jsonResponse({}, 404), ok(), lease(), ...folder(), jsonResponse(current), prepare(), ok(), jsonResponse(current), ok())
+    await expect(saveEntry(day, entry, update)).resolves.toEqual(current)
+    expect(fetchMock.calls[4].init?.body).toContain('finish')
+  })
+
+  test('does not send text when staging is fenced by another writer', async () => {
+    fetchMock.mock(lease(), ...folder(), jsonResponse(current), prepare(), jsonResponse({ status: 'stale' }, 409), ok())
+    await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 409 })
+    expect(fetchMock.calls.some(c => c.init?.method === 'PUT')).toBe(false)
+  })
+
+  test('other devices derive the same entry key, while another vault and the metadata key cannot read records', async () => {
+    const first = diaryCrypto()
+    const key = await first.entryKey(day)
+    const record = await first.seal('pending:' + key, { date: day, fileId: id })
+    await expect(first.openServerRecord('pending:' + key, record)).rejects.toThrow()
+    await unlockVaultWithKey('test-vault', new Uint8Array(32).fill(5))
+    const second = diaryCrypto()
+    expect(await second.entryKey(day)).toBe(key)
+    expect(await second.open('pending:' + key, record)).toEqual({ date: day, fileId: id })
+    await expect(second.open('hint:' + key, record)).rejects.toThrow()
+    await unlockVaultWithKey('other-vault', new Uint8Array(32).fill(5))
+    expect(await diaryCrypto().entryKey(day)).not.toBe(key)
+    await expect(diaryCrypto().open('pending:' + key, record)).rejects.toThrow()
+    expect(() => first.assertCurrent()).toThrow()
+  })
+
+  test('reconnect uses the Drive receipt to publish a sealed event and a hint for the next device', async () => {
+    const vault = diaryCrypto()
+    const entryKey = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + entryKey, { date: day, fileId: id, bytes: 6, url: uploadUrl })
+    fetchMock.mock(jsonResponse({ status: 'ok', entries: [entryKey] }),
+      jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() }), jsonResponse(current), ok())
+    expect(await recoverDiaryWrites()).toMatchObject({ recovered: true })
+    const finish = JSON.parse(String(fetchMock.calls.at(-1)?.init?.body))
+    expect(await vault.open('event', finish.event)).toEqual({ type: 'DIARY_UPDATED', date: day, version: current.version })
+    expect(await vault.open('hint:' + entryKey, finish.hint)).toBe(id)
+    expect(fetchMock.calls[2].url).toBe(uploadUrl)
+  })
+
+  test('does not clear an ambiguous trash request or overwrite the still-visible file', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + key, { date: day, ...update })
+    fetchMock.mock(jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() }),
+      jsonResponse({ folderId: FOLDER_ID }), jsonResponse(current), ok())
+    await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 409 })
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
+    expect(fetchMock.calls.some(c => c.init?.method === 'PUT' || c.init?.method === 'PATCH')).toBe(false)
+  })
+
+  test('settles a pre-upgrade session before acquiring a new lock', async () => {
+    const legacyKey = 'L'.repeat(43)
+    const pending = await sealVaultValue(vaultKeyHeader()!, 'test-vault', 'diary-writer:upload:pending:' + legacyKey,
+      { date: day, fileId: id, bytes: 6, url: uploadUrl })
+    fetchMock.mock(jsonResponse({ status: 'legacy', entryKey: legacyKey, pending }), jsonResponse(current),
+      ok(), lease(), ...folder(), jsonResponse(current), prepare(), ok(), jsonResponse(current), ok())
+    await saveEntry(day, entry, update)
+    expect(fetchMock.calls[1].url).toBe(uploadUrl)
+    expect(JSON.parse(String(fetchMock.calls[2].init?.body))).toMatchObject({
+      action: 'retire', entryKey: legacyKey, pending, newKey: await diaryCrypto().entryKey(day),
+    })
+    expect(fetchMock.calls[3].init?.body).toContain('acquire')
   })
 
   test('getChanges initializes startPageToken directly from Drive when no pageToken is given', async () => {
@@ -374,31 +449,6 @@ test.describe('driveEntries direct & coordinator API', () => {
     fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), textResponse('expired', 401))
 
     await expect(getChanges()).rejects.toBeInstanceOf(TokenExpiredError)
-  })
-
-  test('deleteEntry only sends the reviewed target to the serialized writer', async () => {
-    fetchMock.mock(jsonResponse({ deleted: true }))
-    const target = { fileId: 'original-file', baseVersion: '7' }
-    await deleteEntry('2026-04-29', undefined, target)
-    expect(fetchMock.calls).toHaveLength(1)
-    expect(fetchMock.calls[0].url).toBe('/api/drive/upload')
-    expect(JSON.parse(String(fetchMock.calls[0].init?.body))).toEqual({
-      action: 'trash', date: '2026-04-29', operationId: expect.any(String), ...target,
-    })
-  })
-
-  test('deleteEntry reports a version conflict without trashing or retrying the deletion', async () => {
-    const meta = validMeta('new-file-123', '2026-04-29', '8')
-    fetchMock.mock(
-      jsonResponse({ conflict: meta }, 409),
-      textResponse('updated', 200),
-    )
-
-    const error = await deleteEntry('2026-04-29', undefined, { fileId: 'old-file-123', baseVersion: '7' }).catch(e => e)
-    expect(error).toBeInstanceOf(SaveConflictError)
-    expect(error.remote).toEqual({ entry: { date: '2026-04-29', content: 'updated' }, meta })
-    expect(fetchMock.calls).toHaveLength(2)
-    expect(fetchMock.calls[1].url).toBe('https://www.googleapis.com/drive/v3/files/new-file-123?alt=media')
   })
 
   test('migrateExtensions renames legacy .md files directly on Drive and triggers scoped S3 resync', async () => {

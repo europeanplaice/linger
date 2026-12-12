@@ -1,3 +1,4 @@
+import { sealVaultValue } from '../../../functions/_shared/vaultCrypto'
 import { createSession, getSession, saveSession } from '../../../functions/_shared/session'
 import { env, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
@@ -67,19 +68,13 @@ describe('account diary folder coordination', () => {
     const sessionId = `folder-session-${crypto.randomUUID()}`
     const original = testSession(accountKey, { access_token: 'access', folder_id: 'old-session-folder' })
     await createTestSession(sessionId, original, env)
-    const ensureFolder = vi.fn(async () => {
-      const persisted = (await getSession(sessionId, env, original.vault_key))!
-      persisted.folder_id = 'canonical-folder'
-      await saveSession(sessionId, persisted, env)
-      return 'canonical-folder'
-    })
-    const getByName = vi.fn().mockReturnValue({ ensureFolder })
-    const workflowEnv = { DIARY_WRITER: { getByName } } as unknown as WorkflowEnv
-
+    const folder = await sealVaultValue(original.vault_key!, accountKey, 'diary-writer:folder', 'canonical-folder')
+    const pointers = vi.fn(async () => ({ folder }))
+    const getByName = vi.fn().mockReturnValue({ pointers, retireLegacyCaches: vi.fn() })
+    const workflowEnv = { ...env, DIARY_WRITER: { getByName } } as unknown as WorkflowEnv
     const resolved = await ensureAccountDiaryFolder(workflowEnv, sessionId, original, original.vault_key)
-
     expect(getByName).toHaveBeenCalledWith(accountKey)
-    expect(ensureFolder).toHaveBeenCalledWith({ sessionId, accountKey, accessToken: 'access', expiresAt: original.expires_at, idToken: original.id_token, vaultKey: original.vault_key })
+    expect(pointers).toHaveBeenCalledExactlyOnceWith()
     expect(resolved).toBe('canonical-folder')
     expect(original.folder_id).toBe('canonical-folder')
     expect((await getSession(sessionId, env, original.vault_key))?.folder_id).toBe('canonical-folder')

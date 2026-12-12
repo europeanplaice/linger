@@ -29,7 +29,7 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async ({ request,
   } else return jsonResponse({ error: 'Invalid action' }, 400)
 
   try {
-    const writer = env.S3_WORKFLOW_SERVICE ?? env.DIARY_WRITER?.getByName(session.user_id)
+    const writer = env.S3_WORKFLOW_SERVICE
     if (writer) {
       const result = await writer.coordinatePreferenceWrite(input)
       return jsonResponse(result, result.status === 'ok' ? 200 : 409)

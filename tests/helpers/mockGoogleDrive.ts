@@ -36,14 +36,27 @@ export async function mockGoogleDrive(
   const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-Upload-Content-Type, X-Upload-Content-Length, Content-Range',
+    'Access-Control-Expose-Headers': 'Location',
   }
 
+  const sessions = new Map<string, { id: string; name: string }>()
   await target.route(/^https:\/\/www\.googleapis\.com\/(?:drive|upload\/drive)\/v3\/(?:files|changes)(?:[/?]|$)/, async route => {
     const request = route.request()
     const url = new URL(request.url())
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: corsHeaders })
 
+    if (url.pathname === '/drive/v3/files/generateIds' && url.searchParams.has('type')) {
+      return route.fulfill({ headers: corsHeaders, json: { ids: ['file-123456'] } })
+    }
+    if (url.searchParams.get('uploadType') === 'resumable') {
+      const id = url.pathname.split('/').pop()!
+      const operation = crypto.randomUUID()
+      const existing = resolveEntries()?.find(file => file.id === id)
+      sessions.set(operation, request.method() === 'POST' ? request.postDataJSON()
+        : { id, name: existing?.name ?? 'diary-' + id.slice(-10) + '.txt' })
+      return route.fulfill({ headers: { ...corsHeaders, Location: mockUploadUrl(operation) } })
+    }
     if (url.pathname === '/drive/v3/files/generateIds' && options.preferences) {
       return route.fulfill({ status: 200, headers: corsHeaders, json: { ids: ['settings-1'] } })
     }
@@ -54,9 +67,11 @@ export async function mockGoogleDrive(
       return route.fulfill({ status: 200, headers: corsHeaders, json: { changes: [], newStartPageToken: 'tok-next' } })
     }
 
-    if (request.method() === 'PUT' && options.save && url.pathname === '/upload/drive/v3/files') {
-      options.save(url.searchParams.get('upload_id') ?? '', request.postData() ?? '')
-      return route.fulfill({ status: 200, headers: corsHeaders, json: {} })
+    if (request.method() === 'PUT' && url.searchParams.has('upload_id')) {
+      const operation = url.searchParams.get('upload_id')!
+      const meta = sessions.get(operation)!
+      options.save?.(meta.id, request.postData() ?? '')
+      return route.fulfill({ headers: corsHeaders, json: { ...meta, version: '2' } })
     }
     if (request.method() === 'POST' && options.createFile && url.pathname === '/upload/drive/v3/files') {
       const meta = options.createFile(request.postData() ?? '')
@@ -74,7 +89,7 @@ export async function mockGoogleDrive(
       const fileId = decodeURIComponent(url.pathname.slice('/drive/v3/files/'.length))
       const payload = request.postDataJSON() as { trashed?: boolean; name?: string } | null
       if (payload?.trashed) options.trashFile?.(fileId)
-      return route.fulfill({ status: 200, headers: corsHeaders, json: { id: fileId } })
+      return route.fulfill({ status: 200, headers: corsHeaders, json: { id: fileId, trashed: payload?.trashed } })
     }
     if (request.method() === 'GET' && url.pathname === '/drive/v3/files') {
       const q = url.searchParams.get('q') ?? ''

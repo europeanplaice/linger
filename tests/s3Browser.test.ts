@@ -7,7 +7,7 @@ test('browser transfers diary text directly between Drive and S3, including rest
   const meta = { id: 'example-file-123', name: `diary-${date}.txt`, version: '5', mimeType: 'text/plain', parents: [folderId] }
   const config = { enabled: true, roleArn: 'arn:aws:iam::123456789012:role/linger', bucket: 'example-diary', region: 'us-east-1' }
   const text = '秘密の日記\nprivate-diary-sentinel'
-  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,HEAD,PUT,DELETE', 'access-control-expose-headers': 'ETag,x-amz-meta-linger-version,x-amz-meta-linger-file-id' }
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,HEAD,PUT,DELETE,PATCH', 'access-control-expose-headers': 'Location,ETag,x-amz-meta-linger-version,x-amz-meta-linger-file-id' }
   const probe = (key: string) => key.startsWith('_linger_connection_test_')
   const objects = new Map<string, string>()
   const reports: unknown[] = []
@@ -29,9 +29,9 @@ test('browser transfers diary text directly between Drive and S3, including rest
     if (path === '/api/drive/folders') return route.fulfill({ json: { folderId } })
     if (path === '/api/drive/entry') return route.fulfill({ json: { fileId: exists ? meta.id : null } })
     if (path === '/api/drive/upload') {
-      const { action } = req.postDataJSON()
-      if (action === 'prepare') prepared.push(req.postDataJSON())
-      return route.fulfill({ json: action === 'prepare' ? { uploadUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=test' } : { meta } })
+      expect(req.headers().authorization).toBeUndefined()
+      expect(req.postData()).not.toContain(date)
+      return route.fulfill({ json: { status: 'ok', lease: crypto.randomUUID() } })
     }
     if (path === '/api/s3/resync') {
       repairs.push(req.postDataJSON())
@@ -51,6 +51,11 @@ test('browser transfers diary text directly between Drive and S3, including rest
     const req = route.request()
     const url = new URL(req.url())
     if (req.method() === 'OPTIONS') return route.fulfill({ headers: cors })
+    if (url.pathname.endsWith('/generateIds')) return route.fulfill({ headers: cors, json: { ids: [meta.id] } })
+    if (url.searchParams.has('uploadType')) {
+      prepared.push({ method: req.method(), path: url.pathname })
+      return route.fulfill({ headers: { ...cors, Location: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=test' } })
+    }
     if (req.method() === 'PUT') {
       restored = req.postData()!
       exists = true
@@ -204,7 +209,7 @@ test('browser transfers diary text directly between Drive and S3, including rest
     return [day.deleted, day.versions.length, preview.content, warning]
   }, config)).toEqual([true, 1, previous, null])
   expect(restored).toBe(previous)
-  expect(prepared.at(-1)).toMatchObject({ baseVersion: null })
+  expect(prepared.at(-1)).toMatchObject({ method: 'POST' })
   await page.evaluate(async config => {
     const path = '/src/api/s3Settings.ts'
     const api = await import(/* @vite-ignore */ path)
@@ -217,7 +222,7 @@ test('browser transfers diary text directly between Drive and S3, including rest
     await api.restoreS3Preview(preview)
   }, config)
   expect(prepared).toHaveLength(3)
-  expect(prepared.at(-1)).toMatchObject({ baseVersion: '5', fileId: meta.id })
+  expect(prepared.at(-1)).toMatchObject({ method: 'PATCH', path: '/upload/drive/v3/files/' + meta.id })
   expect(lingerRequests.join('')).not.toMatch(/earlier-private-sentinel|private-diary-sentinel|temporary-(ak|secret|st)/)
 })
 

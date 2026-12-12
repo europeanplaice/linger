@@ -5,15 +5,15 @@ import { baseUrl } from './baseUrl'
 const ENTRIES_EMPTY = { files: [] }
 const ownerHash = (email: string) => `sha256:${createHash('sha256').update(`linger-session-owner-v1:${email.trim().toLowerCase()}`).digest('hex')}`
 
-function fileMeta(version: string, id = 'file-1') {
-  return { id, name: 'diary-2026-05-01.json', version }
+function fileMeta(version: string, id = 'file-123456') {
+  return { id, name: 'diary-2026-05-01.txt', version }
 }
 
 function datedFileMeta(date: string, version = '1', id = `file-${date}`) {
   return { id, name: `diary-${date}.md`, version }
 }
 
-function entryResponse(version: string, content = 'hello', id = 'file-1') {
+function entryResponse(version: string, content = 'hello', id = 'file-123456') {
   return {
     entry: { date: '2026-05-01', content },
     meta: fileMeta(version, id),
@@ -778,10 +778,8 @@ test.describe('useDiary offline drafts', () => {
       entry: { content: 'A\nremote\nlocal' }, meta: { version: '3' },
     })
     const calls = await page.evaluate(() => window.diaryHarness.calls())
-    expect(calls.map(call => JSON.parse(call.body ?? '{}'))).toMatchObject([
-      { action: 'prepare', baseVersion: '1' },
-      { action: 'prepare', baseVersion: '2', fileId: 'file-1' },
-    ])
+    expect(calls.map(call => JSON.parse(call.body ?? '{}').action)).toEqual(['acquire', 'acquire'])
+    expect(calls[0].body).not.toContain('2026-05-01')
   })
 
   test('replay skips the date currently open in the editor', async ({ page, context }) => {

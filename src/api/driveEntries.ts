@@ -1,3 +1,5 @@
+import { getEntryFileIdHint } from './diaryWrites'
+export { saveEntry, deleteEntry } from './diaryWrites'
 import { getVaultRevision, setVaultKeyHeader } from '../lib/passkeyVault'
 import type { ChangesResult, DiaryEntry, DriveChange, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { accountRequest, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
@@ -40,12 +42,13 @@ function setCachedFolderId(folderId: string | null | undefined): void {
 
 export function requiresGoogleToken(url: string): boolean {
   const pathname = new URL(url, window.location.origin).pathname
-  return pathname === '/api/drive/upload' || pathname.startsWith('/api/s3/')
+  return pathname.startsWith('/api/s3/')
 }
 
 export interface DriveFetchOptions {
   signal?: AbortSignal
   priority?: RequestPriority
+  retry?: boolean
   acceptStatuses?: number[]
   errorMessage?: string
 }
@@ -84,7 +87,7 @@ export async function driveFetch(url: string, init: RequestInit = {}, options: D
       }
       throw new TokenExpiredError()
     }
-    if (shouldRetry(res.status) && attempt < MAX_RETRIES) {
+    if (options.retry !== false && shouldRetry(res.status) && attempt < MAX_RETRIES) {
       let delay = retryDelay(attempt)
       const ra = res.headers.get('Retry-After')
       if (ra) { const s = parseFloat(ra); if (!isNaN(s)) delay = s * 1000 }
@@ -317,7 +320,7 @@ export class SaveConflictError extends Error {
   }
 }
 
-interface SaveEntryOptions {
+export interface SaveEntryOptions {
   fileId?: string
   baseVersion?: string | null
   baseContent?: string | null
@@ -325,10 +328,6 @@ interface SaveEntryOptions {
   signal?: AbortSignal
   keepalive?: boolean
 }
-
-// Browsers cap fetch({ keepalive: true }) bodies at 64 KiB; leave headroom for
-// headers and concurrent keepalive requests.
-const KEEPALIVE_MAX_BYTES = 60_000
 
 function shouldRetry(status: number): boolean {
   return status === 429 || status >= 500
@@ -384,8 +383,7 @@ export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatu
   const needsGoogleAuth = requiresGoogleToken(url)
   const account = accountRequest(init)
   const headers = new Headers(account.init.headers)
-  // STS uses the identity token directly. Linger only needs Drive access
-  // for upload coordination and the two S3 metadata files.
+  // Only the optional S3 API needs a Google token.
   headers.delete('X-Linger-Google-ID-Token')
   const token = needsGoogleAuth ? getAccessToken() : null
   if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -672,7 +670,7 @@ export async function getDiaryFileMetaDirect(
   return meta
 }
 
-async function findEntryMetaDirect(
+export async function findEntryMetaDirect(
   date: string,
   signal?: AbortSignal,
   priority?: RequestPriority,
@@ -705,26 +703,6 @@ async function findEntryMetaDirect(
   return run(false)
 }
 
-async function getEntryFileIdHint(date: string, signal?: AbortSignal, priority?: RequestPriority): Promise<string | null> {
-  try {
-    const { data } = await apiFetch<{ fileId?: string | null }>(
-      `${BASE}/entry`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'file-hint', date }),
-        signal,
-        ...(priority ? { priority } : {}),
-      },
-      [404],
-    )
-    return typeof data?.fileId === 'string' && data.fileId ? data.fileId : null
-  } catch (error) {
-    if (error instanceof TokenExpiredError || (error instanceof DOMException && error.name === 'AbortError')) throw error
-    return null
-  }
-}
-
 async function resolveEntryMetaDirect(
   date: string,
   fileId?: string,
@@ -733,7 +711,7 @@ async function resolveEntryMetaDirect(
   priority?: RequestPriority,
 ): Promise<DriveFileMeta | null> {
   if (current) {
-    const hintId = await getEntryFileIdHint(date, signal, priority)
+    const hintId = await getEntryFileIdHint(date, signal)
     if (hintId) {
       try {
         return await getDiaryFileMetaDirect(hintId, date, signal, priority)
@@ -812,14 +790,7 @@ export async function getEntryByDate(date: string, cachedVersion?: string, fileI
   }
 }
 
-interface UploadResponse {
-  meta?: DriveFileMeta
-  uploadUrl?: string
-  conflict?: DriveFileMeta | null
-  canRebase?: boolean
-}
-
-function checkedUploadUrl(value: string): string {
+export function checkedUploadUrl(value: string): string {
   const url = new URL(value)
   const path = url.pathname.replace(/^\/resumable\//, '/')
   const base = '/upload/drive/v3/files'
@@ -829,93 +800,6 @@ function checkedUploadUrl(value: string): string {
     throw new DriveHttpError(502, 'Invalid Google Drive upload session')
   }
   return url.href
-}
-
-export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId: SaveEntryOptions | string = {}): Promise<DriveFileMeta> {
-  const options = typeof optionsOrFileId === 'string' ? { fileId: optionsOrFileId } : optionsOrFileId
-  const { signal } = options
-  const account = accountRequest({ signal })
-  const bytes = new TextEncoder().encode(entry.content).byteLength
-  if (entry.content.length > 500_000 || bytes > 1_000_000) throw new DriveHttpError(413, 'Entry is too large')
-  const operationId = crypto.randomUUID()
-  const endpoint = `${BASE}/upload`
-  function requestUpload(body: object, keepalive: boolean) {
-    account.assertCurrent()
-    return apiFetch<UploadResponse>(endpoint, {
-      method: 'POST', signal, keepalive,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, date, operationId }),
-    }, [409])
-  }
-  function prepare(fileId?: string, baseVersion?: string | null) {
-    return requestUpload({ action: 'prepare', bytes, fileId, baseVersion, force: options.force }, options.keepalive ?? false)
-  }
-
-  let prepared = await prepare(options.fileId, options.baseVersion)
-  for (let attempt = 0; prepared.status === 409; attempt++) {
-    account.assertCurrent()
-    const { conflict, canRebase } = prepared.data
-    if (conflict === undefined) throw new DriveHttpError(409, 'Could not prepare Drive upload')
-    const remote = conflict && await readDriveEntry(conflict.id, date, {
-      accessToken: prepared.accessToken,
-    }, signal)
-    account.assertCurrent()
-    if (remote && conflict && canRebase) {
-      // Covers a lost save acknowledgement and a metadata-only version bump.
-      if (remote.content === entry.content) return conflict
-      if (attempt === 0 && options.baseContent != null && remote.content === options.baseContent) {
-        prepared = await prepare(conflict.id, conflict.version)
-        continue
-      }
-    }
-    throw new SaveConflictError(remote && conflict ? { entry: remote, meta: conflict } : null)
-  }
-  account.assertCurrent()
-  if (prepared.data?.meta) return prepared.data.meta
-  if (!prepared.data?.uploadUrl) throw new DriveHttpError(502, 'Missing Google Drive upload session')
-  const url = checkedUploadUrl(prepared.data.uploadUrl)
-  let uploadError: unknown
-  try {
-    const upload = await fetch(url, {
-      method: 'PUT', body: entry.content,
-      headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
-      credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
-      keepalive: Boolean(options.keepalive && bytes <= KEEPALIVE_MAX_BYTES),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45_000)]) : AbortSignal.timeout(45_000),
-    })
-    await upload.body?.cancel()
-    if (!upload.ok) uploadError = new DriveHttpError(upload.status, 'Could not upload to Google Drive')
-  } catch (error) {
-    uploadError = error
-  }
-  // Even a lost HTTP response can mean Drive accepted the upload.
-  account.assertCurrent()
-  signal?.throwIfAborted()
-  try {
-    const { data } = await requestUpload({ action: 'complete' }, true)
-    if (data?.meta) return data.meta
-  } catch (error) {
-    if (error instanceof TokenExpiredError || signal?.aborted) throw error
-    throw uploadError ?? error
-  }
-  throw uploadError ?? new DriveHttpError(409, 'Could not confirm Google Drive upload')
-}
-
-export async function deleteEntry(date: string, signal?: AbortSignal, target?: { fileId: string; baseVersion: string }): Promise<void> {
-  if (!target?.fileId || !target.baseVersion) throw new DriveHttpError(428, 'Reload the entry before deleting it')
-  const account = accountRequest({ signal })
-  const { status, data, accessToken } = await apiFetch<{ deleted?: boolean; conflict?: DriveFileMeta }>(`${BASE}/upload`, {
-    method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'trash', date, operationId: crypto.randomUUID(), fileId: target.fileId, baseVersion: target.baseVersion }),
-  }, [409])
-  if (status === 409) {
-    const meta = data?.conflict
-    const remote = meta && await readDriveEntry(meta.id, date, { accessToken }, signal)
-    account.assertCurrent()
-    throw new SaveConflictError(remote && meta ? { entry: remote, meta } : null)
-  }
-  if (!data?.deleted) throw new DriveHttpError(status, 'Could not confirm diary deletion')
 }
 
 export interface MigrateExtensionsResult {

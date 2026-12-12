@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { baseUrl } from './baseUrl'
-import { mockGoogleDrive, mockUploadUrl } from './helpers/mockGoogleDrive'
+import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
 
 async function setUpExpiredSave(
@@ -36,10 +36,7 @@ async function setUpExpiredSave(
   await mockGoogleDrive(page, { entries: [], save: () => {} })
   await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
   await page.route('/api/drive/upload', async route => {
-    const { action, operationId } = route.request().postDataJSON()
-    if (action === 'complete') {
-      return route.fulfill({ json: { meta: { id: 'saved-entry', name: 'diary-entry.txt', version: '2' } } })
-    }
+    if (route.request().postDataJSON().action !== 'acquire') return route.fulfill({ json: { status: 'ok' } })
     const count = await page.evaluate(() => {
       const next = Number(sessionStorage.getItem('pendingSaveCount') ?? 0) + 1
       sessionStorage.setItem('pendingSaveCount', String(next))
@@ -47,7 +44,7 @@ async function setUpExpiredSave(
     })
     if (count === 1) return route.fulfill({ status: 401, body: '{}' })
     if (retryStatus === 503) return route.fulfill({ status: 503, body: '{}' })
-    return route.fulfill({ json: { uploadUrl: mockUploadUrl(operationId) } })
+    return route.fulfill({ json: { status: 'ok', lease: crypto.randomUUID() } })
   })
 
   await page.goto(baseUrl)

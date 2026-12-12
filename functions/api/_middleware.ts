@@ -18,7 +18,7 @@ import { GoogleAccessTokenValidationError, GoogleIdTokenValidationError, verifyG
 const RENEW_INTERVAL = 60 * 60 * 24 * 1000
 
 function requiresGoogleToken(pathname: string): boolean {
-  return pathname === '/api/drive/upload' || pathname.startsWith('/api/s3/')
+  return pathname.startsWith('/api/s3/')
 }
 
 function bearerToken(request: Request): string | null {

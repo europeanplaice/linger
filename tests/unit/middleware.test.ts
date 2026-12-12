@@ -38,7 +38,7 @@ describe('API auth middleware', () => {
       ...seeded.headers, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at',
     })
     return {
-      request: new Request('https://example.com/api/drive/upload', { headers }),
+      request: new Request('https://example.com/api/s3/settings', { headers }),
       data: {} as Record<string, unknown>, next: vi.fn().mockResolvedValue(new Response('ok')),
       ...rest,
       env: { ...baseEnv, ...envOverride },
@@ -46,13 +46,13 @@ describe('API auth middleware', () => {
   }
 
   it('returns 401 when no session cookie', async () => {
-    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/upload', { headers: { Authorization: 'Bearer at' } }) })
+    const ctx = await makeContext({ request: new Request('https://example.com/api/s3/settings', { headers: { Authorization: 'Bearer at' } }) })
     expect((await onRequest(ctx as any)).status).toBe(401)
     expect(ctx.next).not.toHaveBeenCalled()
   })
 
   it('rejects cross-site mutation requests before resolving the session', async () => {
-    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/upload', {
+    const ctx = await makeContext({ request: new Request('https://example.com/api/s3/settings', {
       method: 'POST', headers: {
         Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Authorization: 'Bearer at',
         Origin: 'https://attacker.example', 'Sec-Fetch-Site': 'cross-site',
@@ -79,8 +79,8 @@ describe('API auth middleware', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('requires a request-scoped bearer token on upload/s3 routes and does not call the handler without one', async () => {
-    const ctx = await makeContext({ request: new Request('https://example.com/api/drive/upload', {
+  it('requires a request-scoped bearer token on S3 routes and does not call the handler without one', async () => {
+    const ctx = await makeContext({ request: new Request('https://example.com/api/s3/settings', {
       headers: { Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a' },
     }) })
     const response = await onRequest(ctx as any)
@@ -91,6 +91,7 @@ describe('API auth middleware', () => {
 
   it.each([
     '/api/drive/folders?current=1',
+    '/api/drive/upload',
     '/api/drive/milestones',
     '/api/drive/entry',
     '/api/drive/ws-ticket',

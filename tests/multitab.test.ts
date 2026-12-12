@@ -1,6 +1,6 @@
 import { expect, test, type BrowserContext } from '@playwright/test'
 import { baseUrl } from './baseUrl'
-import { mockGoogleDrive, mockUploadUrl } from './helpers/mockGoogleDrive'
+import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
 
 const date = '2026-05-01'
@@ -25,7 +25,6 @@ async function setup(context: BrowserContext, options: { blockFirstNotifications
     }
     await route.fulfill({ json: { signedIn: Boolean(account), email: account ? `${account}@example.com` : null, googleSub: account ? `account-${account}` : null } })
   })
-  const uploads = new Map<string, string>()
   await mockGoogleDrive(context, {
     lookupEntry: async (entryDate) => {
       if (entryDate !== date) return null
@@ -37,8 +36,9 @@ async function setup(context: BrowserContext, options: { blockFirstNotifications
       const account = /^file-account-([AB])-/.exec(id)?.[1]
       return account && `Account ${account} private diary`
     },
-    save: (operationId, content) => {
-      const account = uploads.get(operationId)
+    trashFile: id => deletions.push(id.slice(-10)),
+    save: (id, content) => {
+      const account = id.split('-')[2] ?? 'unknown'
       if (account) writes.push({ account, content })
     },
   })
@@ -55,21 +55,9 @@ async function setup(context: BrowserContext, options: { blockFirstNotifications
     if (url.pathname.endsWith('/folders') && url.searchParams.get('current') === '1') {
       await route.fulfill({ json: { folderId: 'folder-1' } }); return
     }
-    const payload = route.request().method() === 'POST'
-      ? (route.request().postDataJSON() ?? {}) as { action?: string; date?: string; operationId?: string }
-      : {}
-    const requestDate = payload.date ?? url.pathname.split('/').pop()!
-    const meta = { id: `file-account-${account}-${requestDate}`, name: `diary-${requestDate}.txt`, version: '1' }
-    if (route.request().method() === 'POST') {
-      if (url.pathname.endsWith('/entry')) {
-        if (payload.action === 'deleted') { deletions.push(requestDate); await route.fulfill({ status: 204 }); return }
-        if (payload.action === 'file-hint') { await route.fulfill({ json: { fileId: null } }); return }
-        await route.fulfill({ status: 410, json: {} }); return
-      }
-      const { action, operationId } = payload
-      if (action === 'trash') { deletions.push(requestDate); await route.fulfill({ json: { deleted: true } }); return }
-      if (action === 'prepare' && operationId) uploads.set(operationId, account)
-      await route.fulfill({ json: action === 'prepare' ? { uploadUrl: mockUploadUrl(operationId!) } : { meta } }); return
+    if (url.pathname.endsWith('/upload')) {
+      await route.fulfill({ json: { status: 'ok', lease: crypto.randomUUID() } })
+      return
     }
     await route.fulfill({ status: 410, json: {} })
   })

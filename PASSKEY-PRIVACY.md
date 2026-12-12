@@ -73,11 +73,16 @@ cleanup.
 - Google ID and cached Drive identifiers are inside an AES-GCM account envelope,
   authenticated against the internal account ID, record purpose, and version.
   Updates merge changed fields using optimistic revision checks.
-- DiaryWriter Durable Objects use internal account IDs and encrypt folder IDs,
-  per-date file IDs, and create reservations with the user key. New per-date
-  storage keys use a keyed digest instead of the date. Legacy date keys are
-  migrated on the next authenticated folder operation; historical copies can
-  still reveal dates. S3 sync indexes do not retain raw Drive file IDs.
+- DiaryWriter receives an internal account ID, session digests and opaque
+  coordination data. The browser derives independent HMAC and AES-GCM keys
+  using HKDF with the account ID as salt and the labels `linger/diary/v1/locks`
+  and `linger/diary/v1/records`. It encrypts pending writes, file ID hints,
+  editing presence and diary change notifications. The authenticated service
+  encrypts folder and preference pointers before passing them to DiaryWriter.
+  Legacy caches are retired on folder access. An unlocked browser settles
+  pre-upgrade pending uploads before starting new writes. See
+  [OAUTH-PRIVACY.md](OAUTH-PRIVACY.md) for recovery and deployment checks.
+  S3 sync indexes do not retain raw Drive file IDs.
 - Request-scoped S3 sync entries use a keyed digest for lookup and encrypt the
   date, versions, state, update time, and error. Legacy entries and failed-date
   lists and job errors migrate when the authenticated sync index is next accessed or an

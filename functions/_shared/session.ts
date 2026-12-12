@@ -1,7 +1,5 @@
 import type { S3BackupRequest, S3WorkflowService } from './s3Workflow'
-import type { DiaryFolderSelection, DiaryMutationInput, DiaryWriterAuth, PreferenceWriteInput, PreferenceWriteResult } from './diaryWriter'
-import type { DriveFileMeta } from './drive'
-import type { DiarySyncChange } from '../../src/types'
+import type { PublicChange, WriteCommand, WriteReply } from '../../src/lib/diaryProtocol'
 import { createD1Session, isD1SessionRevoked, legacyAuthEnabled, readD1Session, readD1SessionByStorageId, revokeD1Session, saveD1Session } from './authStore'
 
 export const SESSION_TTL = 60 * 60 * 24 * 30 // 30 days
@@ -30,22 +28,12 @@ export interface Env {
   CF_PAGES_COMMIT_SHA?: string
   S3_WORKFLOW_SERVICE?: S3WorkflowService
   S3_SYNC_INDEX?: { getByName(name: string): { backup(input: S3BackupRequest): Promise<Response> } }
-  // Pages sends upload metadata directly to the same account-scoped writer
-  // used by the Workflow Worker for folder discovery and legacy writes.
   DIARY_WRITER?: {
     getByName(name: string): {
-      coordinatePreferenceWrite(input: PreferenceWriteInput): Promise<PreferenceWriteResult>
-      getEntryMeta(input: DiaryWriterAuth & { date: string }): Promise<DriveFileMeta | null>
-      getFolderId(input: DiaryWriterAuth): Promise<string | null>
-      claimFolder(input: DiaryWriterAuth & { folderId: string }): Promise<string>
-      invalidateFolder(input: DiaryWriterAuth & { expectedFolderId?: string }): Promise<string | null>
-      mutate(input: DiaryMutationInput): Promise<Response>
-      markEntryDeleted(input: DiaryWriterAuth & { date: string }): Promise<void>
-      getEntryFileIdHint(input: DiaryWriterAuth & { date: string }): Promise<string | null>
+      pointers(): Promise<{ folder?: string; preferences?: string }>
+      coordinate(command: WriteCommand, handle: string): Promise<WriteReply>
       fetch(request: Request): Promise<Response>
-      ensureFolder(input: { sessionId: string; accountKey: string; accessToken: string; expiresAt: number; idToken?: string; vaultKey?: string }): Promise<string>
-      selectFolder(input: DiaryFolderSelection): Promise<string>
-      notifySyncEvent(event: DiarySyncChange, sourceSessionId?: string): Promise<void>
+      notifySyncEvent(event: PublicChange, sourceSessionId?: string): Promise<void>
       revokeSocketSession(sessionHandle: string): Promise<void>
       revokeSocketSessions(sessionHandles: string[]): Promise<void>
       revokeAllSockets(): Promise<void>

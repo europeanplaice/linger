@@ -156,9 +156,8 @@ describe('get entry handler', () => {
     expect(drive.getEntryContent).not.toHaveBeenCalled()
   })
 
-  it('returns cached file-hint and processes token-free deleted notifications via coordinator', async () => {
-    const markEntryDeleted = vi.fn().mockResolvedValue(undefined)
-    const getEntryFileIdHint = vi.fn().mockResolvedValue('entry-1')
+  it('retires date-bearing hint and deletion endpoints', async () => {
+    const coordinate = vi.fn()
     const hintRes = await onGetEntry(makeContext({
       request: new Request('http://localhost/api/drive/entry', {
         method: 'POST',
@@ -166,10 +165,10 @@ describe('get entry handler', () => {
         body: JSON.stringify({ action: 'file-hint', date: '2026-05-01' }),
       }),
       data: { sessionId: 'sid', session: { user_id: 'u1' } },
-      env: { S3_WORKFLOW_SERVICE: { markEntryDeleted, getEntryFileIdHint } },
+      env: { DIARY_WRITER: { getByName: () => ({ coordinate }) } },
     }) as any)
-    expect(hintRes.status).toBe(200)
-    expect(await hintRes.json()).toEqual({ fileId: 'entry-1' })
+    expect(hintRes.status).toBe(410)
+    expect(coordinate).not.toHaveBeenCalled()
 
     const delRes = await onGetEntry(makeContext({
       request: new Request('http://localhost/api/drive/entry', {
@@ -178,10 +177,10 @@ describe('get entry handler', () => {
         body: JSON.stringify({ action: 'deleted', date: '2026-05-01' }),
       }),
       data: { sessionId: 'sid', session: { user_id: 'u1' } },
-      env: { S3_WORKFLOW_SERVICE: { markEntryDeleted, getEntryFileIdHint } },
+      env: { DIARY_WRITER: { getByName: () => ({ coordinate }) } },
     }) as any)
-    expect(delRes.status).toBe(204)
-    expect(markEntryDeleted).toHaveBeenCalledWith(expect.objectContaining({ date: '2026-05-01' }))
+    expect(delRes.status).toBe(410)
+    expect(coordinate).not.toHaveBeenCalled()
   })
 })
 

@@ -1,3 +1,5 @@
+import { sealVaultValue } from './vaultCrypto'
+import { durableSessionHandle } from './authStore'
 import { isS3Failure, type S3Failure } from './s3'
 import type { Env, SessionData } from './session'
 import { jsonResponse, saveSession } from './session'
@@ -10,10 +12,17 @@ import {
 import type { S3BackupOperation } from './s3Workflow'
 import type { DiarySyncChange } from '../../src/types'
 
-async function emitDiaryEvent(env: Env, userId: string | undefined, event: DiarySyncChange, sourceSessionId?: string): Promise<void> {
+async function emitDiaryEvent(env: Env, session: SessionData, event: DiarySyncChange, sourceSessionId?: string): Promise<void> {
+  const { user_id: userId, vault_key: key } = session
   if (!userId || !env.DIARY_WRITER) return
   try {
-    await env.DIARY_WRITER.getByName(userId).notifySyncEvent(event, sourceSessionId)
+    const writer = env.DIARY_WRITER.getByName(userId)
+    const handle = sourceSessionId && await durableSessionHandle(sourceSessionId, env)
+    if (event.type === 'S3_SETTINGS_UPDATED') await writer.notifySyncEvent(event, handle)
+    else if (key) {
+      const payload = await sealVaultValue(key, userId, 'backup-event', event)
+      await writer.notifySyncEvent({ type: 'SEALED_BACKUP', payload }, handle)
+    }
   } catch {
     // Best-effort notification; never fail the backup operation.
   }
@@ -122,8 +131,8 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     }
     await saveSession(sessionId, session, env)
     // Preserve failures and an unfinished run on a plain settings save.
-    await emitDiaryEvent(env, session.user_id, { type: 'S3_SETTINGS_UPDATED' }, sessionId)
-    if (needsBackfill) await emitDiaryEvent(env, session.user_id, backfillProgressEvent(nextRecord))
+    await emitDiaryEvent(env, session, { type: 'S3_SETTINGS_UPDATED' }, sessionId)
+    if (needsBackfill) await emitDiaryEvent(env, session, backfillProgressEvent(nextRecord))
     return jsonResponse(meta)
   }
   if (!record) {
@@ -158,13 +167,13 @@ export async function executeS3Backup(token: string, sessionId: string, session:
       })
       if (!remaining.length) await finishBackfill(token, record, progress.total, failed, 'Backfill', reasons, progress.repairTarget)
       else await writeBackfillProgress(token, record, { ...progress, remaining, failed, reasons, done: progress.done + lease.dates.length })
-      await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
+      await emitDiaryEvent(env, session, backfillProgressEvent(record))
     } else {
       const date = lease.dates[0]
       const previousStatus = record.status
       await recordBrowserResult(token, record, date, operation.outcomes[0], operation.reasons?.[0])
-      if (record.status !== previousStatus) await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
-      await emitDiaryEvent(env, session.user_id, { type: 'S3_STATUS_UPDATED', date })
+      if (record.status !== previousStatus) await emitDiaryEvent(env, session, backfillProgressEvent(record))
+      await emitDiaryEvent(env, session, { type: 'S3_STATUS_UPDATED', date })
     }
     await store.write(null)
     return jsonResponse({ ok: true })
@@ -191,7 +200,7 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     } else {
       return reserve(progress.remaining.slice(0, 6), { done: progress.done, updatedAt: progress.updatedAt })
     }
-    await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
+    await emitDiaryEvent(env, session, backfillProgressEvent(record))
     return jsonResponse({ ok: true, remaining: record.status.backfillProgress?.remaining?.length ?? 0 })
   }
   if (isBackfillRunActive(progress)) return jsonResponse({ error: 'A backfill is already running' }, 409)
@@ -199,10 +208,10 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     const failed = progress?.failed ?? []
     if (!failed.length) return jsonResponse({ error: 'No failed entries to retry' }, 400)
     await beginBackfill(token, sessionId, session, env, record, failed, progress?.repairTarget)
-    await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
+    await emitDiaryEvent(env, session, backfillProgressEvent(record))
     return jsonResponse({ ok: true, retrying: failed.length })
   }
   await beginBackfill(token, sessionId, session, env, record, operation.dates, expected)
-  await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
+  await emitDiaryEvent(env, session, backfillProgressEvent(record))
   return jsonResponse({ ok: true })
 }

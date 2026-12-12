@@ -1,0 +1,312 @@
+import { diaryCrypto } from '../lib/diaryCrypto'
+import type { WriteCommand, WriteReply } from '../lib/diaryProtocol'
+import type { DiaryEntry, DriveFileMeta } from '../types'
+import {
+  apiFetch, checkedUploadUrl, DriveHttpError, driveFetch, findEntryMetaDirect, getDiaryFileMetaDirect,
+  readDriveEntry, resolveCurrentFolderId, SaveConflictError, TokenExpiredError, type SaveEntryOptions,
+} from './driveEntries'
+
+const FILES = 'https://www.googleapis.com/drive/v3/files'
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
+const FIELDS = 'id,name,modifiedTime,version,sha256Checksum'
+const ID = /^[\w-]{10,200}$/
+const JSON_HEADERS = { 'Content-Type': 'application/json' }
+type Upload = { date: string; fileId: string; url: string; bytes: number }
+type Trash = { date: string; fileId: string; baseVersion: string }
+type Pending = Upload | Trash
+type Vault = ReturnType<typeof diaryCrypto>
+
+async function command(input: WriteCommand, signal?: AbortSignal, keepalive = false) {
+  const { data } = await apiFetch<WriteReply>('/api/drive/upload', {
+    method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(input), signal, keepalive,
+  })
+  if (data?.status !== 'ok' && data?.status !== 'legacy') throw new DriveHttpError(503, 'Write not confirmed')
+  return data
+}
+
+export async function getEntryFileIdHint(date: string, signal?: AbortSignal): Promise<string | null> {
+  try {
+    const vault = diaryCrypto()
+    const entryKey = await vault.entryKey(date)
+    vault.assertCurrent()
+    const result = await command({ action: 'hint', entryKey }, signal)
+    return result.status === 'ok' && result.hint ? await vault.open<string>('hint:' + entryKey, result.hint) : null
+  } catch (error) {
+    if (error instanceof TokenExpiredError || signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
+    return null
+  }
+}
+
+function receipt(pending: Upload, meta: DriveFileMeta) {
+  if (meta?.id !== pending.fileId || !meta.version ||
+    !['txt', 'md'].some(ext => meta.name === `diary-${pending.date}.${ext}`)) {
+    throw new DriveHttpError(502, 'Invalid upload receipt')
+  }
+  return meta
+}
+
+async function sessionRequest(upload: Upload, init: RequestInit, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(45_000)
+  return fetch(checkedUploadUrl(upload.url), {
+    ...init, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
+}
+
+async function settle(upload: Upload, signal?: AbortSignal): Promise<DriveFileMeta | null> {
+  // Never release an incomplete session just because the lease expired.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await sessionRequest(upload, {
+      method: 'PUT', headers: { 'Content-Range': `bytes */${upload.bytes}` },
+    }, signal)
+    if (response.ok) return receipt(upload, await response.json())
+    await response.body?.cancel()
+    if ([404, 410, 499].includes(response.status)) return null
+    if (response.status !== 308 || attempt) break
+    const cancel = await sessionRequest(upload, { method: 'DELETE' }, signal)
+    await cancel.body?.cancel()
+  }
+  throw new DriveHttpError(503, 'Could not confirm previous upload')
+}
+
+async function request(vault: Vault, input: WriteCommand, signal?: AbortSignal, keepalive = false) {
+  for (let i = 0; i <= 32; i++) {
+    vault.assertCurrent()
+    const reply = await command(input, signal, keepalive)
+    vault.assertCurrent()
+    if (reply.status === 'ok') return reply
+    // Pre-upgrade sessions are encrypted under the old metadata subkey.
+    // Verify expiry or a receipt before retiring the exact legacy record.
+    const { entryKey, pending } = reply
+    const old = await vault.openServerRecord<Upload>('diary-writer:upload:pending:' + entryKey, pending)
+    const result = await settle(old, signal)
+    const newKey = await vault.entryKey(old.date)
+    const hint = await vault.seal('hint:' + newKey, old.fileId)
+    const event = result && await vault.seal('event', { type: 'DIARY_UPDATED', date: old.date, version: result.version })
+    vault.assertCurrent()
+    await command({ action: 'retire', entryKey, pending, newKey, hint, event }, signal)
+  }
+  throw new DriveHttpError(503, 'Pending writes remain')
+}
+
+async function existing(fileId: string, date: string, signal?: AbortSignal) {
+  try {
+    const meta = await getDiaryFileMetaDirect(fileId, date, signal)
+    if (meta.id !== fileId) throw new DriveHttpError(409, 'Unexpected file identity')
+    return meta
+  } catch (error) {
+    if (error instanceof DriveHttpError && error.status === 404) return null
+    throw error
+  }
+}
+
+async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, retryTrash?: Trash, drain = false) {
+  const check = () => {
+    vault.assertCurrent()
+    signal?.throwIfAborted()
+  }
+  for (let i = 0; i < 3; i++) {
+    check()
+    const { lease, pending, hint } = await request(vault, { action: 'acquire', entryKey }, signal)
+    if (!lease) throw new DriveHttpError(503, 'No write lease')
+    const owner = { entryKey, lease }
+    let finished = false
+    const lock = {
+      check,
+      async stage(record: Pending, keepalive = false) {
+        const sealed = await vault.seal('pending:' + entryKey, record)
+        check()
+        await request(vault, { ...owner, action: 'stage', pending: sealed }, signal, keepalive)
+        check()
+      },
+      async finish(record: Pending, result: DriveFileMeta | 'removed' | null) {
+        const event = result === 'removed' ? { type: 'DIARY_REMOVED', date: record.date }
+          : result ? { type: 'DIARY_UPDATED', date: record.date, version: result.version } : null
+        const payload = event && await vault.seal('event', event)
+        const next = result === 'removed' ? null : await vault.seal('hint:' + entryKey, record.fileId)
+        check()
+        await request(vault, { ...owner, action: 'finish', hint: next, event: payload }, signal, true)
+        finished = true
+      },
+      async release() {
+        if (finished) return
+        // A lost response may have followed a successful stage. Release
+        // relinquishes ownership only and can never erase pending state.
+        try {
+          vault.assertCurrent()
+          await command({ action: 'release', ...owner }, undefined, true)
+        } catch { /* a disconnected lease expires */ }
+      },
+    }
+    try {
+      check()
+      if (!pending) {
+        const fileId = hint && await vault.open<string>('hint:' + entryKey, hint)
+        if (drain) await lock.release()
+        return { ...lock, fileId, staged: false }
+      }
+      const record = await vault.open<Pending>('pending:' + entryKey, pending)
+      if (await vault.entryKey(record.date) !== entryKey) throw new Error('Invalid recovery key')
+      check()
+      if ('url' in record) {
+        await lock.finish(record, await settle(record, signal))
+      } else {
+        const target = await existing(record.fileId, record.date, signal)
+        if (!target) await lock.finish(record, 'removed')
+        else if (retryTrash?.fileId === record.fileId && retryTrash.baseVersion === record.baseVersion && target.version === record.baseVersion) {
+          return { ...lock, fileId: record.fileId, staged: true }
+        } else {
+          throw new DriveHttpError(409, 'Previous trash request is unresolved. Check Drive before retrying deletion.')
+        }
+      }
+      if (drain) return { ...lock, fileId: undefined, staged: false }
+    } catch (error) {
+      await lock.release()
+      throw error
+    }
+  }
+  throw new DriveHttpError(429, 'Diary writer busy')
+}
+
+export async function recoverDiaryWrites(signal?: AbortSignal) {
+  const vault = diaryCrypto()
+  const { entries = [], active } = await request(vault, { action: 'inspect' }, signal)
+  let recovered = false
+  for (const entryKey of entries) {
+    vault.assertCurrent()
+    try {
+      await acquire(vault, entryKey, signal, undefined, true)
+      recovered = true
+    } catch (error) {
+      if (signal?.aborted || error instanceof TokenExpiredError) throw error
+      // An unresolved operation must not strand unrelated dates. The
+      // coordinator will still refuse a folder switch while it is pending.
+    }
+  }
+  return { recovered, active }
+}
+
+async function startWrite(vault: Vault, date: string, signal?: AbortSignal, trash?: Trash) {
+  const key = await vault.entryKey(date)
+  for (let attempt = 0; ; attempt++) {
+    const lock = await acquire(vault, key, signal, trash)
+    try {
+      const folderId = await resolveCurrentFolderId(signal, true, true)
+      lock.check()
+      return { lock, folderId }
+    } catch (error) {
+      await lock.release()
+      // Invalidating a trashed folder requires an empty writer queue.
+      // Release our unstaged lease before trying folder recovery, then
+      // verify the selected folder again under a fresh lease.
+      if (attempt || lock.staged || !(error instanceof DriveHttpError && error.status === 409)) throw error
+      lock.check()
+      await resolveCurrentFolderId(signal, true, true)
+    }
+  }
+}
+
+async function currentFile(date: string, hint?: string, fileId?: string, signal?: AbortSignal) {
+  for (const id of new Set([hint, fileId])) {
+    if (!id) continue
+    const meta = await existing(id, date, signal)
+    if (meta) return meta
+  }
+  return findEntryMetaDirect(date, signal)
+}
+
+async function begin(date: string, folderId: string, meta: DriveFileMeta | null, bytes: number, signal?: AbortSignal): Promise<Upload> {
+  let fileId = meta?.id
+  if (!fileId) {
+    const ids = await driveFetch(FILES + '/generateIds?count=1&space=drive&type=files', {}, { signal })
+    fileId = (await ids.json() as { ids: string[] }).ids?.[0]
+  }
+  if (!fileId || !ID.test(fileId)) throw new DriveHttpError(502, 'Invalid Drive file ID')
+  const response = await driveFetch(UPLOAD + (meta ? '/' + fileId : '') + '?uploadType=resumable&fields=' + FIELDS, {
+    method: meta ? 'PATCH' : 'POST',
+    headers: { ...JSON_HEADERS, 'X-Upload-Content-Type': 'text/plain; charset=UTF-8', 'X-Upload-Content-Length': String(bytes) },
+    body: JSON.stringify(meta ? {} : { id: fileId, name: `diary-${date}.txt`, mimeType: 'text/plain', parents: [folderId] }),
+  }, { signal })
+  const url = response.headers.get('Location')
+  if (!url) throw new DriveHttpError(502, 'Missing upload session')
+  return { date, fileId, bytes, url: checkedUploadUrl(url) }
+}
+
+export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId: SaveEntryOptions | string = {}): Promise<DriveFileMeta> {
+  const options = typeof optionsOrFileId === 'string' ? { fileId: optionsOrFileId } : optionsOrFileId
+  const { signal, keepalive } = options
+  const bytes = new TextEncoder().encode(entry.content).byteLength
+  if (entry.content.length > 500_000 || bytes > 1_000_000) throw new DriveHttpError(413, 'Entry is too large')
+  const vault = diaryCrypto()
+  const { lock, folderId } = await startWrite(vault, date, signal)
+  try {
+    const meta = await currentFile(date, lock.fileId, options.fileId, signal)
+    const mismatch = !!options.fileId && options.fileId !== meta?.id
+    if (!meta && (mismatch || (!options.force && options.baseVersion != null))) throw new SaveConflictError(null)
+    if (meta && (mismatch || (!options.force && (!meta.version || meta.version !== options.baseVersion)))) {
+      const remote = await readDriveEntry(meta.id, date, {}, signal)
+      lock.check()
+      if (mismatch || !remote || !meta.version) throw new SaveConflictError(remote ? { meta, entry: remote } : null)
+      if (remote.content === entry.content) return meta
+      if (remote.content !== options.baseContent) throw new SaveConflictError({ meta, entry: remote })
+      const latest = await existing(meta.id, date, signal)
+      if (latest?.version !== meta.version) {
+        const changed = latest && await readDriveEntry(latest.id, date, {}, signal)
+        throw new SaveConflictError(latest && changed ? { meta: latest, entry: changed } : null)
+      }
+    }
+    lock.check()
+    const upload = await begin(date, folderId, meta, bytes, signal)
+    await lock.stage(upload, keepalive)
+    let result: DriveFileMeta | null
+    try {
+      const response = await sessionRequest(upload, {
+        method: 'PUT', body: entry.content, headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
+        keepalive: Boolean(keepalive && bytes <= 60_000),
+      }, signal)
+      if (!response.ok) throw new DriveHttpError(response.status, 'Drive upload failed')
+      result = receipt(upload, await response.json())
+    } catch {
+      lock.check()
+      result = await settle(upload, signal)
+    }
+    await lock.finish(upload, result)
+    if (!result) throw new DriveHttpError(503, 'Upload expired without confirmation')
+    return result
+  } finally { await lock.release() }
+}
+
+export async function deleteEntry(date: string, signal?: AbortSignal, target?: { fileId: string; baseVersion: string }): Promise<void> {
+  if (!target?.fileId || !target.baseVersion || !ID.test(target.fileId)) throw new DriveHttpError(428, 'Reload the entry before deleting it')
+  const vault = diaryCrypto()
+  const record = { date, fileId: target.fileId, baseVersion: target.baseVersion }
+  const { lock } = await startWrite(vault, date, signal, record)
+  try {
+    const meta = await currentFile(date, lock.fileId, target.fileId, signal)
+    if (!meta) {
+      if (lock.staged) await lock.finish(record, 'removed')
+      return
+    }
+    if (meta.id !== target.fileId || meta.version !== target.baseVersion) {
+      const remote = await readDriveEntry(meta.id, date, {}, signal)
+      throw new SaveConflictError(remote ? { meta, entry: remote } : null)
+    }
+    if (!lock.staged) await lock.stage(record)
+    lock.check()
+    const response = await driveFetch(FILES + '/' + meta.id + '?fields=id,trashed', {
+      method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify({ trashed: true }),
+    }, { signal, acceptStatuses: [400, 401, 403, 404, 412], retry: false })
+    if (!response.ok && response.status !== 404) {
+      // A definitive rejection cannot commit later. An interrupted response
+      // remains staged until another device confirms the trash operation.
+      if (!lock.staged) await lock.finish(record, null)
+      if (response.status === 401) throw new TokenExpiredError()
+      throw new DriveHttpError(response.status, 'Drive refused deletion')
+    }
+    if (response.ok) {
+      const result = await response.json() as DriveFileMeta
+      if (result.id !== meta.id || result.trashed !== true) throw new DriveHttpError(502, 'Unconfirmed deletion')
+    }
+    await lock.finish(record, 'removed')
+  } finally { await lock.release() }
+}

@@ -154,11 +154,14 @@
     contain a verifier until they are consumed or removed by scheduled cleanup.
   </p>
   <p>
-    Cloudflare's coordination services store operational metadata for coordinating writes and backups.
-    Cached Drive identifiers, create reservations, active Drive upload URLs and their receipts,
-    and S3 sync details such as entry dates, versions, status, and errors are encrypted with the
-    user metadata key. Job counts, timestamps, and state remain
-    visible; keyed lookups also reveal repeated access and the number of entries. Older records may remain
+    The browser checks file versions and obtains upload URLs directly from Drive.
+    To coordinate devices, it sends an opaque identifier for each date and encrypts
+    the details needed to recover an interrupted save or deletion. It also encrypts
+    editing dates and entry updates for live sync. The write coordinator receives
+    these encrypted records without the keys to open them. Other backend services
+    handle account and folder metadata and, when enabled, S3 sync details such as
+    dates, versions, status and errors. Job counts, timestamps and state remain visible.
+    Keyed lookups reveal repeated access and the number of entries. Older records may remain
     unencrypted until migrated, and dates may appear in request paths or provider diagnostics. This metadata
     does not include diary entry text. Cloudflare may also process request
     logs, error diagnostics, and workflow state under the retention rules for the services and account

@@ -37,19 +37,55 @@ authorization. Revocation or expiry requires reconnecting Google. S3 work advanc
 user's authorization remains valid; progress metadata can survive a pause, but
 credentials cannot be placed in a durable job to keep it running unattended.
 
-During ordinary diary saves, reads, and revision downloads, the browser transfers
-the body directly to or from Google Drive. Linger's backend verifies the account,
-checks file metadata and edit versions, and coordinates saves. It encrypts the
-temporary Drive upload URL and save metadata in the account's DiaryWriter while
-an upload is outstanding. The browser uses that URL to send the body to Google.
-Linger checks the upload result with Google before confirming the save. If the
-browser disconnects before confirmation, a later authorized request can recover
-the result. The browser queues S3 reconciliation after a confirmed save.
+## Diary writes and live sync
 
-The browser sends a deletion request with the reviewed file ID and version to
-the same authenticated upload endpoint. DiaryWriter checks for pending saves
-and verifies the target before moving it to the Drive trash. The browser
-downloads any conflicting text directly from Drive.
+For ordinary reads, saves, revisions, and deletions, the browser looks up files,
+checks the reviewed file ID and version, and talks directly to Google Drive.
+It requests the resumable upload URL, sends the text, and checks the receipt.
+Deletion moves the reviewed file to Drive trash. The browser queues optional
+S3 reconciliation after a confirmed save.
+
+Pages authenticates the account and still handles the server metadata subkey.
+The write endpoint does not request a Google token. It routes a narrow command
+and a session digest to the account's DiaryWriter. The object coordinates
+per-entry leases and relays notifications. It receives no Drive credentials,
+vault key, plaintext date, file ID, version, byte count, or readable upload URL
+through this protocol. The Worker service handles encrypted folder pointers
+and preference reservations separately. OAuth, session and S3 operations
+still process credentials. DiaryWriter shares a Worker deployment with S3,
+so these changes do not isolate an attacker who controls the entire deployment.
+
+The browser derives separate HMAC and AES-GCM keys from the unlocked vault.
+The HMAC identifies the same date across devices. Encrypted records bind to
+the account and purpose, and pending writes and file hints also bind to the
+entry key. The browser stages recovery data before sending the body or moving
+a file to trash. After 60 seconds another authorized device can take over a
+lease. The pending record survives expiry, disconnects, and object eviction.
+Before issuing another upload, the browser verifies completion or expiry
+with Drive. If incomplete, it attempts cancellation and checks again. A
+missing confirmation keeps the record pending. An ambiguous trash operation
+blocks further writes to the same date until Drive shows the target gone or
+the same reviewed deletion succeeds. Changes made outside cooperating Linger
+clients can still race the version check.
+
+Socket presence, sharing append notifications and diary updates carry
+browser-encrypted payloads. The S3 service seals backup events with the server
+metadata subkey. Timing, record sizes, active sessions, repeated access to
+the same entry and bulk activity remain visible.
+
+### Release checks
+
+Deploy the Worker and Pages changes together, updating the Worker first.
+Old write requests fail closed and clients need to reload. Do not roll back to
+a writer unaware of outstanding leases. The first authenticated folder lookup
+clears obsolete file caches and reservations. Old pending uploads are handled
+separately. An unlocked browser checks each old session with Drive before
+replacing it with an encrypted file hint. Historical copies are unaffected.
+
+Verify with a disposable account on staging that browser CORS permits reading
+the Location header, status probes and cancellation. Test simultaneous first
+saves, lost PUT responses, interrupted trash requests, folder changes, socket
+reconnection and S3 restore on separate devices.
 
 Diary files are plaintext in Drive and in the optional S3 backup. The browser
 exchanges the Google ID token directly with regional AWS STS. Temporary AWS

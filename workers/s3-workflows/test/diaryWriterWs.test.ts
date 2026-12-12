@@ -115,24 +115,14 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     wsB.addEventListener('message', e => { if (typeof e.data === 'string') receivedB.push(JSON.parse(e.data)) })
 
     // Event originating from session-a should only reach session-b
-    await service.notifySyncEvent({
-      sessionId: 'session-a',
-      accountKey: 'account-ws-2',
-      vaultKey: key,
-      accessToken: 'token-a',
-      expiresAt: Date.now() + 60_000,
-      event: { type: 'DIARY_UPDATED', date: '2026-11-29', version: 'v2' },
-    })
-
-    await vi.waitFor(() => {
-      expect(receivedB.some(m => m.type === 'DIARY_UPDATED')).toBe(true)
-    })
-    expect(receivedA.filter(m => m.type === 'DIARY_UPDATED')).toHaveLength(0)
-    expect(receivedB.find(m => m.type === 'DIARY_UPDATED')).toEqual({
-      type: 'DIARY_UPDATED',
-      date: '2026-11-29',
-      version: 'v2',
-    })
+    const handle = await sessionStorageId('session-a')
+    const entryKey = 'a'.repeat(43)
+    const payload = 'v1.' + 'A'.repeat(16) + '.' + 'B'.repeat(40)
+    const { lease } = await stub.coordinate({ action: 'acquire', entryKey }, handle) as { lease: string }
+    await stub.coordinate({ action: 'stage', entryKey, lease, pending: payload }, handle)
+    await stub.coordinate({ action: 'finish', entryKey, lease, event: payload, hint: null }, handle)
+    await vi.waitFor(() => expect(receivedB).toContainEqual({ type: 'SEALED_DIARY', payload }))
+    expect(receivedA.filter(m => m.type === 'SEALED_DIARY')).toHaveLength(0)
 
     const session = testSession('account-ws-2', { vault_key: key, folder_id: 'folder', milestones_file_id: 'milestones-file' })
     const pagesEnv = { ...workflowEnv, S3_WORKFLOW_SERVICE: service }
@@ -215,11 +205,11 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     })
 
     // Editing presence from ws1 reaches ws2, not ws1
-    ws1.send(JSON.stringify({ type: 'EDITING_STATE', date: '2026-12-01' }))
+    ws1.send(JSON.stringify({ type: 'EDITING_STATE', date: 'v1.aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }))
     await vi.waitFor(() => {
-      expect(msg2.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('2026-12-01'))).toBe(true)
+      expect(msg2.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('v1.aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'))).toBe(true)
     })
-    expect(msg1.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('2026-12-01'))).toBe(false)
+    expect(msg1.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('v1.aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'))).toBe(false)
 
     // Simulate a suspended client without waiting for a real two-minute lease.
     const beforeExpiry = msg2.length
@@ -239,29 +229,18 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     const importId = crypto.randomUUID()
     ws1.send(JSON.stringify({ type: 'BULK_STATE', operationId: importId, kind: 'import', state: 'started' }))
     ws1.send(JSON.stringify({ type: 'PREFERENCES_UPDATED', accent: 'sage' }))
-    ws1.send(JSON.stringify({ type: 'SHARE_APPENDED', date: '2026-12-01' }))
+    ws1.send(JSON.stringify({ type: 'SHARE_APPENDED', date: 'v1.aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' }))
     ws1.send(JSON.stringify({ type: 'FOLDER_SHARING_REPORT', sharing: 'shared' }))
     await vi.waitFor(() => {
       expect(msg2).toContainEqual({ type: 'BULK_OPERATION_STARTED', operationId: importId, kind: 'import' })
-      expect(msg2.some(m => m.type === 'DIARY_UPDATED' && m.date === '2026-12-01' && m.source === 'share')).toBe(true)
+      expect(msg2.some(m => m.type === 'SEALED_DIARY' && m.payload === 'v1.aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')).toBe(true)
       expect(msg2).toContainEqual({ type: 'PREFERENCES_UPDATED' })
       expect(msg1.some(m => m.type === 'PREFERENCES_UPDATED')).toBe(false)
       expect(msg2.some(m => m.type === 'FOLDER_SHARING_UPDATED' && m.sharing === 'shared')).toBe(true)
     })
 
-    // S3_BACKFILL_PROGRESS strips internal fields like remaining
-    await stub.notifySyncEvent({
-      type: 'S3_BACKFILL_PROGRESS',
-      progress: { total: 10, done: 3, failed: ['2026-11-01'], remaining: ['2026-11-02'] } as never,
-      lastSyncError: null,
-      lastSyncErrorAt: null,
-    })
-    await vi.waitFor(() => {
-      const ev = msg2.find(m => m.type === 'S3_BACKFILL_PROGRESS')
-      expect(ev).toBeDefined()
-      expect(ev!.progress).toEqual({ total: 10, done: 3, failed: ['2026-11-01'] })
-      expect('remaining' in (ev!.progress as Record<string, unknown>)).toBe(false)
-    })
+    await stub.notifySyncEvent({ type: 'SEALED_BACKUP', payload: 'opaque' })
+    await vi.waitFor(() => expect(msg2).toContainEqual({ type: 'SEALED_BACKUP', payload: 'opaque' }))
 
     const migrationId = crypto.randomUUID()
     await stub.notifySyncEvent({ type: 'BULK_OPERATION_STARTED', operationId: migrationId, kind: 'migrate' })

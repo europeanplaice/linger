@@ -1,3 +1,4 @@
+import { folderPointer } from '../src/folderPointers'
 import { env, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
 import { getSession } from '../../../functions/_shared/session'
@@ -77,7 +78,7 @@ describe('Workers metadata privacy', () => {
     }
 
     await expect(authorizedSession(workflowEnv, { sessionId, accountKey: userId })).rejects.toThrow(/unauthorized/i)
-    expect(await writer.ensureFolder(auth)).toBe('drive-folder-sensitive-sentinel')
+    expect(await folderPointer(workflowEnv, auth, session, { action: 'claim', folderId: 'drive-folder-sensitive-sentinel' })).toBe('drive-folder-sensitive-sentinel')
 
     const stored = await runInDurableObject(writer, async (_instance: DiaryWriter, state) =>
       Object.fromEntries(await state.storage.list()),

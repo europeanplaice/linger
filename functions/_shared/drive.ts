@@ -1,3 +1,4 @@
+import { openVaultValue } from './vaultCrypto'
 import type { Env, SessionData } from './session'
 import { invalidateFolderScopedS3Cache, saveSession, SESSION_TTL } from './session'
 import { folderNameForOrigin } from '../../src/utils/folderName'
@@ -199,19 +200,13 @@ export async function ensureFolder(
         sessionId,
         accountKey: session.user_id,
         vaultKey: session.vault_key,
-        accessToken: token,
-        expiresAt: session.expires_at ?? 0,
-        idToken: session.id_token,
       })
-    } else if (env.DIARY_WRITER) {
-      folderId = await env.DIARY_WRITER.getByName(session.user_id).ensureFolder({
-        sessionId,
-        accountKey: session.user_id,
-        vaultKey: session.vault_key,
-        accessToken: token,
-        expiresAt: session.expires_at ?? 0,
-        idToken: session.id_token,
-      })
+    } else if (env.DIARY_WRITER && session.vault_key) {
+      // S3SyncIndex runs in the same Worker and has no service binding.
+      // It opens the pointer locally without forwarding its credentials.
+      const { folder } = await env.DIARY_WRITER.getByName(session.user_id).pointers()
+      if (!folder) throw new DriveError(503, 'Select the diary folder first')
+      folderId = await openVaultValue<string>(session.vault_key, session.user_id, 'diary-writer:folder', folder)
     } else {
       throw new DriveError(503, 'Account folder coordinator unavailable')
     }
@@ -416,16 +411,6 @@ export async function getChanges(token: string, pageToken: string): Promise<Chan
     break
   }
   return { changes, newStartPageToken }
-}
-
-// The writer's direct-ID mapping includes first saves before Drive's filename
-// listing catches up, and is validated live before being trusted.
-export async function findCurrentEntryMeta(token: string, sessionId: string, session: SessionData, env: Env, date: string): Promise<DriveFileMeta | null> {
-  if (!session.user_id) throw new DriveError(401, 'Account identity missing')
-  const input = { accessToken: token, sessionId, accountKey: session.user_id, vaultKey: session.vault_key, expiresAt: session.expires_at ?? 0, idToken: session.id_token, date }
-  if (env.S3_WORKFLOW_SERVICE) return env.S3_WORKFLOW_SERVICE.getDiaryEntryMeta(input)
-  if (env.DIARY_WRITER) return env.DIARY_WRITER.getByName(session.user_id).getEntryMeta(input)
-  throw new DriveError(503, 'Diary writer unavailable')
 }
 
 export async function findEntryMeta(token: string, sessionId: string, session: SessionData, env: Env, date: string, folderOptions?: EnsureFolderOptions): Promise<DriveFileMeta | null> {

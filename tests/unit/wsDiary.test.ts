@@ -29,9 +29,6 @@ describe('WebSocket ticket and upgrade endpoints', () => {
       sessionId: 'sess-1',
       accountKey: 'user-1',
       vaultKey: 'vk-1',
-      accessToken: 'tok-1',
-      expiresAt: 12345,
-      idToken: 'id-1',
     })
   })
 

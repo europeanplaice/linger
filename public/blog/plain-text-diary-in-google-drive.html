@@ -170,7 +170,7 @@
   │
   └── Auth, metadata &amp; write coordination (HTTPS) ──► Cloudflare Pages Functions
                                                         ├── D1 (Passkeys + Encrypted envelopes)
-                                                        ├── DiaryWriter Durable Object (serialized writes)
+                                                        ├── DiaryWriter Durable Object (leases and live sync)
                                                         └── Optional AWS S3 Backup (via Google OIDC STS)</code></pre>
 
           <h3>1. WebAuthn PRF Passkey Vault + Google OAuth (Two-Layer Auth)</h3>
@@ -206,9 +206,9 @@
           </p>
 
           <ul>
-            <li>Every write, folder lookup, and restore for an account is serialized through its Durable Object with optimistic version checks.</li>
-            <li>Folder IDs and per-date file IDs are cached encrypted inside Durable Object storage under keyed digests rather than raw date strings.</li>
-            <li>For ordinary diary saves, reads, and revision downloads, the backend coordinates metadata and temporary upload URLs while <strong>the browser transfers the entry body directly to and from Google Drive</strong>.</li>
+            <li>Browsers request a lease for a keyed digest of the date. Separate devices can recognize the same entry without sending its date to the coordinator.</li>
+            <li>The browser checks the file ID and version, requests an upload URL and transfers text directly to Google Drive.</li>
+            <li>The browser encrypts file hints and pending writes. After a disconnect, another unlocked device can check the old upload with Drive before writing again.</li>
           </ul>
 
           <h3>3. Client-Side Bilingual Search &amp; Similarity in a Web Worker</h3>

@@ -1,8 +1,9 @@
+import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { deleteEntry, listEntries, saveEntry } from '../../src/api/driveEntries'
 
-beforeEach(() => { vi.useFakeTimers() })
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+beforeEach(async () => { await unlockVaultWithKey('user', new Uint8Array(32)); vi.useFakeTimers() })
+afterEach(() => { clearVaultKey(); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 const operations = [
   { name: 'save', run: (signal: AbortSignal) => saveEntry('2026-05-01', { date: '2026-05-01', content: 'account A secret' }, { signal }) },
@@ -16,7 +17,7 @@ it.each(operations)('cancels $name retry rather than sending the old request wit
   const controller = new AbortController()
   const pending = run(controller.signal)
   const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
-  await vi.advanceTimersByTimeAsync(0)
+  await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
   expect(fetchMock).toHaveBeenCalledOnce()
   expect(vi.getTimerCount()).toBe(1)
   // The cookie could now belong to another account. There must be no retry.
