@@ -175,6 +175,21 @@ async function start(initialFiles: DriveFileMeta[] = []) {
 }
 
 describe('useDiary HTTP and storage integration', () => {
+  it.each([true, undefined])('keeps manual drafts local across startup and reconnect (recoveryOnly=%s)', async recoveryOnly => {
+    const manual = { owner: email, date, content: 'not submitted', baseFileId: null,
+      baseVersion: null, baseContent: null, savedAt: Date.now(), recoveryOnly }
+    const other = '2026-05-02'
+    await putDraft(manual)
+    write.mockResolvedValue(json(meta(other)))
+    const { result } = renderHook(() => useDiary('signedIn', email, vi.fn(), vi.fn(), '2026-05-03'))
+    await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+    await waitFor(() => expect(result.current.localDraftDates).toEqual([date]))
+    await putDraft({ ...manual, date: other, content: 'submitted', recoveryOnly: false })
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await waitFor(async () => expect(await getAllDrafts(email)).toEqual([manual]))
+    expect(write).toHaveBeenCalledExactlyOnceWith(other, expect.anything())
+  })
+
   it('shares today’s read with the editor and makes it available before the list finishes', async () => {
     const today = todayYmd()
     const list = deferred<Response>()
@@ -282,6 +297,7 @@ describe('useDiary HTTP and storage integration', () => {
   })
 
   it.each([false, true])('replays a legacy draft only if its base text is confirmed (%s)', async baseMatches => {
+    localStorage.setItem('linger_autosave', 'true')
     const remote = entry(date, '1', baseMatches ? 'A' : 'Replacement')
     read.mockImplementation(async day => day === date ? json(remote) : json(null, 404))
     const { onExpired } = await start([remote.meta])
@@ -800,7 +816,7 @@ describe('useDiary HTTP and storage integration', () => {
     const remoteMeta = meta(otherDate, '1')
     read.mockImplementation(async day => day === otherDate ? json(entry(otherDate, '1', 'base')) : json(null, 404))
     await start([remoteMeta])
-    await putDraft({ owner: email, date: otherDate, content: 'tab edit', baseFileId: remoteMeta.id, baseVersion: '1', baseContent: 'base', savedAt: Date.now() })
+    await putDraft({ owner: email, date: otherDate, content: 'tab edit', baseFileId: remoteMeta.id, baseVersion: '1', baseContent: 'base', savedAt: Date.now(), recoveryOnly: false })
 
     const lockedDates = new Set([otherDate])
     Object.defineProperty(navigator, 'locks', {

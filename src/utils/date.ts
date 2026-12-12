@@ -9,7 +9,7 @@ export function todayYmd(): string {
 
 export function dateFromHash(): string | null {
   const hash = typeof window === 'undefined' ? '' : window.location.hash.slice(1)
-  return /^\d{4}-\d{2}-\d{2}$/.test(hash) ? hash : null
+  return parseYmd(hash) ? hash : null
 }
 
 export function initialDiaryDate(): string {

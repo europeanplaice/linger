@@ -77,6 +77,15 @@ afterEach(async () => {
 })
 
 describe('EntryEditor draft cleanup', () => {
+  it.each([false, true])('marks typing as recovery-only unless autosave is enabled (%s)', async autoSave => {
+    renderEditor({ autoSave, isOnline: false })
+    const textbox = await screen.findByRole('textbox')
+    fireEvent.change(textbox, { target: { value: 'offline edit' } })
+    await waitFor(async () => {
+      expect(await getDraft(date, owner)).toMatchObject({ content: 'offline edit', recoveryOnly: !autoSave })
+    })
+  })
+
   it('gives the editor textarea an accessible name tied to the entry date', async () => {
     renderEditor()
     const textbox = await screen.findByRole('textbox', { name: /Diary entry for 2026-05-01/i }, { timeout: 5000 })

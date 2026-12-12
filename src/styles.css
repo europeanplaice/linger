@@ -6942,6 +6942,23 @@ dialog:not([open]) {
   height: auto;
   padding: 0;
 }
+.demo-leave-dialog button {
+  min-height: 42px;
+}
+.demo-leave-dialog .export-confirm-desc:empty {
+  display: none;
+}
+.demo-leave-dialog textarea {
+  width: 100%;
+  min-height: 6rem;
+  padding: 0.6rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  resize: vertical;
+}
 .demo-banner {
   display: flex;
   align-items: center;

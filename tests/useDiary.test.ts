@@ -828,12 +828,13 @@ test.describe('useDiary offline drafts', () => {
     await expect.poll(() => page.evaluate(() => window.diaryHarness.getDrafts())).toEqual([])
   })
 
-  test('replays drafts from a previous session after the entry list loads', async ({ page }) => {
+  test('replays legacy drafts from a previous session with autosave enabled after the entry list loads', async ({ page }) => {
     await loadHarness(page)
     await page.evaluate(async ({ meta }) => {
       // Same account as the previous session — otherwise the cross-account
       // guard rightly wipes the drafts
       window.diaryHarness.seedLocalStorageUser('user@example.com')
+      localStorage.setItem('linger_autosave', 'true')
       await window.diaryHarness.seedDrafts([{
         date: '2026-05-01',
         content: 'written while offline',
@@ -968,8 +969,9 @@ test.describe('useDiary offline drafts — multi-draft replay', () => {
     }, { entry: datedEntryResponse('2026-05-01', 'already synced') })
     await page.evaluate(() => window.diaryHarness.clearCalls())
 
-    // Seed a draft with the exact same content (stale offline draft, now redundant)
+    // Seed a legacy autosaved draft with the same content (now redundant)
     await page.evaluate(async () => {
+      localStorage.setItem('linger_autosave', 'true')
       await window.diaryHarness.seedDrafts([{
         date: '2026-05-01',
         content: 'already synced',

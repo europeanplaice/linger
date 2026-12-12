@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useLatestRef } from './useEvent'
 
+export function readStoredAutoSave(): boolean {
+  try {
+    return localStorage.getItem('linger_autosave') === 'true'
+  } catch {
+    return false
+  }
+}
+
+// Older drafts do not record whether the user asked to upload them.
+// In manual mode leave ambiguous edits on the device for review.
+export function isRecoveryOnly(draft: { recoveryOnly?: boolean }): boolean {
+  return draft.recoveryOnly ?? !readStoredAutoSave()
+}
+
 export const AUTO_SAVE_MS = 2500
 // Even while the user keeps typing (which resets the debounce), persist to
 // Drive at least this often so a long uninterrupted writing session is synced

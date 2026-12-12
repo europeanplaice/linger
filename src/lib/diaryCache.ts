@@ -14,9 +14,7 @@ export interface CachedEntry {
   snippet?: string
 }
 
-// An edit that could not reach Drive (typically because the device was
-// offline). The base fields capture the entry state the edit was made
-// against, so a later sync still goes through normal conflict detection.
+// A local edit with its original Drive base for conflict detection.
 export interface DraftEntry {
   owner?: string
   date: string
@@ -25,6 +23,9 @@ export interface DraftEntry {
   baseVersion: string | null
   baseContent: string | null
   savedAt: number
+  // Manual edits are local recovery points until Save is requested.
+  // Older records have no flag and follow the stored autosave preference.
+  recoveryOnly?: boolean
   // Set when a background sync hit a conflict; the draft is then left for the
   // user to resolve in the editor instead of being retried automatically.
   conflicted?: boolean

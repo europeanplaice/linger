@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError, DriveHttpError } from '../api/driveEntries'
 import { retryS3EntrySync } from '../api/s3Settings'
-import { extractBestSnippet } from '../utils/tfidf'
+import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
 import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch } from '../lib/secureCache'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
@@ -14,6 +14,7 @@ import { accountIdentity, getAccountSnapshot, readAuthEvent } from '../lib/accou
 import { matchesLocalSessionOwner, readSessionOwner, updateLocalSessionOwner } from '../lib/localSessionOwner'
 import type { AuthStatus } from './useAuth'
 import { findAdjacentEntryDates, todayYmd } from '../utils/date'
+import { isRecoveryOnly } from './useAutoSave'
 import { useLatestRef } from './useEvent'
 
 interface EntryCache {
@@ -55,6 +56,7 @@ export interface DiaryState {
   deletionCancelled: boolean
   queueError: boolean
   dates: string[]                                      // sorted desc
+  localDraftDates: string[]
   conflictedDates: string[]                            // sorted desc; offline drafts that hit a conflict
   hasLegacyMdFiles: boolean                            // any entry still stored as .md (pre-.txt migration)
   getContent: (date: string, options?: { forceNetwork?: boolean; background?: boolean }) => Promise<LoadedDiaryEntry | null>
@@ -96,8 +98,6 @@ export class EntryConflictError extends Error {
 
 type PendingSave = { date: string; content: string; baseFileId: string | null; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number }
 
-const SEARCH_RESULT_LIMIT = 30
-
 // Cadence for the while-online draft replay poll (see the poll effect below).
 const DRAFT_RETRY_INTERVAL_MS = 5_000
 // Cap for the exponential backoff applied while an S3 mirror deletion
@@ -112,56 +112,8 @@ const MAX_IN_MEMORY_CONTENT = 16
 // user is waiting on an entry they actually opened.
 const BG_FETCH_CONCURRENCY = 2
 
-function normalizeForSearch(s: string): string {
-  return s.normalize('NFKC').toLowerCase()
-}
-
 function headSnippet(text: string): string {
   return text.slice(0, 120).replace(/\n/g, ' ')
-}
-
-// Substring-match every term (NFKC-normalized and case-insensitive); the
-// snippet centres on the densest cluster of matched terms in the original text.
-// Returns null when any term is missing.
-function localMatchSnippet(text: string, terms: string[]): string | null {
-  const normalized = normalizeForSearch(text)
-  for (const term of terms) {
-    if (!normalized.includes(normalizeForSearch(term))) return null
-  }
-  return extractBestSnippet(text, terms, 120)
-}
-
-function countTermOccurrences(haystack: string, needle: string): number {
-  if (!needle) return 0
-  let count = 0
-  let pos = 0
-  while ((pos = haystack.indexOf(needle, pos)) !== -1) {
-    count++
-    pos += needle.length
-  }
-  return count
-}
-
-function scoreSearchHit(text: string | undefined, terms: string[], fullQuery: string, date: string, referenceMs: number): number {
-  const entryMs = Date.parse(date)
-  const ageDays = Number.isFinite(entryMs) ? Math.max(0, (referenceMs - entryMs) / 86_400_000) : 3650
-  const recencyBoost = 0.25 / (1 + ageDays / 365)
-  if (!text) return 0.5 + recencyBoost
-
-  const normText = normalizeForSearch(text)
-  let tfScore = 0
-  for (const term of terms) {
-    const normTerm = normalizeForSearch(term)
-    const occ = countTermOccurrences(normText, normTerm)
-    if (occ > 0) {
-      tfScore += (occ * 2.2) / (occ + 1.2)
-    }
-  }
-  if (tfScore === 0) return 0.5 + recencyBoost
-
-  const normQuery = normalizeForSearch(fullQuery.trim())
-  const phraseBonus = terms.length > 1 && normText.includes(normQuery) ? 1.5 : 0
-  return tfScore + phraseBonus + recencyBoost
 }
 
 // A failure worth keeping the edit as a durable local draft: the device is offline
@@ -202,6 +154,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const [error, setError] = useState<string | null>(null)
   const [deletionCancelled, setDeletionCancelled] = useState(false)
   const [queueError, setQueueError] = useState(false)
+  const [localDraftDates, setLocalDraftDates] = useState<string[]>([])
   const [conflictedDates, setConflictedDates] = useState<string[]>([])
   const [cache, setCache] = useState<Map<string, EntryCache>>(new Map())
   const cacheRef = useLatestRef(cache)
@@ -239,6 +192,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     setDeletionCancelled(false)
     setQueueError(false)
     setConflictedDates([])
+    setLocalDraftDates([])
     inflightRef.current.clear()
     saveQueueRef.current.clear()
     pendingSaveRef.current = null
@@ -784,7 +738,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     // ordered after this captured snapshot.
     const checkpointTime = email !== null && !options?.skipDraftCheckpoint ? nextDraftCheckpointTime() : options?.draftSavedAt
     const checkpointDraft = email !== null && !options?.skipDraftCheckpoint && checkpointTime !== undefined
-      ? { owner: email, date, content, baseFileId, baseVersion, baseContent: baseContent ?? null, savedAt: checkpointTime }
+      ? { owner: email, date, content, baseFileId, baseVersion, baseContent: baseContent ?? null, savedAt: checkpointTime, recoveryOnly: false }
       : null
     const checkpoint = checkpointDraft
       ? putDraft(checkpointDraft).then(
@@ -992,12 +946,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       for (const draft of drafts) {
         if (!scope.active) return
         if (draft.owner !== undefined && draft.owner !== scope.email) continue
-        if (draft.conflicted) continue
+        if (draft.conflicted || isRecoveryOnly(draft)) continue
         if (draft.date === selectedDateRef.current || saveQueueRef.current.has(draft.date)) continue
         if (await isEditingInSiblingTab(scope.email, draft.date)) continue
         const latestDraft = await getDraft(draft.date, scope.email ?? undefined).catch(() => undefined)
         if (!scope.active) return
-        if (!latestDraft || latestDraft.conflicted || latestDraft.content !== draft.content || latestDraft.savedAt !== draft.savedAt ||
+        if (!latestDraft || latestDraft.conflicted || isRecoveryOnly(latestDraft) || latestDraft.content !== draft.content || latestDraft.savedAt !== draft.savedAt ||
           latestDraft.baseFileId !== draft.baseFileId || latestDraft.baseVersion !== draft.baseVersion || latestDraft.baseContent !== draft.baseContent) continue
         const cached = cacheRef.current.get(draft.date)
         if (cached?.content?.content === draft.content && (!draft.baseFileId || draft.baseFileId === cached.meta.id)) {
@@ -1047,7 +1001,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   // Drafts also appear while the browser stays online — a save that exhausted its
   // retries on a transient 5xx (see isNetworkFailure). No 'online' event fires for
   // that, so the listener above alone would leave them unreplayed until the next
-  // page load. Poll while any non-conflicted draft lingers instead: it replays the
+  // page load. Poll while any submitted draft lingers instead: it replays the
   // moment the blip passes, and catches the open date's draft once the user
   // navigates away from it (replayDrafts deliberately skips the open date — the
   // editor owns it). Stops as soon as nothing is left to replay.
@@ -1070,7 +1024,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       if (stopped || (typeof navigator !== 'undefined' && !navigator.onLine)) return
       const drafts = await getAllDrafts(email ?? undefined).catch(() => [] as DraftEntry[])
       if (stopped) return
-      if (!drafts.some(d => !d.conflicted)) {
+      if (!drafts.some(d => !d.conflicted && !isRecoveryOnly(d))) {
         // A queued S3 mirror deletion has no draft to piggyback on; replay
         // the sync queue when one is pending so it retries after a blip.
         const pending = await syncQueue.getPending().catch(() => [])
@@ -1237,16 +1191,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
 
     if (!scope.active) return { results: [], unindexedCount: 0, totalCount: 0 }
-    const referenceMs = Date.now()
-    const scored = Array.from(found, ([date, { snippet, text }]) => ({
-      date,
-      snippet,
-      score: scoreSearchHit(text, terms, query, date, referenceMs),
-    }))
-    scored.sort((a, b) => b.score - a.score || b.date.localeCompare(a.date))
-    const results = scored.map(({ date, snippet }) => ({ date, snippet }))
-    const totalCount = results.length + unfetchedMatches
-    return { results: results.slice(0, SEARCH_RESULT_LIMIT), unindexedCount: failedCount, totalCount }
+    return { ...rankSearchResults(found, terms, query, unfetchedMatches), unindexedCount: failedCount }
   }, [isSignedIn, email, updateCache, getScope])
 
   const retryPendingSave = useCallback(async (): Promise<LoadedDiaryEntry | null> => {
@@ -1415,11 +1360,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     }
   }, [isSignedIn, getScope, updateCache])
 
-  // Track offline drafts marked conflicted so the sidebar/calendar can surface them.
+  // Surface drafts that need user action even when the date has no Drive file.
   useEffect(() => {
     const scope = getScope()
     if (!isSignedIn || !email || !scope) {
       setConflictedDates([])
+      setLocalDraftDates([])
       return
     }
     let cancelled = false
@@ -1427,13 +1373,13 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
       void getAllDrafts(email)
         .then(drafts => {
           if (cancelled || !scope.active) return
-          const next = drafts
-            .filter(d => d.conflicted && (d.owner === undefined || d.owner === email))
-            .map(d => d.date)
-            .sort((a, b) => b.localeCompare(a))
-          setConflictedDates(prev =>
-            prev.length === next.length && prev.every((v, idx) => v === next[idx]) ? prev : next
-          )
+          const owned = drafts.filter(d => d.owner === undefined || d.owner === email)
+          const updateDates = (matches: DraftEntry[]) => {
+            const next = matches.map(d => d.date).sort((a, b) => b.localeCompare(a))
+            return (prev: string[]) => prev.length === next.length && prev.every((v, idx) => v === next[idx]) ? prev : next
+          }
+          setConflictedDates(updateDates(owned.filter(d => d.conflicted)))
+          setLocalDraftDates(updateDates(owned.filter(d => !d.conflicted && isRecoveryOnly(d))))
         })
         .catch(() => {})
     }
@@ -1448,5 +1394,5 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const dates = useMemo(() => getScope() ? Array.from(cache.keys()).sort((a, b) => b.localeCompare(a)) : [], [cache, getScope])
   const hasLegacyMdFiles = useMemo(() => Boolean(getScope()) && Array.from(cache.values()).some(e => /\.md$/.test(e.meta.name)), [cache, getScope])
 
-  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
+  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
 }

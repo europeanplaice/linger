@@ -135,7 +135,7 @@ describe('DemoApp', () => {
     render(<DemoHarness onExitDemo={vi.fn()} />)
 
     expect(screen.getByRole('region', { name: 'Demo mode' })).toBeTruthy()
-    expect(screen.getByText('Sample diary in memory — changes are not saved.')).toBeTruthy()
+    expect(screen.getByText('Sample diary in memory. Changes disappear on reload or exit.')).toBeTruthy()
 
     const textbox = await screen.findByRole<HTMLTextAreaElement>('textbox')
     expect(textbox.value).toContain('Poured a cup of coffee by the window')
@@ -158,7 +158,7 @@ describe('DemoApp', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Reset' })).toBeTruthy()
-      expect(screen.getByText('Saved')).toBeTruthy()
+      expect(screen.getByText('Saved in demo only')).toBeTruthy()
     })
 
     // Drive badge must never appear in demo mode
@@ -168,11 +168,14 @@ describe('DemoApp', () => {
     const searchInput = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search entries...' })
     fireEvent.change(searchInput, { target: { value: 'lanterns' } })
     await waitFor(() => {
-      expect(screen.getByText(/My custom demo memory about river lanterns/)).toBeTruthy()
+      expect(screen.getByText('1 result')).toBeTruthy()
+      expect(screen.getByRole('button', { name: /My custom demo memory about river lanterns/ })).toBeTruthy()
+      expect(document.querySelector('.search-result-capped')).toBeNull()
     }, { timeout: 2000 })
 
     // Reset restores sample content and clears user changes
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and reset' }))
     const resetTextbox = await screen.findByRole<HTMLTextAreaElement>('textbox')
     expect(resetTextbox.value).toBe(initialValue)
     expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull()
@@ -223,7 +226,7 @@ describe('DemoApp', () => {
     fireEvent.click(screen.getByRole('option', { name: 'Japanese', hidden: true }))
 
     await waitFor(() => {
-      expect(screen.getByText('サンプル日記で試用中 — 変更は保存されません')).toBeTruthy()
+      expect(screen.getByText('変更は再読み込みやデモ終了で消えます')).toBeTruthy()
     }, { timeout: 3000 })
     expect(localStorage.getItem('linger_language')).toBeNull()
 
@@ -243,6 +246,22 @@ describe('DemoApp', () => {
     }, { timeout: 3000 })
     expect(yesterday).not.toBe(today)
   }, 15_000)
+
+  it('offers manual copy when the clipboard fails and preserves edits on cancellation', async () => {
+    const onExitDemo = vi.fn()
+    render(<DemoHarness onExitDemo={onExitDemo} />)
+    const editor = await screen.findByRole<HTMLTextAreaElement>('textbox')
+    fireEvent.change(editor, { target: { value: 'unsaved demo edit' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy 1 edited entry' }))
+    expect((await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Copy 1 edited entry' })).value).toBe('unsaved demo edit')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(editor.value).toBe('unsaved demo edit')
+    expect(onExitDemo).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discard and get started' }))
+    expect(onExitDemo).toHaveBeenCalledWith({ startSetup: true })
+  })
 
   it('invokes exit callbacks for Get started and Exit demo', async () => {
     const onExitDemo = vi.fn()

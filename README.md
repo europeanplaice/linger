@@ -23,7 +23,9 @@ S3 backup is optional and requires an AWS account and Terraform setup. AWS verif
 
 A compatible passkey with WebAuthn PRF support protects the metadata key. If all passkeys are lost, you can create a new Linger account and reconnect to accessible files with the same Google account; old encrypted metadata and local encrypted data, including unsynced drafts and pending changes, cannot be recovered. If old encrypted data remains on this browser, use another browser to continue without deleting it, or clear this site's data only if you accept losing its unsynced data. Ordinary diary saves and reads transfer the entry body directly between the browser and Google Drive. Files in Drive and S3 are plaintext. The backend handles Google credentials and can read the files during authorized operations such as S3 backups. See the [Privacy Policy](public/privacy.html) for the host administrator's access and the [passkey notes](PASSKEY-PRIVACY.md) for recovery details.
 
-Recovery drafts are saved after a short typing delay; abrupt termination can lose the most recent edits. On the first upgrade from an older storage format, save work and close other Linger tabs before continuing.
+With autosave off, typing creates a recovery draft on this browser. Open its date in the sidebar and choose Save to send it to Drive. Linger retries submitted saves when connectivity returns. Older drafts without a recorded save preference stay local for review when autosave is off.
+
+Recovery drafts are saved after a short typing delay. Abrupt termination can lose the most recent edits. On the first upgrade from an older storage format, save work and close other Linger tabs before continuing.
 
 ## Development
 

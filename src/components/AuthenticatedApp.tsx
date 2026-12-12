@@ -13,6 +13,7 @@ import type { useAccentColor } from '../hooks/useAccentColor'
 import type { useFont } from '../hooks/useFont'
 import type { useFontSize } from '../hooks/useFontSize'
 import { useHolidayCountry } from '../hooks/useHolidayCountry'
+import { readStoredAutoSave } from '../hooks/useAutoSave'
 import { useOnline } from '../hooks/useOnline'
 import { useTabSync } from '../hooks/useTabSync'
 import { broadcastMessage } from '../utils/tabSync'
@@ -49,14 +50,6 @@ import { useI18n } from '../i18n'
 
 const FOCUS_REFRESH_MIN_MS = 1000
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
-
-function readStoredAutoSave(): boolean {
-  try {
-    return localStorage.getItem('linger_autosave') === 'true'
-  } catch {
-    return false
-  }
-}
 
 export interface AuthenticatedAppProps {
   auth: ReturnType<typeof useAuth>
@@ -792,6 +785,7 @@ export function AuthenticatedApp({
   }, [selectDate, toggleTheme, toggleFont, openSidebar])
 
   const datesSet = useMemo(() => new Set(diary.dates), [diary.dates])
+  const otherDraftDates = diary.localDraftDates.filter(date => date !== selectedDate)
   const conflictedDatesSet = useMemo(() => new Set(diary.conflictedDates), [diary.conflictedDates])
   const hint = useMemo(() => recollectionHint(diary.dates), [diary.dates])
 
@@ -979,6 +973,16 @@ export function AuthenticatedApp({
         </div>
         <SearchBar key={diaryContextKey} ref={searchBarRef} onSearch={handleSearch} onSelect={handleSearchResultSelect} onQueryChange={handleSearchQueryChange} entriesLoading={diary.loading || !!folderRequest} />
         <CalendarView dates={datesSet} conflictedDates={conflictedDatesSet} selectedDate={selectedDate} onSelect={selectDate} onPrefetch={prefetchEntry} onMonthChange={prefetchMonth} holidayCountry={holidayCountry} milestones={milestones} />
+        {otherDraftDates.length > 0 && (
+          <div className="sidebar-status notice notice-info" role="status">
+            <span>{t.app.localDraftsNotice(otherDraftDates.length)}</span>
+            <div className="sidebar-conflict-dates notice-actions">
+              {otherDraftDates.map(d => (
+                <button key={d} type="button" className="notice-action" onClick={() => selectDate(d)}>{d}</button>
+              ))}
+            </div>
+          </div>
+        )}
         {diary.conflictedDates.length > 0 && (
           <div className="sidebar-status notice notice-warning" role="status">
             <span>{t.app.conflictedDraftsNotice(diary.conflictedDates.length)}</span>

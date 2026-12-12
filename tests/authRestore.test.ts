@@ -251,6 +251,37 @@ test('removes legacy remembered keys and requires a passkey on reload', async ({
   expect(await page.evaluate(() => sessionStorage.getItem('linger_tab_session_v1'))).toBeNull()
 })
 
+test('a manual draft stays on this device and can be opened from another day after restart', async ({ page }) => {
+  await page.route('/api/**', route => route.fulfill({ status: 404, json: {} }))
+  await installMockOAuthCredentials(page)
+  const email = 'manual@example.com'
+  const uploads: string[] = []
+  await page.route('/auth/refresh', route => route.fulfill({ json: { accessToken: 'renewed', idToken: 'renewed-id', expiresAt: Date.now() + 3600000 } }))
+  await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email, googleSub: 'manual' } }))
+  await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
+  await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
+  await mockGoogleDrive(page, { entries: [] })
+  await page.route('/api/drive/upload', route => {
+    uploads.push(route.request().url())
+    return route.fulfill({ status: 400 })
+  })
+  await page.goto(`${baseUrl}/#2026-05-01`)
+  const editor = page.locator('textarea.editor-textarea')
+  await editor.fill('Private unsaved edit')
+  await expect.poll(() => page.evaluate(async owner => {
+    const path = '/src/lib/draftStorage.ts'
+    return (await import(/* @vite-ignore */ path)).getDraft('2026-05-01', owner)
+  }, email)).toMatchObject({ recoveryOnly: true, content: 'Private unsaved edit' })
+  await page.goto('about:blank')
+  await page.goto(`${baseUrl}/#2026-05-02`)
+  await expect(editor).toHaveValue('')
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await page.locator('.sidebar-status').getByRole('button', { name: '2026-05-01', exact: true }).click()
+  await expect(editor).toHaveValue('Private unsaved edit')
+  await expect(page.locator('.editor-save-status')).toHaveText('Unsaved')
+  expect(uploads).toEqual([])
+})
+
 test('reload requires fresh auth while preserving the cached draft', async ({ page }) => {
   const email = 'cached-reader@example.com'
   const content = 'Previously saved diary content'

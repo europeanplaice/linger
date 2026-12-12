@@ -4089,13 +4089,18 @@ test.describe('EntryEditor — offline drafts', () => {
     await renderEditor(page, { initialContent: 'saved text', version: '1', token: 'tok', autoSave: false })
     await page.locator('textarea.editor-textarea').fill('typing that must survive reload')
     await expect.poll(() => getDrafts(page)).toMatchObject([
-      { owner: 'test@example.com', date: '2026-05-01', content: 'typing that must survive reload' },
+      { owner: 'test@example.com', date: '2026-05-01', content: 'typing that must survive reload', recoveryOnly: true },
     ])
 
     await page.reload()
     await page.waitForLoadState('domcontentloaded')
     await renderEditor(page, { initialContent: 'saved text', version: '1', token: 'tok', autoSave: false })
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('typing that must survive reload')
+    await page.evaluate(() => window.editorHarness.setOnline(false))
+    await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft saved · Drive save is manual')
+    await page.evaluate(() => window.editorHarness.setOnline(true))
+    await expect(page.locator('.editor-save-status')).toHaveText('Unsaved')
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
   })
 
   test('flushes the local recovery draft immediately on pagehide before the 350ms debounce fires', async ({ page }) => {

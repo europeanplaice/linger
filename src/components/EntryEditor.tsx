@@ -18,7 +18,7 @@ import { preloadEntryFonts } from '../fonts/preloadEntryFonts'
 import { useI18n } from '../i18n'
 import { useSaveProgress } from '../hooks/useSaveProgress'
 import { useEvent, useLatestRef } from '../hooks/useEvent'
-import { useAutoSave, type AutoSaveSaveOptions } from '../hooks/useAutoSave'
+import { isRecoveryOnly, useAutoSave, type AutoSaveSaveOptions } from '../hooks/useAutoSave'
 import { useKeyboardInset } from '../hooks/useKeyboardInset'
 import { useFooterInset } from '../hooks/useFooterInset'
 import { useScrollEdges } from '../hooks/useScrollEdges'
@@ -717,6 +717,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // Set when a save couldn't reach Drive because the device is offline; the
   // edits stay dirty and are retried automatically once connectivity returns.
   const [pendingOfflineSave, setPendingOfflineSaveState] = useState(false)
+  const autoSaveRef = useLatestRef(autoSave)
   const pendingOfflineSaveRef = useLatestRef(pendingOfflineSave)
   const setPendingOfflineSave = useCallback((value: boolean) => {
     pendingOfflineSaveRef.current = value
@@ -854,11 +855,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const setText = useCallback((value: string) => {
     if (textRef.current !== value) {
       clearConflictUndo()
+      // A manual save only covers the text the user submitted.
+      if (pendingOfflineSaveRef.current && !autoSaveRef.current) setPendingOfflineSave(false)
       textEditGenRef.current += 1
     }
     textRef.current = value
     setTextState(value)
-  }, [clearConflictUndo, textRef])
+  }, [clearConflictUndo, textRef, pendingOfflineSaveRef, autoSaveRef, setPendingOfflineSave])
 
   const setSavedTextValue = useCallback((value: string | null) => {
     if (baseContentRef.current !== value) clearConflictUndo()
@@ -1066,7 +1069,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setSavedTextValue(draft.baseContent)
     setBaseVersionValue(draft.baseVersion)
     setFileIdValue(draft.baseFileId ?? null)
-    setPendingOfflineSave(true)
+    setPendingOfflineSave(!isRecoveryOnly(draft))
     setStatus(t.entry.draftRestored)
   }, [setBaseVersionValue, setFileIdValue, setPendingOfflineSave, setSavedTextValue, setText, t])
 
@@ -1259,7 +1262,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         }
       } else if (draft) {
         // Couldn't reach Drive but an offline draft exists — let the user keep
-        // editing it; it syncs once connectivity returns.
+        // editing it, even if it has not been submitted for sync.
         applyDraft(draft)
       } else if (!forceNetwork && dateKnownAbsentRef.current && typeof navigator !== 'undefined' && !navigator.onLine) {
         // Offline on a date known to have no entry: writing is safe, the text
@@ -1405,10 +1408,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       draftMayExistRef.current = true
       saveDraftOverwrittenRef.current = true
       const nextConflicted = conflicted ? true : (clearedConflictRef.current ? false : existing?.conflicted)
+      // A late pagehide/lock flush must not demote the same submitted snapshot.
+      const submitted = savingContentRef.current === content || pendingOfflineSaveRef.current ||
+        (existing?.content === content && existing.recoveryOnly === false)
       await putDraft({
         owner: draftOwner,
         date: forDate,
         content,
+        recoveryOnly: !autoSaveRef.current && !submitted,
         baseFileId: fileIdRef.current,
         baseVersion: baseVersionRef.current,
         baseContent: baseContentRef.current,
@@ -1427,7 +1434,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       }
       return false
     }
-  }, [draftOwner, baseVersionRef, savedTextRef, savingRef, textRef, isOnline])
+  }, [draftOwner, baseVersionRef, savedTextRef, savingRef, textRef, isOnline, autoSaveRef, pendingOfflineSaveRef])
 
   const flushLocalDraft = useCallback((options?: { force?: boolean }): Promise<boolean> => {
     if (draftTimerRef.current !== null) {
@@ -1463,6 +1470,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               owner: draftOwner,
               date: forDate,
               content: expectedCleanText,
+              recoveryOnly: !autoSave,
               baseFileId: fileIdRef.current,
               baseVersion: baseVersionRef.current,
               baseContent: baseContentRef.current,
@@ -1492,7 +1500,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       window.clearTimeout(timer)
       if (draftTimerRef.current === timer) draftTimerRef.current = null
     }
-  }, [date, draftOwner, isDirty, loading, hasConflict, isComposing, editorLockUnavailable, text, cancelPendingDraftWrite, persistLocalDraft, isOnline, pendingOfflineSaveRef, textRef])
+  }, [date, draftOwner, isDirty, loading, hasConflict, isComposing, editorLockUnavailable, text, cancelPendingDraftWrite, persistLocalDraft, isOnline, autoSave, textRef])
 
   // Flush the 350ms debounced local draft immediately when the tab is hidden or
   // leaving so keystrokes typed in the last moments are still recovered locally.
@@ -1783,7 +1791,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           if (currentDateRef.current !== date) reportBackgroundSaveError(date, e)
           return false
         }
-        applySaveError(e, explicit)
+        if (navigator.onLine || autoSaveRef.current || textRef.current === currentText) applySaveError(e, explicit)
         return false
       } finally {
         if (dateGenerationRef.current === dateGeneration) {
@@ -1872,6 +1880,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           const checkpointTime = nextDraftCheckpointTime()
           const checkpointPromise = putDraft({
             owner: draftOwner,
+            recoveryOnly: false,
             date: leavingDate,
             content: latestText,
             baseFileId: origFileId,
@@ -1923,6 +1932,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         const checkpointPromise = draftOwner && checkpointTime !== undefined
           ? putDraft({
               owner: draftOwner,
+              recoveryOnly: false,
               date: leavingDate,
               content: latestText,
               baseFileId: origFileId,
@@ -2518,6 +2528,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
 
   const handleDiscardClick = () => {
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
+    const reloadSavedEntry = pendingOfflineSaveRef.current || laggingLocalBaseRef.current
     cancelPendingDraftWrite()
     draftMayExistRef.current = false
     clearedConflictRef.current = false
@@ -2530,7 +2541,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setAutoSavePausedValue(false)
     setStatus('')
     if (draftOwner) deleteDraft(date, draftOwner).catch(() => setDraftWriteFailed(true))
-    if (pendingOfflineSaveRef.current) {
+    if (reloadSavedEntry) {
       setPendingOfflineSave(false)
       // A restored draft's base may lag the latest cached entry — reload it.
       const capturedDate = date
@@ -2927,10 +2938,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     : savePhase === 'error' ? t.entry.saveFailed
     : savePhase === 'paused' ? t.entry.autoSavePaused
     : savePhase === 'waiting' && !autoSave ? t.common.unsaved
-    : savePhase === 'saved' ? t.common.saved
+    : savePhase === 'saved' ? (demoMode ? t.demo.saved : t.common.saved)
     : ''
 
-  const saveStatusVisible = saveStatusText !== '' && savePhase !== 'saved'
+  const saveStatusVisible = saveStatusText !== '' && (savePhase !== 'saved' || (demoMode && status === savedStatus))
   const statusTone = status === t.entry.failedToRefresh
     || status === t.entry.deleteFailed
     || status === t.entry.saveFailed

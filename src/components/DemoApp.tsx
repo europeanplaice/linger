@@ -22,7 +22,8 @@ import { recollectionRandomCandidates } from '../utils/recollectionDates'
 import { recollectionHint } from '../utils/recollectionHint'
 import { weightedOrder } from '../utils/serendipityWeights'
 import { clearSeen, loadSeen } from '../utils/serendipitySeen'
-import { buildIndex, findSimilar, search as searchTfIdf, sharedTokens, updateIndex, type TfIdfDoc, type TfIdfIndex } from '../utils/tfidf'
+import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
+import { buildIndex, findSimilar, sharedTokens, updateIndex, type TfIdfDoc, type TfIdfIndex } from '../utils/tfidf'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
@@ -30,6 +31,69 @@ interface DemoEntryRecord {
   content: string
   version: number
   modifiedTime: string
+}
+
+type DemoAction = 'exit' | 'setup' | 'reset'
+
+interface DemoConfirmation {
+  action: DemoAction
+  entries: { date: string; content: string }[]
+}
+
+function DemoLeaveDialog({ action, entries, onCancel, onConfirm }: DemoConfirmation & {
+  onCancel: () => void
+  onConfirm: () => void
+}) {
+  const { t } = useI18n()
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  const [copyState, setCopyState] = useState<'idle' | 'pending' | 'copied' | 'failed'>('idle')
+  const text = entries.length === 1 ? entries[0].content
+    : entries.map(entry => `${entry.date}\n${entry.content}`).join('\n\n')
+
+  useEffect(() => {
+    const dialog = dialogRef.current!
+    dialog.showModal()
+    return () => { if (dialog.open) dialog.close() }
+  }, [])
+
+  async function copyEntries() {
+    setCopyState('pending')
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopyState('copied')
+    } catch {
+      setCopyState('failed')
+    }
+  }
+
+  return (
+    <dialog ref={dialogRef} className="export-confirm-dialog demo-leave-dialog"
+      aria-labelledby="demo-leave-title" aria-describedby="demo-leave-help"
+      onCancel={event => { event.preventDefault(); onCancel() }}>
+      <h3 className="export-confirm-title" id="demo-leave-title">{t.demo.leaveTitle}</h3>
+      <p className="export-confirm-desc" id="demo-leave-help">{t.demo.leaveHelp}</p>
+      {text && (
+        <>
+          <button type="button" className="export-confirm-cancel" onClick={copyEntries} disabled={copyState === 'pending'}>
+            {t.demo.copyEntries(entries.length)}
+          </button>
+          <div role="status" className="export-confirm-desc">
+            {copyState === 'copied' && t.entry.copiedToClipboard}
+            {copyState === 'failed' && t.demo.copyFailed}
+          </div>
+          {copyState === 'failed' && (
+            <textarea readOnly aria-label={t.demo.copyEntries(entries.length)} value={text} onFocus={event => event.target.select()} />
+          )}
+        </>
+      )}
+      <div className="export-confirm-actions">
+        <button type="button" className="export-confirm-cancel" onClick={onCancel}>{t.common.cancel}</button>
+        <button type="button" className="export-confirm-start" disabled={copyState === 'pending'} onClick={onConfirm}>
+          {action === 'reset' ? t.demo.discardAndReset : action === 'setup' ? t.demo.discardAndStart : t.demo.discardAndExit}
+        </button>
+      </div>
+    </dialog>
+  )
 }
 
 function buildEntryMap(entries: { date: string; content: string }[], timestamp: string): Map<string, DemoEntryRecord> {
@@ -107,6 +171,8 @@ export function DemoApp({
   const touchedDatesRef = useRef(new Set<string>())
   const milestonesTouchedRef = useRef(false)
   const [hasUserChanges, setHasUserChanges] = useState(false)
+  const [confirmation, setConfirmation] = useState<DemoConfirmation | null>(null)
+  const mainRef = useRef<HTMLElement>(null)
 
   const tfidfIndexRef = useRef<TfIdfIndex | null>(null)
   if (tfidfIndexRef.current === null) {
@@ -260,6 +326,7 @@ export function DemoApp({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      if (confirmation) return
       if (!e.repeat) {
         if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
           e.preventDefault()
@@ -310,7 +377,7 @@ export function DemoApp({
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [baseToday, selectDate, toggleTheme, toggleFont, openSidebar])
+  }, [baseToday, selectDate, toggleTheme, toggleFont, openSidebar, confirmation])
 
   const getContent = useCallback(async (date: string): Promise<LoadedDiaryEntry | null> => {
     const record = entriesRef.current.get(date)
@@ -352,19 +419,14 @@ export function DemoApp({
   }, [])
 
   const handleSearch = useCallback(async (query: string): Promise<SearchResult> => {
-    const idx = tfidfIndexRef.current
-    if (!idx) return { results: [], unindexedCount: 0, totalCount: 0 }
-    const contents = new Map<string, string>()
-    entriesRef.current.forEach((record, date) => {
-      contents.set(date, record.content)
-    })
-    const hits = searchTfIdf(idx, query, 30, contents)
-    return {
-      results: hits.map(h => ({ date: h.date, snippet: h.snippet })),
-      unindexedCount: 0,
-      totalCount: entriesRef.current.size,
+    const terms = query.trim().split(/\s+/).filter(Boolean)
+    const found = new Map<string, { snippet: string; text: string }>()
+    for (const [date, { content }] of entriesMap) {
+      const snippet = localMatchSnippet(content, terms)
+      if (snippet !== null) found.set(date, { snippet, text: content })
     }
-  }, [])
+    return { ...rankSearchResults(found, terms, query), unindexedCount: 0 }
+  }, [entriesMap])
 
   const handleExport = useCallback(async (
     exportDates: string[],
@@ -496,6 +558,26 @@ export function DemoApp({
     setResetCounter(c => c + 1)
   }, [language, baseToday, onEditorDirtyChange, navigateDateUrl])
 
+  function finishDemo(action: DemoAction) {
+    setConfirmation(null)
+    if (action === 'reset') handleResetDemo()
+    else if (action === 'setup') onExitDemo({ startSetup: true })
+    else onExitDemo()
+  }
+
+  function requestAction(action: DemoAction) {
+    if (!hasUserChanges && !editorDirty) return finishDemo(action)
+    const edited = new Set(touchedDatesRef.current)
+    if (editorDirty) edited.add(selectedDate)
+    // Include the current unsaved text without persisting demo data anywhere.
+    const current = mainRef.current?.querySelector<HTMLTextAreaElement>('textarea.editor-textarea')?.value
+    const entries = Array.from(edited).sort().flatMap(date => {
+      const content = date === selectedDate && editorDirty ? current : entriesMap.get(date)?.content
+      return content ? [{ date, content }] : []
+    })
+    setConfirmation({ action, entries })
+  }
+
   const dates = useMemo(() => Array.from(entriesMap.keys()).sort().reverse(), [entriesMap])
   const datesSet = useMemo(() => new Set(dates), [dates])
   const hint = useMemo(() => recollectionHint(dates, baseToday), [dates, baseToday])
@@ -527,6 +609,9 @@ export function DemoApp({
         {t.app.skipToMainContent}
       </a>
       <div className="demo-shell">
+        {confirmation && (
+          <DemoLeaveDialog {...confirmation} onCancel={() => setConfirmation(null)} onConfirm={() => finishDemo(confirmation.action)} />
+        )}
         <div className="demo-banner" role="region" aria-label={t.demo.bannerLabel}>
           <div className="demo-banner-info">
             <span className="demo-badge">{t.demo.badge}</span>
@@ -537,7 +622,7 @@ export function DemoApp({
               <button
                 type="button"
                 className="demo-banner-btn demo-banner-reset"
-                onClick={handleResetDemo}
+                onClick={() => requestAction('reset')}
               >
                 <RotateCcw size={13} strokeWidth={2} aria-hidden="true" />
                 {t.demo.reset}
@@ -546,14 +631,14 @@ export function DemoApp({
             <button
               type="button"
               className="demo-banner-cta"
-              onClick={() => onExitDemo({ startSetup: true })}
+              onClick={() => requestAction('setup')}
             >
               {t.demo.startUsing}
             </button>
             <button
               type="button"
               className="demo-banner-btn"
-              onClick={() => onExitDemo()}
+              onClick={() => requestAction('exit')}
             >
               {t.demo.exit}
             </button>
@@ -655,8 +740,8 @@ export function DemoApp({
                   onExport={handleExport}
                   onImport={handleImport}
                   onClose={() => setSettingsOpen(false)}
-                  onSignOut={() => onExitDemo()}
-                  onStartSignUp={() => onExitDemo({ startSetup: true })}
+                  onSignOut={() => requestAction('exit')}
+                  onStartSignUp={() => requestAction('setup')}
                   milestones={milestones}
                   onMilestoneAdd={addMilestone}
                   onMilestoneUpdate={updateMilestone}
@@ -695,7 +780,7 @@ export function DemoApp({
               </Suspense>
             )}
           </AnimatePresence>
-          <main className="main" id="main-content" tabIndex={-1}>
+          <main ref={mainRef} className="main" id="main-content" tabIndex={-1}>
             <EntryEditor
               key={`demo:${resetCounter}:${editorGeneration}`}
               demoMode

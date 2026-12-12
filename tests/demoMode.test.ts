@@ -54,6 +54,7 @@ test.describe('demo mode', () => {
     const resetBtn = banner.getByRole('button', { name: 'Reset' })
     await expect(resetBtn).toBeVisible()
     await resetBtn.click()
+    await page.getByRole('button', { name: 'Discard and reset' }).click()
     await expect(editor).toHaveCount(1)
     await expect(editor).toHaveValue(/Poured a cup of coffee by the window/)
     await expect(resetBtn).toHaveCount(0)
@@ -69,6 +70,48 @@ test.describe('demo mode', () => {
     // Returns to PasskeyGate setup view
     await expect(page.getByRole('heading', { name: 'Start using Linger' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Connect Google Drive' })).toBeVisible()
+  })
+
+  test('copies edited days including the open unsaved text before leaving on mobile', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: async (text: string) => { document.body.dataset.copied = text },
+      } })
+    })
+    await page.goto(`${baseUrl}/ja/?demo=1`)
+    const editor = page.locator('textarea.editor-textarea')
+    await editor.fill('最初の編集')
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(page.getByText('デモ内に一時保存')).toBeVisible()
+    await page.getByRole('button', { name: '前の日', exact: true }).click()
+    await expect(editor).toHaveValue(/川沿い/)
+    await editor.fill('書きかけ')
+    await page.getByRole('button', { name: '終了', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '編集した日記をコピー（2件）' }).click()
+    await expect(dialog).toContainText('クリップボードにコピーしました')
+    await expect(page.locator('body')).toHaveAttribute('data-copied', /^\d{4}-\d{2}-\d{2}\n書きかけ\n\n\d{4}-\d{2}-\d{2}\n最初の編集$/)
+    await page.keyboard.press('Escape')
+    await expect(editor).toHaveValue('書きかけ')
+    await page.getByRole('button', { name: '終了', exact: true }).click()
+    await dialog.getByRole('button', { name: '破棄して終了' }).click()
+    await expect(page.getByRole('region', { name: 'デモモード' })).toHaveCount(0)
+  })
+
+  test('ignores impossible dates on load and hash change, and accepts leap days', async ({ page }) => {
+    await page.goto(`${baseUrl}/ja/?demo=1#2026-02-31`)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue(/朝のコーヒーを淹れた/)
+    const search = page.getByRole('searchbox')
+    await search.fill('ログイン')
+    await expect(page.locator('.search-result-header')).toHaveText('1件')
+    await search.fill('川沿い')
+    await expect(page.locator('.search-result-header')).toHaveText('4件')
+    await page.evaluate(() => { location.hash = '2024-02-29' })
+    await expect(page.locator('.entry-date-text').last()).toContainText('2月29日')
+    await page.evaluate(() => { location.hash = '2025-02-29' })
+    await page.waitForLoadState('domcontentloaded')
+    await expect(page.locator('.entry-date-text').last()).toContainText('2月29日')
   })
 
   test('supports direct ?demo=1 entry and Japanese demo entry from /ja/', async ({ page }) => {

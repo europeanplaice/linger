@@ -331,6 +331,7 @@ describe('useDiary search ranking', () => {
       owner: 'user@example.com',
       date: '2024-02-01',
       content: 'offline edit',
+      recoveryOnly: false,
       baseVersion: null,
       baseContent: null,
       savedAt: 1,
