@@ -7246,3 +7246,67 @@ dialog:not([open]) {
     min-height: 36px;
   }
 }
+
+.s3-maintenance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 0.65rem;
+  padding: 0.25rem var(--settings-pad, 1.5rem) 0.75rem;
+  color: var(--text-muted);
+  font-size: var(--font-size-ui-sm);
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+.s3-maintenance p, .s3-maintenance dl, .s3-maintenance dd { margin: 0; }
+.s3-maintenance dl, .s3-day-list, .s3-maintenance pre { width: 100%; }
+.s3-maintenance dl > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  padding-block: 0.25rem;
+  border-block-end: 1px solid var(--border);
+}
+.s3-maintenance dd, .s3-maintenance strong { color: var(--text); }
+.s3-maintenance .s3-date-list {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  max-height: 6rem;
+  overflow: auto;
+}
+.s3-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.s3-maintenance .settings-action-btn { white-space: normal; min-height: 2.5rem; }
+.s3-maintenance select, .s3-maintenance pre {
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--sidebar-bg);
+  color: var(--text);
+  font: inherit;
+  padding: 0.5rem;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+}
+.s3-maintenance pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-ui);
+  line-height: 1.8;
+  max-height: 35vh;
+  overflow: auto;
+}
+.s3-day-list { max-height: 14rem; overflow: auto; }
+.s3-day-list input { accent-color: var(--accent); width: 1.15rem; height: 1.15rem; }
+.s3-day-list button {
+  flex: 1;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  padding: 0.7rem 0.4rem;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+}
+.s3-day-list button[aria-pressed=true], .s3-day-list button:hover { background: var(--selected-bg); }
+.s3-day-list button span { float: right; color: var(--text-muted); }
+.s3-replace-warning { color: var(--danger); }

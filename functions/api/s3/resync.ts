@@ -1,3 +1,4 @@
+import { isValidS3Settings } from '../../_shared/s3Settings'
 import type { Env, Data } from '../../_shared/session'
 import { jsonResponse } from '../../_shared/session'
 import { forwardS3Backup } from '../../_shared/s3BackupRequest'
@@ -24,6 +25,16 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async context => 
         return jsonResponse({ error: 'Invalid dates' }, 400)
       }
       dates = [...new Set(rawDates)]
+      const expected = (parsed.value as Record<string, unknown>).expected
+      if (expected !== undefined) {
+        const target = { ...(expected as object), enabled: true }
+        const folderId = (expected as { folderId?: unknown } | null)?.folderId
+        if (!isValidS3Settings(target) || typeof folderId !== 'string' || !folderId) {
+          return jsonResponse({ error: 'Invalid backup destination' }, 400)
+        }
+        const { bucket, region, roleArn } = target
+        return forwardS3Backup(context, { kind: 'start', dates, expected: { bucket, region, roleArn, folderId } })
+      }
     }
   }
   return forwardS3Backup(context, dates ? { kind: 'start', dates } : { kind: 'start' })

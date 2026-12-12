@@ -30,3 +30,12 @@ it.each([
   expect((await send(body, backup)).status).toBe(400)
   expect(backup).not.toHaveBeenCalled()
 })
+
+it('accepts only known failure categories for unsuccessful dates', async () => {
+  const backup = vi.fn(async () => Response.json({ ok: true }))
+  expect((await send({ id, outcomes: [true, false], reasons: [null, 'denied'] }, backup)).ok).toBe(true)
+  for (const reasons of [['auth', null], [null], [null, 'Private text'], [null, { code: 'timeout' }]]) {
+    expect((await send({ id, outcomes: [true, false], reasons }, backup)).status).toBe(400)
+  }
+  expect(backup).toHaveBeenCalledTimes(1)
+})

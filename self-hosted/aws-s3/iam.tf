@@ -46,6 +46,24 @@ data "aws_iam_policy_document" "s3_access" {
 
   statement {
     effect    = "Allow"
+    actions   = ["s3:GetObjectVersion"]
+    resources = ["${aws_s3_bucket.diary.arn}/diary-*.txt"]
+  }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["s3:ListBucketVersions"]
+    resources = [aws_s3_bucket.diary.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "s3:prefix"
+      values   = ["diary-"]
+    }
+  }
+
+  statement {
+    effect    = "Allow"
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.diary.arn]
   }

@@ -1,10 +1,11 @@
+import { isS3Failure, type S3Failure } from './s3'
 import type { Env, SessionData } from './session'
 import { jsonResponse, saveSession } from './session'
 import { ensureFolder, listEntries, writeJsonFile } from './drive'
 import {
   DIARY_FILENAME_RE, S3_SETTINGS_FILE_NAME, finishBackfill, isBackfillRunActive,
   isValidS3Settings, loadS3SettingsRecord, recordBrowserResult,
-  writeBackfillProgress, type S3SettingsRecord,
+  writeBackfillProgress, type S3SettingsRecord, type S3Destination,
 } from './s3Settings'
 import type { S3BackupOperation } from './s3Workflow'
 import type { DiarySyncChange } from '../../src/types'
@@ -26,6 +27,7 @@ function backfillProgressEvent(record: S3SettingsRecord): DiarySyncChange {
       total: bp.total,
       done: bp.done,
       failed: [...bp.failed],
+      reasons: bp.reasons,
       ...(bp.finishedAt ? { finishedAt: bp.finishedAt } : {}),
       ...(bp.updatedAt ? { updatedAt: bp.updatedAt } : {}),
     } : null,
@@ -34,11 +36,32 @@ function backfillProgressEvent(record: S3SettingsRecord): DiarySyncChange {
   }
 }
 
-async function beginBackfill(token: string, sessionId: string, session: SessionData, env: Env, record: S3SettingsRecord, dates?: string[]): Promise<void> {
+async function beginBackfill(token: string, sessionId: string, session: SessionData, env: Env, record: S3SettingsRecord, dates?: string[], repairTarget?: S3Destination): Promise<void> {
   const scope = dates ?? (await listEntries(token, sessionId, session, env))
     .flatMap(meta => { const date = meta.name.match(DIARY_FILENAME_RE)?.[1]; return date ? [date] : [] })
   const remaining = [...new Set(scope)]
-  await writeBackfillProgress(token, record, { total: remaining.length, done: 0, failed: [], remaining })
+  // Scoped repairs must not dismiss unrelated failures. Carry those dates
+  // forward as already attempted, never add them to the upload queue.
+  const failed: string[] = []
+  const reasons: Record<string, S3Failure> = {}
+  if (repairTarget) {
+    const selected = new Set(remaining)
+    const { backfillProgress, lastSyncError, lastSyncErrorDate } = record.status
+    for (const date of backfillProgress?.failed ?? []) {
+      if (selected.has(date)) continue
+      failed.push(date)
+      const reason = backfillProgress?.reasons?.[date]
+      if (isS3Failure(reason)) reasons[date] = reason
+    }
+    if (lastSyncError && lastSyncErrorDate && !selected.has(lastSyncErrorDate) && !failed.includes(lastSyncErrorDate)) {
+      failed.push(lastSyncErrorDate)
+      if (isS3Failure(lastSyncError)) reasons[lastSyncErrorDate] = lastSyncError
+    }
+  }
+  await writeBackfillProgress(token, record, {
+    total: remaining.length + failed.length, done: failed.length, failed, remaining,
+    ...(repairTarget ? { repairTarget, reasons } : {}),
+  })
   if (!remaining.length) await finishBackfill(token, record, 0, [], 'Backfill')
 }
 
@@ -112,6 +135,11 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     return jsonResponse({ error: 'S3 backup is not enabled' }, 400)
   }
   const progress = record.status.backfillProgress
+  const expected = operation.kind === 'start' ? operation.expected : progress?.repairTarget
+  if (expected && operation.kind !== 'reconcile' && (expected.folderId !== record.folderId ||
+      expected.bucket !== record.config.bucket || expected.region !== record.config.region || expected.roleArn !== record.config.roleArn)) {
+    return jsonResponse({ error: 'Backup destination changed' }, 409)
+  }
   if (operation.kind === 'finish') {
     if (!lease || lease.folderId !== record.folderId || lease.config.bucket !== record.config.bucket ||
         lease.config.roleArn !== record.config.roleArn || lease.config.region !== record.config.region) {
@@ -124,12 +152,18 @@ export async function executeS3Backup(token: string, sessionId: string, session:
       }
       const remaining = progress.remaining.slice(lease.dates.length)
       const failed = [...progress.failed, ...lease.dates.filter((_, i) => !operation.outcomes[i])]
-      if (!remaining.length) await finishBackfill(token, record, progress.total, failed, 'Backfill')
-      else await writeBackfillProgress(token, record, { ...progress, remaining, failed, done: progress.done + lease.dates.length })
+      const reasons = { ...progress.reasons }
+      operation.reasons?.forEach((reason, i) => {
+        if (reason) reasons[lease.dates[i]] = reason
+      })
+      if (!remaining.length) await finishBackfill(token, record, progress.total, failed, 'Backfill', reasons, progress.repairTarget)
+      else await writeBackfillProgress(token, record, { ...progress, remaining, failed, reasons, done: progress.done + lease.dates.length })
       await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
     } else {
       const date = lease.dates[0]
-      await recordBrowserResult(token, record, date, operation.outcomes[0])
+      const previousStatus = record.status
+      await recordBrowserResult(token, record, date, operation.outcomes[0], operation.reasons?.[0])
+      if (record.status !== previousStatus) await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
       await emitDiaryEvent(env, session.user_id, { type: 'S3_STATUS_UPDATED', date })
     }
     await store.write(null)
@@ -137,7 +171,7 @@ export async function executeS3Backup(token: string, sessionId: string, session:
   }
   const reserve = async (dates: string[], checkpoint?: BrowserTransfer['checkpoint']) => {
     if (dates.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date))) return jsonResponse({ error: 'Invalid backup date' }, 400)
-    const transfer = { id: crypto.randomUUID(), config: record.config, folderId: record.folderId, dates, expiresAt: Date.now() + 120_000, checkpoint }
+    const transfer = { repairOnly: !!(checkpoint && progress?.repairTarget), id: crypto.randomUUID(), config: record.config, folderId: record.folderId, dates, expiresAt: Date.now() + 120_000, checkpoint }
     await store.write(transfer)
     return jsonResponse(transfer)
   }
@@ -149,10 +183,11 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     }
     // Old progress without a resumable scope is unsafe. Rebuild from Drive rather
     // than declaring unseen entries complete.
+    if (!progress.remaining && progress.repairTarget) return jsonResponse({ error: 'Incomplete repair scope' }, 409)
     if (!progress.remaining) {
       await beginBackfill(token, sessionId, session, env, record)
     } else if (!progress.remaining.length) {
-      await finishBackfill(token, record, progress.total, progress.failed, 'Backfill')
+      await finishBackfill(token, record, progress.total, progress.failed, 'Backfill', progress.reasons, progress.repairTarget)
     } else {
       return reserve(progress.remaining.slice(0, 6), { done: progress.done, updatedAt: progress.updatedAt })
     }
@@ -163,11 +198,11 @@ export async function executeS3Backup(token: string, sessionId: string, session:
   if (operation.kind === 'retry') {
     const failed = progress?.failed ?? []
     if (!failed.length) return jsonResponse({ error: 'No failed entries to retry' }, 400)
-    await beginBackfill(token, sessionId, session, env, record, failed)
+    await beginBackfill(token, sessionId, session, env, record, failed, progress?.repairTarget)
     await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
     return jsonResponse({ ok: true, retrying: failed.length })
   }
-  await beginBackfill(token, sessionId, session, env, record, operation.dates)
+  await beginBackfill(token, sessionId, session, env, record, operation.dates, expected)
   await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
   return jsonResponse({ ok: true })
 }

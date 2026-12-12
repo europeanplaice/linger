@@ -41,6 +41,27 @@ not switch to a server proxy. A closed tab can leave a reservation for up to
 two minutes. Reopen the app and unlock the same account on the same device to
 resume pending edits. A full resync covers existing Drive files only.
 
+## Checking and restoring backups
+
+In Settings → S3 backup, **Check integrity** compares Drive file IDs and
+versions with S3 metadata. It does not compare the text byte by byte. Repair
+uploads only missing or outdated entries. Review duplicate dates and identity
+conflicts manually. Full resync also includes legacy `.md` dates.
+
+**Find entries missing from Drive** works with the original permissions.
+**Browse deleted entries and versions** requires the updated IAM policy in
+`iam.tf`. Review and apply the Terraform changes in the original working
+directory to grant `s3:ListBucketVersions` for the `diary-` prefix and
+`s3:GetObjectVersion` for diary files. These permissions do not allow
+permanent deletion of older versions.
+
+Select a date and version to preview it. Replacing an existing Drive entry
+requires explicit confirmation and stops if the file changed after preview.
+Bulk restore creates missing entries using the latest available text for each
+selected date, including the last saved text before deletion. Keep the tab
+open until the results appear. If Drive succeeded but S3 sync failed, retry
+the backup instead of repeating the restore.
+
 ## Prerequisites
 
 - An AWS account, and credentials for it available to Terraform (`AWS_PROFILE`,

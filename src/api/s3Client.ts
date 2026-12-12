@@ -48,8 +48,7 @@ export async function assumeRoleWithWebIdentity(idToken: string, roleArn: string
   })
 
   if (!resp.ok) {
-    // Provider error bodies can echo request details; retain status only.
-    throw new S3Error(resp.status, `STS AssumeRoleWithWebIdentity failed (HTTP ${resp.status})`)
+    throw s3ResponseError('AssumeRoleWithWebIdentity', resp.status, await resp.text())
   }
 
   const data = await resp.json() as {
@@ -200,6 +199,8 @@ export interface PutObjectIfNewerOptions {
   // to a single If-None-Match PUT. The hint only changes the request count, never the
   // outcome — a 412/404 flips the path the other way.
   expectExisting?: boolean
+  initialHead?: HeadObjectResult
+  repairOnly?: boolean
 }
 
 export async function putObjectIfNewer(
@@ -222,8 +223,12 @@ export async function putObjectIfNewer(
     if (expectExisting) {
       // Update path: read the current state once, then reassert our version with
       // If-Match so a concurrent write can't slip in between the read and the write.
-      const head = await headObject(creds, bucket, region, key)
+      const head = attempt === 0 && options?.initialHead ? options.initialHead : await headObject(creds, bucket, region, key)
       if (head) {
+        if (options?.repairOnly && (!head.version || !/^\d+$/.test(head.version) || head.fileId !== options.fileId ||
+            (head.version !== version && isAtLeast(head.version, version)))) {
+          throw new S3Error(409, 'Backup identity changed')
+        }
         if (head.version && (!options?.fileId || head.fileId === options.fileId) && isAtLeast(head.version, version)) return
         if (!head.etag) throw new S3Error(409, 'Missing ETag. Check S3 CORS settings.')
         try {
@@ -309,9 +314,11 @@ export async function listObjectKeys(creds: AssumedCredentials, bucket: string, 
 // null when the object doesn't exist; any other error (403, network failure, …) is
 // thrown rather than treated as a miss, so a caller can't mistake "can't tell" for
 // "absent".
-export async function getObjectContent(creds: AssumedCredentials, bucket: string, region: string, key: string): Promise<string | null> {
+export async function getObjectContent(creds: AssumedCredentials, bucket: string, region: string, key: string, versionId?: string): Promise<string | null> {
   const client = s3Client(creds, region)
-  const resp = await client.fetch(objectUrl(bucket, region, key), { method: 'GET', ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
+  const url = new URL(objectUrl(bucket, region, key))
+  if (versionId) url.searchParams.set('versionId', versionId)
+  const resp = await client.fetch(url.href, { method: 'GET', ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
   if (resp.status === 404) return null
   if (!resp.ok) {
     throw s3ResponseError('GetObject', resp.status, await resp.text())
@@ -324,5 +331,53 @@ export async function deleteObject(creds: AssumedCredentials, bucket: string, re
   const resp = await client.fetch(objectUrl(bucket, region, key), { method: 'DELETE', headers: etag ? { 'If-Match': etag } : {}, ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
   if (!resp.ok && resp.status !== 404) {
     throw s3ResponseError('DeleteObject', resp.status, await resp.text())
+  }
+}
+
+export interface S3Version {
+  key: string
+  versionId: string
+  modified: string
+  latest: boolean
+  deleted: boolean
+}
+
+// A page may split the versions of one key. Both markers are opaque and must
+// be passed back together. Never present a partial history as complete.
+export async function listObjectVersions(creds: AssumedCredentials, bucket: string, region: string): Promise<S3Version[]> {
+  const client = s3Client(creds, region)
+  const result: S3Version[] = []
+  const params = new URLSearchParams({ versions: '', prefix: 'diary-' })
+  const invalid = () => new S3Error(502, 'Incomplete version listing')
+  const seen = new Set<string>()
+  while (true) {
+    creds.assertCurrent?.()
+    const res = await client.fetch(`${objectUrl(bucket, region, '')}?${params}`, {
+      method: 'GET', ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS),
+    })
+    if (!res.ok) throw s3ResponseError('ListObjectVersions', res.status, await res.text())
+    const root = new DOMParser().parseFromString(await res.text(), 'application/xml').documentElement
+    if (root.localName !== 'ListVersionsResult') throw invalid()
+    for (const row of root.children) {
+      if (row.localName !== 'Version' && row.localName !== 'DeleteMarker') continue
+      const key = row.querySelector('Key')?.textContent
+      const versionId = row.querySelector('VersionId')?.textContent
+      const modified = row.querySelector('LastModified')?.textContent
+      const latest = row.querySelector('IsLatest')?.textContent
+      if (!key || !versionId || !modified || !Number.isFinite(Date.parse(modified)) ||
+          (latest !== 'true' && latest !== 'false')) throw invalid()
+      if (/^diary-\d{4}-\d{2}-\d{2}\.txt$/.test(key)) {
+        result.push({ key, versionId, modified, latest: latest === 'true', deleted: row.localName === 'DeleteMarker' })
+      }
+    }
+    const truncated = root.querySelector('IsTruncated')?.textContent
+    if (truncated === 'false') return result
+    const key = root.querySelector('NextKeyMarker')?.textContent
+    const version = root.querySelector('NextVersionIdMarker')?.textContent
+    if (truncated !== 'true' || !key || !version) throw invalid()
+    params.set('key-marker', key)
+    params.set('version-id-marker', version)
+    if (seen.has(params.toString())) throw invalid()
+    seen.add(params.toString())
   }
 }

@@ -1,3 +1,4 @@
+import { driveDiaryName, type S3Failure } from './s3'
 import type { Env, SessionData } from './session'
 import { saveSession } from './session'
 import { ensureFolder, findJsonFile, readJsonFile, writeJsonFile, getEntryMeta, DriveError } from './drive'
@@ -25,7 +26,11 @@ export const S3_SETTINGS_NEGATIVE_CACHE_MS = 5 * 60 * 1000
 
 // Exact scope is persisted in Drive. A listing offset would skip or repeat
 // entries when the user creates or removes a file during an interrupted run.
+export type S3Destination = Omit<S3Config, 'enabled'> & { folderId: string }
+
 export interface BackfillProgress {
+  repairTarget?: S3Destination
+  reasons?: Record<string, import('./s3').S3Failure>
   total: number
   done: number
   failed: string[]
@@ -308,23 +313,25 @@ async function clearBackfillFailedDate(token: string, record: S3SettingsRecord, 
       delete rest.lastSyncErrorAt
       return rest
     }
-    return { ...current, backfillProgress: { ...bp, failed } }
+    const reasons = { ...bp.reasons }
+    delete reasons[date]
+    return { ...current, backfillProgress: { ...bp, failed, reasons } }
   })
 }
 
-export async function recordBrowserResult(token: string, record: S3SettingsRecord, date: string, ok: boolean) {
-  if (!ok) return recordMirrorFailure(token, record, 'S3 backup failed', date)
+export async function recordBrowserResult(token: string, record: S3SettingsRecord, date: string, ok: boolean, reason?: S3Failure | null) {
+  if (!ok) return recordMirrorFailure(token, record, reason ?? 'S3 backup failed', date)
   await recordMirrorSuccess(token, record, date)
   await clearBackfillFailedDate(token, record, date)
 }
 
-export const DIARY_FILENAME_RE = /^diary-(\d{4}-\d{2}-\d{2})\.txt$/
+export const DIARY_FILENAME_RE = driveDiaryName
 
 export async function writeBackfillProgress(token: string, record: S3SettingsRecord, progress: BackfillProgress): Promise<void> {
   await withFreshS3Status(token, record, current => ({ ...current, backfillProgress: { ...progress, updatedAt: new Date().toISOString() } }))
 }
 
-export async function finishBackfill(token: string, record: S3SettingsRecord, total: number, failed: string[], runLabel: string): Promise<void> {
+export async function finishBackfill(token: string, record: S3SettingsRecord, total: number, failed: string[], runLabel: string, reasons?: Record<string, S3Failure>, repairTarget?: S3Destination): Promise<void> {
   const finishedAt = new Date().toISOString()
   await withFreshS3Status(token, record, current => {
     if (failed.length === 0) {
@@ -342,7 +349,7 @@ export async function finishBackfill(token: string, record: S3SettingsRecord, to
     delete rest.lastSyncErrorDate
     return {
       ...rest,
-      backfillProgress: { total, done: total, failed, finishedAt, updatedAt: finishedAt },
+      backfillProgress: { total, done: total, failed, reasons, repairTarget, finishedAt, updatedAt: finishedAt },
       lastSyncError: `${runLabel}: ${failed.length} of ${total} entr${failed.length === 1 ? 'y' : 'ies'} failed to back up`,
       lastSyncErrorAt: finishedAt,
     }

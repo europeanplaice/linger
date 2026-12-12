@@ -1415,6 +1415,65 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
     await roleArnField(page).fill('arn:aws:iam::123456789012:role/linger-s3-self-hosted')
   }
 
+  test('checks metadata, previews an older version and restricts bulk restore to missing entries', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.route('**/src/api/s3Settings.ts', route => route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        export * from '/src/api/s3Settings.ts?real'
+        export const checkS3Backup = async () => ({
+          checkedAt: Date.now(), total: 4, synced: 1, missing: ['2026-01-01'], stale: ['2026-01-02'], conflicts: ['2026-01-03'], onlyS3: []
+        })
+        export const repairS3Backup = async () => fetch('/fixtures/s3/repair', { method: 'POST' })
+        export const loadS3History = async () => ({ scope: {}, days: [1, 2, 3].map(i => ({
+          date: '2026-01-0' + i, existing: i === 1, deleted: i === 2,
+          versions: [2, 1].map(n => ({ versionId: String(n), modified: '2026-01-0' + n + 'T05:00:00Z' }))
+        })) })
+        export const previewS3Version = async (_, day, version) => ({
+          date: day.date, base: day.existing ? { id: 'file', version: '3' } : null, content: 'Diary version ' + version.versionId,
+        })
+        export const restoreS3Preview = async data => {
+          await fetch('/fixtures/s3/restore', { method: 'POST', body: JSON.stringify([data.date, data.content]) })
+          return null
+        }
+      `,
+    }))
+    const restored: string[][] = []
+    let repaired = false
+    await page.route('**/fixtures/s3/restore', route => {
+      restored.push(route.request().postDataJSON())
+      return route.fulfill({ json: {} })
+    })
+    await page.route('**/fixtures/s3/repair', route => {
+      repaired = true
+      return route.fulfill({ json: {} })
+    })
+    await routeS3(page, { initial: { enabled: true, roleArn: 'arn:aws:iam::123456789012:role/x', bucket: 'my-bucket', region: 'us-east-1' } })
+    await loadHarness(page)
+    await render(page, { subview: 'S3 backup' })
+    await page.getByRole('button', { name: 'Check integrity' }).click()
+    await page.getByRole('button', { name: 'Repair missing or outdated backups (2)' }).click()
+    await expect.poll(() => repaired).toBe(true)
+    await page.getByRole('button', { name: 'Browse deleted entries and versions' }).click()
+    await expect(page.getByText('Deleted in S3')).toBeVisible()
+    await expect(page.getByRole('checkbox', { name: /Select for bulk restore/ })).toHaveCount(2)
+    await page.getByRole('button', { name: /2026-01-01/ }).click()
+    await page.getByRole('combobox', { name: '2026-01-01' }).selectOption('1')
+    await page.getByRole('button', { name: 'Preview', exact: true }).click()
+    await expect(page.getByText('Diary version 1')).toBeVisible()
+    expect(restored).toEqual([])
+    await page.getByRole('button', { name: 'Replace with this version' }).scrollIntoViewIfNeeded()
+    await page.screenshot({ path: test.info().outputPath('restore-mobile.png') })
+    await page.getByRole('button', { name: 'Replace with this version' }).click()
+    await expect(page.getByText('Restored to Drive (1).')).toBeVisible()
+    for (const date of ['2026-01-02', '2026-01-03']) {
+      await page.getByRole('checkbox', { name: 'Select for bulk restore ' + date }).check()
+    }
+    await page.getByRole('button', { name: 'Restore selected (2)' }).click()
+    await expect(page.getByText('Restored to Drive (2).')).toBeVisible()
+    expect(restored).toEqual([['2026-01-01', 'Diary version 1'], ['2026-01-02', 'Diary version 2'], ['2026-01-03', 'Diary version 2']])
+  })
+
   test('loads existing settings into the form on open', async ({ page }) => {
     await loadHarness(page)
     await routeS3(page, {

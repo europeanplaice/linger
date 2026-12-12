@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BackfillProgress } from '../types'
 import { continueS3Backfill, loadS3Settings } from '../api/s3Settings'
+import { s3Failure } from '../api/s3Errors'
 import { TokenExpiredError } from '../api/driveEntries'
 
 const BACKFILL_POLL_CONNECTED_MS = 30_000
@@ -56,7 +57,15 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
     if (continuation.current) return
     const pending = continueS3Backfill(progress)
     continuation.current = pending
-    try { await pending } finally { continuation.current = null }
+    try {
+      await pending
+    } catch (error) {
+      if (lastProgress.current === progress && !(error instanceof TokenExpiredError)) {
+        setLastSyncError(s3Failure(error))
+        setLastSyncErrorAt(new Date().toISOString())
+      }
+      throw error
+    } finally { continuation.current = null }
   }, [])
 
   useEffect(() => {

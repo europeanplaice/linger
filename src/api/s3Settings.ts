@@ -1,19 +1,21 @@
+import { driveDiaryName, S3Error, type S3Failure } from '../../functions/_shared/s3'
+import { s3Failure, S3TransferBusyError, S3TransferError } from './s3Errors'
 import type { BackfillProgress, S3Settings, S3EntryStatusResult } from '../types'
 import { accountRequest, getAccountSnapshot } from '../lib/accountSession'
 import { getIdToken } from '../lib/oauthCredentials'
 import { apiFetch, checkEntryMetadata, getEntryByDate, listEntries, resolveCurrentFolderId, saveEntry, SaveConflictError, TokenExpiredError } from './driveEntries'
 import {
-  assumeRoleWithWebIdentity, deleteObject, describeError, getObjectContent, headObject, isAtLeast,
-  listObjectKeys, putObject, putObjectIfNewer, type AssumedCredentials,
+  assumeRoleWithWebIdentity, deleteObject, getObjectContent, headObject, isAtLeast,
+  listObjectKeys, listObjectVersions, type S3Version, putObject, putObjectIfNewer, type AssumedCredentials,
 } from './s3Client'
 
 export { TokenExpiredError }
-export class S3TransferBusyError extends Error {}
+export { S3TransferBusyError }
 export interface S3TestResult { ok: boolean; error?: string }
 export interface S3PrecheckResult extends S3TestResult { collisions?: string[] }
 export type S3RestoreResult = S3TestResult
 type Target = Pick<S3Settings, 'roleArn' | 'bucket' | 'region'>
-type Transfer = { id: string; dates: string[]; config: S3Settings; folderId: string }
+type Transfer = { repairOnly?: boolean; id: string; dates: string[]; config: S3Settings; folderId: string }
 const diaryName = /^diary-(\d{4}-\d{2}-\d{2})\.txt$/
 const datePattern = /^\d{4}-\d{2}-\d{2}$/
 const json = { 'Content-Type': 'application/json' }
@@ -35,7 +37,7 @@ async function credentials(target: Target, assertCurrent: () => void): Promise<A
 
 function failure(error: unknown): S3TestResult {
   if (error instanceof TokenExpiredError || (error instanceof DOMException && error.name === 'AbortError')) throw error
-  return { ok: false, error: error instanceof TypeError ? 'Check S3 CORS settings and network access' : describeError(error) }
+  return { ok: false, error: s3Failure(error) }
 }
 
 export async function loadS3Settings(): Promise<S3Settings | null> {
@@ -73,7 +75,7 @@ async function inventory(target: Target, assertCurrent: () => void) {
     listObjectKeys(creds, target.bucket, target.region, 'diary-'), listEntries(undefined, false, true),
   ])
   assertCurrent()
-  const dates = new Set(files.flatMap(file => /^diary-(\d{4}-\d{2}-\d{2})\.(?:txt|md)$/.exec(file.name)?.[1] ?? []))
+  const dates = new Set(files.flatMap(file => driveDiaryName.exec(file.name)?.[1] ?? []))
   return { keys: keys.filter(key => diaryName.test(key)), dates }
 }
 
@@ -92,23 +94,22 @@ export async function resyncS3Backfill(): Promise<void> {
   await apiFetch('/api/s3/resync', { method: 'POST', headers: { 'X-Request-ID': crypto.randomUUID() } })
 }
 
-async function currentEntry(date: string) {
-  const meta = await checkEntryMetadata(date, undefined, undefined, undefined, true)
+async function currentEntry(date: string, allowHint = true) {
+  const meta = await checkEntryMetadata(date, undefined, undefined, undefined, allowHint)
   if (meta === 'not-modified') throw new Error('Missing Drive metadata')
   return meta
 }
 
 // Revalidate the identity after each write. Only a confirmed deletion may
 // remove a backup. A missing file during a scan could be the last surviving copy.
-async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string) {
+async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string, backfill = false, repairOnly = false) {
   const key = entryKey(date)
   for (let attempt = 0; attempt < 3; attempt++) {
     creds.assertCurrent?.()
-    const meta = await currentEntry(date)
+    const [meta, head] = await Promise.all([currentEntry(date, !backfill), headObject(creds, bucket, region, key)])
     creds.assertCurrent?.()
     if (!meta) {
-      if (!remove) throw new Error('Missing Drive entry')
-      const head = await headObject(creds, bucket, region, key)
+      if (!remove) throw new S3Error(404, 'Missing Drive entry')
       if (!head) return
       // A delayed retry may now point at a different target or a newer file.
       if (!deletedFileId || head.fileId !== deletedFileId) return
@@ -120,15 +121,24 @@ async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, 
       if (await currentEntry(date)) continue
       return
     }
+    // Only compare versions within a single Drive file. No body is needed
+    // for an unchanged entry. Conditional writes still guard both race paths.
+    if (repairOnly && head && (head.fileId !== meta.id || !head.version || !/^\d+$/.test(head.version) ||
+        !meta.version || (head.version !== meta.version && isAtLeast(head.version, meta.version)))) {
+      throw new S3Error(409, 'Backup identity changed')
+    }
+    if (meta.version && head?.fileId === meta.id && head.version && isAtLeast(head.version, meta.version)) return
     const loaded = await getEntryByDate(date, undefined, meta.id)
     creds.assertCurrent?.()
     if (!loaded || loaded === 'not-modified' || !loaded.meta.version || loaded.meta.id !== meta.id) continue
-    await putObjectIfNewer(creds, bucket, region, key, loaded.entry.content, loaded.meta.version, undefined, { fileId: meta.id })
+    await putObjectIfNewer(creds, bucket, region, key, loaded.entry.content, loaded.meta.version, undefined, {
+      fileId: meta.id, repairOnly, expectExisting: !!head, initialHead: head ?? undefined,
+    })
     creds.assertCurrent?.()
-    const after = await currentEntry(date)
+    const after = await currentEntry(date, !backfill)
     if (after?.id === meta.id && after.version === loaded.meta.version) return
   }
-  throw new Error('Drive changed during backup')
+  throw new S3Error(409, 'Drive changed during backup')
 }
 
 async function transfer(date?: string, progress?: BackfillProgress, remove = false, fileId?: string): Promise<void> {
@@ -141,7 +151,10 @@ async function transfer(date?: string, progress?: BackfillProgress, remove = fal
   }, [409])
   // Only a reservation conflict means another transfer is running. A 409
   // during upload or acknowledgement still needs normal error handling.
-  if (status === 409) throw new S3TransferBusyError('Another S3 transfer is in progress')
+  if (status === 409) {
+    if (data && 'error' in data && data.error === 'Backup destination changed') throw new S3Error(409, 'Backup destination changed')
+    throw new S3TransferBusyError('Another S3 transfer is in progress')
+  }
   if (!data || !('id' in data)) {
     if (data && (data.disabled || (!date && data.ok))) return
     throw new Error('S3 transfer unavailable')
@@ -153,28 +166,35 @@ async function transfer(date?: string, progress?: BackfillProgress, remove = fal
     assertCurrent()
     if (!getIdToken()) throw new TokenExpiredError()
     // Leave time for the last conditional request and acknowledgement.
-    if (Date.now() - started >= 90_000) throw new Error('S3 transfer expired')
+    if (Date.now() - started >= 90_000) throw new DOMException('S3 transfer expired', 'TimeoutError')
   }
   let error: unknown
   const outcomes = data.dates.map(() => false)
+  const reasons: (S3Failure | null)[] = data.dates.map(() => null)
   try {
     guard()
-    if (await resolveCurrentFolderId(undefined, true, true) !== data.folderId) throw new Error('Backup folder changed')
+    if (await resolveCurrentFolderId(undefined, true, true) !== data.folderId) throw new S3Error(409, 'Backup folder changed')
     const creds = await credentials(data.config, guard)
     await Promise.all(data.dates.map(async (day, i) => {
       try {
-        await reconcile(creds, data.config, day, remove, fileId)
+        await reconcile(creds, data.config, day, remove, fileId, !date, data.repairOnly)
         outcomes[i] = true
-      } catch (reason) { error = reason }
+      } catch (reason) {
+        reasons[i] = s3Failure(reason)
+        if (!(error instanceof TokenExpiredError)) error = reason
+      }
     }))
-  } catch (reason) { error = reason }
+  } catch (reason) {
+    reasons.fill(s3Failure(reason))
+    error = reason
+  }
   assertCurrent()
   const result = await apiFetch<{ ok: boolean }>('/api/s3/finish', {
-    method: 'POST', headers: json, body: JSON.stringify({ id: data.id, outcomes }),
+    method: 'POST', headers: json, body: JSON.stringify({ id: data.id, outcomes, reasons: reasons.some(Boolean) ? reasons : undefined }),
   })
   if (!result.data?.ok) throw new Error('S3 transfer acknowledgement failed')
   if (error instanceof TokenExpiredError) throw error
-  if (date && !outcomes[0]) throw new Error(failure(error).error)
+  if (date && !outcomes[0]) throw new S3TransferError(reasons[0] ?? 'unknown')
 }
 
 export async function continueS3Backfill(progress: BackfillProgress): Promise<void> {
@@ -216,7 +236,7 @@ export async function getS3EntryStatus(date: string, version: string, since: str
     if (meta && head?.fileId === meta.id && head.version && isAtLeast(head.version, version)) return { status: 'synced' }
   } catch (error) { return { status: 'failed', error: failure(error).error } }
   const progress = settings.backfillProgress
-  if (progress?.failed.includes(date)) return { status: 'failed', error: settings.lastSyncError }
+  if (progress?.failed.includes(date)) return { status: 'failed', error: progress.reasons?.[date] ?? settings.lastSyncError }
   if (progress && !progress.finishedAt && progress.remaining?.includes(date)) return { status: 'backfilling' }
   if (settings.lastSyncError && settings.lastSyncErrorDate === date && (!since || (settings.lastSyncErrorAt ?? '') >= since)) {
     return { status: 'failed', error: settings.lastSyncError }
@@ -252,5 +272,167 @@ export async function restoreS3Entry(date: string): Promise<S3RestoreResult> {
   } catch (error) {
     if (error instanceof SaveConflictError) return { ok: false, error: 'Entry already exists' }
     return failure(error)
+  }
+}
+
+// Re-check the saved destination and folder before using a snapshot. In
+// particular, never apply a preview from a previous signed-in account.
+interface BackupScope {
+  target: Target
+  folderId: string
+  assertCurrent: () => void
+}
+
+async function openScope(target: Target, signal?: AbortSignal): Promise<BackupScope> {
+  const account = accountRequest()
+  const assertCurrent = () => {
+    account.assertCurrent()
+    signal?.throwIfAborted()
+  }
+  const folderId = await verifyScope({ target, assertCurrent })
+  return { target, folderId, assertCurrent }
+}
+
+async function verifyScope({ target, folderId, assertCurrent }: Omit<BackupScope, 'folderId'> & { folderId?: string }) {
+  assertCurrent()
+  const [config, folder] = await Promise.all([loadS3Settings(), resolveCurrentFolderId(undefined, true, true)])
+  assertCurrent()
+  if (!config?.enabled || config.bucket !== target.bucket || config.region !== target.region ||
+      config.roleArn !== target.roleArn || (folderId !== undefined && folderId !== folder)) {
+    throw new S3Error(409, 'Backup destination changed')
+  }
+  return folder
+}
+
+export interface BackupCheck {
+  scope: BackupScope
+  checkedAt: number
+  total: number
+  synced: number
+  missing: string[]
+  stale: string[]
+  conflicts: string[]
+  onlyS3: string[]
+}
+
+export async function checkS3Backup(target: Target, signal?: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<BackupCheck> {
+  const scope = await openScope(target, signal)
+  let creds = await credentials(target, scope.assertCurrent)
+  const { bucket, region } = target
+  const [keys, files] = await Promise.all([listObjectKeys(creds, bucket, region, 'diary-'), listEntries(signal, false, true)])
+  const entries = new Map<string, typeof files[number] | null>()
+  for (const file of files) {
+    const date = driveDiaryName.exec(file.name)?.[1]
+    if (date) entries.set(date, entries.has(date) ? null : file)
+  }
+  const report: BackupCheck = {
+    scope, checkedAt: 0, total: entries.size, synced: 0, missing: [], stale: [], conflicts: [],
+    onlyS3: keys.filter(key => diaryName.test(key)).map(key => key.slice(6, 16)).filter(date => !entries.has(date)),
+  }
+  const rows = [...entries]
+  for (let i = 0; i < rows.length; i += 6) {
+    scope.assertCurrent()
+    if (Date.now() + 30_000 >= creds.expiresAt) creds = await credentials(target, scope.assertCurrent)
+    await Promise.all(rows.slice(i, i + 6).map(async ([date, file]) => {
+      if (!file?.version || !/^\d+$/.test(file.version) || !file.id) {
+        report.conflicts.push(date)
+        return
+      }
+      const head = await headObject(creds, bucket, region, entryKey(date))
+      if (!head) report.missing.push(date)
+      else if (head.fileId !== file.id || !head.version || !/^\d+$/.test(head.version)) report.conflicts.push(date)
+      else if (head.version === file.version) report.synced++
+      else if (isAtLeast(head.version, file.version)) report.conflicts.push(date)
+      else report.stale.push(date)
+    }))
+    onProgress?.(Math.min(i + 6, rows.length), rows.length)
+  }
+  await verifyScope(scope)
+  for (const dates of [report.missing, report.stale, report.conflicts]) dates.sort()
+  report.checkedAt = Date.now()
+  return report
+}
+
+export async function repairS3Backup(report: BackupCheck) {
+  const dates = [...report.missing, ...report.stale]
+  if (!dates.length) return
+  const { target, folderId } = report.scope
+  await verifyScope(report.scope)
+  await apiFetch('/api/s3/resync', {
+    method: 'POST', headers: { ...json, 'X-Request-ID': crypto.randomUUID() },
+    body: JSON.stringify({ dates, expected: { bucket: target.bucket, region: target.region, roleArn: target.roleArn, folderId } }),
+  })
+}
+
+export interface BackupDay {
+  date: string
+  deleted: boolean
+  existing: boolean
+  versions: S3Version[]
+}
+
+export async function loadS3History(target: Target, includeVersions: boolean, signal?: AbortSignal) {
+  const scope = await openScope(target, signal)
+  if (!includeVersions) {
+    const { keys, dates } = await inventory(target, scope.assertCurrent)
+    const days: BackupDay[] = keys.map(key => key.slice(6, 16)).filter(date => !dates.has(date))
+      .sort().reverse().map(date => ({ date, existing: false, deleted: false, versions: [] }))
+    return { scope, days }
+  }
+  const creds = await credentials(target, scope.assertCurrent)
+  const [versions, files] = await Promise.all([
+    listObjectVersions(creds, target.bucket, target.region), listEntries(signal, false, true),
+  ])
+  scope.assertCurrent()
+  const dates = new Set(files.flatMap(file => driveDiaryName.exec(file.name)?.[1] ?? []))
+  const grouped = new Map<string, BackupDay>()
+  for (const version of versions) {
+    const date = version.key.slice(6, 16)
+    const day = grouped.get(date) ?? { date, existing: dates.has(date), deleted: false, versions: [] as S3Version[] }
+    if (version.deleted && version.latest) day.deleted = true
+    if (!version.deleted) day.versions.push(version)
+    grouped.set(date, day)
+  }
+  const days = [...grouped.values()].filter(day => day.versions.length).reverse()
+  return { scope, days }
+}
+
+export interface BackupPreview {
+  scope: BackupScope
+  date: string
+  content: string
+  base: { id: string; version: string } | null
+}
+
+export async function previewS3Version(scope: BackupScope, day: BackupDay, version?: S3Version): Promise<BackupPreview> {
+  await verifyScope(scope)
+  const { target, assertCurrent } = scope
+  const key = entryKey(day.date)
+  if (version ? version.key !== key || !version.versionId || version.deleted : day.existing || day.versions.length) throw new S3Error(409, 'Invalid version')
+  const creds = await credentials(target, assertCurrent)
+  const [content, meta] = await Promise.all([
+    getObjectContent(creds, target.bucket, target.region, key, version?.versionId), checkEntryMetadata(day.date),
+  ])
+  assertCurrent()
+  if (content === null) throw new S3Error(404, 'Version unavailable')
+  if (meta === 'not-modified' || Boolean(meta) !== day.existing || (meta && !meta.version)) throw new S3Error(409, 'Drive changed')
+  return { scope, date: day.date, content, base: meta?.version ? { id: meta.id, version: meta.version } : null }
+}
+
+export async function restoreS3Preview({ scope, date, content, base }: BackupPreview, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  await verifyScope(scope)
+  signal?.throwIfAborted()
+  // Save exactly the text previewed. The writer checks both identity and
+  // version within its queue. A null base only allows creating a missing file.
+  const { assertCurrent } = accountRequest()
+  const meta = await saveEntry(date, { date, content }, { fileId: base?.id, baseVersion: base?.version ?? null })
+  assertCurrent()
+  try {
+    await retryS3EntrySync(date, false, meta.id)
+    return null
+  } catch (error) {
+    // Drive has already committed. Do not invite a repeat overwrite.
+    return s3Failure(error)
   }
 }

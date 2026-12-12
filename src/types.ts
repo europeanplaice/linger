@@ -78,6 +78,7 @@ export type StorageMode = 'drive' | 'local'
 // entries). `failed` holds the dates that errored on the most recent run;
 // `finishedAt` is absent while still running.
 export interface BackfillProgress {
+  reasons?: Record<string, import('../functions/_shared/s3').S3Failure>
   remaining?: string[]
   total: number
   done: number

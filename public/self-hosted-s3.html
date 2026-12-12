@@ -178,6 +178,11 @@ terraform apply</code></pre>
       <li>Click <strong>Enable S3 backup</strong>. Keep the browser tab open until the initial backup finishes.</li>
     </ol>
 
+    <h2>Checking and restoring backups</h2>
+    <p>Use <strong>Check integrity</strong> to compare file IDs and versions and repair missing or outdated backups.
+      To browse deleted entries and older versions, update <code>iam.tf</code> in your existing Terraform directory,
+      review <code>terraform plan</code> and apply the changes. History needs <code>s3:ListBucketVersions</code> and <code>s3:GetObjectVersion</code>.</p>
+
     <h2>Stopping or revoking access</h2>
     <p>
       To pause syncing from Linger, click <strong>Stop backup</strong> in Settings.
@@ -187,7 +192,7 @@ terraform apply</code></pre>
     <h2>Notes</h2>
     <ul>
       <li>If Linger rotates its Google OAuth client, <code>linger_google_client_id</code> changes and the role stops trusting Linger until you update <code>terraform.tfvars</code> and re-run <code>terraform apply</code>.</li>
-      <li>The bucket has versioning enabled and public access blocked. Past versions are expired after <code>noncurrent_version_expiration_days</code> (default 90 days).</li>
+      <li>The bucket has versioning enabled and public access blocked. The provided configuration retains past versions indefinitely.</li>
       <li>The bucket has <code>prevent_destroy</code> enabled so <code>terraform destroy</code> will not accidentally delete your diary data. Remove the <code>lifecycle</code> block in <code>s3.tf</code> if you deliberately want to delete the bucket.</li>
     </ul>
 
@@ -278,6 +283,12 @@ terraform apply</code></pre>
       <li><strong>S3バックアップを有効にする</strong> ボタンを押します。（初回バックアップが完了するまで、ブラウザのタブを開いたままにしてください）</li>
     </ol>
 
+    <h2>整合性の確認と復元</h2>
+    <p>「整合性を確認」でファイル ID と版を照合し、未同期の日記や古い版を修復できます。
+      削除した日記や過去の版を表示するには、既存の Terraform 作業ディレクトリで <code>iam.tf</code> を更新し、
+      <code>terraform plan</code> で内容を確認してから変更を適用してください。
+      履歴の取得には <code>s3:ListBucketVersions</code> と <code>s3:GetObjectVersion</code> が必要です。</p>
+
     <h2>バックアップの停止・アクセス権の取り消し</h2>
     <p>
       Linger からの同期を止めたい場合は、設定画面の <strong>バックアップを停止</strong> を押します。
@@ -287,7 +298,7 @@ terraform apply</code></pre>
     <h2>補足</h2>
     <ul>
       <li>Linger 側で Google OAuth クライアントを更新した場合、<code>linger_google_client_id</code> が変わるため、再度設定ファイルを更新して <code>terraform apply</code> を行う必要があります。</li>
-      <li>バケットは完全非公開で、過去のバージョンは <code>noncurrent_version_expiration_days</code>（初期値 90日）後に自動削除されます。</li>
+      <li>バケットは完全非公開で、この構成では過去のバージョンを無期限に保持します。</li>
       <li>誤って日記データを消さないよう、<code>s3.tf</code> には削除保護（<code>prevent_destroy</code>）が入っています。バケットごと完全に削除したい場合は、<code>s3.tf</code> 内の <code>lifecycle</code> ブロックを削除してから操作してください。</li>
     </ul>
 

@@ -1,3 +1,6 @@
+import { S3Maintenance } from './S3Maintenance'
+import { isS3Failure } from '../../functions/_shared/s3'
+import { s3Failure } from '../api/s3Errors'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, BookOpen, Check, ChevronLeft, ChevronRight, HardDrive, Info, LogOut, Monitor, Moon, PartyPopper, Pencil, Sun, UserRound, X, type LucideIcon } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
@@ -22,7 +25,7 @@ import type { ImportResult } from '../hooks/useDiary'
 import type { DiaryExportResult } from '../types'
 import type { HolidayCountry } from '../utils/holidays'
 import { HOLIDAY_COUNTRY_CODES, isHolidayCountry } from '../utils/holidays'
-import { loadS3Settings, saveS3Settings, testS3Settings, precheckS3Settings, retryS3Backfill, resyncS3Backfill, listS3RestoreCandidates, restoreS3Entry } from '../api/s3Settings'
+import { loadS3Settings, saveS3Settings, testS3Settings, precheckS3Settings, retryS3Backfill, resyncS3Backfill } from '../api/s3Settings'
 
 import {
   MAX_MILESTONES,
@@ -175,12 +178,13 @@ interface SettingsModalProps {
   onS3StartBackfill: () => void
   // Called after an entry is recreated in Drive from the S3 backup, so the
   // calendar/list refreshes and the restored entry becomes visible.
+  beforeS3Restore?: (date: string) => Promise<boolean>
   onEntryRestored?: () => void
   demoMode?: boolean
   onStartSignUp?: () => void
 }
 
-export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, onLanguageChange, onWritingLanguageChange, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored, demoMode = false, onStartSignUp }: SettingsModalProps) {
+export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, onLanguageChange, onWritingLanguageChange, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, beforeS3Restore, onEntryRestored, demoMode = false, onStartSignUp }: SettingsModalProps) {
   const { t, locale, language, setLanguage, writing } = useI18n()
   const writingLanguageId = useId()
   const fontSwitchGenRef = useRef(0)
@@ -283,7 +287,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   const [s3LoadState, setS3LoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadedS3Revision, setLoadedS3Revision] = useState(-1)
   const [remoteS3Config, setRemoteS3Config] = useState<S3Config | null>(null)
-  const s3ConfigBaseline = useRef(EMPTY_S3_CONFIG)
+  const [savedTarget, setSavedTarget] = useState(EMPTY_S3_CONFIG)
+  const s3ConfigBaseline = useLatestRef(savedTarget)
   const s3Target = useLatestRef({ roleArn: s3RoleArn, bucket: s3Bucket, region: s3Region })
   const s3SettingsStale = loadedS3Revision !== s3SettingsRevision || remoteS3Config !== null
   const s3SettingsStaleRef = useLatestRef(s3SettingsStale)
@@ -294,11 +299,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   const s3OverwriteDialogRef = useRef<HTMLDialogElement>(null)
   const [s3SetupOpen, setS3SetupOpen] = useState(false)
   const s3SetupTouched = useRef(false)
-  // Dates that exist in the bucket but not in Drive (null = not loaded yet).
-  const [s3RestoreCandidates, setS3RestoreCandidates] = useState<string[] | null>(null)
-  const [s3RestoreLoading, setS3RestoreLoading] = useState(false)
-  const [s3RestoringDate, setS3RestoringDate] = useState<string | null>(null)
-  const [s3RestoreError, setS3RestoreError] = useState<string | null>(null)
+  const [maintaining, setMaintaining] = useState(false)
+  const [syncActionError, setSyncActionError] = useState<string | null>(null)
 
   useLayoutEffect(() => {
     const target = nextFocus.current
@@ -320,12 +322,13 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   }, [activeCategory, mobileAtRoot, subview, s3LoadState])
 
   const applyS3Config = useCallback((config: S3Config) => {
-    s3ConfigBaseline.current = config
+    setSavedTarget(config)
     setS3Enabled(config.enabled)
     setS3InitiallyEnabled(config.enabled)
     setS3RoleArn(config.roleArn)
     setS3Bucket(config.bucket)
     setS3Region(config.region)
+    setSyncActionError(null)
     setS3SaveState('idle')
     setS3TestState('idle')
     setS3TestError(null)
@@ -360,7 +363,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
       setS3LoadState('error')
     })
     return () => { cancelled = true }
-  }, [applyS3Config, demoMode, loadedS3Revision, s3LoadState, s3SaveState, s3SettingsRevision, s3Target])
+  }, [applyS3Config, demoMode, loadedS3Revision, s3LoadState, s3SaveState, s3SettingsRevision, s3Target, s3ConfigBaseline])
 
   useEffect(() => {
     const dialog = s3OverwriteDialogRef.current
@@ -371,52 +374,6 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
       dialog.close()
     }
   }, [s3OverwriteConfirmOpen])
-
-  // Load the restore candidates whenever S3 backup is known to be enabled — both
-  // on open (settings loaded in the effect above) and right after a first-time
-  // enable, so the "entries missing from Drive" list is fresh. Disabled → clear.
-  const loadS3RestoreCandidates = useCallback(async () => {
-    setS3RestoreLoading(true)
-    setS3RestoreError(null)
-    try {
-      setS3RestoreCandidates(await listS3RestoreCandidates())
-    } catch (e) {
-      console.error('Failed to load S3 restore candidates:', e)
-      setS3RestoreCandidates([])
-      setS3RestoreError(t.settings.s3RestoreFailed)
-    } finally {
-      setS3RestoreLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    if (!s3InitiallyEnabled) {
-      setS3RestoreCandidates(null)
-      setS3RestoreError(null)
-      return
-    }
-    void loadS3RestoreCandidates()
-  }, [s3InitiallyEnabled, loadS3RestoreCandidates])
-
-  const handleS3Restore = useCallback(async (date: string) => {
-    if (s3RestoringDate) return
-    setS3RestoringDate(date)
-    setS3RestoreError(null)
-    try {
-      const result = await restoreS3Entry(date)
-      if (!result.ok) {
-        setS3RestoreError(result.error ?? t.settings.s3RestoreFailed)
-        return
-      }
-      setS3RestoreCandidates(prev => (prev ?? []).filter(d => d !== date))
-      onEntryRestored?.()
-    } catch (e) {
-      console.error('Failed to restore S3 entry:', e)
-      setS3RestoreError(t.settings.s3RestoreFailed)
-    } finally {
-      setS3RestoringDate(null)
-    }
-  }, [s3RestoringDate, onEntryRestored, t])
 
   const s3Status = s3InitiallyEnabled ? t.settings.s3StatusOn : t.settings.s3StatusOff
   const categorySummary: Record<SettingsCategoryId, string | null> = {
@@ -433,6 +390,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   // success state on screen.
   const handleS3FieldChange = useCallback((setter: (v: string) => void) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setter(e.target.value)
+    setSyncActionError(null)
     setS3SaveState('idle')
     setS3TestState('idle')
     setS3TestError(null)
@@ -441,12 +399,16 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
 
   const handleS3Save = useCallback(async (nextEnabled: boolean) => {
     if (s3SettingsStaleRef.current) return
+    setSyncActionError(null)
     setS3SaveState('saving')
     setS3TestState('idle')
     try {
       const settings: S3Settings = { enabled: nextEnabled, roleArn: s3RoleArn.trim(), bucket: s3Bucket.trim(), region: s3Region.trim() }
       await saveS3Settings(settings)
-      s3ConfigBaseline.current = settings
+      setSavedTarget(settings)
+      setS3Bucket(settings.bucket)
+      setS3Region(settings.region)
+      setS3RoleArn(settings.roleArn)
       setS3Enabled(nextEnabled)
       setS3SaveState('saved')
       setS3InitiallyEnabled(nextEnabled)
@@ -455,18 +417,19 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
       onS3StartBackfill()
       setTimeout(() => setS3SaveState('idle'), 2000)
     } catch (e) {
-      console.error('Failed to save S3 settings:', e)
+      setSyncActionError(s3Failure(e))
       setS3SaveState('error')
     }
   }, [s3RoleArn, s3Bucket, s3Region, s3SettingsStaleRef, onS3StartBackfill])
 
   const handleS3RetryBackfill = useCallback(async () => {
+    setSyncActionError(null)
     setS3Retrying(true)
     try {
       await retryS3Backfill()
       onS3StartBackfill()
     } catch (e) {
-      console.error('Failed to retry S3 backfill:', e)
+      setSyncActionError(s3Failure(e))
     } finally {
       setS3Retrying(false)
     }
@@ -478,12 +441,13 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   // id_token expiry outliving that one save). Safe to run any time: putObjectIfNewer
   // skips anything already at least as new as Drive.
   const handleS3Resync = useCallback(async () => {
+    setSyncActionError(null)
     setS3Resyncing(true)
     try {
       await resyncS3Backfill()
       onS3StartBackfill()
     } catch (e) {
-      console.error('Failed to start S3 resync:', e)
+      setSyncActionError(s3Failure(e))
     } finally {
       setS3Resyncing(false)
     }
@@ -509,16 +473,16 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
           setS3OverwriteConfirmOpen(true)
           return
         }
-      } catch {
+      } catch (e) {
         setS3TestState('error')
-        setS3TestError(null)
+        setS3TestError(s3Failure(e))
         return
       } finally {
         setS3Prechecking(false)
       }
     }
     await handleS3Save(nextEnabled)
-  }, [s3InitiallyEnabled, s3RoleArn, s3Bucket, s3Region, s3SettingsStaleRef, handleS3Save])
+  }, [s3InitiallyEnabled, s3RoleArn, s3Bucket, s3Region, s3SettingsStaleRef, handleS3Save, s3ConfigBaseline])
 
   const handleS3Test = useCallback(async () => {
     const missing: string[] = []
@@ -553,9 +517,9 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
     } catch (e) {
       console.error('S3 connection test failed:', e)
       setS3TestState('error')
-      setS3TestError(null)
+      setS3TestError(s3Failure(e))
     }
-  }, [s3RoleArn, s3Bucket, s3Region, s3InitiallyEnabled, t])
+  }, [s3RoleArn, s3Bucket, s3Region, s3InitiallyEnabled, t, s3ConfigBaseline])
 
   // Save, Resync, and Retry all end up overwriting the same server-side
   // s3_settings.json (see saveS3Settings / resyncS3Backfill / retryS3Backfill) with
@@ -565,7 +529,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   // file, but it shares the same role-assumption call path, so it's folded into the
   // same flag too — gate all four behind one shared flag rather than each button only
   // guarding its own state.
-  const s3SyncBusy = s3SettingsStale || s3SaveState === 'saving' || s3Prechecking || s3Resyncing || s3Retrying || s3BackfillActive || s3TestState === 'testing'
+  const s3SyncBusy = maintaining || s3SettingsStale || s3SaveState === 'saving' || s3Prechecking || s3Resyncing || s3Retrying || s3BackfillActive || s3TestState === 'testing'
 
   // Names which of the operations folded into s3SyncBusy is the one actually running, so a
   // disabled button's tooltip can say what it's waiting on instead of just "something else is
@@ -1247,7 +1211,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
         {activeCategory === 'data' && subview === 'drive' && (
           <>
             {onDiaryFolderSelected && <DiaryFolderSettings
-              disabled={folderRecoveryDisabled || dataTransfers > 0 || s3SyncBusy || s3RestoringDate !== null}
+              disabled={folderRecoveryDisabled || dataTransfers > 0 || s3SyncBusy}
               beforeSelect={beforeDiaryFolderSelect}
               onSelected={onDiaryFolderSelected}
             />}
@@ -1323,6 +1287,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               type="text"
               autoComplete="off"
               className="settings-text-input"
+              disabled={maintaining || s3SaveState === 'saving'}
               value={s3Bucket}
               onChange={handleS3FieldChange(setS3Bucket)}
               placeholder={t.settings.s3BucketPlaceholder}
@@ -1341,6 +1306,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               type="text"
               autoComplete="off"
               className="settings-text-input"
+              disabled={maintaining || s3SaveState === 'saving'}
               value={s3Region}
               onChange={handleS3FieldChange(setS3Region)}
               placeholder={t.settings.s3RegionPlaceholder}
@@ -1359,6 +1325,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               type="text"
               autoComplete="off"
               className="settings-text-input"
+              disabled={maintaining || s3SaveState === 'saving'}
               value={s3RoleArn}
               onChange={handleS3FieldChange(setS3RoleArn)}
               placeholder={t.settings.s3RoleArnPlaceholder}
@@ -1533,7 +1500,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               </div>
             )}
             {s3TestState === 'error' && (
-              <p className="settings-item-error"><ErrorIcon />{t.settings.s3TestFailed}{s3TestError ? `: ${s3TestError}` : ''}</p>
+              <p className="settings-item-error"><ErrorIcon />{t.settings.s3TestFailed}{s3TestError ? `: ${isS3Failure(s3TestError) ? t.settings.s3Issues[s3TestError] : s3TestError}` : ''}</p>
             )}
             {s3TestState === 'invalid' && <p className="settings-item-error"><ErrorIcon />{s3TestError}</p>}
             {s3SaveState === 'saved' && (
@@ -1563,7 +1530,10 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
             <div className="settings-backfill-failed">
               <p className="settings-item-error">{t.settings.s3BackfillFailedSummary(s3BackfillProgress.failed.length)}</p>
               <ul className="export-format-tree s3-overwrite-confirm-list">
-                {s3BackfillProgress.failed.slice(0, 20).map(date => <li key={date} className="export-format-file">{date}</li>)}
+                {s3BackfillProgress.failed.slice(0, 20).map(date => {
+                  const reason = s3BackfillProgress.reasons?.[date]
+                  return <li key={date} className="export-format-file">{date}{isS3Failure(reason) && ` · ${t.settings.s3Issues[reason]}`}</li>
+                })}
                 {s3BackfillProgress.failed.length > 20 && (
                   <li className="export-format-file">{t.settings.s3BackfillFailedMore(s3BackfillProgress.failed.length - 20)}</li>
                 )}
@@ -1581,9 +1551,9 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               </button>
             </div>
           )}
-          {s3Enabled && s3LastSyncError && !(s3BackfillProgress && s3BackfillProgress.failed.length > 0) && (
+          {s3Enabled && s3LastSyncError && (isS3Failure(s3LastSyncError) || !s3BackfillProgress?.failed.length) && (
             <p className="settings-item-error">
-              {t.settings.s3SyncError}: {s3LastSyncError}
+              {t.settings.s3SyncError}: {isS3Failure(s3LastSyncError) ? t.settings.s3Issues[s3LastSyncError] : s3LastSyncError}
               {s3LastSyncErrorAt ? ` (${new Date(s3LastSyncErrorAt).toLocaleString()})` : ''}
             </p>
           )}
@@ -1593,41 +1563,17 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               {t.settings.s3ResyncHelp}
             </p>
           )}
-          {s3InitiallyEnabled && (
-            <>
-              <div className="settings-s3-group-title">{t.settings.s3GroupRestore}</div>
-              <p className="settings-about-text settings-s3-help">
-                {t.settings.s3RestoreHelp}
-              </p>
-              {!s3RestoreLoading && s3RestoreCandidates && s3RestoreCandidates.length === 0 && (
-                <p className="settings-about-text settings-s3-help">{t.settings.s3RestoreNone}</p>
-              )}
-              {!s3RestoreLoading && s3RestoreCandidates && s3RestoreCandidates.length > 0 && (
-                <ul className="export-format-tree s3-overwrite-confirm-list">
-                  {s3RestoreCandidates.slice(0, 50).map(date => (
-                    <li key={date} className="export-format-file settings-s3-restore-row">
-                      <span className="settings-s3-restore-date">{date}</span>
-                      <button
-                        type="button"
-                        className={`settings-action-btn settings-action-btn--secondary${s3RestoringDate === date ? ' btn-saving' : ''}`}
-                        onClick={() => { void handleS3Restore(date) }}
-                        disabled={s3RestoringDate !== null}
-                        aria-busy={s3RestoringDate === date}
-                      >
-                        {s3RestoringDate === date && <SpinnerIcon />}
-                        {s3RestoringDate === date ? t.settings.s3Restoring : t.settings.s3Restore}
-                      </button>
-                    </li>
-                  ))}
-                  {s3RestoreCandidates.length > 50 && (
-                    <li className="export-format-file">{t.settings.s3BackfillFailedMore(s3RestoreCandidates.length - 50)}</li>
-                  )}
-                </ul>
-              )}
-              {s3RestoreError && (
-                <p className="settings-item-error"><ErrorIcon />{t.settings.s3RestoreFailed}: {s3RestoreError}</p>
-              )}
-            </>
+          {isS3Failure(syncActionError) && <p className="settings-item-error">{t.settings.s3Issues[syncActionError]}</p>}
+          {s3InitiallyEnabled && !s3SettingsStale && (
+            <S3Maintenance
+              key={JSON.stringify([s3SettingsRevision, s3RoleArn, s3Bucket, s3Region])}
+              target={{ bucket: s3Bucket, roleArn: s3RoleArn, region: s3Region }}
+              disabled={s3SyncBusy || dataTransfers > 0 || !sameS3Target({ bucket: s3Bucket, roleArn: s3RoleArn, region: s3Region }, savedTarget)}
+              setBusy={setMaintaining}
+              canRestore={async date => !folderRecoveryDisabled && (!beforeS3Restore || await beforeS3Restore(date))}
+              onRestored={onEntryRestored}
+              onRepair={onS3StartBackfill}
+            />
           )}
               </>
             )}

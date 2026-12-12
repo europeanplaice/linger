@@ -19,7 +19,8 @@ vi.mock('../../../functions/_shared/drive', async importOriginal => ({
   listEntryPage: vi.fn(async () => ({ files: [], nextPageToken: undefined })),
 }))
 
-vi.mock('../../../functions/_shared/s3', () => ({
+vi.mock('../../../functions/_shared/s3', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../functions/_shared/s3')>(),
   isAtLeast: (existing: string, incoming: string) => {
     try { return BigInt(existing) >= BigInt(incoming) } catch { return false }
   },

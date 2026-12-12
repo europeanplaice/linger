@@ -43,3 +43,12 @@ export function safeProviderCode(message: string): string | null {
   ])
   return code && safeCodes.has(code) ? code : null
 }
+
+// The only diagnostics accepted from browsers. Never persist exception text.
+const failureCodes = ['auth', 'denied', 'network', 'timeout', 'busy', 'conflict', 'missing', 'bucket', 'throttled', 'unknown'] as const
+export type S3Failure = typeof failureCodes[number]
+export function isS3Failure(value: unknown): value is S3Failure {
+  return failureCodes.some(code => code === value)
+}
+
+export const driveDiaryName = /^diary-(\d{4}-\d{2}-\d{2})\.(?:txt|md)$/

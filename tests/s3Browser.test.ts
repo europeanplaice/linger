@@ -14,6 +14,12 @@ test('browser transfers diary text directly between Drive and S3, including rest
   const lingerRequests: string[] = []
   let exists = true
   let restored = ''
+  let bodyReads = 0
+  let auditMode = false
+  const repairs: unknown[] = []
+  const versionId = 'opaque+/=&'
+  const previous = 'earlier-private-sentinel'
+  const prepared: unknown[] = []
   await installMockOAuthCredentials(page)
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const req = route.request()
@@ -24,7 +30,12 @@ test('browser transfers diary text directly between Drive and S3, including rest
     if (path === '/api/drive/entry') return route.fulfill({ json: { fileId: exists ? meta.id : null } })
     if (path === '/api/drive/upload') {
       const { action } = req.postDataJSON()
+      if (action === 'prepare') prepared.push(req.postDataJSON())
       return route.fulfill({ json: action === 'prepare' ? { uploadUrl: 'https://www.googleapis.com/upload/drive/v3/files?upload_id=test' } : { meta } })
+    }
+    if (path === '/api/s3/resync') {
+      repairs.push(req.postDataJSON())
+      return route.fulfill({ json: { ok: true } })
     }
     if (path === '/api/s3/settings') return route.fulfill({ json: config })
     if (path === '/api/s3/entry-resync' || path === '/api/s3/backfill-continue') {
@@ -45,8 +56,15 @@ test('browser transfers diary text directly between Drive and S3, including rest
       exists = true
       return route.fulfill({ headers: cors, json: meta })
     }
+    if (url.searchParams.has('alt')) bodyReads++
     if (url.searchParams.has('alt')) return route.fulfill({ headers: cors, body: text })
     if (url.pathname.endsWith(folderId)) return route.fulfill({ headers: cors, json: { id: folderId, mimeType: 'application/vnd.google-apps.folder' } })
+    if (auditMode && url.pathname.endsWith('/files')) {
+      const files = ['01.md', '02.txt', '03.txt', '04.md', '04.txt'].map(name => ({
+        id: name, name: 'diary-2026-01-' + name, version: '3',
+      }))
+      return route.fulfill({ headers: cors, json: { files } })
+    }
     if (url.pathname.endsWith('/files')) return route.fulfill({ headers: cors, json: { files: exists ? [meta] : [] } })
     return route.fulfill({ headers: cors, json: meta })
   })
@@ -66,6 +84,11 @@ test('browser transfers diary text directly between Drive and S3, including rest
     expect(req.headers().authorization).toContain('AWS4-HMAC-SHA256')
     expect(req.headers()['x-amz-security-token']).toBe('temporary-st')
     expect(req.headers()['x-linger-vault-key']).toBeUndefined()
+    if (auditMode && req.method() === 'HEAD') {
+      if (key.endsWith('01.txt')) return route.fulfill({ status: 404, headers: cors })
+      return route.fulfill({ headers: { ...cors, etag: '"abc"', 'x-amz-meta-linger-version': '2',
+        'x-amz-meta-linger-file-id': key.endsWith('02.txt') ? '02.txt' : 'another-file' } })
+    }
     if (req.method() === 'HEAD') return route.fulfill({ status: objects.has(key) ? 200 : 404, headers: { ...cors, etag: '"abc"', 'x-amz-meta-linger-file-id': probe(key) ? 'test' : meta.id, 'x-amz-meta-linger-version': probe(key) ? '1' : meta.version } })
     if (req.method() === 'PUT') {
       expect(req.headers()['if-none-match']).toBe('*')
@@ -77,6 +100,26 @@ test('browser transfers diary text directly between Drive and S3, including rest
       if (!probe(key)) expect(req.headers()['if-match']).toBe('"abc"')
       objects.delete(key)
       return route.fulfill({ status: 204, headers: cors })
+    }
+    const params = new URL(req.url()).searchParams
+    if (params.has('versions')) {
+      expect(params.get('prefix')).toBe('diary-')
+      const more = params.has('key-marker')
+      if (more) {
+        expect(params.get('key-marker')).toBe(meta.name)
+        expect(params.get('version-id-marker')).toBe('marker+/=')
+      }
+      const item = more ? 'Version' : 'DeleteMarker'
+      return route.fulfill({ headers: cors, body: `<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+        <IsTruncated>${!more}</IsTruncated>
+        ${more ? '' : `<NextKeyMarker>${meta.name}</NextKeyMarker><NextVersionIdMarker>marker+/=</NextVersionIdMarker>`}
+        <${item}><Key>${meta.name}</Key><VersionId>${more ? 'opaque+/=&amp;' : 'marker+/='}</VersionId>
+        <IsLatest>${!more}</IsLatest><LastModified>2026-01-02T01:02:03.000Z</LastModified></${item}>
+      </ListVersionsResult>` })
+    }
+    if (params.has('versionId')) {
+      expect(params.get('versionId')).toBe(versionId)
+      return route.fulfill({ headers: cors, body: previous })
     }
     return route.fulfill({ headers: cors, body: key ? objects.get(key) : `<Key>${meta.name}</Key>` })
   })
@@ -98,6 +141,27 @@ test('browser transfers diary text directly between Drive and S3, including rest
     const path = '/src/api/s3Settings.ts'
     return (await import(/* @vite-ignore */ path)).getS3EntryStatus(date, '5', '')
   }, date)).toEqual({ status: 'synced' })
+  const reads = bodyReads
+  expect(await page.evaluate(async config => {
+    const path = '/src/api/s3Settings.ts'
+    const api = await import(/* @vite-ignore */ path)
+    await api.continueS3Backfill({ done: 0, total: 1, failed: [] })
+    const check = await api.checkS3Backup(config)
+    return [check.synced, check.missing, check.stale]
+  }, config)).toEqual([1, [], []])
+  auditMode = true
+  expect(await page.evaluate(async config => {
+    const path = '/src/api/s3Settings.ts'
+    const api = await import(/* @vite-ignore */ path)
+    const check = await api.checkS3Backup(config)
+    await api.repairS3Backup(check)
+    return [check.missing, check.stale, check.conflicts, check.onlyS3]
+  }, config)).toEqual([['2026-01-01'], ['2026-01-02'], ['2026-01-03', '2026-01-04'], [date]])
+  auditMode = false
+  expect(repairs).toEqual([{
+    dates: ['2026-01-01', '2026-01-02'], expected: { folderId, bucket: config.bucket, region: config.region, roleArn: config.roleArn },
+  }])
+  expect(bodyReads).toBe(reads)
   exists = false
   expect(await page.evaluate(async date => {
     const path = '/src/api/s3Settings.ts'
@@ -124,13 +188,37 @@ test('browser transfers diary text directly between Drive and S3, including rest
     await api.continueS3Backfill({ done: 0, total: 1, failed: [] })
   }, date)
   expect(objects.get(meta.name)).toBe(text)
-  expect(reports.at(-1)).toEqual({ id: 'lease', outcomes: [false] })
+  expect(reports.at(-1)).toEqual({ id: 'lease', outcomes: [false], reasons: ['missing'] })
   await page.evaluate(async ({ date, id }) => {
     const path = '/src/api/s3Settings.ts'
     await (await import(/* @vite-ignore */ path)).retryS3EntrySync(date, true, id)
   }, { date, id: meta.id })
   expect(objects.size).toBe(0)
-  expect(lingerRequests.join('')).not.toMatch(/private-diary-sentinel|temporary-(ak|secret|st)/)
+  expect(await page.evaluate(async config => {
+    const path = '/src/api/s3Settings.ts'
+    const api = await import(/* @vite-ignore */ path)
+    const { scope, days } = await api.loadS3History(config, true)
+    const day = days[0]
+    const preview = await api.previewS3Version(scope, day, day.versions[0])
+    const warning = await api.restoreS3Preview(preview)
+    return [day.deleted, day.versions.length, preview.content, warning]
+  }, config)).toEqual([true, 1, previous, null])
+  expect(restored).toBe(previous)
+  expect(prepared.at(-1)).toMatchObject({ baseVersion: null })
+  await page.evaluate(async config => {
+    const path = '/src/api/s3Settings.ts'
+    const api = await import(/* @vite-ignore */ path)
+    const { scope, days } = await api.loadS3History(config, true)
+    const preview = await api.previewS3Version(scope, days[0], days[0].versions[0])
+    const controller = new AbortController()
+    controller.abort()
+    await api.restoreS3Preview(preview, controller.signal).then(() => { throw new Error('Restored after abort') },
+      (e: Error) => { if (e.name !== 'AbortError') throw e })
+    await api.restoreS3Preview(preview)
+  }, config)
+  expect(prepared).toHaveLength(3)
+  expect(prepared.at(-1)).toMatchObject({ baseVersion: '5', fileId: meta.id })
+  expect(lingerRequests.join('')).not.toMatch(/earlier-private-sentinel|private-diary-sentinel|temporary-(ak|secret|st)/)
 })
 
 test('editor retries share the active upload and a busy reservation can be retried', async ({ page }) => {

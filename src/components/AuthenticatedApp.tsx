@@ -1160,7 +1160,15 @@ export function AuthenticatedApp({
               s3BackfillActive={s3Backfill.backfillActive}
               s3SettingsRevision={s3Backfill.settingsRevision}
               onS3StartBackfill={s3Backfill.startBackfill}
-              onEntryRestored={() => { void diary.refreshEntries() }}
+              beforeS3Restore={async date => {
+                if (!email || legacyQueue || diary.pendingSaveDate === date || editingPresenceDates.includes(date) || tabEditingDates.includes(date)) return false
+                const [draft, pending] = await Promise.all([getDraft(date, email), new SyncQueueManager(email).getPending()])
+                return !draft && !pending.some(item => item.date === date && (item.type === 'SAVE' || item.type === 'REMOVE'))
+                  && !editorDirtyRef.current && !hasBackgroundSavesRef.current
+              }}
+              onEntryRestored={() => {
+                void diary.refreshEntries().then(() => setEntryRefreshSignal(v => v + 1))
+              }}
             />
           </Suspense>
         )}

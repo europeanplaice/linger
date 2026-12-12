@@ -1,6 +1,6 @@
 import type { DiaryWriterService } from './diaryWriter'
 import type { DriveFileMeta } from './drive'
-import type { S3Config } from './s3Settings'
+import type { S3Config, S3Destination } from './s3Settings'
 
 export type S3SyncState = 'pending' | 'synced' | 'failed' | 'unknown'
 
@@ -89,11 +89,11 @@ export interface MirrorResult {
 // credentials nor the vault key may be placed in Workflow inputs or DO storage.
 export type S3BackupOperation =
   | { kind: 'settings'; config: S3Config }
-  | { kind: 'start'; dates?: string[] }
+  | { kind: 'start'; dates?: string[]; expected?: S3Destination }
   | { kind: 'retry' }
   | { kind: 'continue'; checkpoint?: { done: number; updatedAt: string } }
   | { kind: 'reconcile'; date: string }
-  | { kind: 'finish'; id: string; outcomes: boolean[] }
+  | { kind: 'finish'; id: string; outcomes: boolean[]; reasons?: (import('./s3').S3Failure | null)[] }
 
 export type S3BackupRequest = S3WorkflowAuth & { operation: S3BackupOperation }
 

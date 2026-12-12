@@ -1,3 +1,4 @@
+import { isS3Failure } from '../../../functions/_shared/s3'
 import { DurableObject } from 'cloudflare:workers'
 import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth, PreferenceWriteInput, PreferenceWriteResult } from '../../../functions/_shared/diaryWriter'
 import { DIARY_UPLOAD_URL, DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_TICKET_TTL_SECONDS, DIARY_WS_URL, diaryUploadResponse } from '../../../functions/_shared/diaryWriter'
@@ -93,6 +94,8 @@ function serializePublicSyncEvent(event: DiarySyncChange): string {
         total: event.progress.total,
         done: event.progress.done,
         failed: Array.isArray(event.progress.failed) ? [...event.progress.failed] : [],
+        reasons: event.progress.reasons && Object.fromEntries(Object.entries(event.progress.reasons)
+          .filter(([date, reason]) => /^\d{4}-\d{2}-\d{2}$/.test(date) && isS3Failure(reason))),
         ...(typeof event.progress.finishedAt === 'string' ? { finishedAt: event.progress.finishedAt } : {}),
         ...(typeof event.progress.updatedAt === 'string' ? { updatedAt: event.progress.updatedAt } : {}),
       } : null

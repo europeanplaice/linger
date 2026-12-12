@@ -159,3 +159,27 @@ describe('browser transfer results', () => {
     expect(status().backfillProgress?.done).toBe(0)
   })
 })
+
+it('includes legacy Drive dates once even during extension migration', async () => {
+  vi.mocked(drive.listEntries).mockResolvedValue(['01.md', '02.txt', '02.md'].map(name => ({
+    name: `diary-2026-01-${name}`, id: name, version: '1',
+  })))
+  await run({ kind: 'start' })
+  expect(status().backfillProgress?.remaining).toEqual(dates.slice(0, 2))
+})
+
+it('binds repairs to the checked destination and preserves unrelated failures', async () => {
+  const expected = { ...config, folderId: 'folder' }
+  files.set('s3_sync_status.json', {
+    backfillProgress: { total: 1, done: 1, failed: [dates[0]], reasons: { [dates[0]]: 'denied' }, finishedAt: new Date().toISOString() },
+  })
+  const start: S3BackupOperation = { kind: 'start', dates: [dates[1]], expected }
+  expect((await run({ ...start, expected: { ...expected, folderId: 'elsewhere' } })).status).toBe(409)
+  expect((await run(start)).ok).toBe(true)
+  files.set('s3_settings.json', { ...config, bucket: 'another-target' })
+  expect((await run({ kind: 'continue' })).status).toBe(409)
+  files.set('s3_settings.json', config)
+  expect(await (await run({ kind: 'continue' })).json()).toMatchObject({ repairOnly: true, dates: [dates[1]] })
+  await run({ kind: 'finish', id: lease!.id, outcomes: [true] })
+  expect(status().backfillProgress).toMatchObject({ failed: [dates[0]], reasons: { [dates[0]]: 'denied' } })
+})

@@ -7,6 +7,7 @@ import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftCo
 import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
 import type { DraftEntry } from '../lib/diaryCache'
 import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry, type S3EntrySyncStatus, type S3EntryStatusResult } from '../types'
+import { isS3Failure, type S3Failure } from '../../functions/_shared/s3'
 import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, sameMonthDayInPastYears, milestonesNearEntry, shiftDate, findAdjacentEntryDate } from '../utils/date'
 import { diffConflictDetailed, mergeConflictTexts, reviewConflict, type ConflictChoice, type DetailedDiffLine } from '../utils/conflictDiff'
@@ -658,6 +659,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // further checks once we learn that, to avoid a status request on every save).
   // A 'disabled' result from the poll is folded into null below (pollS3Status), so
   // this state itself never actually holds 'disabled' — narrow the type to match.
+  const [s3Issue, setS3Issue] = useState<S3Failure>()
   const [s3Status, setS3Status] = useState<Exclude<S3EntrySyncStatus, 'disabled'> | null>(null)
   const [s3PollDirection, setS3PollDirection] = useState<'read' | 'write'>('read')
   const s3BackupEnabledRef = useLatestRef(s3BackupEnabled)
@@ -779,7 +781,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // 'retrying' label while a retry is in flight.
   const s3Retryable = s3Status === 'unconfirmed' || s3Status === 'unverified' || s3Status === 'failed'
   const s3BadgeLabel = s3Status === 'synced' ? t.entry.s3BadgeSynced
-    : s3Status === 'failed' ? (s3Retrying ? t.entry.s3BadgeRetrying : t.entry.s3BadgeFailed)
+    : s3Status === 'failed' ? (s3Retrying ? t.entry.s3BadgeRetrying : s3Issue ? `${t.entry.s3BadgeFailed} ${t.settings.s3Issues[s3Issue]}` : t.entry.s3BadgeFailed)
     : s3Status === 'unconfirmed' ? (s3Retrying ? t.entry.s3BadgeRetrying : t.entry.s3BadgeUnconfirmed)
     : s3Status === 'unverified' ? (s3Retrying ? t.entry.s3BadgeRetrying : t.entry.s3BadgeUnverified)
     : s3Status === 'backfilling' || s3PollDirection === 'write' ? t.entry.s3BadgePending : t.entry.s3BadgeChecking
@@ -1047,6 +1049,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         return
       }
       if (effectiveStatus !== 'pending' || s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
+        setS3Issue(isS3Failure(result.error) ? result.error : undefined)
         setS3Status(effectiveStatus)
       }
       if (!retry) return

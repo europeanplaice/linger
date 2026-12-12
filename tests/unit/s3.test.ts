@@ -481,3 +481,16 @@ describe('describeError', () => {
     })
   })
 })
+
+it('refuses to overwrite another identity after a conditional repair loses a race', async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(new Response('', { status: 412 }))
+    .mockResolvedValueOnce(new Response(null, { headers: {
+      etag: '"unexpected"', 'x-amz-meta-linger-file-id': 'another-file', 'x-amz-meta-linger-version': '1',
+    } }))
+  vi.stubGlobal('fetch', fetchMock)
+  await expect(putObjectIfNewer(creds, 'bucket', 'us-east-1', 'diary-2026-01-01.txt', 'body', '2', undefined, {
+    repairOnly: true, fileId: 'checked-file', expectExisting: false,
+  })).rejects.toMatchObject({ status: 409 })
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+})
