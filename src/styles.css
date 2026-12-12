@@ -2150,6 +2150,10 @@ dialog.settings-dialog::backdrop {
   white-space: pre-line;
   margin: 0;
 }
+.settings-writing-preview + .settings-item-description {
+  padding: 1rem var(--settings-pad, 1.5rem) 0;
+  text-wrap: pretty;
+}
 .settings-writing-language select {
   width: 100%;
   min-height: 48px;
