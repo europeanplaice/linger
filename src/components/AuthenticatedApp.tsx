@@ -27,6 +27,7 @@ import { PasskeySettings } from './PasskeySettings'
 import { SessionExpiredModal } from './SessionExpiredModal'
 import type { AccountSwitchAvailability } from './SessionExpiredModal'
 import { CalendarView } from './CalendarView'
+import { SidebarShell } from './SidebarShell'
 import { EntryEditor } from './EntryEditor'
 import type { ReauthSaveFailure } from './EntryEditor'
 import { SearchBar } from './SearchBar'
@@ -404,7 +405,9 @@ export function AuthenticatedApp({
     void refreshMilestones()
   }, [refreshMilestones, s3Backfill.refreshSettings]))
 
-  sendSocketRef.current = socket.send
+  useEffect(() => {
+    sendSocketRef.current = socket.send
+  }, [socket.send])
 
   useEffect(() => {
     setSocketConnected(socket.connected)
@@ -576,7 +579,9 @@ export function AuthenticatedApp({
     }
     doNavigateToDate(d)
   }, [doNavigateToDate])
-  selectDateRef.current = selectDate
+  useEffect(() => {
+    selectDateRef.current = selectDate
+  }, [selectDate])
 
   useEffect(() => {
     const onHashChange = () => {
@@ -965,15 +970,7 @@ export function AuthenticatedApp({
           </div>
         </div>
       )}
-      <div
-        className={`sidebar-overlay ${sidebarOpen ? 'open' : ''}`}
-        onClick={closeSidebar}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeSidebar() } }}
-        role="button"
-        tabIndex={sidebarOpen ? 0 : -1}
-        aria-label={t.app.closeMenu}
-      />
-      <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
+      <SidebarShell open={sidebarOpen} onClose={closeSidebar} closeLabel={t.app.closeMenu}>
         <div className="sidebar-top">
           <h1 className="app-title"><AppIcon className="app-title-icon" /> {t.appTitle}</h1>
           <div className="sidebar-actions">
@@ -1071,7 +1068,7 @@ export function AuthenticatedApp({
             <svg className="btn-icon account-gear" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
         </div>
-      </aside>
+      </SidebarShell>
       <AnimatePresence>
         {settingsOpen && (
           <Suspense fallback={null}>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
+import { useLatestRef } from '../hooks/useEvent'
 
 type TurnstileApi = {
   render: (element: HTMLElement, options: Record<string, unknown>) => string
@@ -31,10 +32,8 @@ export function Turnstile({ action, onToken, onFailure, resetKey, language }: { 
   const { t } = useI18n()
   const element = useRef<HTMLDivElement>(null)
   const widget = useRef<string | null>(null)
-  const callback = useRef(onToken)
-  callback.current = onToken
-  const failure = useRef(onFailure)
-  failure.current = onFailure
+  const callback = useLatestRef(onToken)
+  const failure = useLatestRef(onFailure)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let active = true

@@ -77,6 +77,12 @@ afterEach(async () => {
 })
 
 describe('EntryEditor draft cleanup', () => {
+  it('gives the editor textarea an accessible name tied to the entry date', async () => {
+    renderEditor()
+    const textbox = await screen.findByRole('textbox', { name: /Diary entry for 2026-05-01/i }, { timeout: 5000 })
+    expect((textbox as HTMLTextAreaElement).value).toBe('saved content')
+  })
+
   it('deletes the local draft when edits are reverted back to the saved text', async () => {
     const { rerender } = renderEditor()
     const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })

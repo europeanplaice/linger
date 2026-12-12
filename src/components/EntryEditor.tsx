@@ -3695,6 +3695,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 key="textarea"
                 ref={textareaRef}
                 className="editor-textarea entry-typography"
+                aria-label={t.entry.editorLabel(date)}
                 lang={writing.language}
                 dir="auto"
                 value={text}

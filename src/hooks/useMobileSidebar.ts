@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { dateFromHash } from '../utils/date'
+import { useLatestRef } from './useEvent'
 
 const MOBILE_MEDIA_QUERY = '(max-width: 640px)'
 const EDGE_SWIPE_GUARD_PX = 16
@@ -86,8 +87,7 @@ export function useMobileSidebar(currentDate: string) {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [exitPromptOpen, setExitPromptOpen] = useState(false)
   const sidebarOpenRef = useRef(false)
-  const currentDateRef = useRef(currentDate)
-  currentDateRef.current = currentDate
+  const currentDateRef = useLatestRef(currentDate)
   const pendingSidebarPopRef = useRef(false)
   const pendingDateHashRef = useRef<string | null>(null)
   const reopenAfterPopRef = useRef(false)

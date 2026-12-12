@@ -1,13 +1,18 @@
-import { useCallback, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 
-// A ref that always holds the latest `value`, updated during render. Use it to
+// Layout effects run synchronously after DOM mutations but before passive
+// effects and paint, which keeps "latest value" reads in effects/handlers
+// fresh without writing refs during render (a render React may discard).
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
+
+// A ref that always holds the latest `value`, updated after commit. Use it to
 // read the current value inside callbacks/effects/timeouts that must NOT be
-// torn down and recreated whenever the value changes. Replaces the
-// `const xRef = useRef(x); useEffect(() => { xRef.current = x }, [x])` pattern,
-// which is easy to get subtly wrong (stale closures, missing deps).
+// torn down and recreated whenever the value changes.
 export function useLatestRef<T>(value: T) {
   const ref = useRef(value)
-  ref.current = value
+  useIsomorphicLayoutEffect(() => {
+    ref.current = value
+  }, [value])
   return ref
 }
 

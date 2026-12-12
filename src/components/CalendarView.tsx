@@ -5,6 +5,7 @@ import { ChevronDown } from 'lucide-react'
 import { todayYmd, ymd, daysInMonth as daysInMonthUtil, parseYmd } from '../utils/date'
 import { useI18n } from '../i18n'
 import { useHolidays } from '../hooks/useHolidays'
+import { useLatestRef } from '../hooks/useEvent'
 import { rubberBandOffset, useSwipeNav, type SwipeDragState } from '../hooks/useSwipeNav'
 import { haptics } from '../utils/haptics'
 import { getHolidayDisplayName, type HolidayCountry } from '../utils/holidays'
@@ -226,8 +227,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
   const { t, language } = useI18n()
   const reducedMotion = useReducedMotion()
   const [todayStr, setTodayStr] = useState(todayYmd)
-  const todayRef = useRef(todayStr)
-  todayRef.current = todayStr
+  const todayRef = useLatestRef(todayStr)
   const directionRef = useRef(0)
   const navRef = useRef<HTMLDivElement>(null)
   const gridWrapRef = useRef<HTMLDivElement>(null)
@@ -254,8 +254,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
   const todayYear = todayParsed?.y ?? 0
   const [year, setYear] = useState(selectedParsed?.y ?? todayYear)
   const [month, setMonth] = useState((selectedParsed?.m ?? todayParsed?.m ?? 1) - 1)
-  const yearMonthRef = useRef({ year, month })
-  yearMonthRef.current = { year, month }
+  const yearMonthRef = useLatestRef({ year, month })
 
   const setDirectionFor = (newY: number, newM: number) => {
     const { year: curY, month: curM } = yearMonthRef.current
@@ -273,8 +272,7 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
 
   // Notify the parent whenever the displayed month changes so it can warm the
   // entries in view before the user taps one.
-  const onMonthChangeRef = useRef(onMonthChange)
-  onMonthChangeRef.current = onMonthChange
+  const onMonthChangeRef = useLatestRef(onMonthChange)
   useEffect(() => {
     onMonthChangeRef.current?.(year, month)
   }, [year, month])
