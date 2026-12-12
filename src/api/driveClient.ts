@@ -1,3 +1,4 @@
+import { ENTRY_BYTES, ERROR_BYTES, readLimitedBytes, readLimitedText } from './limitedResponse'
 import { setVaultKeyHeader } from '../lib/passkeyVault'
 import { accountRequest, invalidateAccount } from '../lib/accountSession'
 import { getAccessToken } from '../lib/oauthCredentials'
@@ -26,6 +27,11 @@ export interface DriveFetchOptions {
 }
 
 export async function driveFetch(url: string, init: RequestInit = {}, options: DriveFetchOptions = {}): Promise<Response> {
+  const target = new URL(url)
+  if (target.origin !== GOOGLE_DRIVE || target.protocol !== 'https:' || target.username || target.password || target.hash ||
+      !/^\/(?:drive\/v3\/(?:files|changes)|upload\/drive\/v3\/files)(?:\/|$)/.test(target.pathname)) {
+    throw new TypeError('Invalid Google Drive API destination')
+  }
   const { signal, priority, acceptStatuses = [], errorMessage = 'Could not access Google Drive' } = options
   const account = accountRequest({ signal })
   let token = options.auth?.accessToken ?? getAccessToken()
@@ -37,7 +43,7 @@ export async function driveFetch(url: string, init: RequestInit = {}, options: D
     const headers = new Headers(init.headers)
     headers.set('Authorization', `Bearer ${token}`)
     const timeout = AbortSignal.timeout(20_000)
-    const res = await fetch(url, {
+    const res = await fetch(target.href, {
       ...init,
       headers,
       credentials: 'omit',
@@ -84,7 +90,7 @@ export class TokenExpiredError extends Error {
 
 export class DriveHttpError extends Error {
   status: number
-  constructor(status: number, body: string) {
+  constructor(status: number, body: string, readonly busy = false) {
     super(`API ${status}: ${body}`)
     this.name = 'DriveHttpError'
     this.status = status
@@ -200,12 +206,19 @@ export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatu
     }
     if (res.status === 404) return { data: null as T, status: 404, accessToken: null }
 
-    const body = await res.text()
+    // Older S3 endpoints report contention using a message. Retain only
+    // the classification, never the response text or arbitrary provider data.
+    const busy = needsGoogleAuth && res.status === 409
+      ? await readLimitedText(res, ERROR_BYTES).then(text =>
+        /Another browser is syncing|backfill is already running|active backup run/.test(text),
+      ).catch(() => false)
+      : false
+    if (!res.bodyUsed) await res.body?.cancel()
     if (shouldRetry(res.status) && attempt < MAX_RETRIES) {
       await waitForRetry(res, attempt, init?.signal)
       continue
     }
-    throw new DriveHttpError(res.status, body)
+    throw new DriveHttpError(res.status, 'Request failed', busy)
   }
 }
 
@@ -226,7 +239,7 @@ export async function readDriveBytes(fileId: string, auth: DriveReadAuthorizatio
     await res.body?.cancel()
     return null
   }
-  const bytes = await res.arrayBuffer()
+  const bytes = await readLimitedBytes(res, ENTRY_BYTES)
   account.assertCurrent()
   signal?.throwIfAborted()
   return bytes

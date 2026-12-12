@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { S3Maintenance } from './S3Maintenance'
 import { isS3Failure } from '../../functions/_shared/s3'
 import { s3Failure } from '../api/s3Errors'
@@ -293,7 +294,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
       }
     }).catch(e => {
       if (cancelled) return
-      console.error('Failed to load S3 settings:', e)
+      logClientError('s3_settings_load', e)
       setLoadedS3Revision(s3SettingsRevision)
       setS3LoadState('error')
     })
@@ -438,7 +439,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
       const [result, precheck] = await Promise.all([
         testS3Settings(trimmed),
         checkCollisions ? precheckS3Settings(trimmed).catch(e => {
-          console.error('S3 collision precheck (via Test) failed:', e)
+          logClientError('s3_collision_check', e)
           return null
         }) : Promise.resolve(null),
       ])
@@ -450,7 +451,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
         setS3TestError(result.error ?? null)
       }
     } catch (e) {
-      console.error('S3 connection test failed:', e)
+      logClientError('s3_connection_test', e)
       setS3TestState('error')
       setS3TestError(s3Failure(e))
     }
@@ -563,7 +564,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
         setTimeout(() => setShareMsg(null), 2000)
       }
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') console.error(e)
+      if ((e as Error).name !== 'AbortError') logClientError('share_app', e)
     }
   }
 

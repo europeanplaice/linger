@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { S3EntrySyncStatus, S3EntryStatusResult } from '../types'
 import { isS3Failure, type S3Failure } from '../../functions/_shared/s3'
@@ -92,7 +93,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
           s3AutoRetryKeyRef.current = autoRetryKey
           setS3PollDirection('write')
           setS3Status('pending')
-          await retryS3EntrySync(forDate).catch(e => console.error('Failed to auto-retry S3 sync:', e))
+          await retryS3EntrySync(forDate).catch(e => logClientError('s3_auto_retry', e))
           if (s3PollTokenRef.current !== pollId) return
           pollS3Status(forDate, version, '', { staleDetect: false })
           return
@@ -143,7 +144,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     try {
       await retryS3EntrySync(retryDate)
     } catch (e) {
-      console.error('Failed to retry S3 sync:', e)
+      logClientError('s3_retry', e)
     } finally {
       if (currentDateRef.current === retryDate) setS3Retrying(false)
     }

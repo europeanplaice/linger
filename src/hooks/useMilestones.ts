@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { MAX_MILESTONES, MAX_MILESTONE_BADGES, normalizeMilestones, type Milestone } from '../types'
 import { loadMilestones, saveMilestones, TokenExpiredError } from '../api/driveMilestones'
@@ -97,7 +98,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
         }
         failedRef.current = true
         setStorageError(true)
-        console.error('Unable to save encrypted milestones:', error)
+        logClientError('milestones_save', error)
       }
     })
   }, [owner, onTokenExpiredRef])
@@ -150,7 +151,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
     }).catch(error => {
       if (generation === generationRef.current && !(error instanceof LocalWriteConflictError)) {
         setStorageError(true)
-        console.error('Unable to refresh encrypted milestones:', error)
+        logClientError('milestones_refresh', error)
       }
     })
     refreshQueueRef.current = task
@@ -204,7 +205,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
       } catch (error) {
         if (generation === generationRef.current) {
           setStorageError(true)
-          console.error('Unable to open encrypted milestones:', error)
+          logClientError('milestones_open', error)
         }
       }
     })()

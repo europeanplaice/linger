@@ -1,7 +1,9 @@
+import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { EntryConflictError, QueuedDeletionError, type DiarySaveOptions } from '../hooks/useDiary'
+import { ResponseTooLargeError } from '../api/limitedResponse'
 import { DriveHttpError, TokenExpiredError } from '../api/driveEntries'
 import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftConflicted, clearDraftConflict, nextDraftCheckpointTime } from '../lib/draftStorage'
 import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
@@ -275,6 +277,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [saving, setSaving] = useState(false)
   const [status, setStatus] = useState('')
+  const [entryTooLarge, setEntryTooLarge] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [draftReadFailed, setDraftReadFailed] = useState(false)
   const [draftKeyMismatch, setDraftKeyMismatch] = useState(false)
@@ -720,6 +723,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     }
 
     setStatus('')
+    setEntryTooLarge(false)
     setLoadFailed(false)
     setDraftReadFailed(false)
     setDraftKeyMismatch(false)
@@ -763,7 +767,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           await applyBackgroundSaveOutcomeRef.current(date, result, pendingBgSave.latestText)
         } catch (e) {
           if (!cancelled) {
-            console.error('Failed to resume background save:', e)
+            logClientError('save_resume', e)
             setStatus(t.entry.saveFailed)
           }
         } finally {
@@ -838,6 +842,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         applyLoadedEntry(null)
       } else {
         setLoadFailed(true)
+        setEntryTooLarge(loadError instanceof ResponseTooLargeError)
         setStatus(t.entry.failedToLoad)
       }
       if (fromStartupPreview) {
@@ -1876,6 +1881,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       }
       setRemoteUpdateAvailable(false)
       resetS3ForVersion(capturedDate, entry?.meta.version ?? null)
+      setEntryTooLarge(false)
       setLoadFailed(false)
       setDraftReadFailed(false)
       setDraftKeyMismatch(false)
@@ -2517,7 +2523,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         setTimeout(() => setShareMsgVisible(false), 2000)
       }
     } catch (e) {
-      if ((e as Error).name !== 'AbortError') console.error(e)
+      if ((e as Error).name !== 'AbortError') logClientError('share_entry', e)
     }
   }
 
@@ -3397,7 +3403,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               >
                 <div className="notice notice-error">
                   <strong>{t.entry.failedToLoad}</strong>
-                  <p>{draftKeyMismatch ? t.entry.draftKeyMismatch : draftReadFailed ? t.entry.draftReadFailed : t.entry.failedToLoadHint}</p>
+                  <p>{draftKeyMismatch ? t.entry.draftKeyMismatch : draftReadFailed ? t.entry.draftReadFailed : entryTooLarge ? t.entry.tooLargeHint : t.entry.failedToLoadHint}</p>
                   <button className="notice-action" onClick={() => loadFreshEntry()} disabled={refreshing}>
                     {refreshing ? t.entry.refreshingEntry : t.entry.refreshEntry}
                   </button>

@@ -1,3 +1,4 @@
+import { logClientError } from './lib/clientLog'
 export function registerServiceWorker() {
   if (!('serviceWorker' in navigator) || import.meta.env.DEV) return
 
@@ -5,7 +6,7 @@ export function registerServiceWorker() {
     const serviceWorkerUrl = `${import.meta.env.BASE_URL}sw.js`
 
     navigator.serviceWorker.register(serviceWorkerUrl).catch(error => {
-      console.warn('Service worker registration failed:', error)
+      logClientError('service_worker_register', error)
     })
   })
 }

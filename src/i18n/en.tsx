@@ -336,6 +336,7 @@ export const en = {
   entry: {
     savedStatus: 'Saved.',
     failedToLoad: 'Failed to load entry.',
+    tooLargeHint: 'This entry exceeds the 1 MB download limit. Open the file in Google Drive to review it.',
     failedToLoadHint: 'Check your connection, then try loading this entry again.',
     changedElsewhere: 'This entry changed on another device.',
     editing: 'Editing',
@@ -630,6 +631,7 @@ export const en = {
       conflict: 'Check for duplicate entries or changes to the diary or destination, then reload the list.',
       missing: 'The entry or backup is missing. Check again.',
       bucket: 'Bucket not found. Check the bucket name and region.',
+      too_large: 'This file exceeds the download limit. Check it directly in storage.',
       throttled: 'Too many requests. Wait a moment and try again.',
       unknown: 'Could not finish. Test the connection and try again.',
     },

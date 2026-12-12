@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EntryEditor } from '../../src/components/EntryEditor'
+import { ResponseTooLargeError } from '../../src/api/limitedResponse'
 import { EntryConflictError } from '../../src/hooks/useDiary'
 import { I18nProvider } from '../../src/i18n'
 import { setActiveAccount } from '../../src/lib/accountSession'
@@ -77,6 +78,14 @@ afterEach(async () => {
 })
 
 describe('EntryEditor draft cleanup', () => {
+  it('shows the download limit instead of opening a blank editable entry', async () => {
+    const save = vi.fn()
+    renderEditor({ getContent: async () => { throw new ResponseTooLargeError() }, onSave: save })
+    await screen.findByText(/exceeds the 1 MB download limit/)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])('marks typing as recovery-only unless autosave is enabled (%s)', async autoSave => {
     renderEditor({ autoSave, isOnline: false })
     const textbox = await screen.findByRole('textbox')

@@ -324,6 +324,7 @@ export const ja: Dictionary = {
   entry: {
     savedStatus: '保存しました。',
     failedToLoad: '日記を読み込めませんでした。',
+    tooLargeHint: '日記が読み込み上限の1 MBを超えています。Google ドライブでファイルを確認してください。',
     failedToLoadHint: '接続を確認してから、もう一度読み込んでください。',
     changedElsewhere: 'この日記は別の端末で変更されています。',
     editing: '編集中',
@@ -618,6 +619,7 @@ export const ja: Dictionary = {
       conflict: '日記の重複や、日記・保存先の変更がないか確認し、一覧を読み直してください。',
       missing: '対象の日記またはバックアップが見つかりません。再度確認してください。',
       bucket: 'バケットが見つかりません。バケット名とリージョンを確認してください。',
+      too_large: 'ファイルが読み込み上限を超えています。保存先でファイルを確認してください。',
       throttled: 'リクエストが集中しています。しばらく待ってから再試行してください。',
       unknown: '処理を完了できませんでした。接続テストを行ってください。',
     },

@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { useDiaryWriteRecovery } from '../hooks/useDiaryWriteRecovery'
 import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
@@ -932,7 +933,7 @@ export function AuthenticatedApp({
           }
         })
         .catch(e => {
-          if (!cancelled) console.error('Drive refresh failed:', e)
+          if (!cancelled) logClientError('drive_refresh', e)
         })
     }
 

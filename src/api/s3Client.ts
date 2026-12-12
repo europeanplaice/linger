@@ -1,3 +1,4 @@
+import { ENTRY_BYTES, ERROR_BYTES, readLimitedText } from './limitedResponse'
 import { AwsClient } from 'aws4fetch'
 
 import { S3Error, safeProviderCode, isAtLeast } from '../../functions/_shared/s3'
@@ -5,7 +6,9 @@ export { S3Error, describeError, isAtLeast } from '../../functions/_shared/s3'
 
 const privateRequest = { credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' } as const
 
-function s3ResponseError(operation: string, status: number, body: string): S3Error {
+async function s3ResponseError(operation: string, response: Response): Promise<S3Error> {
+  const { status } = response
+  const body = await readLimitedText(response, ERROR_BYTES).catch(() => '')
   const code = safeProviderCode(body)
   return new S3Error(status, code ?? `S3 ${operation} failed (HTTP ${status})`)
 }
@@ -48,10 +51,10 @@ export async function assumeRoleWithWebIdentity(idToken: string, roleArn: string
   })
 
   if (!resp.ok) {
-    throw s3ResponseError('AssumeRoleWithWebIdentity', resp.status, await resp.text())
+    throw await s3ResponseError('AssumeRoleWithWebIdentity', resp)
   }
 
-  const data = await resp.json() as {
+  const data = JSON.parse(await readLimitedText(resp, 64_000)) as {
     AssumeRoleWithWebIdentityResponse: {
       AssumeRoleWithWebIdentityResult: {
         Credentials: {
@@ -131,7 +134,7 @@ export async function putObject(
     ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS),
   })
   if (!resp.ok) {
-    throw s3ResponseError('PutObject', resp.status, await resp.text())
+    throw await s3ResponseError('PutObject', resp)
   }
 }
 
@@ -149,7 +152,7 @@ export async function headObject(creds: AssumedCredentials, bucket: string, regi
   const head = await client.fetch(objectUrl(bucket, region, key), { method: 'HEAD', ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
   if (head.status === 404) return null
   if (!head.ok) {
-    throw s3ResponseError('HeadObject', head.status, await head.text())
+    throw await s3ResponseError('HeadObject', head)
   }
   return { etag: head.headers.get('etag') ?? '', version: head.headers.get('x-amz-meta-linger-version'), fileId: head.headers.get('x-amz-meta-linger-file-id') }
 }
@@ -296,9 +299,9 @@ export async function listObjectKeys(creds: AssumedCredentials, bucket: string, 
     if (continuationToken) params.set('continuation-token', continuationToken)
     const resp = await client.fetch(`${objectUrl(bucket, region, '')}?${params.toString()}`, { method: 'GET', ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
     if (!resp.ok) {
-      throw s3ResponseError('ListObjectsV2', resp.status, await resp.text())
+      throw await s3ResponseError('ListObjectsV2', resp)
     }
-    const xml = await resp.text()
+    const xml = await readLimitedText(resp, 8_000_000)
     for (const match of xml.matchAll(/<Key>([^<]*)<\/Key>/g)) {
       keys.push(unescapeXmlEntities(match[1]))
     }
@@ -321,16 +324,16 @@ export async function getObjectContent(creds: AssumedCredentials, bucket: string
   const resp = await client.fetch(url.href, { method: 'GET', ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
   if (resp.status === 404) return null
   if (!resp.ok) {
-    throw s3ResponseError('GetObject', resp.status, await resp.text())
+    throw await s3ResponseError('GetObject', resp)
   }
-  return await resp.text()
+  return readLimitedText(resp, ENTRY_BYTES)
 }
 
 export async function deleteObject(creds: AssumedCredentials, bucket: string, region: string, key: string, etag?: string): Promise<void> {
   const client = s3Client(creds, region)
   const resp = await client.fetch(objectUrl(bucket, region, key), { method: 'DELETE', headers: etag ? { 'If-Match': etag } : {}, ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
   if (!resp.ok && resp.status !== 404) {
-    throw s3ResponseError('DeleteObject', resp.status, await resp.text())
+    throw await s3ResponseError('DeleteObject', resp)
   }
 }
 
@@ -355,8 +358,8 @@ export async function listObjectVersions(creds: AssumedCredentials, bucket: stri
     const res = await client.fetch(`${objectUrl(bucket, region, '')}?${params}`, {
       method: 'GET', ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS),
     })
-    if (!res.ok) throw s3ResponseError('ListObjectVersions', res.status, await res.text())
-    const root = new DOMParser().parseFromString(await res.text(), 'application/xml').documentElement
+    if (!res.ok) throw await s3ResponseError('ListObjectVersions', res)
+    const root = new DOMParser().parseFromString(await readLimitedText(res, 8_000_000), 'application/xml').documentElement
     if (root.localName !== 'ListVersionsResult') throw invalid()
     for (const row of root.children) {
       if (row.localName !== 'Version' && row.localName !== 'DeleteMarker') continue

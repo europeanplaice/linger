@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BackfillProgress } from '../types'
 import { continueS3Backfill, loadS3Settings } from '../api/s3Settings'
@@ -78,7 +79,7 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
     void readSettings(() => cancelled).catch(e => {
       if (cancelled) return
       if (e instanceof TokenExpiredError) onTokenExpired?.()
-      else console.error('Failed to load S3 backfill state:', e)
+      else logClientError('s3_backfill_load', e)
     })
     return () => { cancelled = true }
   }, [isSignedIn, tokenExpired, settingsRevision, onTokenExpired, readSettings])
@@ -147,7 +148,7 @@ export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, 
         }
       } catch (e) {
         if (!cancelled && e instanceof TokenExpiredError) onTokenExpired?.()
-        else if (!cancelled) console.error('Failed to advance S3 backfill:', e)
+        else if (!cancelled) logClientError('s3_backfill_advance', e)
       } finally {
         polling = false
       }

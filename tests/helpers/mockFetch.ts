@@ -5,6 +5,7 @@ import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthC
 export type FetchCall = { url: string; init?: RequestInit }
 
 export type MockResponse = {
+  body?: ReadableStream<Uint8Array> | null
   status: number
   ok: boolean
   headers: Headers
@@ -15,6 +16,7 @@ export type MockResponse = {
 
 export function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): MockResponse {
   return {
+    body: new Response(JSON.stringify(body)).body,
     status,
     ok: status >= 200 && status < 300,
     headers: new Headers(extraHeaders),
@@ -25,6 +27,7 @@ export function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<
 
 export function textResponse(body: string, status: number, extraHeaders?: Record<string, string>): MockResponse {
   return {
+    body: new Response(body).body,
     status,
     ok: status >= 200 && status < 300,
     headers: new Headers(extraHeaders),

@@ -1,3 +1,4 @@
+import { ResponseTooLargeError } from './limitedResponse'
 import { S3Error, type S3Failure } from '../../functions/_shared/s3'
 import { DriveHttpError, SaveConflictError, TokenExpiredError } from './driveEntries'
 
@@ -8,6 +9,7 @@ export class S3TransferError extends Error {
 export class S3TransferBusyError extends Error {}
 
 export function s3Failure(error: unknown): S3Failure {
+  if (error instanceof ResponseTooLargeError) return 'too_large'
   if (error instanceof S3TransferError) return error.reason
   if (error instanceof TokenExpiredError) return 'auth'
   if (error instanceof S3TransferBusyError) return 'busy'
@@ -23,7 +25,7 @@ export function s3Failure(error: unknown): S3Failure {
     if (error.status === 409 || error.status === 412) return 'conflict'
   }
   if (error instanceof DriveHttpError && error.status === 409) {
-    return /Another browser is syncing|backfill is already running|active backup run/.test(error.message) ? 'busy' : 'conflict'
+    return error.busy ? 'busy' : 'conflict'
   }
   if (error instanceof S3Error || error instanceof DriveHttpError) {
     if (error.status === 404) return 'missing'

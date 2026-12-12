@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { startSignIn, checkSession, revokeSession, refreshGoogleCredentials, clearPendingGoogleCredential, hasPendingGoogleCredential } from '../api/auth'
 import { accountIdentity, announceAccount, getAccountSnapshot, invalidateAccount, matchesAuthEventAccount, readAuthEvent, setActiveAccount, subscribeAccountChanges } from '../lib/accountSession'
@@ -435,7 +436,7 @@ export function useAuth(startupDate?: string): AuthState {
       const code = authFeedbackCode(error)
       if (code === 'network' && getVaultUserId()) setGoogleConnection('unavailable')
       setAuthError(['account_mismatch', 'cancelled', 'network', 'popup_blocked'].includes(code) ? code as AuthErrorCode : 'sign_in_failed')
-      if (code === 'verification_failed') console.error('Google sign-in failed:', error)
+      if (code === 'verification_failed') logClientError('google_sign_in', error)
     })
   }, [])
 

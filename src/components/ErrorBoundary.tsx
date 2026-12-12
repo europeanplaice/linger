@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { Component, type ReactNode } from 'react'
 import { getActiveDictionary } from '../i18n'
 
@@ -19,8 +20,8 @@ export class ErrorBoundary extends Component<Props, State> {
     this.state = { hasError: false }
   }
 
-  componentDidCatch(error: unknown, info: { componentStack: string }): void {
-    console.error('Uncaught error:', error, info.componentStack)
+  componentDidCatch(error: unknown): void {
+    logClientError('render', error)
   }
 
   render(): ReactNode {

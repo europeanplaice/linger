@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import type { ChangeEvent } from 'react'
 import type JSZip from 'jszip'
@@ -191,7 +192,7 @@ export async function parseZip(file: File, limits: ZipImportLimits = DEFAULT_ZIP
     try {
       milestones = normalizeMilestones(JSON.parse(milestonesText))
     } catch (err) {
-      console.error('Import: failed to parse milestones file', err)
+      logClientError('import_milestones', err)
     }
   }
 
@@ -263,7 +264,7 @@ export function ImportButton({ existingDates, onImport, existingMilestones = [],
       setParsed(zip)
       setPhase('confirming')
     } catch (err) {
-      console.error('Import parse failed:', err)
+      logClientError('import_parse', err)
       setErrorMsg(
         err instanceof ArchiveTooLargeError ? t.import.archiveTooLarge
           : err instanceof InvalidDiaryArchiveError ? t.import.invalidDiaryArchive
@@ -290,7 +291,7 @@ export function ImportButton({ existingDates, onImport, existingMilestones = [],
       // A global session-expired flow (triggered inside onImport itself)
       // takes over the screen in the realistic failure case here, so this
       // dialog just steps out of the way rather than showing a stale message.
-      console.error('Import failed:', err)
+      logClientError('import_entries', err)
       setPhase('idle')
       setParsed(null)
       setProgress(null)

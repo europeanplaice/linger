@@ -1,3 +1,4 @@
+import { PREFERENCE_BYTES, readLimitedText } from './limitedResponse'
 import type { AccentColor } from '../hooks/useAccentColor'
 import type { FontMode } from '../hooks/useFont'
 import type { FontSize } from '../hooks/useFontSize'
@@ -90,7 +91,7 @@ export async function syncDrivePreferences(edits: Preferences, initial: Preferen
     let remote: Preferences = {}
     if (id) {
       const body = await driveFetch(`${FILES}/${encodeURIComponent(id)}?alt=media`, {}, { signal: work })
-      remote = parsePreferences(await body.json())
+      remote = parsePreferences(JSON.parse(await readLimitedText(body, PREFERENCE_BYTES)))
       account.assertCurrent()
     }
     if (!writing) return remote

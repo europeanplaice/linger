@@ -1,3 +1,4 @@
+import { MILESTONE_BYTES, readLimitedText, ResponseTooLargeError } from './limitedResponse'
 import { normalizeMilestones, type DriveFileMeta, type Milestone } from '../types'
 import { accountRequest, getAccountSnapshot } from '../lib/accountSession'
 import { getVaultRevision } from '../lib/passkeyVault'
@@ -87,7 +88,7 @@ export async function loadMilestones(): Promise<Milestone[]> {
       }
       return []
     }
-    const text = await res.text()
+    const text = await readLimitedText(res, MILESTONE_BYTES)
     account.assertCurrent()
     try {
       return normalizeMilestones(JSON.parse(text) as unknown)
@@ -102,6 +103,7 @@ export async function saveMilestones(list: Milestone[]): Promise<void> {
   const account = accountRequest()
   const sanitized = normalizeMilestones(list)
   const bodyJson = JSON.stringify(sanitized)
+  if (new TextEncoder().encode(bodyJson).length > MILESTONE_BYTES) throw new ResponseTooLargeError()
   let meta = await fetchMilestonesMetadata(false)
   let savedMeta: DriveFileMeta | null = null
 

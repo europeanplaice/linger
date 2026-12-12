@@ -1,3 +1,4 @@
+import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError } from '../api/driveEntries'
@@ -629,7 +630,7 @@ export function useDiary(
       } catch (e) {
         if (!scope.active) return
         if (e instanceof TokenExpiredError) { onExpiredRef.current(); return }
-        console.error('Failed to load diary entries:', e)
+        logClientError('entries_load', e)
         setError(String(e))
         setFreshListLoaded(false)
       } finally {

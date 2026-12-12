@@ -84,8 +84,8 @@ async function post<T>(path: string, body?: unknown, userId?: string, signal?: A
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   if (!response.ok) {
-    const data = await response.json().catch(() => ({})) as { error?: unknown }
-    throw new AuthFlowError(response.status === 408 || response.status === 429 || response.status >= 500 ? 'network' : 'verification_failed', typeof data.error === 'string' ? data.error : `Passkey request failed (${response.status})`)
+    await response.body?.cancel()
+    throw new AuthFlowError(response.status === 408 || response.status === 429 || response.status >= 500 ? 'network' : 'verification_failed', `Passkey request failed (${response.status})`)
   }
   return response.json() as Promise<T>
 }
@@ -240,9 +240,9 @@ export async function migrateLegacyVaultKey(userId: string, rawMasterKey: Uint8A
       signal,
     })
     if (response.ok) return
-    const payload = await response.json().catch(() => null) as { error?: string } | null
+    await response.body?.cancel()
     if (response.status === 409 && attempt === 0) continue
-    throw new Error(payload?.error || 'Could not upgrade passkey vault key')
+    throw new Error('Could not upgrade passkey vault key')
   }
 }
 

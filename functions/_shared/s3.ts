@@ -45,7 +45,7 @@ export function safeProviderCode(message: string): string | null {
 }
 
 // The only diagnostics accepted from browsers. Never persist exception text.
-const failureCodes = ['auth', 'denied', 'network', 'timeout', 'busy', 'conflict', 'missing', 'bucket', 'throttled', 'unknown'] as const
+const failureCodes = ['auth', 'denied', 'network', 'timeout', 'busy', 'conflict', 'missing', 'bucket', 'throttled', 'too_large', 'unknown'] as const
 export type S3Failure = typeof failureCodes[number]
 export function isS3Failure(value: unknown): value is S3Failure {
   return failureCodes.some(code => code === value)

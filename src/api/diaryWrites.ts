@@ -1,3 +1,4 @@
+import { ENTRY_BYTES } from './limitedResponse'
 import { diaryCrypto } from '../lib/diaryCrypto'
 import type { WriteCommand, WriteReply } from '../lib/diaryProtocol'
 import type { DiaryEntry, DriveFileMeta } from '../types'
@@ -279,7 +280,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   const options = typeof optionsOrFileId === 'string' ? { fileId: optionsOrFileId } : optionsOrFileId
   const { signal, keepalive } = options
   const bytes = new TextEncoder().encode(entry.content).byteLength
-  if (entry.content.length > 500_000 || bytes > 1_000_000) throw new DriveHttpError(413, 'Entry is too large')
+  if (entry.content.length > 500_000 || bytes > ENTRY_BYTES) throw new DriveHttpError(413, 'Entry is too large')
   const vault = diaryCrypto()
   const { lock, folderId } = await startWrite(vault, date, signal)
   try {
