@@ -2583,6 +2583,39 @@ test.describe('EntryEditor — date switch cancellation', () => {
 })
 
 test.describe('EntryEditor — editor meta info', () => {
+  test('drags desktop milestones in both directions without opening an entry', async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 700 })
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-01-01',
+      milestones: [
+        { id: 'one', label: 'A memorable first milestone for desktop', date: '2026-01-02' },
+        { id: 'two', label: 'A memorable second milestone for desktop', date: '2026-01-03' },
+        { id: 'three', label: 'A memorable third milestone for desktop', date: '2026-01-04' },
+      ],
+    })
+
+    const scroller = page.locator('.editor-meta-milestones')
+    await expect(scroller).toHaveClass(/has-more-end/)
+    const first = scroller.getByRole('button').first()
+    const box = await first.boundingBox()
+    const x = box!.x + box!.width / 2
+    const y = box!.y + box!.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x - 100, y, { steps: 5 })
+    await page.mouse.up()
+    await expect(scroller).toHaveClass(/has-more-start/)
+    await page.mouse.down()
+    await page.mouse.move(x, y, { steps: 5 })
+    await page.mouse.up()
+    await expect(scroller).not.toHaveClass(/has-more-start/)
+    expect(await page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual([])
+
+    await first.click()
+    expect(await page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual(['2026-01-02'])
+  })
+
   test('shows mobile milestone fades only where more content can be scrolled', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loadHarness(page)

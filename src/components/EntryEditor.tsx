@@ -37,6 +37,7 @@ const dayNavWhileTap = { scale: 0.82 }
 const dayNavTransition = { type: 'spring' as const, stiffness: 600, damping: 25 }
 const DAY_NAV_LONG_PRESS_MS = 380
 const DAY_NAV_LONG_PRESS_MOVE_PX = 10
+const MILESTONE_DRAG_THRESHOLD_PX = 5
 
 // Backoff schedule for polling AWS S3 mirror status after a save (~27s total —
 // deliberately longer than the server's PENDING_GRACE_MS, ~20s in
@@ -794,6 +795,26 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     [date, activeMilestones],
   )
   const milestoneScrollRef = useRef<HTMLDivElement>(null)
+  const milestoneDrag = useRef<{ pointerId: number; x: number; y: number; scrollLeft: number } | null>(null)
+  const suppressMilestoneClick = useRef(false)
+  function startMilestoneDrag(e: ReactPointerEvent<HTMLDivElement>) {
+    suppressMilestoneClick.current = false
+    const row = e.currentTarget
+    if (e.pointerType !== 'mouse' || e.button !== 0 || row.scrollWidth <= row.clientWidth) return
+    if (!(e.target instanceof Element)) return
+    e.preventDefault()
+    // Capture on the original target so a stationary click still reaches the button.
+    e.target.setPointerCapture(e.pointerId)
+    milestoneDrag.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, scrollLeft: row.scrollLeft }
+  }
+  function moveMilestoneDrag(e: ReactPointerEvent<HTMLDivElement>) {
+    const drag = milestoneDrag.current
+    if (drag?.pointerId !== e.pointerId) return
+    const dx = e.clientX - drag.x
+    if (!suppressMilestoneClick.current && Math.hypot(dx, e.clientY - drag.y) < MILESTONE_DRAG_THRESHOLD_PX) return
+    suppressMilestoneClick.current = true
+    e.currentTarget.scrollLeft = drag.scrollLeft - dx
+  }
   const [milestoneScrollEdges, setMilestoneScrollEdges] = useState({ start: false, end: false })
   useEffect(() => {
     const element = milestoneScrollRef.current
@@ -3499,6 +3520,14 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         {milestoneBadges.length > 0 && (
           <div
             ref={milestoneScrollRef}
+            onPointerDown={startMilestoneDrag}
+            onPointerMove={moveMilestoneDrag}
+            onLostPointerCapture={e => {
+              if (milestoneDrag.current?.pointerId === e.pointerId) milestoneDrag.current = null
+            }}
+            onClickCapture={e => {
+              if (suppressMilestoneClick.current && e.detail > 0) e.stopPropagation()
+            }}
             className={`editor-meta-milestones${milestoneScrollEdges.start ? ' has-more-start' : ''}${milestoneScrollEdges.end ? ' has-more-end' : ''}`}
           >
             {milestoneBadges.map(({ id, label, date: milestoneDate, distance, emoji, nthYear }) => (

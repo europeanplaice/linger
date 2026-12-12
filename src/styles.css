@@ -4955,6 +4955,15 @@ dialog.milestone-form-dialog::backdrop {
 .editor-meta-milestones.has-more-end {
   --milestone-fade-end: 1rem;
 }
+.editor-meta-milestones:is(.has-more-start, .has-more-end) {
+  cursor: grab;
+}
+.editor-meta-milestones:is(.has-more-start, .has-more-end):active {
+  cursor: grabbing;
+}
+.editor-meta-milestones:is(.has-more-start, .has-more-end) .editor-meta-milestone {
+  cursor: inherit;
+}
 .editor-meta-milestone {
   -webkit-appearance: none;
   appearance: none;
