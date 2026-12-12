@@ -8,7 +8,7 @@ import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
 import type { DraftEntry } from '../lib/diaryCache'
 import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry, type S3EntrySyncStatus, type S3EntryStatusResult } from '../types'
 import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
-import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, milestonesNearEntry, shiftDate, findAdjacentEntryDate } from '../utils/date'
+import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, sameMonthDayInPastYears, milestonesNearEntry, shiftDate, findAdjacentEntryDate } from '../utils/date'
 import { diffConflictDetailed, mergeConflictTexts, type DetailedDiffLine } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
 import { HistoryModal, MilestoneFormModal } from './lazy'
@@ -28,7 +28,7 @@ import { useHolidays } from '../hooks/useHolidays'
 import type { HolidayCountry } from '../utils/holidays'
 import { haptics } from '../utils/haptics'
 import { broadcastMessage, subscribeTabSync } from '../utils/tabSync'
-import { Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, Search, Share2, Sparkles, Trash2 } from 'lucide-react'
+import { Check, History, TriangleAlert, Clock3, CloudUpload, ExternalLink, Flag, MoreHorizontal, Search, Share2, Sparkles, Trash2 } from 'lucide-react'
 
 const dayNavWhileTap = { scale: 0.82 }
 const dayNavTransition = { type: 'spring' as const, stiffness: 600, damping: 25 }
@@ -121,6 +121,8 @@ interface Props {
   holidayCountry?: HolidayCountry
   milestones?: Milestone[]
   onMilestoneAdd?: (label: string, date: string, emoji?: string, recurring?: boolean) => void
+  onOpenRecollection?: () => void
+  recollectionYearsAgo?: number
   relatedDates?: string[]
   onSelectRelated?: (date: string) => void
   getRelatedTokens?: (previewDate: string) => string[]
@@ -374,6 +376,7 @@ interface SyncBadgesSlotProps {
   showDriveBadge: boolean
   showS3Badge: boolean
   driveBadgeLabel: string
+  driveStatus: string
   justSaved: boolean
   s3Status: Exclude<S3EntrySyncStatus, 'disabled'> | null
   s3BadgeLabel: string
@@ -389,6 +392,7 @@ function SyncBadgesSlot({
   showDriveBadge,
   showS3Badge,
   driveBadgeLabel,
+  driveStatus,
   justSaved,
   s3Status,
   s3BadgeLabel,
@@ -425,6 +429,7 @@ function SyncBadgesSlot({
           >
             <DriveBadgeIcon />
           </SyncBadge>
+          <span className="editor-drive-status" aria-hidden="true">{driveStatus}</span>
         </motion.span>
       )}
       {showS3Badge && s3Status && (
@@ -551,6 +556,10 @@ function SaveStatusSlot({
       >
         {savePhase === 'saving' ? (
           <span className="editor-save-spinner" aria-hidden="true" />
+        ) : savePhase === 'local' || savePhase === 'saved' ? (
+          <Check size={15} strokeWidth={2.4} aria-hidden="true" />
+        ) : savePhase === 'error' || savePhase === 'draft-error' ? (
+          <TriangleAlert size={15} aria-hidden="true" />
         ) : (
           <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
         )}
@@ -563,7 +572,7 @@ function SaveStatusSlot({
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
+export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, recollectionYearsAgo, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -587,7 +596,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const draftWriteGenRef = useRef(0)
   const draftMayExistRef = useRef(false)
   const saveDraftOverwrittenRef = useRef(false)
-  const [offlineDraftWrite, setOfflineDraftWrite] = useState<{ date: string; content: string; state: 'pending' | 'saved' | 'failed' } | null>(null)
+  const [draftWrite, setDraftWrite] = useState<{ date: string; content: string; state: 'pending' | 'saved' | 'failed' } | null>(null)
   useEffect(() => {
     const warn = () => setDraftWriteFailed(true)
     window.addEventListener(DRAFT_STORAGE_ERROR_EVENT, warn)
@@ -744,10 +753,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
     return labels
   }, [dateYear, dateHasYear, locale])
-  const isToday = date === todayYmd()
+  const today = todayYmd()
+  const isToday = date === today
   const yearHolidays = useHolidays(holidayCountry, Number(date.slice(0, 4)))
   const isHoliday = !!yearHolidays[date]
-  const isFuture = date > todayYmd()
+  const isFuture = date > today
   // 'unconfirmed', 'unverified' and 'failed' are all terminal states nothing will
   // resolve on its own — retrying is offered for all three, so they all get the
   // 'retrying' label while a retry is in flight.
@@ -855,6 +865,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const setText = useCallback((value: string) => {
     if (textRef.current !== value) {
       clearConflictUndo()
+      setDraftWrite(null)
       // A manual save only covers the text the user submitted.
       if (pendingOfflineSaveRef.current && !autoSaveRef.current) setPendingOfflineSave(false)
       textEditGenRef.current += 1
@@ -1066,6 +1077,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     laggingLocalBaseRef.current = true
     keptLocalRef.current = false
     setText(draft.content)
+    setDraftWrite({ date: draft.date, content: draft.content, state: 'saved' })
     setSavedTextValue(draft.baseContent)
     setBaseVersionValue(draft.baseVersion)
     setFileIdValue(draft.baseFileId ?? null)
@@ -1153,7 +1165,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setDraftReadFailed(false)
     setDraftKeyMismatch(false)
     setDraftWriteFailed(false)
-    setOfflineDraftWrite(null)
+    setDraftWrite(null)
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
@@ -1399,7 +1411,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     if (alreadyPreserved()) return true
     const gen = ++draftWriteGenRef.current
     if (!conflicted && !isOnline && currentDateRef.current === forDate && textRef.current === content) {
-      setOfflineDraftWrite({ date: forDate, content, state: 'pending' })
+      setDraftWrite({ date: forDate, content, state: 'pending' })
     }
     const isCurrent = () => draftWriteGenRef.current === gen && currentDateRef.current === forDate && textRef.current === content
     try {
@@ -1424,13 +1436,13 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       })
       if (isCurrent()) {
         setDraftWriteFailed(false)
-        if (!conflicted && !isOnline) setOfflineDraftWrite({ date: forDate, content, state: 'saved' })
+        if (!conflicted) setDraftWrite({ date: forDate, content, state: 'saved' })
       }
       return true
     } catch {
       if (isCurrent()) {
         setDraftWriteFailed(true)
-        if (!conflicted && !isOnline) setOfflineDraftWrite({ date: forDate, content, state: 'failed' })
+        if (!conflicted) setDraftWrite({ date: forDate, content, state: 'failed' })
       }
       return false
     }
@@ -1490,7 +1502,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       return
     }
     const content = text
-    if (!isOnline && isDirty) setOfflineDraftWrite({ date, content, state: 'pending' })
+    if (!isOnline && isDirty) setDraftWrite({ date, content, state: 'pending' })
     const timer = window.setTimeout(() => {
       if (draftTimerRef.current === timer) draftTimerRef.current = null
       void persistLocalDraft(content, date, hasConflict)
@@ -2916,29 +2928,40 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
   }
 
-  const currentOfflineDraftState = offlineDraftWrite?.date === date && offlineDraftWrite.content === text
-    ? offlineDraftWrite.state
+  const mobileRelatedDates = useMemo(() => {
+    const matches = relatedDates?.filter(day => day < today && day !== date && (!knownDates || knownDates.has(day))) ?? []
+    if (matches.length || !knownDates) return matches
+    // A new device may have the date list before its similarity index is ready.
+    return sameMonthDayInPastYears([...knownDates], date).filter(day => day < today).slice(0, 3)
+  }, [relatedDates, knownDates, date, today])
+  const hasText = text.trim().length > 0
+  const showSuggestions = !loading && !loadFailed && !hasConflict && !isDirty
+  const currentDraftState = draftWrite?.date === date && draftWrite.content === text
+    ? draftWrite.state
     : null
   const savePhase = hasConflict ? 'conflict'
     : saving ? 'saving'
-    : !isOnline && isDirty && (autoSave || pendingOfflineSave || (draftOwner !== null && currentOfflineDraftState !== null)) ? 'offline'
-    : status === t.entry.saveFailed && isDirty ? 'error'
+    : isOnline && status === t.entry.saveFailed && isDirty ? 'error'
+    : isDirty && currentDraftState === 'failed' ? 'draft-error'
+    : !isOnline && isDirty && (autoSave || pendingOfflineSave || (draftOwner !== null && currentDraftState !== null)) ? 'offline'
     : autoSave && autoSavePaused && isDirty ? 'paused'
+    : isDirty && currentDraftState === 'saved' && !draftWriteFailed ? 'local'
     : isDirty ? 'waiting'
     : baseVersion !== null ? 'saved'
     : 'idle'
 
   const saveStatusText = savePhase === 'conflict' ? t.entry.changedElsewhere
-    : savePhase === 'saving' && !autoSave ? t.common.savingEllipsis
-    : savePhase === 'offline' && currentOfflineDraftState === 'pending' ? t.entry.offlineDraftPending
-    : savePhase === 'offline' && currentOfflineDraftState === 'failed' ? t.entry.offlineDraftFailed
-    : savePhase === 'offline' && currentOfflineDraftState === 'saved' && (autoSave || pendingOfflineSave) ? t.entry.offlineDraftSaved
-    : savePhase === 'offline' && currentOfflineDraftState === 'saved' ? t.entry.offlineDraftSavedManual
+    : savePhase === 'saving' ? t.common.savingEllipsis
+    : savePhase === 'offline' && currentDraftState === 'pending' ? t.entry.offlineDraftPending
+    : savePhase === 'offline' && currentDraftState === 'saved' && (autoSave || pendingOfflineSave) ? t.entry.offlineDraftSaved
+    : savePhase === 'offline' && currentDraftState === 'saved' ? t.entry.offlineDraftSavedManual
     : savePhase === 'offline' ? t.entry.saveSyncPending
     : savePhase === 'error' ? t.entry.saveFailed
+    : savePhase === 'draft-error' ? t.entry.offlineDraftFailed
     : savePhase === 'paused' ? t.entry.autoSavePaused
-    : savePhase === 'waiting' && !autoSave ? t.common.unsaved
-    : savePhase === 'saved' ? (demoMode ? t.demo.saved : t.common.saved)
+    : savePhase === 'local' ? t.entry.savedOnDevice
+    : savePhase === 'waiting' ? t.entry.editing
+    : savePhase === 'saved' ? (demoMode ? t.demo.saved : t.entry.driveStatus)
     : ''
 
   const saveStatusVisible = saveStatusText !== '' && (savePhase !== 'saved' || (demoMode && status === savedStatus))
@@ -2948,7 +2971,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     || status === t.session.saveStillDraft
     || status === t.session.saveStillUnsaved ? 'error' : 'info'
   const saveAction: 'save' | 'save-now' | 'retry' | null =
-    !isDirty || hasConflict || saving || loading || loadFailed || editorLockUnavailable || (savePhase === 'offline' && (autoSave || pendingOfflineSave))
+    !isDirty || hasConflict || saving || loading || loadFailed || editorLockUnavailable || (!isOnline && (autoSave || pendingOfflineSave))
       ? null
       : savePhase === 'error' ? 'retry'
       : savePhase === 'paused' ? 'save-now'
@@ -2958,7 +2981,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   // vertical layout jumps as the Save button mounts/unmounts) and whenever a
   // save action, visible status (saving/error/offline/paused/conflict), or
   // offline indicator needs attention.
-  const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline
+  const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline || status === savedStatus
   const showDriveBadge = !demoMode && !isDirty && !loading && !loadFailed && baseVersion !== null
   const showS3Badge = !isDirty && !loading && !loadFailed && baseVersion !== null && Boolean(s3Status)
   const hasSyncBadges = showDriveBadge || showS3Badge
@@ -3348,6 +3371,19 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             {isFuture && t.entry.daysAhead(daysDiff)}
           </motion.span>
         )}
+        {showSuggestions && hasText && mobileRelatedDates.length > 0 && (
+          <button type="button" className="editor-mobile-memory" aria-label={t.entry.relatedEntries} onClick={() => setPreviewDate(mobileRelatedDates[0])}>
+            <Sparkles size={14} aria-hidden="true" />
+            {t.entry.relatedShort}
+          </button>
+        )}
+        {showSuggestions && !hasText && onOpenRecollection && (
+          <button type="button" className="editor-mobile-memory" onClick={onOpenRecollection}>
+            <History size={15} aria-hidden="true" />
+            {t.recollection.open}
+            {recollectionYearsAgo && <span>{t.recollection.hintOnThisDay(recollectionYearsAgo)}</span>}
+          </button>
+        )}
         {milestoneBadges.length > 0 && (
           <div
             ref={milestoneScrollRef}
@@ -3430,6 +3466,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
                 showDriveBadge={showDriveBadge}
                 showS3Badge={showS3Badge}
                 driveBadgeLabel={t.entry.driveBadge}
+                driveStatus={t.entry.driveStatus}
                 justSaved={justSaved}
                 s3Status={s3Status}
                 s3BadgeLabel={s3BadgeLabel}
@@ -3771,7 +3808,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       })()}
       </div>
       <div className="editor-footer" ref={footerRef}>
-      {draftWriteFailed && <p className="editor-notice notice notice-error" role="alert">{t.entry.draftWriteFailed}</p>}
+      {draftWriteFailed && (
+        <p className="editor-notice notice notice-error" role="alert">
+          {t.entry.draftWriteFailed}
+          {savePhase === 'draft-error' && !editorLockUnavailable && (
+            <button type="button" className="notice-action" onClick={() => void flushLocalDraft()}>{t.entry.saveRetry}</button>
+          )}
+        </p>
+      )}
       {!loading && !loadFailed && !isNewEmptyEntry && (
         <div className="editor-footer-meta">
           <div className="editor-charcount" aria-hidden="true">
@@ -3779,7 +3823,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           </div>
         </div>
       )}
-      {relatedDates && relatedDates.length > 0 && !loading && !loadFailed && (
+      {showSuggestions && hasText && relatedDates && relatedDates.length > 0 && (
         <div className="editor-related">
           <span className="editor-related-label"><Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />{t.entry.relatedEntries}</span>
           <div className="editor-related-list">
@@ -3800,6 +3844,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       <dialog
         ref={previewDialogRef}
         className="related-preview-dialog"
+        aria-label={t.entry.relatedEntries}
         onCancel={e => { e.preventDefault(); setPreviewDate(null) }}
         onClick={e => { if (e.target === previewDialogRef.current) setPreviewDate(null) }}
       >
@@ -3813,6 +3858,16 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             aria-label={t.common.close}
           >×</button>
         </div>
+        {previewDate && mobileRelatedDates.length > 1 && (
+          <div className="related-preview-choices" role="group" aria-label={t.entry.relatedEntries}>
+            {mobileRelatedDates.map(day => (
+              <button key={day} type="button" className="editor-related-item" aria-pressed={day === previewDate}
+                onClick={() => setPreviewDate(day)}>
+                {diaryDateLabel(day, true, 'short', locale, true)}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="related-preview-body">
           {previewLoading ? (
             <div className="entry-skeleton" aria-label={t.entry.loadingEntry} aria-live="polite">

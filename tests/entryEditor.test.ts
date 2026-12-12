@@ -5,7 +5,7 @@ test('warns when an encrypted recovery draft cannot be written', async ({ page }
   await page.addInitScript(() => {
     const original = IDBObjectStore.prototype.put
     IDBObjectStore.prototype.put = function (...args) {
-      if (this.name === 'secureRecords') throw new DOMException('Storage full', 'QuotaExceededError')
+      if (this.name === 'secureRecords' && !sessionStorage.getItem('storage-restored')) throw new DOMException('Storage full', 'QuotaExceededError')
       return original.apply(this, args)
     }
   })
@@ -16,6 +16,11 @@ test('warns when an encrypted recovery draft cannot be written', async ({ page }
   await page.evaluate(() => window.editorHarness.setOnline(false))
   await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft not saved')
   await expect(page.locator('textarea.editor-textarea')).toHaveValue('unsaved private text')
+  await page.evaluate(() => sessionStorage.setItem('storage-restored', '1'))
+  await page.getByRole('alert').getByRole('button', { name: 'Retry' }).click()
+  await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft saved · Drive save is manual')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
 })
 
 test('does not treat drafts encrypted by a lost passkey account as absent', async ({ page }) => {
@@ -579,12 +584,12 @@ test.describe('EntryEditor — date header', () => {
       initialContent: 'saved content',
       version: '1',
       autoSave: true,
-      relatedDates: ['2026-12-30'],
+      relatedDates: ['2020-12-30'],
     })
 
     const meta = page.locator('.editor-meta')
     const footerMeta = page.locator('.editor-footer-meta')
-    const related = page.locator('.editor-related')
+    const related = page.locator('.editor-mobile-memory')
     const textarea = page.locator('textarea.editor-textarea')
 
     await expect(meta).toBeVisible()
@@ -662,7 +667,8 @@ test.describe('EntryEditor — date header', () => {
     await textarea.focus()
     await expect(meta).toBeVisible()
     await expect(footerMeta).toBeVisible()
-    await expect(related).toBeVisible()
+    await expect(related).toBeHidden()
+    await expect(page.locator('.editor-related')).toBeVisible()
   })
 
   test('keeps editor meta visible on mobile in manual-save mode without vertical layout jump', async ({ page }) => {
@@ -673,12 +679,12 @@ test.describe('EntryEditor — date header', () => {
       initialContent: 'saved content',
       version: '1',
       autoSave: false,
-      relatedDates: ['2026-12-30'],
+      relatedDates: ['2020-12-30'],
     })
 
     const meta = page.locator('.editor-meta')
     const footerMeta = page.locator('.editor-footer-meta')
-    const related = page.locator('.editor-related')
+    const related = page.locator('.editor-mobile-memory')
     const textarea = page.locator('textarea.editor-textarea')
 
     const initialTop = await textarea.evaluate(el => el.getBoundingClientRect().top)
@@ -708,7 +714,7 @@ test.describe('EntryEditor — date header', () => {
       version: '1',
       autoSave: true,
       saveReject: 'error',
-      relatedDates: ['2026-12-30'],
+      relatedDates: ['2020-12-30'],
     })
 
     const meta = page.locator('.editor-meta')
@@ -858,7 +864,7 @@ test.describe('EntryEditor — auto-save', () => {
     const saveCalls = await page.evaluate(() => window.editorHarness.saveCalls())
     expect(saveCalls).toHaveLength(1)
     expect(saveCalls[0].content).toBe('auto-save content')
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved to Drive')
   })
 
   test('auto-save does not fire while hasConflict is true (deletion conflict)', async ({ page }) => {
@@ -908,7 +914,7 @@ test.describe('EntryEditor — auto-save', () => {
 
     await page.getByRole('button', { name: 'Save now' }).click()
     await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(2)
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved to Drive')
   })
 
   test('holds auto-save during IME composition and saves once composition ends', async ({ page }) => {
@@ -951,7 +957,7 @@ test.describe('EntryEditor — auto-save', () => {
     ])
   })
 
-  test('auto-save stays quiet while saving and shows the Drive badge when saved', async ({ page }) => {
+  test('auto-save shows progress and confirms the Drive save', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: true })
@@ -963,14 +969,14 @@ test.describe('EntryEditor — auto-save', () => {
 
     const save = page.locator('.editor-save-status')
     await expect(save).toHaveAttribute('data-phase', 'saving')
-    await expect(save).toHaveClass(/sr-only/)
-    await expect(save).toHaveText('')
-    await expect(save.locator('.editor-save-spinner')).toHaveCount(0)
+    await expect(save).toBeVisible()
+    await expect(save).toHaveText('Saving…')
+    await expect(save.locator('.editor-save-spinner')).toBeVisible()
     await expect(page.locator('.save-progress-bar')).toHaveCount(0)
     await expect(page.getByLabel('Saved to Google Drive')).toHaveCount(0)
 
     await page.evaluate(() => window.editorHarness.unblockSave())
-    await expect(save).toHaveText('Saved')
+    await expect(save).toHaveText('Saved to Drive')
     await expect(save).toHaveAttribute('data-phase', 'saved')
     await expect(save).toHaveClass(/sr-only/)
     const driveBadge = page.getByLabel('Saved to Google Drive')
@@ -989,7 +995,7 @@ test.describe('EntryEditor — auto-save', () => {
     await expect(page.locator('.editor-save-status')).toHaveText('Save failed.')
     await page.evaluate(() => window.editorHarness.setSaveReject(null))
     await page.getByRole('button', { name: 'Retry' }).click()
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved to Drive')
     expect((await page.evaluate(() => window.editorHarness.saveCalls())).at(-1)?.content).toBe('latest edit')
   })
 })
@@ -1049,7 +1055,7 @@ test.describe('EntryEditor — offline', () => {
     await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toEqual([
       { date: '2026-05-01', content: 'auto written offline', baseVersion: '1' },
     ])
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved to Drive')
   })
 
   test('reports local draft pending then confirms the current encrypted draft while Drive auto-sync waits', async ({ page }) => {
@@ -1091,7 +1097,7 @@ test.describe('EntryEditor — offline', () => {
     expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
     await page.evaluate(() => window.editorHarness.setOnline(true))
     await page.locator('button.btn-save').click()
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved to Drive')
     await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
   })
 
@@ -1366,7 +1372,7 @@ test.describe('EntryEditor — conflict resolution', () => {
       window.editorHarness.setRefreshSignal(1)
     })
 
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved to Drive')
     await expect(page.getByText('A newer version is available.')).toHaveCount(0)
     await expect(textarea).toHaveValue('offline draft')
     await expect.poll(() => getDrafts(page)).toEqual([])
@@ -1394,7 +1400,7 @@ test.describe('EntryEditor — conflict resolution', () => {
     await page.evaluate(() => window.editorHarness.setRemoteEntry('offline edit', '3'))
     await compare.click()
 
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved to Drive')
     await expect(page.locator('.conflict-panel')).toHaveCount(0)
     expect(await page.evaluate(() => window.editorHarness.saveCalls())).toEqual([])
   })
@@ -3544,11 +3550,11 @@ test.describe('EntryEditor — unsaved indicator', () => {
     const status = page.locator('.editor-save-status')
     await expect(status).toBeVisible()
     await expect(status).toHaveAttribute('data-phase', 'waiting')
-    await expect(status).toHaveText('Unsaved')
+    await expect(status).toHaveText('Editing')
     await expect(status.locator('.editor-save-dot--waiting')).toBeVisible()
   })
 
-  test('auto-save shows no status message or save button while waiting', async ({ page }) => {
+  test('auto-save shows editing without a manual save button while waiting', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: true })
@@ -3557,8 +3563,8 @@ test.describe('EntryEditor — unsaved indicator', () => {
 
     const status = page.locator('.editor-save-status')
     await expect(status).toHaveAttribute('data-phase', 'waiting')
-    await expect(status).toHaveClass(/sr-only/)
-    await expect(status).toBeEmpty()
+    await expect(status).toBeVisible()
+    await expect(status).toHaveText('Editing')
     await expect(page.getByRole('button', { name: 'Save now' })).toHaveCount(0)
   })
 
@@ -3635,7 +3641,7 @@ test.describe('EntryEditor — save button appearance', () => {
 
       await page.fill('textarea.editor-textarea', 'edited content')
       await expect(status).toBeVisible()
-      await expect(status).toHaveText('Unsaved')
+      await expect(status).toHaveText('Editing')
       await expect(save).toBeVisible()
       await expect.poll(() => save.evaluate(el => getComputedStyle(el).transform)).toBe('none')
       await expect.poll(() => page.locator('.editor-save-status-inner').evaluate(el => getComputedStyle(el).transform)).toBe('none')
@@ -4074,7 +4080,7 @@ test.describe('EntryEditor — offline drafts', () => {
 
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('draft text written offline')
     await expect(page.locator('.editor-save-status')).toBeVisible()
-    await expect(page.locator('.editor-save-status')).toHaveText('Unsaved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved on this device')
     await expect(page.locator('.editor-status-line')).toHaveText('Restored unsaved changes from this device.')
 
     await page.locator('button.btn-save').click()
@@ -4099,7 +4105,7 @@ test.describe('EntryEditor — offline drafts', () => {
     await page.evaluate(() => window.editorHarness.setOnline(false))
     await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft saved · Drive save is manual')
     await page.evaluate(() => window.editorHarness.setOnline(true))
-    await expect(page.locator('.editor-save-status')).toHaveText('Unsaved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved on this device')
     expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
   })
 
@@ -4798,10 +4804,24 @@ test.describe('EntryEditor — Add as Milestone', () => {
 })
 
 test.describe('EntryEditor — related entries', () => {
+  test('skips future and removed suggestions on mobile', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.clock.setFixedTime(new Date(2026, 4, 1, 12))
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-01', initialContent: 'Today', version: '1',
+      knownDates: ['2026-05-01', '2026-05-02'],
+      relatedDates: ['2026-05-02', '2026-04-30'],
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('Today')
+    await expect(page.locator('.editor-mobile-memory')).toHaveCount(0)
+  })
+
   test('shows related entry pills and opens a preview', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, {
       date: '2026-05-01',
+      initialContent: 'An entry with related memories',
       relatedDates: ['2026-01-10', '2025-12-20'],
     })
     await page.evaluate(() => {

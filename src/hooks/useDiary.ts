@@ -20,6 +20,8 @@ import { useLatestRef } from './useEvent'
 interface EntryCache {
   meta: DriveFileMeta
   content?: DiaryEntry
+  // Keep the count after the body leaves the in-memory LRU.
+  charCount?: number
   snippet?: string
 }
 
@@ -56,6 +58,7 @@ export interface DiaryState {
   deletionCancelled: boolean
   queueError: boolean
   dates: string[]                                      // sorted desc
+  entryLengths: ReadonlyMap<string, number>
   localDraftDates: string[]
   conflictedDates: string[]                            // sorted desc; offline drafts that hit a conflict
   hasLegacyMdFiles: boolean                            // any entry still stored as .md (pre-.txt migration)
@@ -242,7 +245,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         const oldest = lru.shift()!
         const entry = pruned.get(oldest)
         if (entry?.content !== undefined) {
-          pruned.set(oldest, { meta: entry.meta })
+          pruned.set(oldest, { meta: entry.meta, charCount: entry.content.content.length })
         }
       }
       next = pruned
@@ -298,7 +301,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         existing.meta.name === f.name,
       )
       if (!canReuseContent && existing?.content) evicted.push(date)
-      next.set(date, canReuseContent ? { ...existing!, meta: f } : { meta: f })
+      next.set(date, canReuseContent || metaUnchanged ? { ...existing!, meta: f } : { meta: f })
       if (syncPersistentCache && !metaUnchanged) {
         toUpsert.push(canReuseContent && existing?.content
           ? { date, meta: f, content: existing.content, snippet: existing.snippet }
@@ -543,7 +546,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         if (!scope.active) return
         if (idbEntries.length > 0) {
           const hydrated = new Map<string, EntryCache>()
-          for (const e of idbEntries) hydrated.set(e.date, { meta: e.meta })
+          for (const e of idbEntries) hydrated.set(e.date, { meta: e.meta, charCount: e.content?.content.length })
           const recentWithContent = idbEntries
             .filter(e => e.content)
             .sort((a, b) => a.date.localeCompare(b.date))
@@ -649,7 +652,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         const existing = next.get(date)
         if (existing) {
           // Version changed → evict content so it is re-fetched on next access.
-          if (existing.meta.version !== meta.version) {
+          if (existing.meta.id !== meta.id || existing.meta.version !== meta.version) {
             if (existing.content) evicted.push(date)
             next.set(date, { meta })
             toUpsert.push({ date, meta })
@@ -1392,7 +1395,17 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   }, [isSignedIn, email, freshListLoaded, getScope])
 
   const dates = useMemo(() => getScope() ? Array.from(cache.keys()).sort((a, b) => b.localeCompare(a)) : [], [cache, getScope])
+  const entryLengths = useMemo(() => {
+    const lengths = new Map<string, number>()
+    if (getScope()) {
+      for (const [date, entry] of cache) {
+        const length = entry.content?.content.length ?? entry.charCount
+        if (length !== undefined) lengths.set(date, length)
+      }
+    }
+    return lengths
+  }, [cache, getScope])
   const hasLegacyMdFiles = useMemo(() => Boolean(getScope()) && Array.from(cache.values()).some(e => /\.md$/.test(e.meta.name)), [cache, getScope])
 
-  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
+  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, entryLengths, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
 }

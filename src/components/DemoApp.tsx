@@ -579,7 +579,9 @@ export function DemoApp({
   }
 
   const dates = useMemo(() => Array.from(entriesMap.keys()).sort().reverse(), [entriesMap])
+  const entryLengths = useMemo(() => new Map(Array.from(entriesMap, ([day, record]) => [day, record.content.length])), [entriesMap])
   const datesSet = useMemo(() => new Set(dates), [dates])
+  const hasPastEntries = dates.some(day => day < baseToday && day !== selectedDate && entryLengths.get(day) !== 0)
   const hint = useMemo(() => recollectionHint(dates, baseToday), [dates, baseToday])
 
   const serendipityPrefetch = useMemo(() => {
@@ -670,6 +672,7 @@ export function DemoApp({
             />
             <CalendarView
               dates={datesSet}
+              entryLengths={entryLengths}
               selectedDate={selectedDate}
               onSelect={selectDate}
               holidayCountry="off"
@@ -811,6 +814,8 @@ export function DemoApp({
               holidayCountry="off"
               milestones={milestones}
               onMilestoneAdd={addMilestone}
+              onOpenRecollection={hasPastEntries ? () => setRecollectionOpen(true) : undefined}
+              recollectionYearsAgo={hint?.kind === 'onThisDay' ? hint.yearsAgo : undefined}
               relatedDates={relatedDates}
               onSelectRelated={handleSelectRelated}
               getRelatedTokens={handleGetRelatedTokens}

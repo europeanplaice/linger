@@ -278,7 +278,7 @@ test('a manual draft stays on this device and can be opened from another day aft
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await page.locator('.sidebar-status').getByRole('button', { name: '2026-05-01', exact: true }).click()
   await expect(editor).toHaveValue('Private unsaved edit')
-  await expect(page.locator('.editor-save-status')).toHaveText('Unsaved')
+  await expect(page.locator('.editor-save-status')).toHaveText('Saved on this device')
   expect(uploads).toEqual([])
 })
 

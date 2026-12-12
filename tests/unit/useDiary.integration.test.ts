@@ -314,12 +314,25 @@ describe('useDiary HTTP and storage integration', () => {
     expect(onExpired).not.toHaveBeenCalled()
   })
 
+  it('retains calendar counts when old entries leave the in-memory cache', async () => {
+    const { result } = await start()
+    for (let day = 1; day <= 18; day++) {
+      const key = `2026-05-${String(day).padStart(2, '0')}`
+      write.mockResolvedValueOnce(json(meta(key)))
+      await act(async () => { await result.current.save(key, '春'.repeat(day), null) })
+    }
+    expect(result.current.entryLengths.size).toBe(18)
+    expect(result.current.entryLengths.get(date)).toBe(1)
+    expect(result.current.entryLengths.get('2026-05-18')).toBe(18)
+  })
+
   it('first save prepares without a fileId and persists the returned entry', async () => {
     const { result } = await start()
     write.mockResolvedValue(json(meta()))
     await act(async () => {
       expect(await result.current.save(date, 'hello', null)).toEqual(entry())
     })
+    expect(result.current.entryLengths.get(date)).toBe(5)
     expect(write).toHaveBeenCalledExactlyOnceWith(date, { bytes: 5, baseVersion: null, force: false })
     expect(fetchMock).toHaveBeenCalledTimes(3)
     expect(await getAllCached()).toEqual([expect.objectContaining({ owner: email, date, meta: meta(), content: entry().entry })])
@@ -680,6 +693,7 @@ describe('useDiary HTTP and storage integration', () => {
       ...(kind === 'removed' ? {} : { file: meta(date, kind === 'updated' ? '2' : '1') }),
     }]
     await act(async () => { await result.current.refreshEntries() })
+    expect(result.current.entryLengths.get(date)).toBe(kind === 'same' ? 5 : undefined)
     if (kind === 'same') expect(onEvicted).not.toHaveBeenCalled()
     else expect(onEvicted).toHaveBeenCalledExactlyOnceWith([date])
     if (kind === 'removed') {

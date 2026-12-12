@@ -13,6 +13,7 @@ import type { Milestone } from '../types'
 
 interface Props {
   dates: Set<string>
+  entryLengths?: ReadonlyMap<string, number>
   selectedDate: string
   onSelect: (date: string) => void
   onPrefetch?: (date: string) => void
@@ -229,7 +230,7 @@ const gridVariants = {
   exit: (dir: number) => ({ x: dir * -24, opacity: 0 }),
 }
 
-export const CalendarView = memo(function CalendarView({ dates, selectedDate, onSelect, onPrefetch, onMonthChange, holidayCountry = 'off', milestones = [], conflictedDates }: Props) {
+export const CalendarView = memo(function CalendarView({ dates, entryLengths, selectedDate, onSelect, onPrefetch, onMonthChange, holidayCountry = 'off', milestones = [], conflictedDates }: Props) {
   const { t, language } = useI18n()
   const reducedMotion = useReducedMotion()
   const [todayStr, setTodayStr] = useState(todayYmd)
@@ -480,6 +481,10 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
               )
               const dateStr = ymd(year, month + 1, day)
               const hasEntry = dates.has(dateStr)
+              const length = hasEntry ? entryLengths?.get(dateStr) : undefined
+              const countLabel = length === undefined ? undefined : t.entry.charCount(length)
+              const dotSize = length === undefined ? undefined
+                : length < 50 ? 4 : length < 100 ? 5 : length < 300 ? 6 : length < 800 ? 7 : 8
               const isSelected = dateStr === selectedDate
               const isToday = dateStr === todayStr
               const holiday = yearHolidays[dateStr]
@@ -495,7 +500,8 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
                   key={dateStr}
                   type="button"
                   aria-label={accessibleDetails ? `${dateStr} ${accessibleDetails}` : dateStr}
-                  title={accessibleDetails || undefined}
+                  aria-description={countLabel}
+                  title={[accessibleDetails, countLabel].filter(Boolean).join(' · ') || undefined}
                   className={['cal-day', hasEntry ? 'has-entry' : '', isSelected ? 'selected' : '', isToday ? 'today' : '', holiday ? 'holiday' : '', hasMilestone ? 'milestone' : '', isConflicted ? 'conflicted' : ''].filter(Boolean).join(' ')}
                   onClick={() => { haptics.tap(); onSelect(dateStr) }}
                   onPointerEnter={hasEntry && !isSelected ? () => onPrefetch?.(dateStr) : undefined}
@@ -509,7 +515,8 @@ export const CalendarView = memo(function CalendarView({ dates, selectedDate, on
                       <span className="cal-day-milestone">{dayMilestones[0].emoji ?? '🎀'}</span>
                     )}
                     {isConflicted && <span className="cal-day-conflict-dot" />}
-                    <span className="dot" />
+                    <span className="dot" data-unknown={hasEntry && length === undefined || undefined}
+                      style={dotSize ? { width: dotSize, height: dotSize } : undefined} />
                   </span>
                 </motion.button>
               )

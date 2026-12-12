@@ -787,7 +787,9 @@ export function AuthenticatedApp({
   const datesSet = useMemo(() => new Set(diary.dates), [diary.dates])
   const otherDraftDates = diary.localDraftDates.filter(date => date !== selectedDate)
   const conflictedDatesSet = useMemo(() => new Set(diary.conflictedDates), [diary.conflictedDates])
-  const hint = useMemo(() => recollectionHint(diary.dates), [diary.dates])
+  const today = todayYmd()
+  const hasPastEntries = diary.dates.some(day => day < today && day !== selectedDate && diary.entryLengths.get(day) !== 0)
+  const hint = useMemo(() => recollectionHint(diary.dates, today), [diary.dates, today])
 
   const handleSave = useCallback(async (
     date: string,
@@ -972,7 +974,7 @@ export function AuthenticatedApp({
           </div>
         </div>
         <SearchBar key={diaryContextKey} ref={searchBarRef} onSearch={handleSearch} onSelect={handleSearchResultSelect} onQueryChange={handleSearchQueryChange} entriesLoading={diary.loading || !!folderRequest} />
-        <CalendarView dates={datesSet} conflictedDates={conflictedDatesSet} selectedDate={selectedDate} onSelect={selectDate} onPrefetch={prefetchEntry} onMonthChange={prefetchMonth} holidayCountry={holidayCountry} milestones={milestones} />
+        <CalendarView dates={datesSet} entryLengths={diary.entryLengths} conflictedDates={conflictedDatesSet} selectedDate={selectedDate} onSelect={selectDate} onPrefetch={prefetchEntry} onMonthChange={prefetchMonth} holidayCountry={holidayCountry} milestones={milestones} />
         {otherDraftDates.length > 0 && (
           <div className="sidebar-status notice notice-info" role="status">
             <span>{t.app.localDraftsNotice(otherDraftDates.length)}</span>
@@ -1195,6 +1197,8 @@ export function AuthenticatedApp({
           holidayCountry={holidayCountry}
           milestones={milestones}
           onMilestoneAdd={addMilestone}
+          onOpenRecollection={hasPastEntries ? () => setRecollectionOpen(true) : undefined}
+          recollectionYearsAgo={hint?.kind === 'onThisDay' ? hint.yearsAgo : undefined}
           relatedDates={relatedDates}
           onSelectRelated={handleSelectRelated}
           getRelatedTokens={handleGetRelatedTokens}

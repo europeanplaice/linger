@@ -1795,11 +1795,12 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
 .cal-day.holiday { color: var(--danger); }
 .cal-day-markers {
   position: relative;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  gap: 2px;
   font-size: 0.55rem;
   line-height: 1;
-  min-block-size: 1em;
+  min-block-size: max(1em, 10px);
   margin-block-start: 1px;
   pointer-events: none;
 }
@@ -1814,10 +1815,18 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   transition: opacity 0.2s ease, transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .cal-day.has-entry .dot { opacity: 1; transform: scale(1); }
+.cal-day .dot[data-unknown] {
+  background: transparent;
+  border: 1px solid var(--dot);
+}
+.cal-day.milestone .cal-day-conflict-dot {
+  position: absolute;
+  inset-inline-end: calc(100% + 2px);
+}
 .cal-day.milestone .dot {
   position: absolute;
   inset-block: 0;
-  inset-inline-start: calc(100% + 2px);
+  inset-inline-start: calc(100% + 1px);
   margin-block: auto;
 }
 .cal-day-empty { visibility: hidden; pointer-events: none; cursor: default; }
@@ -4581,8 +4590,21 @@ dialog.milestone-form-dialog::backdrop {
 .editor-save-status-inner {
   color: var(--unsaved-text);
 }
+.editor-save-status--draft-error .editor-save-status-inner,
 .editor-save-status--error .editor-save-status-inner {
   color: var(--danger);
+}
+.editor-save-status--local .editor-save-status-inner,
+.editor-save-status--saved .editor-save-status-inner {
+  color: var(--accent);
+}
+.editor-meta-sync .editor-meta-drive-slot {
+  width: auto;
+}
+.editor-drive-status {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  white-space: nowrap;
 }
 .editor-save-spinner {
   width: 0.68rem;
@@ -4607,6 +4629,9 @@ dialog.milestone-form-dialog::backdrop {
 }
 .editor-state-dot {
   background: currentColor;
+}
+.editor-save-dot--offline {
+  background: transparent;
 }
 @media (forced-colors: active) {
   .editor-state-dot {
@@ -5518,6 +5543,10 @@ dialog.session-expired-dialog::backdrop {
 }
 .editor-back-bar:hover { opacity: 0.75; }
 
+.editor-mobile-memory,
+.related-preview-choices {
+  display: none;
+}
 .editor-related {
   display: flex;
   align-items: center;
@@ -6377,6 +6406,66 @@ dialog.history-dialog::backdrop {
     scroll-padding-bottom: calc(1rem + var(--mobile-save-action-space));
   }
 
+  .editor-meta-time,
+  .editor-save-status-inner {
+    font-size: 0.8125rem;
+  }
+  .editor-save-status-inner {
+    flex-shrink: 1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .editor-save-status,
+  .editor-save-status-slot {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .editor-footer .editor-related {
+    display: none;
+  }
+  .editor-mobile-memory {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    min-height: 40px;
+    background: transparent;
+    border: 0;
+    color: var(--accent);
+    font: inherit;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 0 0.2rem;
+  }
+  .editor-mobile-memory span {
+    color: var(--text-muted);
+    font-weight: 400;
+    padding-inline-start: 0.45rem;
+    border-inline-start: 1px solid var(--border);
+  }
+  .editor-meta:has(.editor-meta-milestones) .editor-mobile-memory {
+    order: 1;
+    flex-basis: 100%;
+    padding-inline: 0;
+  }
+  .editor:has(.editor-textarea:focus:not([readonly])) .editor-mobile-memory {
+    display: none;
+  }
+  .related-preview-choices {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    padding: 0.7rem 1.2rem 0;
+  }
+  .related-preview-choices button {
+    min-height: 38px;
+    padding-inline: 0.5rem;
+  }
+  .related-preview-choices button[aria-pressed="true"] {
+    color: var(--on-accent);
+    background: var(--accent);
+    border-color: var(--accent);
+  }
   /* Reclaim vertical space while actively typing on mobile. Keep .editor-meta
      visible in manual-save mode or whenever a save action, visible save status,
      or offline state needs attention; collapse visually (rather than display: none)

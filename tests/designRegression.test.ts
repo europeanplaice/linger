@@ -149,6 +149,11 @@ test.describe('Design regression — calendar structure', () => {
     await page.addStyleTag({ content: '#root { max-inline-size: 280px; }' })
 
     const cell = page.getByRole('button', { name: /2026-04-10/ })
+    const dots = page.locator('.cal-day.has-entry .dot')
+    await expect(dots).toHaveCount(5)
+    const sizes = await dots.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width))
+    expect(sizes).toEqual([4, 5, 6, 7, 8])
+    await expect(cell).toHaveAttribute('aria-description', '800 chars')
     const icon = cell.locator('.cal-day-milestone')
     const dot = cell.locator('.dot')
     await expect(icon).toBeVisible()
@@ -213,7 +218,7 @@ test.describe('Design regression — entry editor states', () => {
     expect(rowToken).not.toBe('')
   })
 
-  test('unsaved indicator appears when the entry is modified', async ({ page }) => {
+  test('confirms a local save only after the edited text is stored', async ({ page }) => {
     await page.evaluate(() =>
       window.editorHarness.render({
         date: '2026-05-01',
@@ -226,6 +231,9 @@ test.describe('Design regression — entry editor states', () => {
     await page.waitForSelector('textarea.editor-textarea')
     await page.locator('textarea.editor-textarea').fill('modified')
     await expect(page.locator('.editor-save-status')).toBeVisible()
-    await expect(page.locator('.editor-save-status')).toHaveText('Unsaved')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved on this device')
+    await expect(page.locator('.editor-drive-status')).toHaveCount(0)
+    await page.locator('button.btn-save').click()
+    await expect(page.locator('.editor-drive-status')).toHaveText('Saved to Drive')
   })
 })
