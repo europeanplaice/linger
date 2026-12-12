@@ -1,12 +1,15 @@
 import { expect, test } from '@playwright/test'
 import { baseUrl } from './baseUrl'
+import { installMockTurnstile } from './helpers/mockTurnstile'
 
 test.describe('i18n', () => {
   test('switches public landing pages using language URLs', async ({ page }) => {
+    await installMockTurnstile(page)
     await page.route('/auth/session', route => route.fulfill({ json: { signedIn: false } }))
     await page.goto(baseUrl)
     await expect(page.getByRole('heading', { name: 'What is Linger?' })).toBeVisible()
 
+    await page.evaluate(() => document.fonts.ready)
     await page.getByRole('link', { name: '日本語', exact: true }).click()
     await expect(page).toHaveURL(`${baseUrl}/ja/`)
     await expect(page.locator('html')).toHaveAttribute('lang', 'ja')
@@ -14,6 +17,7 @@ test.describe('i18n', () => {
     await expect(page).toHaveTitle(/Google Drive に保存するプライベート日記/)
 
     await page.evaluate(() => localStorage.setItem('linger_language', 'ja'))
+    await page.evaluate(() => document.fonts.ready)
     await page.getByRole('link', { name: 'EN', exact: true }).click()
     await expect(page).toHaveURL(`${baseUrl}/`)
     await expect(page.locator('html')).toHaveAttribute('lang', 'en')

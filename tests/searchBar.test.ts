@@ -65,6 +65,9 @@ test('mobile return action reopens the sidebar with the selected search result f
   await page.getByRole('searchbox', { name: 'Search entries...' }).fill('alpha')
   const results = page.locator('.search-results')
   await expect(results.locator('li')).toHaveCount(18)
+  // A click retried during the slide-in can scroll the selected row into the
+  // center of the list before the app handles it. Measure once the slide ends.
+  await expect(results.locator('..')).toHaveCSS('transform', 'none')
   const { scrollTop, visibleDates } = await results.evaluate(el => {
     el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) / 2)
     const bounds = el.getBoundingClientRect()
