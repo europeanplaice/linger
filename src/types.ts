@@ -46,6 +46,7 @@ export type DiarySyncChange =
   | { type: 'DIARY_UPDATED'; date: string; version?: string; source?: 'share' }
   | { type: 'DIARY_REMOVED'; date: string }
   | { type: 'MILESTONES_UPDATED' }
+  | { type: 'PREFERENCES_UPDATED' }
   | { type: 'S3_STATUS_UPDATED'; date: string }
   | { type: 'S3_SETTINGS_UPDATED' }
   | { type: 'S3_BACKFILL_PROGRESS'; progress: BackfillProgress | null; lastSyncError?: string | null; lastSyncErrorAt?: string | null }
@@ -63,6 +64,7 @@ export type DiarySocketEvent =
   | { type: 'BULK_OPERATIONS_ACTIVE'; operations: BulkOperation[] }
 
 export type DiarySocketClientMessage =
+  | { type: 'PREFERENCES_UPDATED' }
   | { type: 'EDITING_STATE'; date: string | null }
   | { type: 'BULK_STATE'; operationId: string; kind: 'import' | 'migrate'; state: 'started' | 'finished'; count?: number }
   | { type: 'SHARE_APPENDED'; date: string }

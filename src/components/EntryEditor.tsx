@@ -561,7 +561,7 @@ function SaveStatusSlot({
         {savePhase === 'saving' ? (
           <span className="editor-save-spinner" aria-hidden="true" />
         ) : savePhase === 'local' || savePhase === 'saved' ? (
-          <Check size={15} strokeWidth={2.4} aria-hidden="true" />
+          <Check className="editor-save-check" size={15} strokeWidth={2.4} aria-hidden="true" />
         ) : savePhase === 'error' || savePhase === 'draft-error' ? (
           <TriangleAlert size={15} aria-hidden="true" />
         ) : (
@@ -3025,7 +3025,20 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     return sameMonthDayInPastYears([...knownDates], date).filter(day => day < today).slice(0, 3)
   }, [relatedDates, knownDates, date, today])
   const hasText = text.trim().length > 0
-  const showSuggestions = !loading && !loadFailed && !hasConflict && !isDirty
+  const showSuggestions = !loadFailed && !hasConflict && !isDirty
+  const memoryAction = !showSuggestions ? null : !hasText
+    ? (onOpenRecollection ? 'recollection' : null)
+    : mobileRelatedDates.length ? 'related' : null
+  const footerDates = showSuggestions && hasText ? relatedDates : undefined
+  // Keep the mobile label mounted during navigation. Hide dated suggestions
+  // once the loading skeleton appears.
+  // Never let a tap open a suggestion from the day we just left.
+  const [lastSuggestions, setLastSuggestions] = useState<{ action: typeof memoryAction; dates?: string[] } | null>(null)
+  useLayoutEffect(() => {
+    if (!showLoading) setLastSuggestions({ action: memoryAction, dates: footerDates })
+  }, [showLoading, memoryAction, footerDates])
+  const visibleAction = showLoading ? lastSuggestions?.action : memoryAction
+  const visibleDates = showSkeletonNow ? undefined : showLoading ? lastSuggestions?.dates : footerDates
   const currentDraftState = draftWrite?.date === date && draftWrite.content === text
     ? draftWrite.state
     : null
@@ -3442,7 +3455,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           <motion.span
             key={date}
             className="editor-meta-today"
-            initial={hasNavigated && !reducedMotion ? { opacity: 0, x: directionRef.current * 10 } : false}
+            initial={hasNavigated && !entryTransitionCustom.fromSwipe && !reducedMotion ? { opacity: 0, x: directionRef.current * 10 } : false}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.2, ease: EASE_LINGER }}
           >
@@ -3453,7 +3466,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           <motion.span
             key={date}
             className="editor-meta-time"
-            initial={hasNavigated && !reducedMotion ? { opacity: 0, x: directionRef.current * 10 } : false}
+            initial={hasNavigated && !entryTransitionCustom.fromSwipe && !reducedMotion ? { opacity: 0, x: directionRef.current * 10 } : false}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.2, ease: EASE_LINGER }}
           >
@@ -3461,14 +3474,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             {isFuture && t.entry.daysAhead(daysDiff)}
           </motion.span>
         )}
-        {showSuggestions && hasText && mobileRelatedDates.length > 0 && (
-          <button type="button" className="editor-mobile-memory" aria-label={t.entry.relatedEntries} onClick={() => setPreviewDate(mobileRelatedDates[0])}>
+        {visibleAction === 'related' && (
+          <button type="button" className="editor-mobile-memory" disabled={showLoading} aria-label={t.entry.relatedEntries} onClick={() => setPreviewDate(mobileRelatedDates[0])}>
             <Sparkles size={14} aria-hidden="true" />
             {t.entry.relatedShort}
           </button>
         )}
-        {showSuggestions && !hasText && onOpenRecollection && (
-          <button type="button" className="editor-mobile-memory" onClick={onOpenRecollection}>
+        {visibleAction === 'recollection' && (
+          <button type="button" className="editor-mobile-memory" disabled={showLoading} onClick={onOpenRecollection}>
             <History size={15} aria-hidden="true" />
             {t.recollection.open}
             {recollectionYearsAgo && <span>{t.recollection.hintOnThisDay(recollectionYearsAgo)}</span>}
@@ -3964,13 +3977,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           </div>
         </div>
       )}
-      {showSuggestions && hasText && relatedDates && relatedDates.length > 0 && (
+      {visibleDates && visibleDates.length > 0 && (
         <div className="editor-related">
           <span className="editor-related-label"><Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />{t.entry.relatedEntries}</span>
           <div className="editor-related-list">
-            {relatedDates.map(d => (
+            {visibleDates.map(d => (
               <button
                 key={d}
+                disabled={showLoading}
                 className="editor-related-item"
                 onClick={() => setPreviewDate(d)}
                 onPointerDown={preventFocusSteal}

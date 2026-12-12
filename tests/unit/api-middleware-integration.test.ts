@@ -3,6 +3,7 @@ import { getPasskeySessionUserId } from '../../functions/_shared/authStore'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { onRequest as apiMiddleware } from '../../functions/api/_middleware'
 import { onRequestPost as onPostEntry } from '../../functions/api/drive/entry'
+import { onRequestPost as onPreferences } from '../../functions/api/drive/preferences'
 import { onRequestPost as onPostUpload } from '../../functions/api/drive/upload'
 import { createFakeKV, type FakeKV } from '../helpers/fakeKV'
 
@@ -27,6 +28,7 @@ async function makeEnv(kv: FakeKV) {
   const seeded = await createPasskeyTestEnv(JSON.parse(await kv.get('session:sid123') ?? '{"google_sub":"account-a"}'))
   const base = seeded.env
   return { ...base, testHeaders: seeded.headers, S3_WORKFLOW_SERVICE: {
+    coordinatePreferenceWrite: vi.fn(async () => ({ status: 'ok' })),
     markEntryDeleted: vi.fn(async () => {}),
     getEntryFileIdHint: vi.fn(async () => 'entry-1'),
     uploadDiaryEntry: vi.fn(async () => ({ status: 200, body: { uploadUrl: 'https://upload.example.com/1' } })),
@@ -68,6 +70,25 @@ afterEach(() => {
 })
 
 describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring', () => {
+  it('only forwards authenticated metadata for preference coordination', async () => {
+    const env = await makeEnv(createFakeKV({ 'session:sid123': JSON.stringify(makeSession()) }))
+    const metadata = { action: 'acquire', operationId: crypto.randomUUID(), folderId: 'diary-folder' }
+    const send = (body: object) => {
+      const request = new Request('https://example.com/api/drive/preferences', {
+        method: 'POST',
+        headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Origin: 'https://example.com', 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return apiMiddleware(makeChainedContext(request, env, onPreferences as never) as never)
+    }
+    expect((await send({ ...metadata, font: 'serif' })).status).toBe(400)
+    expect((await send(metadata)).status).toBe(200)
+    expect(env.S3_WORKFLOW_SERVICE.coordinatePreferenceWrite).toHaveBeenCalledExactlyOnceWith({
+      ...metadata, sessionId: 'sid123', accountKey: expect.any(String), vaultKey: expect.any(String),
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('runs token-free deletion notification through real middleware without touching Google tokeninfo', async () => {
     const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession({ folder_id: 'diary-folder' })) })
     const env = await makeEnv(kv)

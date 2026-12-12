@@ -11,6 +11,12 @@ export interface DiaryWriterAuth {
   idToken?: string
 }
 
+export type PreferenceWriteInput = DiaryWriterAuth & { folderId: string; operationId: string } & (
+  | { action: 'acquire' | 'release' }
+  | { action: 'reserve'; fileId: string }
+)
+export type PreferenceWriteResult = { status: 'ok'; reservedId?: string } | { status: 'busy' | 'stale' }
+
 export interface DiaryMutationInput extends DiaryWriterAuth {
   accessToken: string
   expiresAt: number
@@ -69,6 +75,7 @@ export function diaryUploadResponse(result: DiaryUploadResult): Response {
 }
 
 export interface DiaryWriterService {
+  coordinatePreferenceWrite(input: PreferenceWriteInput): Promise<PreferenceWriteResult>
   getDiaryEntryMeta(input: DiaryWriterAuth & { date: string }): Promise<DriveFileMeta | null>
   getDiaryFolderId(input: DiaryWriterAuth): Promise<string | null>
   claimDiaryFolder(input: DiaryWriterAuth & { folderId: string }): Promise<string>

@@ -5,13 +5,14 @@ import { useDiary, type DiarySaveOptions } from '../hooks/useDiary'
 import { useDiaryFolderSharing } from '../hooks/useDiaryFolderSharing'
 import { clearCache, hasLegacyCache, recoverLegacyCache } from '../lib/secureCache'
 import { getAllDrafts, getDraft } from '../lib/draftStorage'
-import { announceAccount, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
+import { accountIdentity, announceAccount, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
 import { SyncQueueManager } from '../lib/syncQueue'
 import type { useTheme } from '../hooks/useTheme'
 import type { useAccentColor } from '../hooks/useAccentColor'
 import type { useFont } from '../hooks/useFont'
 import type { useFontSize } from '../hooks/useFontSize'
+import { useDrivePreferences } from '../hooks/useDrivePreferences'
 import { useHolidayCountry } from '../hooks/useHolidayCountry'
 import { readStoredAutoSave } from '../hooks/useAutoSave'
 import { useOnline } from '../hooks/useOnline'
@@ -70,7 +71,7 @@ export function AuthenticatedApp({
   editorDirty,
   onEditorDirtyChange,
 }: AuthenticatedAppProps) {
-  const { t } = useI18n()
+  const { t, language, setLanguage, writing } = useI18n()
   const {
     status,
     tokenExpired,
@@ -88,9 +89,9 @@ export function AuthenticatedApp({
     vaultBusy, vaultError, vaultUserId, addPasskey,
     vaultPhase, googleConnection, retryGoogleConnection, rememberDeviceRetry, dismissRememberDevice,
   } = auth
-  const { mode: themeMode, setMode: setThemeMode, toggleTheme } = theme
+  const { mode: themeMode, setMode: setThemeMode, effectiveTheme } = theme
   const { accent: accentColor, setAccent } = accent
-  const { mode: fontMode, setMode: setFontMode, toggleFont } = font
+  const { mode: fontMode, setMode: setFontMode } = font
   const { fontSize, setFontSize } = fontSizeControl
   const { country: holidayCountry, setCountry: setHolidayCountry } = useHolidayCountry()
   const { milestones, recoveryReady: milestonesRecoveryReady, storageError: milestonesError, syncError: milestonesSyncError, legacyAvailable: legacyMilestones, recoverLegacy: recoverLegacyMilestones, waitForLocalChanges: waitForMilestoneChanges, refresh: refreshMilestones, add: addMilestone, update: updateMilestone, remove: removeMilestone, toggleBadge: toggleMilestoneBadge } = useMilestones(status, handleExpired, email)
@@ -229,6 +230,21 @@ export function AuthenticatedApp({
 
   const s3Backfill = useS3Backfill(isSignedIn, handleExpired, tokenExpired, socketConnected)
   const [initialLoadComplete, setInitialLoadComplete] = useState(false)
+  const { change: changePreference, refresh: refreshPreferences, failed: preferencesFailed } = useDrivePreferences(
+    isSignedIn ? accountIdentity({ googleSub, email }) : null,
+    initialLoadComplete && isOnline && !tokenExpired && !folderRequest,
+    { theme: themeMode, accent: accentColor, font: fontMode, fontSize, writingLanguage: writing.preference },
+    prefs => {
+      if (prefs.theme && prefs.theme !== themeMode) setThemeMode(prefs.theme)
+      if (prefs.accent && prefs.accent !== accentColor) setAccent(prefs.accent)
+      if (prefs.font && prefs.font !== fontMode) setFontMode(prefs.font)
+      if (prefs.fontSize && prefs.fontSize !== fontSize) setFontSize(prefs.fontSize)
+      if (prefs.writingLanguage && prefs.writingLanguage !== writing.preference) writing.setLanguage(prefs.writingLanguage)
+      if (prefs.language && (prefs.language !== language || localStorage.getItem('linger_language') !== prefs.language)) setLanguage(prefs.language)
+      if (prefs.holidayCountry && (prefs.holidayCountry !== holidayCountry || localStorage.getItem('linger_holiday_country') !== prefs.holidayCountry)) setHolidayCountry(prefs.holidayCountry)
+    },
+    () => sendSocketRef.current({ type: 'PREFERENCES_UPDATED' }),
+  )
   const folderSharing = useDiaryFolderSharing(
     isSignedIn && !tokenExpired && initialLoadComplete ? vaultUserId : null,
     {
@@ -362,6 +378,8 @@ export function AuthenticatedApp({
       }
     } else if (event.type === 'S3_BACKFILL_PROGRESS') {
       s3Backfill.applySocketProgress(event.progress, event.lastSyncError, event.lastSyncErrorAt)
+    } else if (event.type === 'PREFERENCES_UPDATED') {
+      refreshPreferences()
     } else if (event.type === 'S3_SETTINGS_UPDATED') {
       s3Backfill.refreshSettings()
     } else if (event.type === 'PASSKEYS_UPDATED') {
@@ -404,7 +422,7 @@ export function AuthenticatedApp({
     } else if (event.type === 'SESSION_REVOKED') {
       invalidateAccount()
     }
-  }, [diary.refreshSocketEntries, refreshDiary, refreshMilestones, s3Backfill.applySocketProgress, s3Backfill.refreshSettings, folderSharing.applyRemoteSharing, folderSharing.recheck, t.app]), useCallback(() => {
+  }, [diary.refreshSocketEntries, refreshDiary, refreshMilestones, refreshPreferences, s3Backfill.applySocketProgress, s3Backfill.refreshSettings, folderSharing.applyRemoteSharing, folderSharing.recheck, t.app]), useCallback(() => {
     const interruptedImport = localImport.current
     if (interruptedImport && interruptedImport.account === getAccountSnapshot()) {
       sendSocketRef.current({ type: 'BULK_STATE', operationId: interruptedImport.operationId, kind: 'import', state: 'started' })
@@ -412,7 +430,8 @@ export function AuthenticatedApp({
     setPasskeyRefreshSignal(v => v + 1)
     s3Backfill.refreshSettings()
     void refreshMilestones()
-  }, [refreshMilestones, s3Backfill.refreshSettings]))
+    refreshPreferences()
+  }, [refreshMilestones, refreshPreferences, s3Backfill.refreshSettings]))
 
   useEffect(() => {
     sendSocketRef.current = socket.send
@@ -758,12 +777,12 @@ export function AuthenticatedApp({
       if (!e.repeat) {
         if (e.ctrlKey && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
           e.preventDefault()
-          toggleTheme()
+          changePreference({ theme: effectiveTheme === 'dark' ? 'light' : 'dark' })
           return
         }
         if (e.ctrlKey && e.shiftKey && (e.key === 'F' || e.key === 'f')) {
           e.preventDefault()
-          toggleFont()
+          changePreference({ font: fontMode === 'serif' ? 'sans' : 'serif' })
           return
         }
         if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'K' || e.key === 'k')) {
@@ -805,7 +824,7 @@ export function AuthenticatedApp({
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [selectDate, toggleTheme, toggleFont, openSidebar])
+  }, [selectDate, changePreference, effectiveTheme, fontMode, openSidebar])
 
   const datesSet = useMemo(() => new Set(diary.dates), [diary.dates])
   const otherDraftDates = diary.localDraftDates.filter(date => date !== selectedDate)
@@ -920,6 +939,7 @@ export function AuthenticatedApp({
       const now = Date.now()
       if (now - lastFocusRefreshRef.current < FOCUS_REFRESH_MIN_MS) return
       lastFocusRefreshRef.current = now
+      refreshPreferences()
 
       diary.refreshEntries()
         .then((changed) => {
@@ -941,7 +961,7 @@ export function AuthenticatedApp({
       window.removeEventListener('online', refreshFromDrive)
       document.removeEventListener('visibilitychange', refreshFromDrive)
     }
-  }, [isSignedIn, tokenExpired, initialLoadComplete, diary.refreshEntries])
+  }, [isSignedIn, tokenExpired, initialLoadComplete, diary.refreshEntries, refreshPreferences])
 
   return (
     <MotionConfig reducedMotion="user">
@@ -1104,16 +1124,19 @@ export function AuthenticatedApp({
             <SettingsModal
               autoSave={autoSave}
               onAutoSaveToggle={handleAutoSaveToggle}
+              preferencesFailed={preferencesFailed}
+              onLanguageChange={value => changePreference({ language: value })}
+              onWritingLanguageChange={value => changePreference({ writingLanguage: value })}
               themeMode={themeMode}
-              onThemeModeChange={setThemeMode}
+              onThemeModeChange={value => changePreference({ theme: value })}
               accentColor={accentColor}
-              onAccentChange={setAccent}
+              onAccentChange={value => changePreference({ accent: value })}
               fontMode={fontMode}
-              onFontChange={setFontMode}
+              onFontChange={value => changePreference({ font: value })}
               fontSize={fontSize}
-              onFontSizeChange={setFontSize}
+              onFontSizeChange={value => changePreference({ fontSize: value })}
               holidayCountry={holidayCountry}
-              onHolidayCountryChange={setHolidayCountry}
+              onHolidayCountryChange={value => changePreference({ holidayCountry: value })}
               dates={folderRequest ? [] : diary.dates}
               exportScopeKey={diaryContextKey}
               onExport={diary.exportAll}

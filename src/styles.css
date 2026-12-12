@@ -6451,6 +6451,16 @@ dialog.history-dialog::backdrop {
   .editor-save-status-inner {
     font-size: 0.8125rem;
   }
+  .editor-save-spinner {
+    width: 1rem;
+    height: 1rem;
+    border-width: 2px;
+  }
+  .editor-save-check {
+    width: 1.1875rem;
+    height: 1.1875rem;
+    flex-shrink: 0;
+  }
   .editor-save-status-inner {
     flex-shrink: 1;
     white-space: normal;
@@ -6481,6 +6491,10 @@ dialog.history-dialog::backdrop {
     font-weight: 600;
     cursor: pointer;
     padding: 0 0.2rem;
+  }
+  .editor-mobile-memory:disabled {
+    opacity: 1;
+    cursor: default;
   }
   .editor-mobile-memory span {
     color: var(--text-muted);
@@ -6601,6 +6615,11 @@ dialog.history-dialog::backdrop {
   }
 
   @media (max-width: 340px) {
+    /* The badge is already labelled. Keep the memory action and icon on
+       one line when the Drive status disappears during day navigation. */
+    .editor-meta:has(.editor-mobile-memory) .editor-drive-status {
+      display: none;
+    }
     .editor-header {
       gap: 0.25rem;
     }

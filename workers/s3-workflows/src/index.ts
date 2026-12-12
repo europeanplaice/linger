@@ -14,7 +14,7 @@ import { S3BackfillWorkflow } from './workflow'
 import { S3MirrorWorkflow } from './mirrorWorkflow'
 import { S3SyncIndex } from './syncIndex'
 import type { WorkflowEnv } from './types'
-import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
+import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth, PreferenceWriteInput, PreferenceWriteResult } from '../../../functions/_shared/diaryWriter'
 import { durableSessionHandle } from '../../../functions/_shared/authStore'
 import type { DiarySyncChange } from '../../../src/types'
 import { DiaryWriter } from './diaryWriter'
@@ -35,6 +35,11 @@ async function migrateSyncMetadata(env: WorkflowEnv, input: DiaryWriterAuth): Pr
 }
 
 export default class S3WorkflowsService extends WorkerEntrypoint<WorkflowEnv> {
+  async coordinatePreferenceWrite(input: PreferenceWriteInput): Promise<PreferenceWriteResult> {
+    await authorizedSession(this.env, input)
+    return this.env.DIARY_WRITER.getByName(input.accountKey).coordinatePreferenceWrite(input)
+  }
+
   async getDiaryEntryMeta(input: DiaryWriterAuth & { date: string }) {
     await authorizedSession(this.env, input)
     return this.env.DIARY_WRITER.getByName(input.accountKey).getEntryMeta(input)

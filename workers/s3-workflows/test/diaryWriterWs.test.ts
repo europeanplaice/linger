@@ -238,11 +238,14 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     // Bulk state, share appended, and folder sharing report
     const importId = crypto.randomUUID()
     ws1.send(JSON.stringify({ type: 'BULK_STATE', operationId: importId, kind: 'import', state: 'started' }))
+    ws1.send(JSON.stringify({ type: 'PREFERENCES_UPDATED', accent: 'sage' }))
     ws1.send(JSON.stringify({ type: 'SHARE_APPENDED', date: '2026-12-01' }))
     ws1.send(JSON.stringify({ type: 'FOLDER_SHARING_REPORT', sharing: 'shared' }))
     await vi.waitFor(() => {
       expect(msg2).toContainEqual({ type: 'BULK_OPERATION_STARTED', operationId: importId, kind: 'import' })
       expect(msg2.some(m => m.type === 'DIARY_UPDATED' && m.date === '2026-12-01' && m.source === 'share')).toBe(true)
+      expect(msg2).toContainEqual({ type: 'PREFERENCES_UPDATED' })
+      expect(msg1.some(m => m.type === 'PREFERENCES_UPDATED')).toBe(false)
       expect(msg2.some(m => m.type === 'FOLDER_SHARING_UPDATED' && m.sharing === 'shared')).toBe(true)
     })
 

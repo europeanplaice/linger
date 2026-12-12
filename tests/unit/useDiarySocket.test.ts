@@ -114,6 +114,7 @@ it('tracks connected state, sends client messages, and dispatches new socket eve
     { type: 'S3_BACKFILL_PROGRESS', progress: { total: 5, done: 2, failed: [] }, lastSyncError: null, lastSyncErrorAt: null },
     { type: 'PASSKEYS_UPDATED', action: 'added' },
     { type: 'FOLDER_CHANGED' },
+    { type: 'PREFERENCES_UPDATED' },
     { type: 'BULK_OPERATIONS_ACTIVE', operations: [{ operationId, kind: 'import' }] },
     { type: 'BULK_OPERATION_STARTED', operationId, kind: 'import' },
     { type: 'BULK_OPERATION_FINISHED', operationId, kind: 'import', count: 3 },

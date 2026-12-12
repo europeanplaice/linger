@@ -3686,12 +3686,12 @@ test.describe('EntryEditor — save button appearance', () => {
 
     await page.locator('textarea.editor-textarea').fill('下書き')
     await expect(status).toHaveText('この端末に保存済み')
-    await expect(status.locator('svg')).toBeVisible()
+    await expect(status.locator('.editor-save-check')).toHaveCSS('width', '19px')
     await checkSpace()
     await page.evaluate(() => window.editorHarness.blockSave())
     await page.locator('button.btn-save').click()
     await expect(status).toHaveText('保存中...')
-    await expect(status.locator('.editor-save-spinner')).toBeVisible()
+    await expect(status.locator('.editor-save-spinner')).toHaveCSS('width', '16px')
     await checkSpace()
     await page.evaluate(() => window.editorHarness.unblockSave())
     await expect(page.getByLabel('Google Drive に保存済み')).toBeVisible()
@@ -4934,6 +4934,42 @@ test.describe('EntryEditor — Add as Milestone', () => {
 })
 
 test.describe('EntryEditor — related entries', () => {
+  test('keeps the mobile memory button mounted but inactive while the next day loads', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 844 })
+    await page.addInitScript(() => localStorage.setItem('linger_language', 'ja'))
+    await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-01', initialContent: 'First day', version: '1', s3BackupEnabled: false,
+      relatedDates: ['2026-04-30'],
+    })
+    const button = page.locator('.editor-mobile-memory')
+    await expect(button).toBeVisible()
+    const bodyTop = () => page.locator('.editor-scroll-wrap').evaluate(el => el.getBoundingClientRect().top)
+    await expect(page.getByLabel('Google Drive に保存済み')).toBeVisible()
+    await expect(page.locator('.editor-drive-status')).toBeHidden()
+    const top = await bodyTop()
+    const original = await button.elementHandle()
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'Next day', '1')
+      window.editorHarness.blockGetContent('2026-05-02')
+      window.editorHarness.setDate('2026-05-02')
+    })
+    await expect(button).toBeDisabled()
+    await expect(button).toBeVisible()
+    await expect(page.locator('.entry-skeleton')).toBeVisible()
+    await expect(button).toHaveCSS('opacity', '1')
+    await expect(page.locator('.editor-related')).toHaveCount(0)
+    await expect(page.locator('.editor-meta-sync')).toHaveCount(0)
+    expect(await bodyTop()).toBeCloseTo(top, 0)
+    await page.evaluate(() => window.editorHarness.unblockGetContent())
+    await expect(button).toBeEnabled()
+    expect(await original!.evaluate(el => el.isConnected)).toBe(true)
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('Next day')
+    await expect(page.getByLabel('Google Drive に保存済み')).toBeVisible()
+    expect(await bodyTop()).toBeCloseTo(top, 0)
+  })
+
   test('skips future and removed suggestions on mobile', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.clock.setFixedTime(new Date(2026, 4, 1, 12))

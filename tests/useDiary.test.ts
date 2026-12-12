@@ -254,54 +254,52 @@ test.describe('useDiary adjacent-day prefetch', () => {
     expect(calls.some(c => entryCallDate(c) === '2026-05-03')).toBe(true)
   })
 
-  test('prefetches entries two days out in both directions', async ({ page }) => {
-    const dates = ['2026-05-01', '2026-05-02', '2026-05-04', '2026-05-05', '2026-05-06']
+  test('prefetches entries three days out in both directions', async ({ page }) => {
+    const dates = ['2026-05-01', '2026-05-02', '2026-05-04', '2026-05-05', '2026-05-06', '2026-05-07']
     await loadHarness(page)
     await startHarness(page, { files: dates.map(d => datedFileMeta(d)) })
     await page.evaluate(() => window.diaryHarness.clearCalls())
 
-    // 2026-05-03 has no entry; its ±1/±2 neighbours (05-01, 05-02, 05-04, 05-05) do
+    // 2026-05-03 has no entry; its two previous and four following neighbours do
     await page.evaluate(({ entries }) => {
       window.diaryHarness.q(...entries.map(entry => ({ status: 200, body: entry })))
-    }, { entries: ['2026-05-01', '2026-05-02', '2026-05-04', '2026-05-05'].map(d => datedEntryResponse(d, `content ${d}`)) })
+    }, { entries: ['2026-05-02', '2026-05-04', '2026-05-01', '2026-05-05', '2026-05-06'].map(d => datedEntryResponse(d, `content ${d}`)) })
 
     await page.evaluate(() => window.diaryHarness.setSelectedDate('2026-05-03'))
 
-    await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 1000 }).toBe(4)
+    await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 1000 }).toBe(5)
 
     const calls = await page.evaluate(() => window.diaryHarness.calls())
-    for (const d of ['2026-05-01', '2026-05-02', '2026-05-04', '2026-05-05']) {
+    for (const d of ['2026-05-02', '2026-05-04', '2026-05-01', '2026-05-05', '2026-05-06']) {
       expect(calls.some(c => entryCallDate(c) === d)).toBe(true)
     }
-    // 05-06 is the 3rd entry after 05-03 — outside the 2-entry window
-    expect(calls.some(c => entryCallDate(c) === '2026-05-06')).toBe(false)
+    // 05-07 is outside the three-entry window
+    expect(calls.some(c => entryCallDate(c) === '2026-05-07')).toBe(false)
   })
 
-  test('skips dates without entries to prefetch the net 2 entries in both directions', async ({ page }) => {
+  test('skips dates without entries to prefetch the closest 3 entries in both directions', async ({ page }) => {
     const dates = ['2026-05-01', '2026-05-05', '2026-05-10', '2026-05-15', '2026-05-20', '2026-05-25', '2026-05-30']
     await loadHarness(page)
     await startHarness(page, { files: dates.map(d => datedFileMeta(d)) })
     await page.waitForTimeout(100)
     await page.evaluate(() => window.diaryHarness.clearCalls())
 
-    // Queue in closest-first order matching [prev[0], next[0], prev[1], next[1]]
-    const fetchOrder = ['2026-05-10', '2026-05-20', '2026-05-05', '2026-05-25']
+    // Queue in closest-first order alternating between earlier and later entries
+    const fetchOrder = ['2026-05-10', '2026-05-20', '2026-05-05', '2026-05-25', '2026-05-01', '2026-05-30']
     await page.evaluate(({ entries }) => {
       window.diaryHarness.q(...entries.map(entry => ({ status: 200, body: entry })))
     }, { entries: fetchOrder.map(d => datedEntryResponse(d, `content ${d}`)) })
 
     await page.evaluate(() => window.diaryHarness.setSelectedDate('2026-05-15'))
 
-    await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 1000 }).toBe(4)
+    await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 1000 }).toBe(6)
 
     const calls = await page.evaluate(() => window.diaryHarness.calls())
     for (const d of fetchOrder) {
       expect(calls.some(c => entryCallDate(c) === d)).toBe(true)
     }
-    // Selected date itself and 3rd entry in each direction must not be prefetched
+    // Selected date itself must not be prefetched
     expect(calls.some(c => entryCallDate(c) === '2026-05-15')).toBe(false)
-    expect(calls.some(c => entryCallDate(c) === '2026-05-01')).toBe(false)
-    expect(calls.some(c => entryCallDate(c) === '2026-05-30')).toBe(false)
     // Immediate neighbours (05-10 and 05-20) are started before the 2nd-closest pair
     const firstTwo = calls.slice(0, 2).map(entryCallDate)
     expect(firstTwo).toContain('2026-05-10')
@@ -352,9 +350,9 @@ test.describe('useDiary adjacent-day prefetch', () => {
   })
 
   test('debounces rapid navigation — only fetches for the final date', async ({ page }) => {
-    // Spread the navigation targets far apart so the ±2 prefetch windows of the
+    // Spread the navigation targets far apart so the ±3 prefetch windows of the
     // intermediate dates never overlap the final settled date's window.
-    const finalNeighbours = ['2026-05-18', '2026-05-19', '2026-05-21', '2026-05-22']
+    const finalNeighbours = ['2026-05-19', '2026-05-21', '2026-05-18', '2026-05-22', '2026-05-17', '2026-05-23']
     const intermediateNeighbours = ['2026-05-01', '2026-05-03', '2026-05-09', '2026-05-11']
     const navDates = ['2026-05-02', '2026-05-10', '2026-05-20']
     const dates = [...finalNeighbours, ...intermediateNeighbours, ...navDates]
@@ -376,8 +374,8 @@ test.describe('useDiary adjacent-day prefetch', () => {
       window.diaryHarness.setSelectedDate('2026-05-20')
     })
 
-    // Only the ±1/±2 neighbours of the final settled date should be fetched
-    await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 1000 }).toBe(4)
+    // Only the ±3 neighbours of the final settled date should be fetched
+    await expect.poll(async () => (await page.evaluate(() => window.diaryHarness.calls())).length, { timeout: 1000 }).toBe(6)
 
     const calls = await page.evaluate(() => window.diaryHarness.calls())
     for (const d of finalNeighbours) {

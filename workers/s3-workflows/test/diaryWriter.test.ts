@@ -92,6 +92,45 @@ async function account() {
   return { auth, service, input, writer: workflowEnv.DIARY_WRITER.getByName(accountKey) }
 }
 
+describe('preference write coordination', () => {
+  it('grants a single writer and retains its reserved ID for the next device', async () => {
+    const { auth, service, writer } = await account()
+    const folderId = await service.claimDiaryFolder({ ...auth, folderId: 'test-folder' })
+    const requests = [0, 1].map(() => ({ ...auth, folderId, operationId: crypto.randomUUID() }))
+    const results = await Promise.all(requests.map(r => service.coordinatePreferenceWrite({ ...r, action: 'acquire' })))
+    expect(results.map(r => r.status).sort()).toEqual(['busy', 'ok'])
+    const owner = requests[results.findIndex(r => r.status === 'ok')]
+    const other = requests[results.findIndex(r => r.status === 'busy')]
+    expect(await writer.coordinatePreferenceWrite({ ...other, action: 'release' })).toEqual({ status: 'stale' })
+    expect(await writer.coordinatePreferenceWrite({ ...owner, action: 'reserve', fileId: 'settings-id' })).toEqual({ status: 'ok' })
+    expect(await writer.coordinatePreferenceWrite({ ...other, action: 'acquire' })).toEqual({ status: 'busy' })
+    await expect(service.selectDiaryFolder({ ...auth, folderId: 'other-folder' })).rejects.toThrow(/in progress/)
+    await writer.coordinatePreferenceWrite({ ...owner, action: 'release' })
+    expect(await writer.coordinatePreferenceWrite({ ...other, action: 'acquire' })).toEqual({ status: 'ok', reservedId: 'settings-id' })
+    expect(await writer.coordinatePreferenceWrite({ ...owner, action: 'reserve', fileId: 'wrong' })).toEqual({ status: 'stale' })
+    expect(await writer.coordinatePreferenceWrite({ ...other, folderId: 'wrong', action: 'acquire' })).toEqual({ status: 'stale' })
+  })
+
+  it('recovers an abandoned lease and rejects late release from the previous owner', async () => {
+    const { auth, writer } = await account()
+    const folderId = await writer.claimFolder({ ...auth, folderId: 'test-folder' })
+    const previous = { ...auth, folderId, operationId: crypto.randomUUID() }
+    await writer.coordinatePreferenceWrite({ ...previous, action: 'acquire' })
+    await writer.coordinatePreferenceWrite({ ...previous, action: 'reserve', fileId: 'reserved' })
+    await runInDurableObject(writer, async (_instance: DiaryWriter, state) => {
+      const key = 'preferences:writer'
+      const value = await state.storage.get<string>(key)
+      expect(value).not.toContain('reserved')
+      const record = await openVaultValue<Record<string, unknown>>(auth.vaultKey, auth.accountKey, 'diary-writer:' + key, value!)
+      await state.storage.put(key, await sealVaultValue(auth.vaultKey, auth.accountKey, 'diary-writer:' + key, { ...record, expiresAt: 0 }))
+    })
+    const next = { ...previous, operationId: crypto.randomUUID() }
+    expect(await writer.coordinatePreferenceWrite({ ...next, action: 'acquire' })).toEqual({ status: 'ok', reservedId: 'reserved' })
+    expect(await writer.coordinatePreferenceWrite({ ...previous, action: 'release' })).toEqual({ status: 'stale' })
+    expect(await writer.coordinatePreferenceWrite({ ...previous, action: 'acquire' })).toEqual({ status: 'busy' })
+  })
+})
+
 describe('account-scoped diary mutations', () => {
   it('resolves backup metadata through the writer ID while Drive filename search still lags', async () => {
     const { auth, service, input } = await account()

@@ -110,6 +110,7 @@ const DRAFT_RETRY_INTERVAL_MS = 5_000
 const S3_REMOVE_RETRY_MAX_MS = 300_000
 const SEARCH_REMOTE_FETCH_LIMIT = 30
 const MAX_IN_MEMORY_CONTENT = 16
+const NEIGHBOURS_PER_DIRECTION = 3
 
 // All prefetch traffic (month warmup, neighbours, recollection, recent entries)
 // shares this budget so bursts can't pile up and rate-limit Drive while the
@@ -1311,22 +1312,24 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
 
   const getContentRef = useLatestRef(getContent)
 
-  // Warm the closest previous and next entries around the selected day (up to 2
-  // per direction, skipping dates without an entry) so navigating or jumping to
-  // neighbours is instant and continued scrubbing stays a step ahead.
+  // Interleave both directions, skipping days with no entry.
   useEffect(() => {
     if (!isSignedIn || !selectedDate || !freshListLoaded) return
     const id = setTimeout(() => {
-      const prev = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'prev', 2)
-      const next = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'next', 2)
-      // Refresh LRU order (outer neighbours first so immediate ±1 stay newest)
-      // so prefetching ±2 cannot evict already-cached ±1 entries from RAM.
-      for (const d of [prev[1], next[1], prev[0], next[0]]) {
-        if (d && cacheRef.current.get(d)?.content) touchContentLru(d)
+      const prev = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'prev', NEIGHBOURS_PER_DIRECTION)
+      const next = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'next', NEIGHBOURS_PER_DIRECTION)
+      const neighbours: string[] = []
+      for (let i = 0; i < NEIGHBOURS_PER_DIRECTION; i++) {
+        if (prev[i]) neighbours.push(prev[i])
+        if (next[i]) neighbours.push(next[i])
       }
-      ;[prev[0], next[0], prev[1], next[1]]
-        .filter((d): d is string => Boolean(d) && !cacheRef.current.get(d)?.content)
-        .forEach(d => getContentRef.current(d, { background: true }).catch(() => {}))
+      // Touch outer entries first to keep the closest pair newest in the LRU.
+      for (const d of [...neighbours].reverse()) {
+        if (cacheRef.current.get(d)?.content) touchContentLru(d)
+      }
+      for (const d of neighbours) {
+        if (!cacheRef.current.get(d)?.content) void getContentRef.current(d, { background: true }).catch(() => {})
+      }
     }, 300)
     return () => clearTimeout(id)
   }, [isSignedIn, selectedDate, freshListLoaded, touchContentLru])

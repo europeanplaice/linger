@@ -20,6 +20,7 @@ export async function mockGoogleDrive(
     folderId?: string
     entries?: DirectDriveEntryFixture[] | (() => DirectDriveEntryFixture[])
     lookupEntry?: (date: string, request: PlaywrightRequest) => Promise<DirectDriveEntryFixture | null> | DirectDriveEntryFixture | null
+    preferences?: () => unknown
     milestones?: unknown[] | (() => unknown[] | undefined)
     read?: (fileId: string) => string | undefined
     save?: (operationId: string, content: string) => void
@@ -43,6 +44,9 @@ export async function mockGoogleDrive(
     const url = new URL(request.url())
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: corsHeaders })
 
+    if (url.pathname === '/drive/v3/files/generateIds' && options.preferences) {
+      return route.fulfill({ status: 200, headers: corsHeaders, json: { ids: ['settings-1'] } })
+    }
     if (url.pathname === '/drive/v3/changes/startPageToken') {
       return route.fulfill({ status: 200, headers: corsHeaders, json: { startPageToken: 'tok-start' } })
     }
@@ -76,6 +80,10 @@ export async function mockGoogleDrive(
       const q = url.searchParams.get('q') ?? ''
       const currentEntries = resolveEntries()
       const currentMilestones = resolveMilestones()
+      if (q.includes("name='settings.json'")) {
+        const files = options.preferences?.() ? [{ id: 'settings-1', name: 'settings.json' }] : []
+        return route.fulfill({ status: 200, headers: corsHeaders, json: { files } })
+      }
       if (options.search && (q.includes('fullText contains') || !currentEntries)) {
         const files = options.search(q).map(f => ({ mimeType: 'text/plain', parents: [folderId], trashed: false, ...f }))
         return route.fulfill({ status: 200, headers: corsHeaders, json: { files } })
@@ -124,6 +132,9 @@ export async function mockGoogleDrive(
       const currentEntries = resolveEntries()
       const currentMilestones = resolveMilestones()
       if (url.searchParams.get('alt') === 'media') {
+        if (fileId === 'settings-1' && options.preferences) {
+          return route.fulfill({ status: 200, headers: corsHeaders, json: options.preferences() })
+        }
         if (fileId === 'milestones-file-1' && currentMilestones) {
           return route.fulfill({ status: 200, headers: corsHeaders, json: currentMilestones })
         }

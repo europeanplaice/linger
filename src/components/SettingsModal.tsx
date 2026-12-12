@@ -16,7 +16,7 @@ import type { ThemeMode } from '../hooks/useTheme'
 import type { AccentColor } from '../hooks/useAccentColor'
 import { FONT_SIZE_VALUES, type FontSize } from '../hooks/useFontSize'
 import type { FontMode } from '../hooks/useFont'
-import { getWritingSample, isWritingLanguagePreference, WRITING_LANGUAGES } from '../hooks/useWritingLanguage'
+import { getWritingSample, isWritingLanguagePreference, WRITING_LANGUAGES, type WritingLanguagePreference } from '../hooks/useWritingLanguage'
 import { prepareWritingFontStylesheets } from '../fonts/entryFontRegions'
 import type { ImportResult } from '../hooks/useDiary'
 import type { DiaryExportResult } from '../types'
@@ -134,6 +134,9 @@ function ErrorIcon() {
 interface SettingsModalProps {
   autoSave: boolean
   onAutoSaveToggle: () => void
+  preferencesFailed?: boolean
+  onLanguageChange?: (language: Language) => void
+  onWritingLanguageChange?: (language: WritingLanguagePreference) => void
   themeMode: ThemeMode
   onThemeModeChange: (mode: ThemeMode) => void
   accentColor: AccentColor
@@ -177,7 +180,7 @@ interface SettingsModalProps {
   onStartSignUp?: () => void
 }
 
-export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored, demoMode = false, onStartSignUp }: SettingsModalProps) {
+export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, onLanguageChange, onWritingLanguageChange, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, onEntryRestored, demoMode = false, onStartSignUp }: SettingsModalProps) {
   const { t, locale, language, setLanguage, writing } = useI18n()
   const writingLanguageId = useId()
   const fontSwitchGenRef = useRef(0)
@@ -809,6 +812,11 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
               </p>
             </figure>
 
+            {!demoMode && (
+              <p className="settings-item-description" role="status">
+                {preferencesFailed ? t.settings.preferencesFailed : t.settings.preferencesSync}
+              </p>
+            )}
             <div className="settings-section" id="settings-writing">
               <h4 className="settings-section-title">{t.settings.sectionWriting}</h4>
               <div className="settings-item settings-writing-language">
@@ -823,7 +831,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                   onChange={event => {
                     const next = event.currentTarget.value
                     if (!isWritingLanguagePreference(next)) return
-                    writing.setLanguage(next)
+                    if (onWritingLanguageChange) onWritingLanguageChange(next)
+                    else writing.setLanguage(next)
                     flashApplied('writingLanguage')
                   }}
                 >
@@ -995,7 +1004,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, themeMode, onThemeMo
                   onChange={val => {
                     if (!isLanguage(val)) return
                     flashApplied('language')
-                    setLanguage(val, { persist: !demoMode })
+                    if (onLanguageChange) onLanguageChange(val)
+                    else setLanguage(val, { persist: !demoMode })
                   }}
                   options={SUPPORTED_LANGUAGES.map(value => ({
                     value,

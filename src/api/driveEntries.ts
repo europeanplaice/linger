@@ -485,7 +485,7 @@ export async function listEntries(
   return files
 }
 
-function escapeDriveQueryValue(value: string): string {
+export function escapeDriveQueryValue(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
 }
 

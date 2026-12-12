@@ -1,5 +1,5 @@
 import type { S3BackupRequest, S3WorkflowService } from './s3Workflow'
-import type { DiaryFolderSelection, DiaryMutationInput, DiaryWriterAuth } from './diaryWriter'
+import type { DiaryFolderSelection, DiaryMutationInput, DiaryWriterAuth, PreferenceWriteInput, PreferenceWriteResult } from './diaryWriter'
 import type { DriveFileMeta } from './drive'
 import type { DiarySyncChange } from '../../src/types'
 import { createD1Session, isD1SessionRevoked, legacyAuthEnabled, readD1Session, readD1SessionByStorageId, revokeD1Session, saveD1Session } from './authStore'
@@ -34,6 +34,7 @@ export interface Env {
   // used by the Workflow Worker for folder discovery and legacy writes.
   DIARY_WRITER?: {
     getByName(name: string): {
+      coordinatePreferenceWrite(input: PreferenceWriteInput): Promise<PreferenceWriteResult>
       getEntryMeta(input: DiaryWriterAuth & { date: string }): Promise<DriveFileMeta | null>
       getFolderId(input: DiaryWriterAuth): Promise<string | null>
       claimFolder(input: DiaryWriterAuth & { folderId: string }): Promise<string>

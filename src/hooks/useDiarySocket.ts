@@ -33,6 +33,7 @@ function isDiarySocketEvent(value: unknown): value is DiarySocketEvent {
   const v = value as Record<string, unknown>
   switch (v.type) {
     case 'MILESTONES_UPDATED':
+    case 'PREFERENCES_UPDATED':
     case 'SESSION_REVOKED':
     case 'S3_SETTINGS_UPDATED':
     case 'FOLDER_CHANGED':

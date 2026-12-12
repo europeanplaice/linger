@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
-import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth } from '../../../functions/_shared/diaryWriter'
+import type { DiaryFolderSelection, DiaryMutationInput, DiaryUploadInput, DiaryUploadResult, DiaryWriterAuth, PreferenceWriteInput, PreferenceWriteResult } from '../../../functions/_shared/diaryWriter'
 import { DIARY_UPLOAD_URL, DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_TICKET_TTL_SECONDS, DIARY_WS_URL, diaryUploadResponse } from '../../../functions/_shared/diaryWriter'
 import { activePasskeySessionHandles, durableSessionHandle } from '../../../functions/_shared/authStore'
 import type { BackfillProgress, BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent, DiarySyncChange } from '../../../src/types'
@@ -12,6 +12,15 @@ import type { SessionData } from '../../../functions/_shared/session'
 import { authorizedSession } from './runtime'
 import type { WorkflowEnv } from './types'
 import { openVaultValue, sealVaultValue, vaultLookupKey } from '../../../functions/_shared/vaultCrypto'
+
+const PREFERENCE_WRITE_KEY = 'preferences:writer'
+const PREFERENCE_LEASE_MS = 60_000
+interface PreferenceWriter {
+  folderId: string
+  operationId: string
+  expiresAt: number
+  reservedId?: string
+}
 
 const PENDING_UPLOAD_PREFIX = 'upload:pending:'
 const UPLOAD_RECEIPT_PREFIX = 'upload:receipt:'
@@ -72,6 +81,8 @@ function serializePublicSyncEvent(event: DiarySyncChange): string {
       })
     case 'DIARY_REMOVED':
       return JSON.stringify({ type: 'DIARY_REMOVED', date: event.date })
+    case 'PREFERENCES_UPDATED':
+      return JSON.stringify({ type: 'PREFERENCES_UPDATED' })
     case 'MILESTONES_UPDATED':
       return JSON.stringify({ type: 'MILESTONES_UPDATED' })
     case 'S3_STATUS_UPDATED':
@@ -134,6 +145,7 @@ function parseClientMessage(raw: string): DiarySocketClientMessage | null {
     }
     return null
   }
+  if (msg.type === 'PREFERENCES_UPDATED') return { type: 'PREFERENCES_UPDATED' }
   if (msg.type === 'SHARE_APPENDED') {
     if (typeof msg.date === 'string' && DATE_RE.test(msg.date)) {
       return { type: 'SHARE_APPENDED', date: msg.date }
@@ -382,6 +394,9 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           this.sendTo(others, serializePublicSyncEvent(event))
           break
         }
+        case 'PREFERENCES_UPDATED':
+          this.sendTo(others, serializePublicSyncEvent(parsed))
+          break
         case 'SHARE_APPENDED': {
           this.sendTo(others, serializePublicSyncEvent({ type: 'DIARY_UPDATED', date: parsed.date, source: 'share' }))
           break
@@ -506,6 +521,37 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     })
   }
 
+  // Serialize only the lease transitions. The browser talks directly to Drive
+  // while it owns the lease, without blocking unrelated diary saves.
+  async coordinatePreferenceWrite(input: PreferenceWriteInput): Promise<PreferenceWriteResult> {
+    return this.serialize<PreferenceWriteResult>(async () => {
+      const session = await this.authorizedSessionOnly(input)
+      const folder = await this.readMetadata<string>('folder', input) ?? session.folder_id
+      if (input.folderId !== folder) return { status: 'stale' }
+      const stored = await this.readMetadata<PreferenceWriter>(PREFERENCE_WRITE_KEY, input)
+      const previous = stored?.folderId === folder ? stored : undefined
+      const now = Date.now()
+      const active = previous && previous.expiresAt > now
+      const owner = previous?.operationId === input.operationId
+      if (input.action === 'acquire') {
+        if (active && !owner) return { status: 'busy' }
+        await this.writeMetadata(PREFERENCE_WRITE_KEY, input, {
+          folderId: folder, operationId: input.operationId,
+          expiresAt: now + PREFERENCE_LEASE_MS, reservedId: previous?.reservedId,
+        })
+        return { status: 'ok', reservedId: previous?.reservedId }
+      }
+      if (!active || !owner) return { status: 'stale' }
+      // Keep the pre-generated ID through release and crash recovery, even
+      // when Drive's name search cannot yet see a successful first upload.
+      const next = input.action === 'reserve'
+        ? { ...previous, reservedId: input.fileId }
+        : { ...previous, expiresAt: 0 }
+      await this.writeMetadata(PREFERENCE_WRITE_KEY, input, next)
+      return { status: 'ok' }
+    })
+  }
+
   async getFolderId(auth: DiaryWriterAuth): Promise<string | null> {
     return this.serialize(async () => {
       const session = await this.authorizedSessionOnly(auth)
@@ -623,7 +669,8 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     return this.serialize(async () => {
       const session = await this.authorizedSessionOnly(input)
       await this.migrateLegacyMetadata(input)
-      if (!await this.recoverPendingUploads(input, session)) {
+      const preferences = await this.readMetadata<PreferenceWriter>(PREFERENCE_WRITE_KEY, input)
+      if ((preferences && preferences.expiresAt > Date.now()) || !await this.recoverPendingUploads(input, session)) {
         throw new DriveError(409, 'Diary activity is in progress; try selecting the folder again')
       }
 
@@ -683,7 +730,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         this.ctx.storage.list({ prefix: UPLOAD_RECEIPT_PREFIX }),
         this.ctx.storage.list({ prefix: PENDING_UPLOAD_PREFIX }),
       ])
-      const cacheKeys = ['folder', FILE_ID_POOL_KEY, ...files.keys(), ...creates.keys(), ...receipts.keys(), ...pending.keys()]
+      const cacheKeys = ['folder', PREFERENCE_WRITE_KEY, FILE_ID_POOL_KEY, ...files.keys(), ...creates.keys(), ...receipts.keys(), ...pending.keys()]
       for (let i = 0; i < cacheKeys.length; i += 128) {
         await this.ctx.storage.delete(cacheKeys.slice(i, i + 128))
       }
