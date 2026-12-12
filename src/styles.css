@@ -6384,8 +6384,22 @@ dialog.history-dialog::backdrop {
     padding-bottom: 0.4rem;
   }
   .editor-meta-milestones {
+    /* Let longer notices wrap to another row before the buttons disappear. */
+    min-width: min(7rem, 45%);
     padding-block: 0;
     margin-block: 0;
+  }
+  .editor-meta-milestones ~ .editor-meta-end .editor-drive-status {
+    display: none;
+  }
+  .editor-meta-milestones ~ .editor-meta-end .editor-save-summary {
+    /* Keep the status text in the live region while showing only its icon. */
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .editor-meta-milestone {
     border: none;
@@ -6446,6 +6460,10 @@ dialog.history-dialog::backdrop {
   .editor-save-status-slot {
     min-width: 0;
     max-width: 100%;
+  }
+  .editor-save-status-slot--exiting {
+    /* The incoming label can shrink the row while the old label fades out. */
+    min-width: var(--save-status-width);
   }
   .editor-footer .editor-related {
     display: none;

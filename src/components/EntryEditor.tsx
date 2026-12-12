@@ -525,6 +525,7 @@ function SaveStatusSlot({
 }: SaveStatusSlotProps) {
   const isPresent = useIsPresent()
   const slotRef = useRef<HTMLSpanElement>(null)
+  const canShowIconOnly = savePhase === 'waiting' || savePhase === 'local' || savePhase === 'saving' || savePhase === 'saved'
 
   // Measure our distance from the trailing edge of .editor-meta-end while in flow
   // (where insetInlineEnd has no effect) so exiting freezes at the exact subpixel
@@ -539,6 +540,7 @@ function SaveStatusSlot({
     const isRtl = getComputedStyle(endEl).direction === 'rtl'
     const endOffset = isRtl ? elRect.left - endRect.left : endRect.right - elRect.right
     el.style.insetInlineEnd = `${endOffset}px`
+    el.style.setProperty('--save-status-width', `${elRect.width}px`)
   }, [isPresent, saveAction, saveStatusText])
 
   return (
@@ -565,7 +567,7 @@ function SaveStatusSlot({
         ) : (
           <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
         )}
-        {saveStatusText}
+        {canShowIconOnly ? <span className="editor-save-summary">{saveStatusText}</span> : saveStatusText}
       </motion.span>
     </span>
   )

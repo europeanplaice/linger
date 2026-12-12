@@ -3666,6 +3666,70 @@ test.describe('EntryEditor — unsaved indicator', () => {
 const TRANSPARENT = 'rgba(0, 0, 0, 0)'
 
 test.describe('EntryEditor — save button appearance', () => {
+  test('mobile leaves room for milestones through local and Drive saves', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 700 })
+    await page.addInitScript(() => localStorage.setItem('linger_language', 'ja'))
+    await loadHarness(page)
+    await renderEditor(page, {
+      token: 'tok', autoSave: false,
+      milestones: [{ id: 'one', label: '記念日', date: '2026-05-01' }],
+    })
+    const status = page.locator('.editor-save-status')
+    const milestones = page.locator('.editor-meta-milestones')
+    const checkSpace = async () => {
+      const rect = await milestones.boundingBox()
+      const end = await page.locator('.editor-meta-end').boundingBox()
+      expect(rect!.width).toBeGreaterThanOrEqual(120)
+      expect(rect!.x + rect!.width).toBeLessThanOrEqual(end!.x)
+      expect(end!.y).toBeLessThan(rect!.y + rect!.height)
+    }
+
+    await page.locator('textarea.editor-textarea').fill('下書き')
+    await expect(status).toHaveText('この端末に保存済み')
+    await expect(status.locator('svg')).toBeVisible()
+    await checkSpace()
+    await page.evaluate(() => window.editorHarness.blockSave())
+    await page.locator('button.btn-save').click()
+    await expect(status).toHaveText('保存中...')
+    await expect(status.locator('.editor-save-spinner')).toBeVisible()
+    await checkSpace()
+    await page.evaluate(() => window.editorHarness.unblockSave())
+    await expect(page.getByLabel('Google Drive に保存済み')).toBeVisible()
+    await expect(page.locator('.editor-drive-status')).toBeHidden()
+    await checkSpace()
+  })
+
+  test('mobile keeps the Japanese local draft label on one line as saving starts', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 700 })
+    await page.addInitScript(() => localStorage.setItem('linger_language', 'ja'))
+    await loadHarness(page)
+    await renderEditor(page, { token: 'tok', autoSave: false })
+    await page.locator('textarea.editor-textarea').fill('下書き')
+    const status = page.locator('.editor-save-status')
+    await expect(status).toHaveText('この端末に保存済み')
+
+    // Capture the outgoing label before its short fade finishes.
+    const sizes = await status.locator('.editor-save-status-slot').evaluate(async slot => {
+      await document.fonts.ready
+      window.editorHarness.blockSave()
+      const before = slot.getBoundingClientRect()
+      const exiting = new Promise<DOMRect>(resolve => {
+        const observer = new MutationObserver(() => {
+          if (!slot.classList.contains('editor-save-status-slot--exiting')) return
+          observer.disconnect()
+          resolve(slot.getBoundingClientRect())
+        })
+        observer.observe(slot, { attributes: true, attributeFilter: ['class'] })
+      })
+      document.querySelector<HTMLButtonElement>('button.btn-save')!.click()
+      const after = await exiting
+      return { before: [before.width, before.height], after: [after.width, after.height] }
+    })
+    expect(sizes.after).toEqual(sizes.before)
+    await page.evaluate(() => window.editorHarness.unblockSave())
+    await expect(status).toHaveAttribute('data-phase', 'saved')
+  })
+
   test('save button is hidden when clean and appears as a solid accent pill in the meta row when dirty (desktop)', async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 700 })
     await loadHarness(page)
