@@ -651,12 +651,13 @@ test.describe('SettingsModal — about data storage', () => {
 
     const aboutSection = page.locator('#settings-storage')
     const listItems = aboutSection.locator('.settings-about-list li')
-    await expect(listItems).toHaveCount(5)
+    await expect(listItems).toHaveCount(6)
     await expect(listItems.nth(0)).toContainText('linger_diary')
     await expect(listItems.nth(1)).toContainText('diary-YYYY-MM-DD.txt')
     await expect(listItems.nth(2)).toContainText('plain text body')
     await expect(listItems.nth(3)).toContainText('milestones.json')
-    await expect(listItems.nth(4)).toContainText('drive.file')
+    await expect(listItems.nth(4)).toContainText('settings.json')
+    await expect(listItems.nth(5)).toContainText('drive.file')
   })
 
   test('about section appears after export section', async ({ page }) => {
