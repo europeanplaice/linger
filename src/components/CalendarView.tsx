@@ -91,8 +91,16 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
   const nextDisabled = view === 'years' ? pageStart >= lastPageStart : pickerYear >= maxYear
 
   useSwipeNav(ref, {
-    onSwipeLeft: navNext,
-    onSwipeRight: navPrev,
+    onSwipeLeft: () => {
+      if (nextDisabled) return
+      navNext()
+      haptics.tap()
+    },
+    onSwipeRight: () => {
+      if (prevDisabled) return
+      navPrev()
+      haptics.tap()
+    },
     disabled: !open,
   })
 

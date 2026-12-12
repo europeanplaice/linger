@@ -1,5 +1,30 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { baseUrl } from './baseUrl'
+
+async function recordVibrations(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __vibrations: unknown[] }
+    w.__vibrations = []
+    Object.defineProperty(Navigator.prototype, 'vibrate', {
+      configurable: true,
+      value: (pattern: unknown) => { w.__vibrations.push(pattern); return true },
+    })
+  })
+  await page.goto(`${baseUrl}/tests/calendarViewHarness.html`)
+  return () => page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)
+}
+
+function touchDispatcher(target: Locator) {
+  return async (type: 'touchstart' | 'touchmove' | 'touchend', x: number, y = 200) => {
+    await target.evaluate((el, { type, x, y }) => {
+      const event = new Event(type, { bubbles: true })
+      const touch = { clientX: x, clientY: y }
+      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] })
+      Object.defineProperty(event, 'changedTouches', { value: [touch] })
+      el.dispatchEvent(event)
+    }, { type, x, y })
+  }
+}
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`${baseUrl}/tests/calendarViewHarness.html`)
@@ -160,15 +185,7 @@ test.describe('CalendarView', () => {
     const month = page.getByLabel('Select month')
     const gridCell = page.locator('.calendar-grid .cal-day:not(.cal-day-empty)').first()
 
-    const dispatchTouch = async (type: 'touchstart' | 'touchmove' | 'touchend', x: number, y = 200) => {
-      await gridCell.evaluate((el, { type, x, y }) => {
-        const event = new Event(type, { bubbles: true })
-        const touch = { clientX: x, clientY: y }
-        Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] })
-        Object.defineProperty(event, 'changedTouches', { value: [touch] })
-        el.dispatchEvent(event)
-      }, { type, x, y })
-    }
+    const dispatchTouch = touchDispatcher(gridCell)
 
     // Drag right from April 2026 -> previews March 2026 (which has 2026-03-10 entry)
     await dispatchTouch('touchstart', 150)
@@ -225,16 +242,7 @@ test.describe('CalendarView', () => {
   })
 
   test('vibrates on tap-driven month, day, today, and picker navigation', async ({ page }) => {
-    await page.addInitScript(() => {
-      const w = window as unknown as { __vibrations: unknown[] }
-      w.__vibrations = []
-      Object.defineProperty(Navigator.prototype, 'vibrate', {
-        configurable: true,
-        value: (pattern: unknown) => { w.__vibrations.push(pattern); return true },
-      })
-    })
-    await page.goto(`${baseUrl}/tests/calendarViewHarness.html`)
-    const vibrations = () => page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)
+    const vibrations = await recordVibrations(page)
 
     await page.getByRole('button', { name: 'Next month' }).click()
     await page.getByRole('button', { name: 'Previous month' }).click()
@@ -246,27 +254,55 @@ test.describe('CalendarView', () => {
     expect(await vibrations()).toEqual([20, 20, 20, 20, 20])
   })
 
-  test('vibrates once on swipe release, not mid-drag or on cancelled drags', async ({ page }) => {
-    await page.addInitScript(() => {
-      const w = window as unknown as { __vibrations: unknown[] }
-      w.__vibrations = []
-      Object.defineProperty(Navigator.prototype, 'vibrate', {
-        configurable: true,
-        value: (pattern: unknown) => { w.__vibrations.push(pattern); return true },
-      })
-    })
-    await page.goto(`${baseUrl}/tests/calendarViewHarness.html`)
-    const month = page.getByLabel('Select month')
-    const vibrations = () => page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)
-    const dispatchTouch = async (type: 'touchstart' | 'touchmove' | 'touchend', x: number, y = 200) => {
-      await page.locator('.calendar-grid .cal-day:not(.cal-day-empty)').first().evaluate((el, { type, x, y }) => {
-        const event = new Event(type, { bubbles: true })
-        const touch = { clientX: x, clientY: y }
-        Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] })
-        Object.defineProperty(event, 'changedTouches', { value: [touch] })
-        el.dispatchEvent(event)
-      }, { type, x, y })
+  test('vibrates once per committed year or year-page swipe in the picker', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-04-14T12:00:00Z'))
+    const vibrations = await recordVibrations(page)
+    await page.getByLabel('Select year').selectOption('2024')
+    await page.locator('.mypicker-trigger').click()
+    const label = page.locator('.mypicker-year-label')
+    const touch = touchDispatcher(page.locator('.mypicker-grid-wrap'))
+    const swipe = async (start: number, end: number) => {
+      await touch('touchstart', start)
+      await touch('touchmove', end)
+      await touch('touchend', end)
     }
+
+    await expect(label).toHaveText(['2024'])
+    await touch('touchstart', 280)
+    await touch('touchmove', 170)
+    expect(await vibrations()).toEqual([])
+    await touch('touchend', 170)
+    await expect(label).toHaveText(['2025'])
+    expect(await vibrations()).toEqual([20])
+
+    await swipe(170, 280)
+    await expect(label).toHaveText(['2024'])
+    await touch('touchstart', 280)
+    await touch('touchmove', 170)
+    await touch('touchmove', 250)
+    await touch('touchend', 250)
+    await expect(label).toHaveText(['2024'])
+    expect(await vibrations()).toEqual([20, 20])
+
+    await label.click()
+    await expect(label).toHaveText(['2022–2033'])
+    await swipe(280, 170)
+    await expect(label).toHaveText(['2034–2036'])
+    expect(await vibrations()).toEqual([20, 20, 20])
+
+    // The last page cannot advance and must not give success feedback.
+    await swipe(280, 170)
+    expect(await vibrations()).toEqual([20, 20, 20])
+    await swipe(170, 280)
+    await expect(label).toHaveText(['2022–2033'])
+    expect(await vibrations()).toEqual([20, 20, 20, 20])
+    await expect(page.getByLabel('Select month')).toHaveValue('3')
+  })
+
+  test('vibrates once on swipe release, not mid-drag or on cancelled drags', async ({ page }) => {
+    const vibrations = await recordVibrations(page)
+    const month = page.getByLabel('Select month')
+    const dispatchTouch = touchDispatcher(page.locator('.calendar-grid .cal-day:not(.cal-day-empty)').first())
 
     // Slow leftward drag well past the threshold: no vibration while dragging.
     await dispatchTouch('touchstart', 280)
