@@ -7,7 +7,7 @@ describe('POST /api/s3/backfill-retry', () => {
     const ctx = { data: { accessToken: 'access', idToken: 'id', sessionId: 'sid', session: { user_id: 'account', vault_key: 'key', expires_at: 123 } }, env: { S3_WORKFLOW_SERVICE: { backup } } }
     const res = await onRequestPost(ctx as any)
     expect(res.status).toBe(200)
-    expect(backup).toHaveBeenCalledWith({ sessionId: 'sid', accountKey: 'account', vaultKey: 'key', accessToken: 'access', idToken: 'id', expiresAt: 123, operation: { kind: 'retry' } })
+    expect(backup).toHaveBeenCalledWith({ sessionId: 'sid', accountKey: 'account', vaultKey: 'key', accessToken: 'access', expiresAt: 123, operation: { kind: 'retry' } })
   })
   it('requires an authenticated account', async () => {
     expect((await onRequestPost({ data: {}, env: {} } as any)).status).toBe(401)

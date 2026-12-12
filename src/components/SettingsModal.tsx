@@ -272,13 +272,13 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   const [s3TestState, setS3TestState] = useState<'idle' | 'testing' | 'ok' | 'error' | 'invalid'>('idle')
   const [s3TestError, setS3TestError] = useState<string | null>(null)
   // Populated by handleS3Test alongside a successful connectivity check, but only on the
-  // first-time-enable path — the same case handleS3SaveClick's own precheck guards. Lets
+  // initial or changed target — the same case handleS3SaveClick's own precheck guards. Lets
   // Test answer "is this safe to Save" up front instead of only warning after the fact.
   const [s3TestCollisions, setS3TestCollisions] = useState<string[] | null>(null)
   const [s3Retrying, setS3Retrying] = useState(false)
   const [s3Resyncing, setS3Resyncing] = useState(false)
   // Tracks the enabled value as of the last load/save, so we know whether the next Save
-  // is a first-time enable (the only time the backfill precheck below needs to run).
+  // will enable backup.
   const [s3InitiallyEnabled, setS3InitiallyEnabled] = useState(false)
   const [s3LoadState, setS3LoadState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [loadedS3Revision, setLoadedS3Revision] = useState(-1)
@@ -489,29 +489,30 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
     }
   }, [onS3StartBackfill])
 
-  // The very first time backup is enabled, the server does a one-shot backfill that
-  // overwrites any diary-*.txt object already sitting at a colliding key — including
-  // files that were never written by linger. Check for that before saving so the user
-  // can back out instead of finding out after the fact. Re-enabling later (once
-  // s3InitiallyEnabled is already true) skips this, since a fresh backfill isn't
-  // triggered again.
+  // A new target starts a backfill. If the browser cannot list the bucket,
+  // it cannot tell the user which existing files would be overwritten.
   const handleS3SaveClick = useCallback(async (nextEnabled: boolean) => {
     if (s3SettingsStaleRef.current) return
-    if (nextEnabled && !s3InitiallyEnabled) {
+    const target = { roleArn: s3RoleArn.trim(), bucket: s3Bucket.trim(), region: s3Region.trim() }
+    if (nextEnabled && (!s3InitiallyEnabled || !sameS3Target(target, s3ConfigBaseline.current))) {
       setS3Prechecking(true)
       try {
-        const result = await precheckS3Settings({ roleArn: s3RoleArn.trim(), bucket: s3Bucket.trim(), region: s3Region.trim() })
+        const result = await precheckS3Settings(target)
         if (s3SettingsStaleRef.current) return
-        if (result.ok && result.collisions && result.collisions.length > 0) {
+        if (!result.ok) {
+          setS3TestState('error')
+          setS3TestError(result.error ?? null)
+          return
+        }
+        if (result.collisions?.length) {
           setS3Collisions(result.collisions)
           setS3OverwriteConfirmOpen(true)
           return
         }
-      } catch (e) {
-        // A failed precheck shouldn't block Save — any real problem (bad Role ARN,
-        // no bucket access, etc.) surfaces the same way it always did, via Save/the
-        // background backfill's own error handling.
-        console.error('S3 precheck failed:', e)
+      } catch {
+        setS3TestState('error')
+        setS3TestError(null)
+        return
       } finally {
         setS3Prechecking(false)
       }
@@ -533,10 +534,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
     setS3TestError(null)
     setS3TestCollisions(null)
     const trimmed = { roleArn: s3RoleArn.trim(), bucket: s3Bucket.trim(), region: s3Region.trim() }
-    // Collisions only matter on the first-time-enable path (see handleS3SaveClick) — run
-    // it alongside the connectivity check there so Test surfaces the same risk Save would
-    // otherwise only reveal after the fact, without slowing down a routine re-test.
-    const checkCollisions = !s3InitiallyEnabled
+    const checkCollisions = !s3InitiallyEnabled || !sameS3Target(trimmed, s3ConfigBaseline.current)
     try {
       const [result, precheck] = await Promise.all([
         testS3Settings(trimmed),
@@ -591,6 +589,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
 
   const handleDownloadTfvars = useCallback(() => {
     const lines = [
+      `linger_origins = ["${window.location.origin}"]`,
       `aws_region = "${s3Region.trim() || 'us-east-1'}"`,
       '',
       '# Must be globally unique across all of AWS — a plausible-looking name like',

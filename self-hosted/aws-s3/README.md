@@ -19,9 +19,27 @@ Creates, in **your own AWS account**:
   cannot assume it using their own Google identities.
 - An S3 bucket (versioned, encrypted, fully private) that role can read/write
 
-linger never receives long-lived AWS credentials for this bucket — it
-exchanges your existing Google sign-in token for short-lived AWS credentials
-at request time via `sts:AssumeRoleWithWebIdentity`.
+Your browser exchanges your Google ID token directly with regional STS via
+`AssumeRoleWithWebIdentity`. It holds the resulting temporary AWS credentials
+in memory and transfers diary entries directly between Google Drive and S3.
+Linger coordinates the dates and progress of each batch.
+
+## Upgrading an existing bucket
+
+Update the Terraform files in the original working directory. Preserve the
+existing state and variables. The new bucket CORS rule allows
+`https://linger.europeanplaice.com` by default. For a custom deployment, set
+`linger_origins` to the exact origin(s) in your tfvars file. Never add a wildcard.
+Review `terraform plan` before applying. If the bucket already has a CORS
+configuration, merge its rules into the managed resource to preserve them.
+The browser needs GET, HEAD, PUT and DELETE, signed request and conditional
+headers, and access to ETag and both Linger metadata headers. See `s3.tf`.
+
+After applying, run Test connection and a full resync in Settings. Reload older
+tabs. If CORS blocks access, the app leaves the backup incomplete and does
+not switch to a server proxy. A closed tab can leave a reservation for up to
+two minutes. Reopen the app and unlock the same account on the same device to
+resume pending edits. A full resync covers existing Drive files only.
 
 ## Prerequisites
 

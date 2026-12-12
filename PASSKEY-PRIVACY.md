@@ -100,8 +100,9 @@ change the served code can capture a key during use. Public source and deploymen
 verification help users review the code. During ordinary diary saves, reads,
 revisions, milestones, and search queries, the browser communicates directly with
 Drive, and legacy content/search proxy endpoints are retired (`410`). The backend
-handles Google credentials and identity and reads diary text only when S3
-backup or restore is enabled.
+handles Google credentials and identity. The browser transfers diary text directly
+between Drive and S3 for backups and restores. The account coordinator stores an
+encrypted, expiring reservation for the active batch and receives success flags.
 
 ## Browser-local encrypted data
 

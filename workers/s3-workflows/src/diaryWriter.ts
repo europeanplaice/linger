@@ -4,7 +4,6 @@ import { DIARY_UPLOAD_URL, DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIAR
 import { activePasskeySessionHandles, durableSessionHandle } from '../../../functions/_shared/authStore'
 import type { BackfillProgress, BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent, DiarySyncChange } from '../../../src/types'
 import { removeDiaryEntry, saveDiaryEntry } from '../../../functions/_shared/entryMutation'
-import { mirrorCurrentEntry, mirrorEntryDelete, mirrorEntrySave } from '../../../functions/_shared/s3Settings'
 import { beginEntryUpload, cancelEntryUpload, DriveConflictError, DriveError, ensureFolder, entryUploadStatus, findEntryMeta, generateFileIds, getDiaryFileMeta, getEntryContent, getEntryMeta, saveEntry } from '../../../functions/_shared/drive'
 import type { DiaryEntry, DriveFileMeta } from '../../../functions/_shared/drive'
 import { invalidateFolderScopedS3Cache, jsonResponse, saveSession } from '../../../functions/_shared/session'
@@ -780,8 +779,6 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         data: { sessionId: input.sessionId, accessToken: token, session },
         waitUntil: (promise: Promise<unknown>) => this.ctx.waitUntil(promise),
         findEntry, createEntry,
-        onSaved: (meta: DriveFileMeta) => mirrorEntrySave(token, input.sessionId, session, this.env, input.date, (input.body ? JSON.parse(input.body) as { content?: string } : {}).content ?? '', meta.id, meta.version),
-        onRemoved: () => mirrorEntryDelete(token, input.sessionId, session, this.env, input.date),
       }
       const response = await (input.method === 'POST' ? saveDiaryEntry(context) : removeDiaryEntry(context))
       if (session.folder_id) await this.writeMetadata('folder', input, session.folder_id)
@@ -954,7 +951,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     return statuses.every(status => status.status === 'fulfilled' && status.value !== 'incomplete')
   }
 
-  private async recoverUpload(auth: DiaryWriterAuth, session: SessionData, dateKey: string, upload: PendingUpload): Promise<DriveFileMeta | 'incomplete' | 'expired'> {
+  private async recoverUpload(auth: DiaryWriterAuth, _session: SessionData, dateKey: string, upload: PendingUpload): Promise<DriveFileMeta | 'incomplete' | 'expired'> {
     const pendingKey = `${PENDING_UPLOAD_PREFIX}${dateKey}`
     let result = await entryUploadStatus(upload.url, upload.bytes)
     if (result === 'incomplete' && Date.now() >= upload.startedAt + UPLOAD_IDLE_MS) {
@@ -978,13 +975,6 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       await txn.put({ [fileKey]: fileEnvelope, [receiptKey]: receiptEnvelope })
       await txn.delete([pendingKey, `create:v2:${dateKey}`])
     })
-    if (auth.accessToken) {
-      this.ctx.waitUntil(
-        mirrorCurrentEntry(auth.accessToken, auth.sessionId, session, this.env, upload.date)
-          .then(() => this.notifySyncEvent({ type: 'S3_STATUS_UPDATED', date: upload.date }))
-          .catch(() => {})
-      )
-    }
     this.queueSyncEvent({ type: 'DIARY_UPDATED', date: upload.date, version: result.version }, auth.sessionId)
     return result
   }

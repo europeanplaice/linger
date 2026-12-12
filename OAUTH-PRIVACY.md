@@ -44,16 +44,20 @@ temporary Drive upload URL and save metadata in the account's DiaryWriter while
 an upload is outstanding. The browser uses that URL to send the body to Google.
 Linger checks the upload result with Google before confirming the save. If the
 browser disconnects before confirmation, a later authorized request can recover
-the result and start the existing S3 reconciliation.
+the result. The browser queues S3 reconciliation after a confirmed save.
 
 The browser sends a deletion request with the reviewed file ID and version to
 the same authenticated upload endpoint. DiaryWriter checks for pending saves
 and verifies the target before moving it to the Drive trash. The browser
 downloads any conflicting text directly from Drive.
 
-Diary files are plaintext in Drive and in the optional S3 backup. S3 backup and
-restore, and compatibility requests from older clients, still process text in
-the backend. An operator who can alter the running backend or frontend can use
+Diary files are plaintext in Drive and in the optional S3 backup. The browser
+exchanges the Google ID token directly with regional AWS STS. Temporary AWS
+credentials stay in memory for the operation. The browser reads and writes
+S3 objects directly, including during restore. Cloudflare still receives a Drive
+access token for metadata, coordinates batches, and records progress. It receives
+neither the diary body nor AWS credentials for these transfers. Legacy S3
+proxy routes return 410. An operator who can alter the running backend or frontend can use
 the Google credentials available during an authorized operation to access diary
 contents. Protecting against a malicious code publisher also requires an
 independently trusted client distribution mechanism.

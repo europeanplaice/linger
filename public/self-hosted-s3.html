@@ -132,7 +132,14 @@
       <li>A private, encrypted, versioned S3 bucket that only that role can read/write</li>
     </ul>
     <p>
-      Linger never receives long-lived AWS access keys — it exchanges your Google sign-in token for short-lived AWS credentials at request time via <code>sts:AssumeRoleWithWebIdentity</code>.
+      Your browser exchanges your Google ID token for temporary AWS credentials through
+      <code>sts:AssumeRoleWithWebIdentity</code> and transfers diary files directly to and from S3.
+    </p>
+    <p>
+      <strong>Existing buckets</strong> need the new CORS rule. In your original Terraform
+      directory, update the configuration, review <code>terraform plan</code> and run
+      <code>terraform apply</code>. Keep your existing state and bucket. Check the exact site origin
+      in <code>linger_origins</code>, then test the connection and run a full resync.
     </p>
 
     <h2>1. Prerequisites</h2>
@@ -222,7 +229,12 @@ terraform apply</code></pre>
       <li>非公開・暗号化・履歴保存（バージョニング）が有効な S3 バケット</li>
     </ul>
     <p>
-      Linger に長期間有効な AWS アクセスキー（パスワードに相当するもの）を渡す必要はありません。保存時に一時的なアクセス権だけを発行する安全な仕組みです。
+      ブラウザが Google ID トークンを AWS STS に直接送り、一時認証情報を取得します。バックアップと復元ではブラウザが S3 と直接通信します。
+    </p>
+    <p>
+      <strong>設定済みのバケットにも CORS 設定の追加が必要です。</strong>
+      以前使った Terraform の作業フォルダと state を維持したまま設定を更新し、<code>linger_origins</code> が利用中のサイトのオリジンと一致することを確認してください。
+      <code>terraform plan</code> で差分を確認してから <code>terraform apply</code> を実行し、Linger で接続テストと全件再同期を行ってください。
     </p>
 
     <h2>1. 事前に必要なもの</h2>

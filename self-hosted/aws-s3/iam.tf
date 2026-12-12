@@ -29,7 +29,7 @@ resource "aws_iam_role" "linger_s3" {
   name               = "linger-s3-self-hosted"
   assume_role_policy = data.aws_iam_policy_document.trust.json
   # AWS IAM roles enforce a 3600s (1 hour) minimum for max_session_duration, while
-  # AssumeRoleWithWebIdentity in functions/_shared/s3.ts requests 900s (15 minutes).
+  # AssumeRoleWithWebIdentity in src/api/s3Client.ts requests 900s (15 minutes).
   max_session_duration = 3600
 }
 

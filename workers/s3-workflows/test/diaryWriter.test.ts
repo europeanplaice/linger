@@ -685,11 +685,11 @@ describe('coordinated direct Drive uploads', () => {
     vi.mocked(drive.entryUploadStatus).mockResolvedValue(meta)
     // Model a completed upload whose tab closed before calling complete.
     await service.ensureDiaryFolder(auth)
-    expect(mirrorCurrentEntry).toHaveBeenCalledExactlyOnceWith(auth.accessToken, auth.sessionId, expect.anything(), expect.anything(), date)
+    expect(mirrorCurrentEntry).not.toHaveBeenCalled()
 
     const complete: DiaryUploadInput = { ...auth, date, action: 'complete', operationId: prepare.operationId }
     expect((await rpc.uploadDiaryEntry(complete)).body).toEqual({ meta })
-    expect(mirrorCurrentEntry).toHaveBeenCalledOnce()
+    expect(mirrorCurrentEntry).not.toHaveBeenCalled()
     const metadata = await runInDurableObject(writer, (_instance: DiaryWriter, state) => state.storage.list())
     expect([...metadata.keys()].some(key => key.startsWith('upload:pending:'))).toBe(false)
     expect(JSON.stringify([...metadata])).not.toContain('provider-session')

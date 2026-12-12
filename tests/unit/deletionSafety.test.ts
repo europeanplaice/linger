@@ -111,26 +111,40 @@ it('surfaces a deletion conflict without removing the entry or queuing a retry',
   expect(await new SyncQueueManager(owner).getPending()).toEqual([])
 })
 
+it('retires legacy S3 deletions without touching either copy and continues the queue', async () => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 'legacy', type: 'S3_REMOVE', date, timestamp: 1 })
+  await queue.enqueue({ id: 'blank', type: 'S3_REMOVE', date, fileId: '  ', timestamp: 2 })
+  await queue.enqueue({ id: 'next', type: 'S3_SAVE', date, fileId: meta.id, timestamp: 3 })
+  const hook = await diary()
+  await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+  expect(hook.result.current.s3DeletionCancelled).toBe(true)
+  expect(hook.result.current.queueError).toBe(false)
+  expect(api.deleteEntry).not.toHaveBeenCalled()
+  expect(s3Settings.retryS3EntrySync).toHaveBeenCalledExactlyOnceWith(date, false, meta.id)
+})
+
 it('replays a queued S3 mirror deletion and clears it on success', async () => {
   const queue = new SyncQueueManager(owner)
-  await queue.enqueue({ id: 's3-remove-1', type: 'S3_REMOVE', date, timestamp: 1 })
-  await diary()
-  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date))
+  await queue.enqueue({ id: 's3-remove-1', type: 'S3_REMOVE', date, fileId: meta.id, timestamp: 1 })
+  const hook = await diary()
+  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date, true, meta.id))
   await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+  expect(hook.result.current.s3DeletionCancelled).toBe(false)
 })
 
 it('keeps a queued S3 mirror deletion when the retry fails', async () => {
   const queue = new SyncQueueManager(owner)
-  await queue.enqueue({ id: 's3-remove-failing', type: 'S3_REMOVE', date, timestamp: 1 })
+  await queue.enqueue({ id: 's3-remove-failing', type: 'S3_REMOVE', date, fileId: meta.id, timestamp: 1 })
   vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValue(new Error('s3 unavailable'))
   await diary()
-  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date))
+  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date, true, meta.id))
   expect(await queue.getPending()).toMatchObject([{ type: 'S3_REMOVE', date }])
 })
 
 it('does not let a failing S3 mirror deletion block later queued operations', async () => {
   const queue = new SyncQueueManager(owner)
-  await queue.enqueue({ id: 's3-remove-first', type: 'S3_REMOVE', date, timestamp: 1 })
+  await queue.enqueue({ id: 's3-remove-first', type: 'S3_REMOVE', date, fileId: meta.id, timestamp: 1 })
   await queue.enqueue({ id: 'remove-second', type: 'REMOVE', date, fileId: meta.id, baseVersion: '7', timestamp: 2 })
   vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValue(new Error('s3 unavailable'))
   const hook = await diary()
@@ -141,7 +155,7 @@ it('does not let a failing S3 mirror deletion block later queued operations', as
 
 it('stops the queue pass on an expired-token S3 mirror deletion and reports expiry', async () => {
   const queue = new SyncQueueManager(owner)
-  await queue.enqueue({ id: 's3-remove-expired', type: 'S3_REMOVE', date, timestamp: 1 })
+  await queue.enqueue({ id: 's3-remove-expired', type: 'S3_REMOVE', date, fileId: meta.id, timestamp: 1 })
   await queue.enqueue({ id: 'remove-after-expired', type: 'REMOVE', date, fileId: meta.id, baseVersion: '7', timestamp: 2 })
   vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValue(new api.TokenExpiredError())
   const onExpired = vi.fn()
@@ -166,7 +180,7 @@ it('wakes the retry poll when an S3 mirror deletion is queued and backs off on f
     // Let the in-flight poll finish its (empty) queue checks and exit.
     await new Promise(resolve => setTimeout(resolve, 300))
     expect(s3Settings.retryS3EntrySync).not.toHaveBeenCalled()
-    await new SyncQueueManager(owner).enqueue({ id: 's3-remove-wake', type: 'S3_REMOVE', date, timestamp: 1 })
+    await new SyncQueueManager(owner).enqueue({ id: 's3-remove-wake', type: 'S3_REMOVE', date, fileId: meta.id, timestamp: 1 })
 
     // First poll attempt after the base delay.
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
@@ -195,4 +209,13 @@ it('rejects an expired-session delete so the editor does not treat it as success
   await act(async () => { await expect(hook.result.current.remove(date)).rejects.toBeInstanceOf(api.TokenExpiredError) })
   expect(hook.result.current.dates).toContain(date)
   expect(await new SyncQueueManager(owner).getPending()).toEqual([])
+})
+
+it('resumes an interrupted S3 save without deleting missing backups or replaying the Drive save', async () => {
+  const queue = new SyncQueueManager(owner)
+  await queue.enqueue({ id: 's3-save-1', type: 'S3_SAVE', date, timestamp: 1 })
+  await diary()
+  await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledWith(date, false, undefined))
+  await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+  expect(api.deleteEntry).not.toHaveBeenCalled()
 })

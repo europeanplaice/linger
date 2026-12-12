@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
-import { assumeRoleWithWebIdentity, putObject, putObjectIfNewer, headObjectVersion, deleteObject, listObjectKeys, S3Error, describeError } from '../../functions/_shared/s3'
+import { assumeRoleWithWebIdentity, putObject, putObjectIfNewer, headObjectVersion, deleteObject, listObjectKeys, S3Error, describeError } from '../../src/api/s3Client'
 
 const creds = { accessKeyId: 'ak', secretAccessKey: 'sk', sessionToken: 'st', expiresAt: Date.now() + 3600 * 1000 }
 
@@ -236,23 +236,11 @@ describe('putObjectIfNewer', () => {
     expect((fetchMock.mock.calls[2][0] as Request).headers.get('if-none-match')).toBe('*')
   })
 
-  it('falls back to the legacy path when the HEAD omits the ETag, rather than doing a non-atomic PUT', async () => {
-    // No etag header on HEAD — If-Match would be a no-op and the update would lose
-    // its atomicity. putObjectIfNewer must not silently degrade to a plain PUT.
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(null, { status: 200, headers: { 'x-amz-meta-linger-version': '5' } })) // HEAD (no etag)
-      .mockResolvedValueOnce(new Response(null, { status: 200, headers: { 'x-amz-meta-linger-version': '5' } })) // legacy HEAD
-      .mockResolvedValueOnce(new Response(null, { status: 200 })) // legacy PUT
-      .mockResolvedValueOnce(new Response(null, { status: 200, headers: { 'x-amz-meta-linger-version': '7' } })) // legacy verify HEAD
+  it('rejects an update if CORS hides the ETag', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
-
-    await putObjectIfNewer(creds, 'my-bucket', 'us-east-1', 'diary-2026-01-01.txt', 'hello', '7')
-
-    expect(fetchMock).toHaveBeenCalledTimes(4)
-    expect(fetchMock.mock.calls.map(c => (c[0] as Request).method)).toEqual(['HEAD', 'HEAD', 'PUT', 'HEAD'])
-    const put: Request = fetchMock.mock.calls[2][0]
-    expect(put.headers.get('if-match')).toBeNull()
-    expect(put.headers.get('if-none-match')).toBeNull()
+    await expect(putObjectIfNewer(creds, 'my-bucket', 'us-east-1', 'key', 'body', '7')).rejects.toThrow('ETag')
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 
   it('upgrades to the update path on a 412 and skips when the concurrent object is already at least as new', async () => {
@@ -293,25 +281,13 @@ describe('putObjectIfNewer', () => {
     expect(fetchMock).toHaveBeenCalledTimes(6) // 3 attempts × (HEAD + 412 PUT)
   })
 
-  it('falls back to the legacy HEAD/PUT/HEAD path when conditional writes are unsupported', async () => {
-    // 400, not 501: aws4fetch's AwsClient retries 5xx internally with backoff, which
-    // would turn this assertion into a many-second retry loop. Both statuses are
-    // treated as "conditional writes not supported here" (see s3.ts).
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(null, { status: 400 })) // If-None-Match PUT: rejected
-      .mockResolvedValueOnce(new Response(null, { status: 404 })) // legacy HEAD: not found
-      .mockResolvedValueOnce(new Response(null, { status: 200 })) // legacy PUT
-      .mockResolvedValueOnce(new Response(null, { status: 200, headers: { 'x-amz-meta-linger-version': '1' } })) // legacy verify HEAD
+  it('never retries a rejected conditional write without the precondition', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 400 }))
     vi.stubGlobal('fetch', fetchMock)
-
-    await putObjectIfNewer(creds, 'my-bucket', 'us-east-1', 'diary-2026-01-01.txt', 'hello', '1', undefined, { expectExisting: false })
-
-    expect(fetchMock).toHaveBeenCalledTimes(4)
-    expect(fetchMock.mock.calls.map(c => (c[0] as Request).method)).toEqual(['PUT', 'HEAD', 'PUT', 'HEAD'])
+    await expect(putObjectIfNewer(creds, 'my-bucket', 'us-east-1', 'key', 'body', '1', undefined, { expectExisting: false })).rejects.toThrow()
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
-})
 
-describe('putObjectIfNewer source identity', () => {
   it('overwrites an older file generation even when its version number is higher', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(null, { headers: { etag: '"old"', 'x-amz-meta-linger-version': '100', 'x-amz-meta-linger-file-id': 'old-file' } }))
@@ -415,10 +391,8 @@ describe('listObjectKeys', () => {
       new Response(listXml(['diary-2026-01-01.txt'], { truncated: true, nextToken: 'tok' }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
 
-    const keys = await listObjectKeys(creds, 'my-bucket', 'us-east-1', 'diary-')
-
+    await expect(listObjectKeys(creds, 'my-bucket', 'us-east-1', 'diary-')).rejects.toThrow('Incomplete')
     expect(fetchMock).toHaveBeenCalledTimes(10)
-    expect(keys).toHaveLength(10)
   })
 
   it('unescapes XML entities in keys', async () => {

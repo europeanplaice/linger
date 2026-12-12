@@ -1,9 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { executeS3Backup } from '../../functions/_shared/s3Backup'
+import { executeS3Backup, type BrowserTransfer } from '../../functions/_shared/s3Backup'
 import type { S3BackupOperation } from '../../functions/_shared/s3Workflow'
 import type { S3SyncStatus } from '../../functions/_shared/s3Settings'
 import * as drive from '../../functions/_shared/drive'
-import * as s3 from '../../functions/_shared/s3'
+let lease: BrowserTransfer | null
+const store = {
+  read: async () => lease,
+  write: async (value: BrowserTransfer | null) => { lease = value },
+}
 
 vi.mock('../../functions/_shared/drive', async original => ({
   ...await original<typeof import('../../functions/_shared/drive')>(),
@@ -15,12 +19,6 @@ vi.mock('../../functions/_shared/session', async original => ({
   ...await original<typeof import('../../functions/_shared/session')>(),
   saveSession: vi.fn(), getValidIdToken: vi.fn(async () => 'id-token'),
 }))
-vi.mock('../../functions/_shared/s3', async original => ({
-  ...await original<typeof import('../../functions/_shared/s3')>(),
-  assumeRoleWithWebIdentity: vi.fn(async () => ({ accessKeyId: 'a', secretAccessKey: 's', sessionToken: 't', expiresAt: Date.now() + 100_000 })),
-  putObjectIfNewer: vi.fn(), deleteObject: vi.fn(),
-}))
-
 const config = { enabled: true, roleArn: 'arn:aws:iam::123456789012:role/linger', bucket: 'my-bucket', region: 'us-east-1' }
 let files: Map<string, unknown>
 const dates = ['2026-01-01', '2026-01-02', '2026-01-03']
@@ -36,22 +34,25 @@ beforeEach(() => {
   vi.mocked(drive.listEntries).mockResolvedValue(dates.map(date => ({ id: date, name: `diary-${date}.txt`, version: '1' })))
   vi.mocked(drive.findCurrentEntryMeta).mockImplementation(async (_t, _sid, _s, _e, date) => ({ id: date, name: `diary-${date}.txt`, version: '1' }))
   vi.mocked(drive.getEntryContent).mockResolvedValue({ date: '', content: 'text' })
-  vi.mocked(s3.putObjectIfNewer).mockResolvedValue(undefined)
+  lease = null
 })
-const run = (operation: S3BackupOperation) => executeS3Backup('token', 'session', { user_id: 'account' }, {} as never, operation)
+const run = (operation: S3BackupOperation) => executeS3Backup('token', 'session', { user_id: 'account' }, {} as never, operation, store)
 const status = () => files.get('s3_sync_status.json') as S3SyncStatus
 
 describe('coordinated backup operations', () => {
   it('checkpoints a new run before returning, leaving all entries for browser continuation', async () => {
     expect((await run({ kind: 'start' })).status).toBe(200)
     expect(status().backfillProgress).toMatchObject({ total: 3, done: 0, remaining: dates })
-    expect(s3.putObjectIfNewer).not.toHaveBeenCalled()
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
     expect((await run({ kind: 'start' })).status).toBe(409)
   })
   it('finishes a continued run and clears its progress', async () => {
     await run({ kind: 'start' })
     expect((await run({ kind: 'continue' })).status).toBe(200)
-    expect(s3.putObjectIfNewer).toHaveBeenCalledTimes(3)
+    expect(lease?.dates).toEqual(dates)
+    expect(status().backfillProgress?.done).toBe(0)
+    expect((await run({ kind: 'finish', id: lease!.id, outcomes: [true, true, true] })).ok).toBe(true)
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
     expect(status().backfillProgress).toBeUndefined()
     expect(await (await run({ kind: 'continue' })).json()).toEqual({ ok: true, done: true })
   })
@@ -60,15 +61,29 @@ describe('coordinated backup operations', () => {
     const progress = status().backfillProgress!
     const checkpoint = { done: progress.done, updatedAt: progress.updatedAt! }
     expect((await run({ kind: 'continue', checkpoint: { ...checkpoint, done: 1 } })).ok).toBe(true)
-    expect(s3.putObjectIfNewer).not.toHaveBeenCalled()
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
     await run({ kind: 'continue', checkpoint })
-    expect(s3.putObjectIfNewer).toHaveBeenCalledTimes(3)
+    expect(lease?.dates).toEqual(dates)
+    expect(status().backfillProgress?.done).toBe(0)
+    expect((await run({ kind: 'finish', id: lease!.id, outcomes: [true, true, true] })).ok).toBe(true)
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
   })
   it('preserves the exact scope of a migration across continuations', async () => {
     await run({ kind: 'start', dates: [dates[2]] })
     await run({ kind: 'continue' })
-    expect(s3.putObjectIfNewer).toHaveBeenCalledOnce()
-    expect(s3.putObjectIfNewer).toHaveBeenCalledWith(expect.anything(), config.bucket, config.region, `diary-${dates[2]}.txt`, 'text', '1', undefined, { fileId: dates[2] })
+    expect(lease?.dates).toEqual([dates[2]])
+    expect((await run({ kind: 'finish', id: lease!.id, outcomes: [false] })).ok).toBe(true)
+    expect(status().backfillProgress?.failed).toEqual([dates[2]])
+  })
+  it('rejects stale or malformed acknowledgements without advancing the checkpoint', async () => {
+    await run({ kind: 'start' })
+    await run({ kind: 'continue' })
+    const stale = lease!.id
+    expect((await run({ kind: 'finish', id: stale, outcomes: [true] })).status).toBe(409)
+    lease!.expiresAt = Date.now() - 1
+    await run({ kind: 'continue' })
+    expect((await run({ kind: 'finish', id: stale, outcomes: dates.map(() => true) })).status).toBe(409)
+    expect(status().backfillProgress?.done).toBe(0)
   })
   it('retries only failed dates with a fresh total and counter', async () => {
     files.set('s3_sync_status.json', { backfillProgress: { total: 100, done: 100, failed: [dates[1]], finishedAt: new Date().toISOString() } })
@@ -115,7 +130,32 @@ describe('coordinated backup operations', () => {
   })
   it('takes a fresh view despite session negative caches from a different device', async () => {
     const session = { user_id: 'account', s3_settings_negative_cache_at: Date.now(), s3_status_negative_cache_at: Date.now() }
-    const response = await executeS3Backup('token', 'session', session, {} as never, { kind: 'start' })
+    const response = await executeS3Backup('token', 'session', session, {} as never, { kind: 'start' }, store)
     expect(response.status).toBe(200)
+  })
+})
+
+describe('browser transfer results', () => {
+  it('advances only the reserved chunk and remembers failed dates across batches', async () => {
+    const scope = Array.from({ length: 8 }, (_, i) => `2026-01-0${i + 1}`)
+    await run({ kind: 'start', dates: scope })
+    await run({ kind: 'continue' })
+    expect(lease?.dates).toEqual(scope.slice(0, 6))
+    await run({ kind: 'finish', id: lease!.id, outcomes: [true, false, true, true, true, true] })
+    expect(status().backfillProgress).toMatchObject({ total: 8, done: 6, failed: [scope[1]], remaining: scope.slice(6) })
+    await run({ kind: 'continue' })
+    await run({ kind: 'finish', id: lease!.id, outcomes: [true, true] })
+    expect(status().backfillProgress).toMatchObject({ total: 8, done: 8, failed: [scope[1]], finishedAt: expect.any(String) })
+    await run({ kind: 'reconcile', date: scope[1] })
+    await run({ kind: 'finish', id: lease!.id, outcomes: [true] })
+    expect(status().backfillProgress).toBeUndefined()
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
+  })
+  it('never applies results to a target changed outside the app', async () => {
+    await run({ kind: 'start' })
+    await run({ kind: 'continue' })
+    files.set('s3_settings.json', { ...config, bucket: 'new-bucket' })
+    expect((await run({ kind: 'finish', id: lease!.id, outcomes: dates.map(() => true) })).status).toBe(409)
+    expect(status().backfillProgress?.done).toBe(0)
   })
 })

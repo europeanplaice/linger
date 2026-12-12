@@ -12,7 +12,6 @@ import {
   DriveConflictError,
 } from './drive'
 import type { DiaryEntry, DriveFileMeta } from './drive'
-import { mirrorEntrySave, mirrorEntryDelete } from './s3Settings'
 
 import { readBoundedJson } from './requestBody'
 // Called only by the account-scoped DiaryWriter while holding its mutation queue.
@@ -95,7 +94,7 @@ export async function saveDiaryEntry(context: EntryMutationContext): Promise<Res
       }
       try {
         const savedMeta = await saveEntry(accessToken, entry, folderId, currentMeta.id)
-        context.waitUntil(context.onSaved?.(savedMeta) ?? mirrorEntrySave(accessToken, sessionId, session, context.env, date, body.content, savedMeta.id, savedMeta.version))
+        if (context.onSaved) context.waitUntil(context.onSaved(savedMeta))
         return jsonResponse(savedMeta)
       } catch (e) {
         if (e instanceof DriveConflictError) {
@@ -111,7 +110,7 @@ export async function saveDiaryEntry(context: EntryMutationContext): Promise<Res
           if (body.baseContent != null && remoteEntry.content === body.baseContent) {
             // Content is identical despite the version bump — safe to overwrite
             const savedMeta = await saveEntry(accessToken, entry, folderId, meta.id)
-            context.waitUntil(context.onSaved?.(savedMeta) ?? mirrorEntrySave(accessToken, sessionId, session, context.env, date, body.content, savedMeta.id, savedMeta.version))
+            if (context.onSaved) context.waitUntil(context.onSaved(savedMeta))
             return jsonResponse(savedMeta)
           }
           return jsonResponse({ conflict: { entry: remoteEntry, meta } }, 409)
@@ -143,7 +142,7 @@ export async function saveDiaryEntry(context: EntryMutationContext): Promise<Res
     const savedMeta = !fileId && context.createEntry
       ? await context.createEntry(entry, folderId)
       : await saveEntry(accessToken, entry, folderId, fileId)
-    context.waitUntil(context.onSaved?.(savedMeta) ?? mirrorEntrySave(accessToken, sessionId, session, context.env, date, body.content, savedMeta.id, savedMeta.version))
+    if (context.onSaved) context.waitUntil(context.onSaved(savedMeta))
     return jsonResponse(savedMeta)
   } catch (e) {
     if (e instanceof DriveConflictError) {
@@ -175,7 +174,7 @@ export async function removeDiaryEntry(context: EntryMutationContext): Promise<R
       return jsonResponse({ conflict: meta }, 409)
     }
     await trashEntry(accessToken, meta.id)
-    context.waitUntil(context.onRemoved?.() ?? mirrorEntryDelete(accessToken, sessionId, session, context.env, date))
+    if (context.onRemoved) context.waitUntil(context.onRemoved())
     return new Response(null, { status: 204 })
   } catch (e) {
     if (e instanceof DriveError) {

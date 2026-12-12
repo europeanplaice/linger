@@ -11,6 +11,18 @@
 // Non-HTML responses (the JSON /api/* and /auth/* endpoints, static assets) are
 // passed through untouched.
 
+// Keep the static Pages header short. Allow only regional STS and S3
+// virtual-host endpoints, without granting all AWS services connect access.
+const awsConnections = [
+  'us-east-1', 'us-east-2', 'us-west-1', 'us-west-2', 'af-south-1',
+  'ap-east-1', 'ap-east-2', 'ap-south-1', 'ap-south-2', 'ap-northeast-1',
+  'ap-northeast-2', 'ap-northeast-3', 'ap-southeast-1', 'ap-southeast-2',
+  'ap-southeast-3', 'ap-southeast-4', 'ap-southeast-5', 'ap-southeast-6', 'ap-southeast-7',
+  'ca-central-1', 'ca-west-1', 'eu-central-1', 'eu-central-2', 'eu-west-1',
+  'eu-west-2', 'eu-west-3', 'eu-north-1', 'eu-south-1', 'eu-south-2',
+  'il-central-1', 'me-central-1', 'me-south-1', 'mx-central-1', 'sa-east-1',
+].flatMap(region => [`https://sts.${region}.amazonaws.com`, `https://*.s3.${region}.amazonaws.com`]).join(' ')
+
 function randomNonce(): string {
   const bytes = new Uint8Array(16)
   crypto.getRandomValues(bytes)
@@ -37,7 +49,7 @@ export const onRequest: PagesFunction = async (context) => {
   )
 
   const headers = new Headers(response.headers)
-  headers.set('Content-Security-Policy', withNonce)
+  headers.set('Content-Security-Policy', withNonce.replace(/connect-src 'self'/, `connect-src 'self' ${awsConnections}`))
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

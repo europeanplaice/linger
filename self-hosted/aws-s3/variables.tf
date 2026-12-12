@@ -67,3 +67,16 @@ variable "linger_google_sub" {
     error_message = "linger_google_sub must be your Google account's numeric 'sub' claim (digits only) — not your email address, and not the terraform.tfvars.example placeholder."
   }
 }
+
+variable "linger_origins" {
+  description = "Exact Linger browser origins allowed to use this bucket. Include scheme and any port, without a trailing slash."
+  type        = set(string)
+  default     = ["https://linger.europeanplaice.com"]
+
+  validation {
+    condition = length(var.linger_origins) > 0 && alltrue([
+      for origin in var.linger_origins : can(regex("^(https://[A-Za-z0-9.-]+|http://(localhost|127[.]0[.]0[.]1))(:[0-9]+)?$", origin))
+    ])
+    error_message = "Use exact HTTPS origins, or localhost for local testing. Wildcards are not allowed."
+  }
+}

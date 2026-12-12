@@ -1,4 +1,5 @@
 aws_region = "us-east-1"
+linger_origins = ["https://linger.europeanplaice.com"]
 
 # Must be globally unique across all of AWS — a plausible-looking name like
 # "my-linger-diary" will almost always already be taken by someone else. Try

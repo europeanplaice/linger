@@ -350,7 +350,9 @@ describe('browser credential lifetime', () => {
     expect((fetchSpy.mock.calls[0][1]?.headers as Headers).has('X-Linger-Google-ID-Token')).toBe(false)
     await apiFetch('/api/drive/upload', { method: 'POST', body: '{}' })
     expect((fetchSpy.mock.calls[1][1]?.headers as Headers).get('Authorization')).toBe(`Bearer ${accessToken}`)
-    expect((fetchSpy.mock.calls[1][1]?.headers as Headers).get('X-Linger-Google-ID-Token')).toBe(idToken)
+    expect((fetchSpy.mock.calls[1][1]?.headers as Headers).has('X-Linger-Google-ID-Token')).toBe(false)
+    await apiFetch('/api/s3/settings', { headers: { 'X-Linger-Google-ID-Token': idToken } })
+    expect((fetchSpy.mock.calls[2][1]?.headers as Headers).has('X-Linger-Google-ID-Token')).toBe(false)
     fetchSpy.mockRestore()
   })
 
@@ -403,8 +405,8 @@ describe('browser credential lifetime', () => {
       if (url === '/api/drive/entry') return new Response(null, { status: 204 })
       if (url === '/api/drive/upload') return new Response(JSON.stringify({ deleted: true, meta: { ...entryMeta, version: '2' } }), { status: 200 })
       if (url === '/api/drive/folders') return new Response(JSON.stringify({ selectedFolderId: secretFolderId }), { status: 200 })
-      if (url === '/api/s3/entry-status') return new Response(JSON.stringify({ status: 'synced' }), { status: 200 })
-      if (url === '/api/s3/entry-resync') return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      if (url === '/api/s3/settings') return new Response('null')
+      if (url === '/api/s3/entry-resync') return new Response(JSON.stringify({ disabled: true }), { status: 200 })
       if (url === '/api/s3/restore') return new Response(JSON.stringify({ ok: true }), { status: 200 })
       if (url === '/api/s3/backfill-continue') return new Response(JSON.stringify({ ok: true }), { status: 200 })
       if (url.includes(`/drive/v3/files/${secretFolderId}?fields=`)) {

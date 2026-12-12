@@ -57,6 +57,7 @@ export interface DiaryState {
   freshListLoaded: boolean
   error: string | null
   deletionCancelled: boolean
+  s3DeletionCancelled: boolean
   queueError: boolean
   dates: string[]                                      // sorted desc
   entryLengths: ReadonlyMap<string, number>
@@ -152,12 +153,13 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
-export function useDiary(authStatus: AuthStatus, email: string | null, onExpired: () => void, onEntriesEvicted?: (dates: string[]) => void, selectedDate?: string, googleSub: string | null = null, externalEditingDates?: readonly string[], onEntryDeleted?: (date: string) => void): DiaryState {
+export function useDiary(authStatus: AuthStatus, email: string | null, onExpired: () => void, onEntriesEvicted?: (dates: string[]) => void, selectedDate?: string, googleSub: string | null = null, externalEditingDates?: readonly string[], queueMirror?: (date: string, remove: boolean, fileId: string) => Promise<void>): DiaryState {
   const isSignedIn = authStatus === 'signedIn'
   const [loading, setLoading] = useState(false)
   const [freshListLoaded, setFreshListLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [deletionCancelled, setDeletionCancelled] = useState(false)
+  const [s3DeletionCancelled, setS3DeletionCancelled] = useState(false)
   const [queueError, setQueueError] = useState(false)
   const [localDraftDates, setLocalDraftDates] = useState<string[]>([])
   const [conflictedDates, setConflictedDates] = useState<string[]>([])
@@ -178,7 +180,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   const replayingDraftsRef = useRef(false)
   const onExpiredRef = useLatestRef(onExpired)
   const onEvictedRef = useLatestRef(onEntriesEvicted)
-  const onEntryDeletedRef = useLatestRef(onEntryDeleted)
+  const queueMirrorRef = useLatestRef(queueMirror)
 
   const storageAdapter = useMemo(() => new LocalStorageAdapter(), [])
   const syncQueue = useMemo(() => new SyncQueueManager(email ?? undefined), [email])
@@ -195,6 +197,7 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     cacheRef.current = new Map()
     setCache(new Map())
     setDeletionCancelled(false)
+    setS3DeletionCancelled(false)
     setQueueError(false)
     setConflictedDates([])
     setLocalDraftDates([])
@@ -810,6 +813,8 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           const checkpointResult = await checkpoint
           if (!checkpointResult.ok) reportDraftStorageError()
         }
+        // Persist a date-only retry before releasing the recovery draft.
+        if (scope.active) await queueMirrorRef.current?.(date, false, meta.id)
         // A successful merge consumes the original checkpoint. Keep a newer
         // draft if the user typed during either request.
         await deleteDraft(date, email ?? undefined, content, checkpointTime).catch(reportDraftStorageError)
@@ -890,14 +895,20 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     const runReplay = async () => {
       await syncQueue.process(async (item) => {
         if (!scope.active) return false
-        if (item.type === 'S3_REMOVE') {
-          // The Drive entry is already gone; replay only its S3 mirror
-          // deletion. A non-auth failure throws so the pass keeps the item
+        // Legacy S3 retries only recorded a date. Retire the request without
+        // touching the current bucket, which may now hold a different file.
+        if (item.type === 'S3_REMOVE' && (typeof item.fileId !== 'string' || !item.fileId.trim())) {
+          setS3DeletionCancelled(true)
+          return true
+        }
+        if (item.type === 'S3_REMOVE' || item.type === 'S3_SAVE') {
+          // The Drive mutation already succeeded. Replay the S3 mirror
+          // only. A non-auth failure throws so the pass keeps the item
           // queued but continues with later items (and surfaces queueError
           // via process's AggregateError) instead of starving the queue
           // behind it. Token expiry stops the pass until re-authentication.
           try {
-            await retryS3EntrySync(item.date)
+            await retryS3EntrySync(item.date, item.type === 'S3_REMOVE', item.fileId)
           } catch (error) {
             if (error instanceof TokenExpiredError) {
               if (scope.active) onExpiredRef.current()
@@ -930,7 +941,8 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
             if (!item.fileId || !item.baseVersion) { setDeletionCancelled(true); return true }
             await deleteEntry(item.date, scope.controller.signal, { fileId: item.fileId, baseVersion: item.baseVersion })
             if (!scope.active) return false
-            onEntryDeletedRef.current?.(item.date)
+            await queueMirrorRef.current?.(item.date, true, item.fileId)
+            if (!scope.active) return false
             updateCache(prev => {
               const next = new Map(prev)
               next.delete(item.date)
@@ -964,6 +976,8 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           latestDraft.baseFileId !== draft.baseFileId || latestDraft.baseVersion !== draft.baseVersion || latestDraft.baseContent !== draft.baseContent) continue
         const cached = cacheRef.current.get(draft.date)
         if (cached?.content?.content === draft.content && (!draft.baseFileId || draft.baseFileId === cached.meta.id)) {
+          await queueMirrorRef.current?.(draft.date, false, cached.meta.id)
+          if (!scope.active) return
           deleteDraft(draft.date, scope.email ?? undefined, draft.content, draft.savedAt).catch(() => {})
           continue
         }
@@ -1037,12 +1051,12 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
         // A queued S3 mirror deletion has no draft to piggyback on; replay
         // the sync queue when one is pending so it retries after a blip.
         const pending = await syncQueue.getPending().catch(() => [])
-        if (stopped || !pending.some(item => item.type === 'S3_REMOVE')) return
+        if (stopped || !pending.some(item => item.type === 'S3_REMOVE' || item.type === 'S3_SAVE')) return
       }
       await replayDraftsRef.current().catch(() => {})
       if (stopped) return
       const pendingAfter = await syncQueue.getPending().catch(() => [])
-      if (pendingAfter.some(item => item.type === 'S3_REMOVE')) {
+      if (pendingAfter.some(item => item.type === 'S3_REMOVE' || item.type === 'S3_SAVE')) {
         // Still failing: back off exponentially instead of hammering the
         // server every tick. Queue changes / reconnects reset the delay
         // via scheduleFromChange, and a successful pass resets it here.
@@ -1081,7 +1095,8 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
     try {
       await deleteEntry(date, scope.controller.signal, expected)
       if (!scope.active) return
-      onEntryDeletedRef.current?.(date)
+      await queueMirrorRef.current?.(date, true, expected.fileId)
+      if (!scope.active) return
       updateCache(prev => {
         const next = new Map(prev)
         next.delete(date)
@@ -1415,5 +1430,5 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
   }, [cache, getScope])
   const hasLegacyMdFiles = useMemo(() => Boolean(getScope()) && Array.from(cache.values()).some(e => /\.md$/.test(e.meta.name)), [cache, getScope])
 
-  return { loading, freshListLoaded, error, deletionCancelled, queueError, dates, entryLengths, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
+  return { loading, freshListLoaded, error, deletionCancelled, s3DeletionCancelled, queueError, dates, entryLengths, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
 }

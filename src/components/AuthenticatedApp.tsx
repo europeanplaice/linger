@@ -5,7 +5,7 @@ import { useDiary, type DiarySaveOptions } from '../hooks/useDiary'
 import { useDiaryFolderSharing } from '../hooks/useDiaryFolderSharing'
 import { clearCache, hasLegacyCache, recoverLegacyCache } from '../lib/secureCache'
 import { getAllDrafts, getDraft } from '../lib/draftStorage'
-import { accountIdentity, announceAccount, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
+import { accountRequest, accountIdentity, announceAccount, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
 import { SyncQueueManager } from '../lib/syncQueue'
 import type { useTheme } from '../hooks/useTheme'
@@ -256,30 +256,30 @@ export function AuthenticatedApp({
   )
   const loadingSeenRef = useRef(false)
 
+  // Persist the retry first. Closing the tab during STS or S3 I/O must not
+  // discard the only record that this Drive change still needs a mirror.
+  const queueMirror = useCallback(async (date: string, remove: boolean, fileId: string) => {
+    if (!remove && s3Backfill.backupEnabled === false) return
+    const queue = new SyncQueueManager(email ?? undefined)
+    const id = crypto.randomUUID()
+    const { assertCurrent } = accountRequest()
+    try {
+      await queue.enqueue({ id, type: remove ? 'S3_REMOVE' : 'S3_SAVE', date, fileId, timestamp: Date.now() })
+    } catch { /* Still attempt the transfer if local storage is unavailable. */ }
+    try { assertCurrent() } catch { return }
+    void retryS3EntrySync(date, remove, fileId).then(async () => {
+      assertCurrent()
+      await queue.dequeue(id)
+    }).catch(error => {
+      if (error instanceof TokenExpiredError) handleExpired()
+    })
+  }, [email, handleExpired, s3Backfill.backupEnabled])
+
   const diary = useDiary(status, email, handleExpired, useCallback((dates: string[]) => {
     if (selectedDateRef.current && dates.includes(selectedDateRef.current)) {
       setEntryRefreshSignal(v => v + 1)
     }
-  }, []), selectedDate, googleSub, tabEditingDates, useCallback((deletedDate: string) => {
-    // Always attempt the S3 mirror deletion and let the server decide from
-    // its authoritative config whether backup is enabled. Gating on this
-    // tab's still-loading enabled flag could leave a deleted entry behind
-    // in the backup. Failures are queued durably and replayed by useDiary.
-    void (async () => {
-      try {
-        await retryS3EntrySync(deletedDate)
-      } catch (error) {
-        if (error instanceof TokenExpiredError) handleExpired()
-        const timestamp = Date.now()
-        await new SyncQueueManager(email ?? undefined).enqueue({
-          id: `s3-remove-${deletedDate}-${timestamp}`,
-          type: 'S3_REMOVE',
-          date: deletedDate,
-          timestamp,
-        }).catch(() => {})
-      }
-    })()
-  }, [email, handleExpired]))
+  }, []), selectedDate, googleSub, tabEditingDates, queueMirror)
 
   const hasBackgroundSaves = diary.savingCount > 0 || editorBgSaving
   const hasBackgroundSavesRef = useLatestRef(hasBackgroundSaves)
@@ -760,7 +760,7 @@ export function AuthenticatedApp({
     ])
     // Queued S3 mirror deletions do not block a folder rebind: replaying one
     // after the switch reconciles against the new folder's current state.
-    const blockingPending = pending.filter(item => item.type !== 'S3_REMOVE')
+    const blockingPending = pending.filter(item => item.type !== 'S3_REMOVE' && item.type !== 'S3_SAVE')
     return !editorDirtyRef.current && !hasBackgroundSavesRef.current && !pendingMilestones && drafts.length === 0 && blockingPending.length === 0
   }, [email, tokenExpired, waitForMilestoneChanges, hasBackgroundSavesRef])
 
@@ -1072,6 +1072,7 @@ export function AuthenticatedApp({
           </div>
         )}
         {diary.deletionCancelled && <div className="sidebar-status notice notice-warning" role="status">{t.app.deletionCancelled}</div>}
+        {diary.s3DeletionCancelled && <div className="sidebar-status notice notice-warning" role="status">{t.app.s3DeletionCancelled}</div>}
         {!diary.loading && !diary.error && (initialLoadComplete && diary.dates.length === 0 || forceEmptyState) && (
           <p className="sidebar-empty-hint">{t.app.noEntriesHint}</p>
         )}

@@ -1,7 +1,7 @@
 import { getVaultRevision, setVaultKeyHeader } from '../lib/passkeyVault'
 import type { ChangesResult, DiaryEntry, DriveChange, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { accountRequest, getAccountSnapshot, invalidateAccount } from '../lib/accountSession'
-import { getAccessToken, getIdToken } from '../lib/oauthCredentials'
+import { getAccessToken } from '../lib/oauthCredentials'
 import { parseDriveEntry } from '../utils/parseDriveEntry'
 import { folderNameForOrigin } from '../utils/folderName'
 
@@ -374,11 +374,8 @@ function waitForRetry(delay: number, signal?: AbortSignal | null): Promise<void>
 // 401 for the old credentials expire the newly restored session.
 function replaceStaleCredentials(headers: Headers): boolean {
   const accessToken = getAccessToken()
-  const idToken = getIdToken()
-  if (!accessToken || !idToken) return false
-  if (headers.get('Authorization') === `Bearer ${accessToken}` && headers.get('X-Linger-Google-ID-Token') === idToken) return false
+  if (!accessToken || headers.get('Authorization') === `Bearer ${accessToken}`) return false
   headers.set('Authorization', `Bearer ${accessToken}`)
-  headers.set('X-Linger-Google-ID-Token', idToken)
   return true
 }
 
@@ -387,15 +384,12 @@ export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatu
   const needsGoogleAuth = requiresGoogleToken(url)
   const account = accountRequest(init)
   const headers = new Headers(account.init.headers)
-  if (needsGoogleAuth) {
-    const accessToken = getAccessToken()
-    const idToken = getIdToken()
-    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
-    if (idToken) headers.set('X-Linger-Google-ID-Token', idToken)
-  } else {
-    headers.delete('Authorization')
-    headers.delete('X-Linger-Google-ID-Token')
-  }
+  // STS uses the identity token directly. Linger only needs Drive access
+  // for upload coordination and the two S3 metadata files.
+  headers.delete('X-Linger-Google-ID-Token')
+  const token = needsGoogleAuth ? getAccessToken() : null
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  else headers.delete('Authorization')
   setVaultKeyHeader(headers)
   const requestInit = { ...account.init, headers, redirect: 'error' as RequestRedirect }
   let retriedCredentials = false

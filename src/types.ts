@@ -78,6 +78,7 @@ export type StorageMode = 'drive' | 'local'
 // entries). `failed` holds the dates that errored on the most recent run;
 // `finishedAt` is absent while still running.
 export interface BackfillProgress {
+  remaining?: string[]
   total: number
   done: number
   failed: string[]
@@ -86,6 +87,7 @@ export interface BackfillProgress {
 }
 
 export interface S3Settings {
+  lastSyncErrorDate?: string
   enabled: boolean
   roleArn: string
   bucket: string
@@ -95,16 +97,9 @@ export interface S3Settings {
   backfillProgress?: BackfillProgress
 }
 
-// Per-entry mirror status for the currently open entry, checked on demand after
-// a save or on open (see src/api/s3Settings.ts getS3EntryStatus) — not persisted
-// anywhere. 'backfilling' means a server-side backfill is actively working toward
-// this date (keep polling); 'unconfirmed' means the server was actually asked and
-// confirmed nothing is currently working toward mirroring this date. 'unverified'
-// is never returned by the server — it's synthesized client-side only (see
-// EntryEditor's pollS3Status) when the poll schedule exhausted without a single
-// attempt getting a real server answer (every attempt hit a fetch/network error),
-// so the user isn't told their entry definitely isn't backed up when the truth is
-// just that this device couldn't check.
+// The browser checks S3 object metadata against the current Drive identity.
+// Unverified means no reliable check succeeded. Unconfirmed means the check
+// succeeded but could not establish that the current version was backed up.
 export type S3EntrySyncStatus = 'disabled' | 'pending' | 'synced' | 'failed' | 'backfilling' | 'unconfirmed' | 'unverified'
 
 export interface S3EntryStatusResult {

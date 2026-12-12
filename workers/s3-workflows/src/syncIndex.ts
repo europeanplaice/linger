@@ -2,13 +2,13 @@ import { DurableObject } from 'cloudflare:workers'
 import { isAtLeast } from '../../../functions/_shared/s3'
 import type { BackfillJob, EntrySyncStatus, S3SyncState } from '../../../functions/_shared/s3Workflow'
 import type { WorkflowEnv } from './types'
-import { authorizedSession, ensureAccountDiaryFolder, mirrorEntryCore, type MirrorEntryCoreInput, type S3Config } from './runtime'
+import { authorizedSession, ensureAccountDiaryFolder, type S3Config } from './runtime'
 import { findJsonFile, readJsonFile, writeJsonFile } from '../../../functions/_shared/drive'
 import { getValidAccessToken } from '../../../functions/_shared/session'
 import { isValidS3Settings } from '../../../functions/_shared/s3Settings'
 import type { S3WorkflowAuth } from '../../../functions/_shared/s3Workflow'
 import { openVaultValue, sealVaultValue, vaultLookupKey } from '../../../functions/_shared/vaultCrypto'
-import { executeS3Backup } from '../../../functions/_shared/s3Backup'
+import { executeS3Backup, type BrowserTransfer } from '../../../functions/_shared/s3Backup'
 import type { S3BackupRequest } from '../../../functions/_shared/s3Workflow'
 
 interface JobReservation {
@@ -76,7 +76,7 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
   private entryGeneration = 0
   private settingsUpdating = false
 
-  // Serialize remote S3 operations and target changes, without holding a storage
+  // Serialize browser reservations and target changes, without holding a storage
   // transaction across network requests. Failed operations never poison the queue.
   private async serialize<T>(operation: () => Promise<T>): Promise<T> {
     const run = this.tail.catch(() => {}).then(operation)
@@ -90,13 +90,23 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
       const session = await authorizedSession(this.env, input)
       if (!input.accessToken || !input.expiresAt || input.expiresAt <= Date.now()) throw new Error('Request-scoped Google credentials are required')
       const token = await getValidAccessToken(input.sessionId, session, this.env)
-      return executeS3Backup(token, input.sessionId, session, this.env, input.operation)
+      const key = input.vaultKey
+      if (!key) throw new Error('Vault key required')
+      const purpose = 's3-browser-transfer-v1'
+      const generation = this.entryGeneration
+      return executeS3Backup(token, input.sessionId, session, this.env, input.operation, {
+        read: async () => {
+          const value = this.configValue(purpose)
+          return value ? openVaultValue<BrowserTransfer>(key, input.accountKey, purpose, value) : null
+        },
+        write: async value => {
+          const envelope = value && await sealVaultValue(key, input.accountKey, purpose, value)
+          if (generation !== this.entryGeneration) throw new Error('Backup target changed')
+          if (envelope) this.setConfigValue(purpose, envelope)
+          else this.ctx.storage.sql.exec('DELETE FROM account_config WHERE key = ?', purpose)
+        },
+      })
     })
-  }
-
-  async reconcileEntry(input: MirrorEntryCoreInput): Promise<void> {
-    await authorizedSession(this.env, input)
-    return this.serialize(() => mirrorEntryCore(this.env, this, input))
   }
 
   async saveBackupSettings(input: S3WorkflowAuth & { config: S3Config }) {
@@ -439,7 +449,7 @@ export class S3SyncIndex extends DurableObject<WorkflowEnv> {
     this.ctx.storage.sql.exec('DELETE FROM protected_job_dates')
     this.ctx.storage.sql.exec('DELETE FROM protected_job_errors')
     this.ctx.storage.sql.exec('DELETE FROM processed_batches')
-    this.ctx.storage.sql.exec("DELETE FROM account_config WHERE key = 'vault_reset_pending'")
+    this.ctx.storage.sql.exec("DELETE FROM account_config WHERE key IN ('vault_reset_pending', 's3-browser-transfer-v1')")
   }
 
   setBackupEnabled(enabled: boolean, resetEntries = false): void {

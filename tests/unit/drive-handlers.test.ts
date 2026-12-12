@@ -8,18 +8,12 @@ import { onRequestGet as onChanges } from '../../functions/api/drive/changes'
 import { onRequestGet as onGetMilestones, onRequestPost as onPostMilestones, onRequestPut as onPutMilestones } from '../../functions/api/drive/milestones'
 import { saveDiaryEntry as onPostEntry, removeDiaryEntry as onDeleteEntry } from '../../functions/_shared/entryMutation'
 import * as drive from '../../functions/_shared/drive'
-import * as s3Settings from '../../functions/_shared/s3Settings'
 
 vi.mock('../../functions/_shared/session', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../functions/_shared/session')>()),
   saveSession: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('../../functions/_shared/s3Settings', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../functions/_shared/s3Settings')>()),
-  mirrorEntrySave: vi.fn().mockResolvedValue(undefined),
-  mirrorEntryDelete: vi.fn().mockResolvedValue(undefined),
-}))
 
 vi.mock('../../functions/_shared/drive', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../functions/_shared/drive')>()),
@@ -211,7 +205,7 @@ describe('post entry handler', () => {
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ conflict: null })
     expect(drive.saveEntry).not.toHaveBeenCalled()
-    expect(s3Settings.mirrorEntrySave).not.toHaveBeenCalled()
+    expect(ctx.waitUntil).not.toHaveBeenCalled()
     expect(drive.getEntryContent).not.toHaveBeenCalled()
   })
 
@@ -372,7 +366,7 @@ describe('post entry handler', () => {
     )
   })
 
-  it('passes the saved Drive version through to mirrorEntrySave for S3 ordering', async () => {
+  it('does not schedule an S3 mirror on the server after saving', async () => {
     const ctx = makeContext({
       request: new Request('http://localhost/api/drive/entry/2026-05-01', {
         method: 'POST',
@@ -383,7 +377,7 @@ describe('post entry handler', () => {
 
     await onPostEntry(ctx as any)
 
-    expect(s3Settings.mirrorEntrySave).toHaveBeenCalledWith('tok', 'sid', {}, {}, '2026-05-01', 'updated', 'entry-1', '9')
+    expect(ctx.waitUntil).not.toHaveBeenCalled()
   })
 })
 
@@ -399,7 +393,7 @@ describe('delete entry handler', () => {
     expect([409, 428]).toContain((await onDeleteEntry(ctx as any)).status)
     expect(drive.trashEntry).toHaveBeenCalledTimes(0)
     expect(drive.saveEntry).toHaveBeenCalledTimes(0)
-    expect(s3Settings.mirrorEntryDelete).toHaveBeenCalledTimes(0)
+    expect(ctx.waitUntil).not.toHaveBeenCalled()
   })
 
   it('does not call trash when the Drive lookup fails', async () => {
@@ -411,10 +405,10 @@ describe('delete entry handler', () => {
     expect((await onDeleteEntry(ctx as any)).status).toBe(403)
     expect(drive.trashEntry).toHaveBeenCalledTimes(0)
     expect(drive.saveEntry).toHaveBeenCalledTimes(0)
-    expect(s3Settings.mirrorEntryDelete).toHaveBeenCalledTimes(0)
+    expect(ctx.waitUntil).not.toHaveBeenCalled()
   })
 
-  it('mirrors the delete to S3 after removing the Drive file', async () => {
+  it('does not schedule an S3 mirror on the server after removing a file', async () => {
     const ctx = makeContext({
       request: new Request('http://localhost/api/drive/entry/2026-05-01', { method: 'DELETE', headers: { 'X-Linger-File-Id': 'entry-1', 'If-Match': '7' } }),
       params: { date: '2026-05-01' },
@@ -424,7 +418,7 @@ describe('delete entry handler', () => {
 
     expect(res.status).toBe(204)
     expect(drive.trashEntry).toHaveBeenCalledExactlyOnceWith('tok', 'entry-1')
-    expect(s3Settings.mirrorEntryDelete).toHaveBeenCalledWith('tok', 'sid', {}, {}, '2026-05-01')
+    expect(ctx.waitUntil).not.toHaveBeenCalled()
   })
 })
 

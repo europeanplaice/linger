@@ -1,118 +1,236 @@
 import type { BackfillProgress, S3Settings, S3EntryStatusResult } from '../types'
-import { apiFetch, TokenExpiredError } from './driveEntries'
+import { accountRequest } from '../lib/accountSession'
+import { getIdToken } from '../lib/oauthCredentials'
+import { apiFetch, checkEntryMetadata, getEntryByDate, listEntries, resolveCurrentFolderId, saveEntry, SaveConflictError, TokenExpiredError } from './driveEntries'
+import {
+  assumeRoleWithWebIdentity, deleteObject, describeError, getObjectContent, headObject, isAtLeast,
+  listObjectKeys, putObject, putObjectIfNewer, type AssumedCredentials,
+} from './s3Client'
 
 export { TokenExpiredError }
+export interface S3TestResult { ok: boolean; error?: string }
+export interface S3PrecheckResult extends S3TestResult { collisions?: string[] }
+export type S3RestoreResult = S3TestResult
+type Target = Pick<S3Settings, 'roleArn' | 'bucket' | 'region'>
+type Transfer = { id: string; dates: string[]; config: S3Settings; folderId: string }
+const diaryName = /^diary-(\d{4}-\d{2}-\d{2})\.txt$/
+const datePattern = /^\d{4}-\d{2}-\d{2}$/
+const json = { 'Content-Type': 'application/json' }
 
-export interface S3TestResult {
-  ok: boolean
-  error?: string
+function entryKey(date: string) {
+  if (!datePattern.test(date)) throw new Error('Invalid backup date')
+  return `diary-${date}.txt`
+}
+
+async function credentials(target: Target, assertCurrent: () => void): Promise<AssumedCredentials> {
+  assertCurrent()
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(target.bucket)) throw new Error('Invalid S3 bucket')
+  const token = getIdToken()
+  if (!token) throw new TokenExpiredError()
+  const creds = await assumeRoleWithWebIdentity(token, target.roleArn, target.region)
+  assertCurrent()
+  return { ...creds, assertCurrent }
+}
+
+function failure(error: unknown): S3TestResult {
+  if (error instanceof TokenExpiredError || (error instanceof DOMException && error.name === 'AbortError')) throw error
+  return { ok: false, error: error instanceof TypeError ? 'Check S3 CORS settings and network access' : describeError(error) }
 }
 
 export async function loadS3Settings(): Promise<S3Settings | null> {
-  const { data } = await apiFetch<S3Settings | null>('/api/s3/settings')
-  return data
+  return (await apiFetch<S3Settings | null>('/api/s3/settings')).data
 }
 
-export async function saveS3Settings(settings: S3Settings): Promise<void> {
+export async function saveS3Settings({ enabled, roleArn, bucket, region }: S3Settings): Promise<void> {
   await apiFetch('/api/s3/settings', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', 'X-Request-ID': crypto.randomUUID() },
-    body: JSON.stringify(settings),
+    method: 'PUT', headers: { ...json, 'X-Request-ID': crypto.randomUUID() },
+    body: JSON.stringify({ enabled, roleArn, bucket, region }),
   })
 }
 
-export async function testS3Settings(settings: Pick<S3Settings, 'roleArn' | 'bucket' | 'region'>): Promise<S3TestResult> {
-  const { data } = await apiFetch<S3TestResult>('/api/s3/test', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(settings),
-  })
-  return data
+export async function testS3Settings(target: Target): Promise<S3TestResult> {
+  const { bucket, region } = target
+  try {
+    const creds = await credentials(target, accountRequest().assertCurrent)
+    const key = `_linger_connection_test_${crypto.randomUUID()}.txt`
+    await putObject(creds, bucket, region, key, 'linger connection test', undefined, '1', { ifNoneMatch: '*', fileId: 'test' })
+    try {
+      const meta = await headObject(creds, bucket, region, key)
+      if (!meta?.etag || meta.fileId !== 'test' || meta.version !== '1') {
+        return { ok: false, error: 'Check S3 CORS ExposeHeaders' }
+      }
+    } finally {
+      await deleteObject(creds, bucket, region, key)
+    }
+    return { ok: true }
+  } catch (error) { return failure(error) }
 }
 
-export interface S3PrecheckResult {
-  ok: boolean
-  collisions?: string[]
-  error?: string
+async function inventory(target: Target, assertCurrent: () => void) {
+  const creds = await credentials(target, assertCurrent)
+  const [keys, files] = await Promise.all([
+    listObjectKeys(creds, target.bucket, target.region, 'diary-'), listEntries(undefined, false, true),
+  ])
+  assertCurrent()
+  const dates = new Set(files.flatMap(file => /^diary-(\d{4}-\d{2}-\d{2})\.(?:txt|md)$/.exec(file.name)?.[1] ?? []))
+  return { keys: keys.filter(key => diaryName.test(key)), dates }
 }
 
-// Checks, before a first-time enable, whether the bucket already has diary-dated
-// objects that the initial backfill would silently overwrite.
-export async function precheckS3Settings(settings: Pick<S3Settings, 'roleArn' | 'bucket' | 'region'>): Promise<S3PrecheckResult> {
-  const { data } = await apiFetch<S3PrecheckResult>('/api/s3/precheck', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(settings),
-  })
-  return data
+export async function precheckS3Settings(target: Target): Promise<S3PrecheckResult> {
+  try {
+    const { keys, dates } = await inventory(target, accountRequest().assertCurrent)
+    return { ok: true, collisions: keys.filter(key => dates.has(key.slice(6, 16))).sort() }
+  } catch (error) { return failure(error) }
 }
 
-// Re-runs the initial backfill for just the entries it failed on last time.
 export async function retryS3Backfill(): Promise<void> {
   await apiFetch('/api/s3/backfill-retry', { method: 'POST', headers: { 'X-Request-ID': crypto.randomUUID() } })
 }
 
-export async function continueS3Backfill(progress: BackfillProgress): Promise<void> {
-  await apiFetch('/api/s3/backfill-continue', progress.updatedAt
-    ? {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ done: progress.done, updatedAt: progress.updatedAt }),
-      }
-    : { method: 'POST' })
-}
-
-// Re-mirrors every entry against S3, not just previously-failed ones — catches
-// individual per-save mirror misses that never made it into a failed list.
 export async function resyncS3Backfill(): Promise<void> {
   await apiFetch('/api/s3/resync', { method: 'POST', headers: { 'X-Request-ID': crypto.randomUUID() } })
 }
 
-// Checked after a Drive save to learn whether the S3 mirror has caught up to
-// `version` yet. `since` scopes stale sync errors out (see the endpoint).
-export async function getS3EntryStatus(date: string, version: string, since: string): Promise<S3EntryStatusResult> {
-  const { data } = await apiFetch<S3EntryStatusResult>('/api/s3/entry-status', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ date, version, since }),
+async function currentEntry(date: string) {
+  const meta = await checkEntryMetadata(date, undefined, undefined, undefined, true)
+  if (meta === 'not-modified') throw new Error('Missing Drive metadata')
+  return meta
+}
+
+// Revalidate the identity after each write. Only a confirmed deletion may
+// remove a backup. A missing file during a scan could be the last surviving copy.
+async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string) {
+  const key = entryKey(date)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    creds.assertCurrent?.()
+    const meta = await currentEntry(date)
+    creds.assertCurrent?.()
+    if (!meta) {
+      if (!remove) throw new Error('Missing Drive entry')
+      const head = await headObject(creds, bucket, region, key)
+      if (!head) return
+      // A delayed retry may now point at a different target or a newer file.
+      if (!deletedFileId || head.fileId !== deletedFileId) return
+      if (!head.etag) throw new Error('Missing ETag')
+      creds.assertCurrent?.()
+      if (await currentEntry(date)) continue
+      await deleteObject(creds, bucket, region, key, head.etag)
+      creds.assertCurrent?.()
+      if (await currentEntry(date)) continue
+      return
+    }
+    const loaded = await getEntryByDate(date, undefined, meta.id)
+    creds.assertCurrent?.()
+    if (!loaded || loaded === 'not-modified' || !loaded.meta.version || loaded.meta.id !== meta.id) continue
+    await putObjectIfNewer(creds, bucket, region, key, loaded.entry.content, loaded.meta.version, undefined, { fileId: meta.id })
+    creds.assertCurrent?.()
+    const after = await currentEntry(date)
+    if (after?.id === meta.id && after.version === loaded.meta.version) return
+  }
+  throw new Error('Drive changed during backup')
+}
+
+async function transfer(date?: string, progress?: BackfillProgress, remove = false, fileId?: string): Promise<void> {
+  const { assertCurrent } = accountRequest()
+  const path = date ? 'entry-resync' : 'backfill-continue'
+  const started = Date.now()
+  const { data } = await apiFetch<Transfer | { disabled?: boolean; ok?: boolean }>(`/api/s3/${path}`, {
+    method: 'POST', headers: json,
+    body: JSON.stringify(date ? { date } : { done: progress?.done, updatedAt: progress?.updatedAt }),
   })
-  return data
+  if (!data || !('id' in data)) {
+    if (data && (data.disabled || (!date && data.ok))) return
+    throw new Error('S3 transfer unavailable')
+  }
+  if (!data.config.enabled || !data.dates.length || data.dates.length > 6 || (date && (data.dates.length !== 1 || data.dates[0] !== date))) {
+    throw new Error('Invalid S3 transfer')
+  }
+  const guard = () => {
+    assertCurrent()
+    if (!getIdToken()) throw new TokenExpiredError()
+    // Leave time for the last conditional request and acknowledgement.
+    if (Date.now() - started >= 90_000) throw new Error('S3 transfer expired')
+  }
+  let error: unknown
+  const outcomes = data.dates.map(() => false)
+  try {
+    guard()
+    if (await resolveCurrentFolderId(undefined, true, true) !== data.folderId) throw new Error('Backup folder changed')
+    const creds = await credentials(data.config, guard)
+    await Promise.all(data.dates.map(async (day, i) => {
+      try {
+        await reconcile(creds, data.config, day, remove, fileId)
+        outcomes[i] = true
+      } catch (reason) { error = reason }
+    }))
+  } catch (reason) { error = reason }
+  assertCurrent()
+  const result = await apiFetch<{ ok: boolean }>('/api/s3/finish', {
+    method: 'POST', headers: json, body: JSON.stringify({ id: data.id, outcomes }),
+  })
+  if (!result.data?.ok) throw new Error('S3 transfer acknowledgement failed')
+  if (error instanceof TokenExpiredError) throw error
+  if (date && !outcomes[0]) throw new Error(failure(error).error)
 }
 
-// Re-mirrors just one date — the retry action on an entry's sync badge once its
-// status comes back 'unconfirmed' (nothing else is going to attempt this date on
-// its own). Awaited server-side (unlike backfill-retry/resync above), so it
-// resolves once the retry has actually landed rather than leaving the caller to
-// poll for it.
-export async function retryS3EntrySync(date: string): Promise<void> {
-  const { data, status } = await apiFetch<{ ok: boolean; error?: string }>('/api/s3/entry-resync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ date }),
-  }, [502])
-  if (status === 502) throw new Error(data.error ?? 'S3 backup retry failed')
+export async function continueS3Backfill(progress: BackfillProgress): Promise<void> {
+  await transfer(undefined, progress)
 }
 
-export interface S3RestoreResult {
-  ok: boolean
-  error?: string
+export async function retryS3EntrySync(date: string, remove = false, fileId?: string): Promise<void> {
+  // A date alone cannot authorize a deletion, even for callers outside the queue.
+  if (remove && (typeof fileId !== 'string' || !fileId.trim())) return
+  entryKey(date)
+  await transfer(date, undefined, remove, fileId)
 }
 
-// Dates that exist in the S3 bucket but not in Drive — the entries that can be
-// recreated from backup. Empty when the backup is fully in sync with Drive.
+export async function getS3EntryStatus(date: string, version: string, since: string): Promise<S3EntryStatusResult> {
+  const key = entryKey(date)
+  const { assertCurrent } = accountRequest()
+  const settings = await loadS3Settings()
+  if (!settings?.enabled) return { status: 'disabled' }
+  try {
+    const creds = await credentials(settings, assertCurrent)
+    const [head, meta] = await Promise.all([headObject(creds, settings.bucket, settings.region, key), currentEntry(date)])
+    assertCurrent()
+    if (meta && head?.fileId === meta.id && head.version && isAtLeast(head.version, version)) return { status: 'synced' }
+  } catch (error) { return { status: 'failed', error: failure(error).error } }
+  const progress = settings.backfillProgress
+  if (progress?.failed.includes(date)) return { status: 'failed', error: settings.lastSyncError }
+  if (progress && !progress.finishedAt && progress.remaining?.includes(date)) return { status: 'backfilling' }
+  if (settings.lastSyncError && settings.lastSyncErrorDate === date && (!since || (settings.lastSyncErrorAt ?? '') >= since)) {
+    return { status: 'failed', error: settings.lastSyncError }
+  }
+  return { status: since && Date.now() - Date.parse(since) < 20_000 ? 'pending' : 'unconfirmed' }
+}
+
 export async function listS3RestoreCandidates(): Promise<string[]> {
-  const { data } = await apiFetch<{ dates?: string[] }>('/api/s3/restore')
-  return data?.dates ?? []
+  const { assertCurrent } = accountRequest()
+  const settings = await loadS3Settings()
+  if (!settings?.enabled) return []
+  const { keys, dates } = await inventory(settings, assertCurrent)
+  return keys.map(key => key.slice(6, 16)).filter(date => !dates.has(date)).sort()
 }
 
-// Recreates one entry in Drive from its S3 backup (see /api/s3/restore). The
-// expected error statuses (400/404/409) carry a human-readable `error` in the
-// body that's more useful than the generic thrown DriveHttpError.
 export async function restoreS3Entry(date: string): Promise<S3RestoreResult> {
-  const { data } = await apiFetch<S3RestoreResult>(`/api/s3/restore`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ date }),
-  }, [400, 404, 409])
-  return data ?? { ok: false, error: 'Restore failed' }
+  const { assertCurrent } = accountRequest()
+  const key = entryKey(date)
+  try {
+    const settings = await loadS3Settings()
+    if (!settings?.enabled) return { ok: false, error: 'S3 backup is disabled' }
+    const creds = await credentials(settings, assertCurrent)
+    const content = await getObjectContent(creds, settings.bucket, settings.region, key)
+    assertCurrent()
+    if (content === null) return { ok: false, error: 'No backup for this entry' }
+    if (await currentEntry(date)) return { ok: false, error: 'Entry already exists' }
+    assertCurrent()
+    // A null base rejects a concurrent create inside DiaryWriter's save queue.
+    await saveEntry(date, { date, content }, { baseVersion: null })
+    assertCurrent()
+    await retryS3EntrySync(date).catch(() => {})
+    return { ok: true }
+  } catch (error) {
+    if (error instanceof SaveConflictError) return { ok: false, error: 'Entry already exists' }
+    return failure(error)
+  }
 }

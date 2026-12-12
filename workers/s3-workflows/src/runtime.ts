@@ -5,12 +5,9 @@ import { getSession, getSessionByStorageId, getValidAccessToken, getValidIdToken
 import {
   findEntryMeta,
   findJsonFile,
-  getDiaryFileMeta,
-  getEntryContent,
   readJsonFile,
 } from '../../../functions/_shared/drive'
-import { deleteObject, isAtLeast, putObjectIfNewer, safeProviderCode, S3Error, type AssumedCredentials } from '../../../functions/_shared/s3'
-import { getAssumedCredentials } from '../../../functions/_shared/s3Settings'
+import { isAtLeast, safeProviderCode } from '../../../functions/_shared/s3'
 import type { GetEntryStatusInput, GetJobInput, MirrorResult, S3WorkflowAuth } from '../../../functions/_shared/s3Workflow'
 import type { WorkflowEnv } from './types'
 import type { S3SyncIndex } from './syncIndex'
@@ -208,23 +205,6 @@ export async function freshGoogleTokens(
   return { accessToken, idToken }
 }
 
-// Routed through s3Settings.ts's KV-session-backed cache (getAssumedCredentials)
-// rather than calling assumeRoleWithWebIdentity's in-isolate Map cache directly —
-// the Workflow Worker's steps commonly resume on a different isolate than the one
-// that assumed the role (step.sleep and any hibernation both evict it), so the
-// in-isolate cache alone would re-pay a full STS round trip on nearly every step.
-// The KV-backed cache survives that because it's read from/written to the same
-// session record every step already loads via authorizedSession.
-export async function assumeS3Credentials(
-  idToken: string,
-  sessionId: string,
-  session: SessionData,
-  env: WorkflowEnv,
-  config: S3Config,
-): Promise<AssumedCredentials> {
-  return getAssumedCredentials(idToken, sessionId, session, env, config)
-}
-
 export function safeError(error: unknown): string {
   // Error messages can contain OAuth/AWS credentials or diary content. Keep only
   // stable error metadata when recording retry/status information.
@@ -272,20 +252,6 @@ export async function getJobForAuth(env: WorkflowEnv, input: GetJobInput) {
   return indexFor(env, input.accountKey).getProtectedJob(input, input.jobId)
 }
 
-// A plain open or since-scoped status check reconciles missing or stale records in
-// this authenticated request. It writes pending before Drive/S3 I/O and records a
-// failure safely; a later authenticated request can retry the operation.
-async function armLazyMirrorOrReport(
-  env: WorkflowEnv,
-  input: GetEntryStatusInput,
-): Promise<{ status: 'synced' } | { status: 'failed'; error: string }> {
-  // User keys cannot be placed in durable Workflow state. Reconcile inside this
-  // authenticated request so protected metadata stays request-scoped.
-  const outcome = await mirrorEntryForAuthNow(env, input)
-  if (outcome.ok) return { status: 'synced' }
-  return { status: 'failed', error: outcome.error ?? 'Mirror failed' }
-}
-
 export async function entryStatusForAuth(env: WorkflowEnv, input: GetEntryStatusInput) {
   await authorizedSession(env, input)
   const index = indexFor(env, input.accountKey)
@@ -309,7 +275,7 @@ export async function entryStatusForAuth(env: WorkflowEnv, input: GetEntryStatus
     if (withinSaveGrace || (Number.isFinite(recordAge) && recordAge < MIRROR_STALE_PENDING_MS)) {
       return { status: 'pending' as const }
     }
-    return armLazyMirrorOrReport(env, input)
+    return { status: 'failed' as const, error: 'Request-scoped Google credentials cannot perform S3 transfers on the server' }
   }
   if (record?.state === 'failed') return { status: 'failed' as const, error: record.lastError }
 
@@ -318,7 +284,7 @@ export async function entryStatusForAuth(env: WorkflowEnv, input: GetEntryStatus
   // created on another device after the last backfill, or the index was reset).
   // Re-arm it (a plain historic date that was never mirrored) — again for since
   // (save) checks no less than plain opens — and report the outcome.
-  return armLazyMirrorOrReport(env, input)
+  return { status: 'failed' as const, error: 'Request-scoped Google credentials cannot perform S3 transfers on the server' }
 }
 
 export async function setBackupEnabledForAuth(
@@ -336,143 +302,14 @@ export interface MirrorEntryCoreInput extends S3WorkflowAuth {
   jobId?: string
 }
 
-// All S3 mutations (including backfills and delete retries) run through the
-// account's DO queue. Hints from old saves/listings never authorize a delete or
-// supply a version stamp: Drive's current file is the authority on both.
-export class SupersededBackfillError extends Error {
-  constructor(message: string) { super(message); this.name = 'SupersededBackfillError' }
-}
-
-export async function mirrorEntryCore(env: WorkflowEnv, index: Pick<S3SyncIndex, 'getJob' | 'updateProtectedEntry' | 'setBackupEnabled'>, input: MirrorEntryCoreInput): Promise<void> {
-  const session = await authorizedSession(env, input)
-  if (input.jobId) {
-    const job = await index.getJob(input.jobId)
-    if (!job || !['queued', 'running'].includes(job.state)) throw new SupersededBackfillError('Backfill is no longer active')
-  }
-  const { accessToken, idToken } = await freshGoogleTokens(input.sessionId, session, env)
-  const config = await loadS3Config(accessToken, input.sessionId, session, env, input.vaultKey)
-  if (input.expectedBucket && config?.bucket !== input.expectedBucket) throw new SupersededBackfillError('S3 backup target changed')
-  await index.setBackupEnabled(!!config?.enabled)
-  if (!config?.enabled) {
-    await index.updateProtectedEntry(input, input.date, 'deleted')
-    return
-  }
-  const creds = await assumeS3Credentials(idToken, input.sessionId, session, env, config)
-  // A concurrent Drive mutation may land during S3 I/O. Re-read after each write
-  // and reconcile again rather than declaring stale content synced. Bound the
-  // work; Workflow/alarm retries resume if a date keeps changing.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const meta = await findCurrentEntry(accessToken, input.sessionId, session, env, input.date)
-    if (!meta) {
-      await deleteObject(creds, config.bucket, config.region, entryKey(input.date))
-      if (await findCurrentEntry(accessToken, input.sessionId, session, env, input.date)) continue
-      await index.updateProtectedEntry(input, input.date, 'deleted')
-      return
-    }
-    const version = meta.version
-    await index.updateProtectedEntry(input, input.date, 'pending', version, new Date().toISOString())
-    let content: string
-    try {
-      content = (await getEntryContent(accessToken, meta.id, input.date)).content
-    } catch (error) {
-      if (isMissingEntryError(error)) continue
-      throw error
-    }
-    await putObjectIfNewer(creds, config.bucket, config.region, entryKey(input.date), content, version, undefined, { fileId: meta.id })
-    try {
-      const current = await getDiaryFileMeta(accessToken, input.sessionId, session, env, meta.id, input.date)
-      if (current.version !== version) continue
-    } catch (error) {
-      if (isMissingEntryError(error)) continue
-      throw error
-    }
-    const synced = await index.updateProtectedEntry(input, input.date, 'synced', version, new Date().toISOString())
-    if (synced?.driveVersion && version && synced.driveVersion !== version) continue
-    return
-  }
-  throw new S3Error(409, 'Drive entry changed during S3 reconciliation')
-}
-
-// Mirror one date to S3 and await the outcome — used by api/s3/entry-resync's
-// manual retry, which needs a synchronous result (and records any permanent
-// failure back on the DO index) rather than the fire-and-forget workflow the
-// plain mirrorEntry RPC schedules.
+// Retired RPCs fail closed even when an older caller supplies valid tokens.
 export async function mirrorEntryForAuthNow(env: WorkflowEnv, input: MirrorEntryCoreInput): Promise<MirrorResult> {
   const session = await authorizedSession(env, input)
   if (!session.access_token) return { ok: false, error: 'Request-scoped Google credentials are required' }
-  const index = indexFor(env, input.accountKey)
-  try {
-    await index.reconcileEntry(input)
-    return { ok: true }
-  } catch (error) {
-    const message = safeError(error)
-    await index.updateProtectedEntry(input, input.date, 'failed', input.driveVersion, new Date().toISOString(), message)
-    return { ok: false, error: message }
-  }
+  return { ok: false, error: 'Use the browser for S3 transfers' }
 }
 
-// create() throws if `id` already exists within the retention period — which
-// here means a previous attempt's create actually succeeded but its response was
-// lost. Confirm via get() before treating that as a genuine failure. Retention is
-// kept short: mirror instances carry only one date's params (trivial), but a
-// failed instance lingering at the default 3-day Free retention just wastes
-// storage for no debugging value beyond a day.
-// Reconcile within the authenticated service request. User vault keys and Google
-// credentials are request-scoped and cannot be carried by durable Workflows.
-export async function mirrorEntryForAuth(env: WorkflowEnv, input: MirrorEntryCoreInput): Promise<MirrorResult> {
-  const session = await authorizedSession(env, input)
-  if (!session.access_token) return { ok: false, error: 'Request-scoped Google credentials are required' }
-  // An account that has never enabled (or explicitly disabled) S3 backup has
-  // nothing for a mirror workflow to do: every save would otherwise pay 2 steps
-  // plus ~5-7 external Drive/S3 subrequests just to discover config-enablement is
-  // off and mark the entry deleted. The DO's enabled flag is kept in sync with the
-  // Drive config by the settings save/read endpoints and by the mirror cores
-  // themselves, so a flag of false is an exact "backup off" signal — with no
-  // markPending, entryStatusForAuth keeps reporting 'disabled' for these saves just
-  // as it does today (it gates on getBackupEnabled !== true). A null flag (never
-  // configured, or priored to the flag's existence) still runs: its first mirror
-  // learns the config is absent and flips the flag to false.
-  const index = indexFor(env, input.accountKey)
-  // An unexpected failure reading the enabled flag (the account DO hiccupeeing) must
-  // not silently drop a save's backup: treat it as unknown (null → schedule the
-  // mirror, which re-reads config from Drive and re-flips the flag via
-  // setBackupEnabled inside mirrorEntryCore). Only an explicit flag of false — the
-  // exact "backup off" signal — skips the workflow.
-  let backupEnabled: boolean | null
-  try {
-    backupEnabled = await index.getBackupEnabled()
-  } catch {
-    console.warn('s3Workflows: could not read backup-enabled flag; mirroring anyway')
-    backupEnabled = null
-  }
-  if (backupEnabled === false) {
-    return { ok: true }
-  }
-  await index.updateProtectedEntry(input, input.date, 'pending', input.driveVersion, new Date().toISOString())
-  try {
-    await index.reconcileEntry(input)
-    return { ok: true }
-  } catch (error) {
-    const message = safeError(error)
-    await index.updateProtectedEntry(input, input.date, 'failed', input.driveVersion, new Date().toISOString(), message)
-    return { ok: false, error: message }
-  }
-}
-
-export async function deleteEntryForAuth(env: WorkflowEnv, input: MirrorEntryCoreInput): Promise<MirrorResult> {
-  const session = await authorizedSession(env, input)
-  if (!session.access_token) return { ok: false, error: 'Request-scoped Google credentials are required' }
-  const index = indexFor(env, input.accountKey)
-  await index.updateProtectedEntry(input, input.date, 'pending', undefined, new Date().toISOString())
-  try {
-    await index.reconcileEntry(input)
-    return { ok: true }
-  } catch (error) {
-    const message = safeError(error)
-    await index.updateProtectedEntry(input, input.date, 'failed', undefined, new Date().toISOString(), message)
-    return { ok: false, error: message }
-  }
-}
+export const deleteEntryForAuth = mirrorEntryForAuthNow
 
 export async function findCurrentEntry(
   accessToken: string,

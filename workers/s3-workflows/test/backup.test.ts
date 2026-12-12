@@ -60,31 +60,25 @@ describe('account backup coordination', () => {
     expect(drive.listEntries).toHaveBeenCalledOnce()
   })
 
-  it('loads progress after taking the queue so simultaneous continuations do not repeat a completed chunk', async () => {
+  it('allows one browser to advance the reserved chunk and rejects a second tab', async () => {
     const { auth, service } = await account()
     await service.backup({ ...auth, operation: { kind: 'start' } })
-    const latch = barrier()
-    vi.mocked(s3.putObjectIfNewer).mockImplementationOnce(async () => { latch.enter(); await latch.gate })
-    const first = service.backup({ ...auth, operation: { kind: 'continue' } })
-    await latch.entered
-    const second = service.backup({ ...auth, operation: { kind: 'continue' } })
-    latch.release()
-    expect((await first).status).toBe(200)
-    expect(await (await second).json()).toEqual({ ok: true, done: true })
-    expect(s3.putObjectIfNewer).toHaveBeenCalledOnce()
+    const first = await service.backup({ ...auth, operation: { kind: 'continue' } })
+    const { id } = await first.json<{ id: string }>()
+    expect((await service.backup({ ...auth, operation: { kind: 'continue' } })).status).toBe(409)
+    expect((await service.backup({ ...auth, operation: { kind: 'finish', id, outcomes: [true] } })).ok).toBe(true)
+    expect(await (await service.backup({ ...auth, operation: { kind: 'continue' } })).json()).toEqual({ ok: true, done: true })
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
   })
 
-  it('orders reconciliation and target changes through the same queue', async () => {
+  it('blocks a target change until the browser acknowledges its transfer', async () => {
     const { auth, service } = await account()
-    const latch = barrier()
-    vi.mocked(s3.putObjectIfNewer).mockImplementationOnce(async () => { latch.enter(); await latch.gate })
-    const mirror = service.backup({ ...auth, operation: { kind: 'reconcile', date } })
-    await latch.entered
-    const settings = service.backup({ ...auth, operation: { kind: 'settings', config: { ...config, bucket: 'new-bucket' } } })
-    expect(files.get('s3_settings.json')).toEqual(config)
-    latch.release()
-    expect((await mirror).status).toBe(200)
-    expect((await settings).status).toBe(200)
+    const transfer = await service.backup({ ...auth, operation: { kind: 'reconcile', date } })
+    const change = () => service.backup({ ...auth, operation: { kind: 'settings', config: { ...config, bucket: 'new-bucket' } } })
+    expect((await change()).status).toBe(409)
+    const { id } = await transfer.json<{ id: string }>()
+    await service.backup({ ...auth, operation: { kind: 'finish', id, outcomes: [true] } })
+    expect((await change()).status).toBe(200)
     expect(files.get('s3_settings.json')).toEqual({ ...config, bucket: 'new-bucket' })
   })
 
@@ -93,7 +87,7 @@ describe('account backup coordination', () => {
     const otherId = `other-${auth.sessionId}`
     await createTestSession(otherId, (await getSession(auth.sessionId, env, auth.vaultKey))!, env)
     const latch = barrier()
-    vi.mocked(s3.putObjectIfNewer).mockImplementationOnce(async () => { latch.enter(); await latch.gate })
+    vi.mocked(drive.ensureFolder).mockImplementationOnce(async () => { latch.enter(); await latch.gate; return 'folder' })
     const first = service.backup({ ...auth, operation: { kind: 'reconcile', date } })
     await latch.entered
     const second = service.backup({ ...auth, sessionId: otherId, operation: { kind: 'reconcile', date } })
@@ -102,7 +96,7 @@ describe('account backup coordination', () => {
     latch.release()
     await first
     await rejected
-    expect(s3.putObjectIfNewer).toHaveBeenCalledOnce()
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
   })
 
   it('does not persist dates, text, or request credentials in DO storage', async () => {

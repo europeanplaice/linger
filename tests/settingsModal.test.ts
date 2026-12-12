@@ -1351,6 +1351,21 @@ test.describe('SettingsModal — mobile layout (≤480px)', () => {
 })
 
 test.describe('SettingsModal — S3 backup (advanced)', () => {
+  test.beforeEach(async ({ page }) => {
+    // Use deterministic probe responses for the form tests. Keep the actual
+    // settings/continuation module and test direct AWS I/O in s3Browser.
+    await page.route('**/src/api/s3Settings.ts', route => route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        export * from '/src/api/s3Settings.ts?real'
+        const probe = async (path, target) => (await fetch('/fixtures/s3/' + path, { method: 'POST', body: JSON.stringify(target) })).json()
+        export const testS3Settings = target => probe('test', target)
+        export const precheckS3Settings = target => probe('precheck', target)
+        export const listS3RestoreCandidates = async () => []
+      `,
+    }))
+  })
+
   type Page = import('@playwright/test').Page
   type S3SettingsPayload = {
     enabled: boolean
@@ -1385,11 +1400,11 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
         await route.fulfill({ json: {} })
       }
     })
-    await page.route('**/api/s3/test', async route => {
+    await page.route('**/fixtures/s3/test', async route => {
       opts.onTest?.(route.request().postDataJSON())
       await route.fulfill({ json: opts.testResult ?? { ok: true } })
     })
-    await page.route('**/api/s3/precheck', async route => {
+    await page.route('**/fixtures/s3/precheck', async route => {
       await route.fulfill({ json: opts.precheckResult ?? { ok: true, collisions: [] } })
     })
   }
@@ -1552,6 +1567,17 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
     expect(saveCount).toBe(0)
   })
 
+  test('blocks enabling a target if CORS prevents checking for collisions', async ({ page }) => {
+    await loadHarness(page)
+    let saves = 0
+    await routeS3(page, { precheckResult: { ok: false, error: 'Check S3 CORS' }, onSave: () => { saves++ } })
+    await render(page, { subview: 'S3 backup' })
+    await fillConnectionFields(page)
+    await page.getByRole('button', { name: 'Enable S3 backup', exact: true }).click()
+    await expect(page.getByText(/Check S3 CORS/)).toBeVisible()
+    expect(saves).toBe(0)
+  })
+
   test('does not re-run the overwrite precheck once backup is already enabled', async ({ page }) => {
     await loadHarness(page)
     let precheckCalled = false
@@ -1562,7 +1588,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
     })
     // Collisions here prove the precheck result is never consulted, not merely unfetched —
     // if Save wrongly ran the precheck, it would open the overwrite dialog instead of saving.
-    await page.route('**/api/s3/precheck', async route => {
+    await page.route('**/fixtures/s3/precheck', async route => {
       precheckCalled = true
       await route.fulfill({ json: { ok: true, collisions: ['should-not-be-checked.txt'] } })
     })
@@ -1602,6 +1628,7 @@ test.describe('SettingsModal — S3 backup (advanced)', () => {
     const config = { enabled: true, roleArn: 'arn:aws:iam::123456789012:role/x', bucket: 'old-bucket', region: 'us-east-1' }
     let changed = false
     let continued = 0
+    await page.route('**/fixtures/s3/precheck', route => route.fulfill({ json: { ok: true, collisions: [] } }))
     await page.route('**/api/s3/settings', async route => {
       if (route.request().method() === 'PUT') {
         changed = true

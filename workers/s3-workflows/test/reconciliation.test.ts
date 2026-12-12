@@ -57,21 +57,13 @@ beforeEach(() => {
 })
 
 describe('metadata-only reconciliation boundaries', () => {
-  it('mirrors with request credentials and records only encrypted per-date state', async () => {
+  it('rejects the retired mirror RPC even with valid request credentials', async () => {
     const { auth, index, service } = await seed()
-    vi.mocked(s3.assumeRoleWithWebIdentity).mockResolvedValue({ accessKeyId: 'key', secretAccessKey: 'secret', sessionToken: 'token', expiresAt: Date.now() + 600_000 })
     const input = { ...auth, date, accessToken: 'request-access', idToken: 'request-id', expiresAt: Date.now() + 600_000 }
-    expect(await service.mirrorEntryNow(input)).toEqual({ ok: true })
-    expect(s3.putObjectIfNewer).toHaveBeenCalledOnce()
-    expect(await index.getProtectedEntry(auth, date)).toMatchObject({ state: 'synced', driveVersion: '1', syncedVersion: '1' })
-    const stored = await runInDurableObject(index, (_instance: S3SyncIndex, state) => ({
-      entries: state.storage.sql.exec('SELECT * FROM entries').toArray(),
-      protected: state.storage.sql.exec('SELECT * FROM protected_entries').toArray(),
-    }))
-    expect(stored.entries).toEqual([])
-    expect(JSON.stringify(stored)).not.toContain(date)
-    expect(JSON.stringify(stored)).not.toContain(meta.id)
-    expect(JSON.stringify(stored)).not.toContain('request-access')
+    expect(await service.mirrorEntryNow(input)).toMatchObject({ ok: false })
+    expect(drive.getEntryContent).not.toHaveBeenCalled()
+    expect(s3.assumeRoleWithWebIdentity).not.toHaveBeenCalled()
+    expect(await index.getProtectedEntry(auth, date)).toBeNull()
   })
 
   it('refuses direct reconciliation without request-scoped credentials before Drive or S3 access', async () => {

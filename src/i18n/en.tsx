@@ -35,6 +35,7 @@ export const en = {
     diaryFolderShared: 'Your diary folder is shared in Google Drive. People with access to the folder may be able to read entries saved there.',
     diaryFolderSharingUnknown: 'Linger could not verify that your diary folder is private. Check its sharing settings in Google Drive.',
     deletionCancelled: 'A queued deletion was cancelled because the entry changed or could not be verified. Open the entry to review it.',
+    s3DeletionCancelled: 'A pending S3 deletion was cancelled because the backup could not be identified. Check your S3 bucket if needed.',
     queueStorageError: 'Pending changes could not be read or saved on this device. They may not sync. Keep this page open and check the account and available storage.',
     milestonesStorageError: 'Could not open or save milestones on this device. Your changes may not be saved. Keep this page open and check your passkey and storage.',
     milestonesSyncError: 'Could not sync milestones. Locally saved changes remain encrypted on this device. Check your connection and browser support, then sign in again.',

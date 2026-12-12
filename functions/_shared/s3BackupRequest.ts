@@ -7,7 +7,7 @@ type BackupContext = { data: Data; env: Env }
 // Every mutation enters the same account DO. Never fall back to uncoordinated
 // writes when the service is missing or fails.
 export async function forwardS3Backup(context: BackupContext, operation: S3BackupOperation): Promise<Response> {
-  const { session, sessionId, accessToken, idToken } = context.data
+  const { session, sessionId, accessToken } = context.data
   if (!session) return jsonResponse({ error: 'Unauthorized' }, 401)
   if (!session.user_id) return jsonResponse({ error: 'Please sign in again' }, 401)
   try {
@@ -15,7 +15,7 @@ export async function forwardS3Backup(context: BackupContext, operation: S3Backu
     if (!coordinator) return jsonResponse({ error: 'Backup coordinator unavailable' }, 503)
     return await coordinator.backup({
       sessionId, accountKey: session.user_id, vaultKey: session.vault_key,
-      accessToken, expiresAt: session.expires_at, idToken: idToken ?? session.id_token, operation,
+      accessToken, expiresAt: session.expires_at, operation,
     })
   } catch {
     return jsonResponse({ error: 'Backup coordinator unavailable' }, 503)

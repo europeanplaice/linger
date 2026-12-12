@@ -80,3 +80,15 @@ resource "aws_s3_bucket_policy" "diary_tls_only" {
   bucket = aws_s3_bucket.diary.id
   policy = data.aws_iam_policy_document.diary_tls_only.json
 }
+
+resource "aws_s3_bucket_cors_configuration" "diary" {
+  bucket = aws_s3_bucket.diary.id
+
+  cors_rule {
+    allowed_origins = var.linger_origins
+    allowed_methods = ["GET", "HEAD", "PUT", "DELETE"]
+    allowed_headers = ["Authorization", "Content-Type", "If-Match", "If-None-Match", "x-amz-*"]
+    expose_headers  = ["ETag", "x-amz-meta-linger-version", "x-amz-meta-linger-file-id"]
+    max_age_seconds = 600
+  }
+}

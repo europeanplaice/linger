@@ -14,7 +14,7 @@ export interface UseS3BackfillResult {
   lastSyncErrorAt: string | null
   backfillActive: boolean
   // Called right after a first-time-enable save, a failed-entries retry, or a full
-  // resync kicks off a server-side backfill — starts polling immediately instead of
+  // resync kicks off a browser backfill — starts polling immediately instead of
   // waiting for the next scheduled settings load to notice the new progress record.
   startBackfill: () => void
   applySocketProgress: (progress: BackfillProgress | null, lastSyncError?: string | null, lastSyncErrorAt?: string | null) => void
@@ -22,8 +22,8 @@ export interface UseS3BackfillResult {
   settingsRevision: number
 }
 
-// Drives S3 backfill progress from the open page. Each bounded chunk receives the
-// current in-memory Google credentials from this tab; closing/reloading the page
+// Drives S3 backfill progress from the open page. The tab exchanges its ID
+// token directly with STS for each batch; closing/reloading the page
 // pauses the run until the user signs in again.
 export function useS3Backfill(isSignedIn: boolean, onTokenExpired?: () => void, tokenExpired = false, socketConnected = false): UseS3BackfillResult {
   const [backfillProgress, setBackfillProgress] = useState<BackfillProgress | null>(null)

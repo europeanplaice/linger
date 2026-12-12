@@ -57,7 +57,7 @@
     Linger is a personal diary web app. Your Google Drive is the primary store for diary entries.
     Linger's Cloudflare backend handles sign-in and coordinates diary saves. Your browser sends and
     receives diary text directly from Google Drive during ordinary saves and reads.
-    If you enable the optional S3 backup, Linger also sends diary files to the S3 bucket you
+    If you enable the optional S3 backup, your browser sends diary files directly to the S3 bucket you
     configure in your own AWS account.
   </p>
   <p>
@@ -103,8 +103,9 @@
   <p>
     Linger runs on Cloudflare Pages and Workers. When you read or save an entry, your browser
     transfers the entry text directly to or from Google Drive. The backend processes account
-    information, file metadata, and upload coordination requests. It also handles entry text
-    during S3 backup and restore, and for compatibility requests from older clients.
+    information, file metadata, and upload coordination requests. Your browser transfers
+    diary text directly between Drive and S3 during backup and restore. The backend coordinates
+    backup dates, target settings and progress.
   </p>
   <p>
     Linger checks whether your diary folder is shared before connecting to an existing folder
@@ -113,8 +114,8 @@
     worker keeps the shared content in memory and passes it to the editor for your confirmation.
   </p>
   <p>
-    Linger processes diary text, Google OAuth credentials, and AWS temporary credentials in memory
-    for the operation that needs them. A Google refresh token is encrypted with the
+    Your browser holds temporary AWS credentials in memory for each operation.
+    The backend processes Google OAuth credentials in request memory. A Google refresh token is encrypted with the
     passkey-protected account key and saved in D1. Plaintext credentials are not intentionally
     saved to databases, KV, Durable Object storage, Workflow state, logs, or server-side caches. Google Drive
     and your optional S3 bucket store the diary files you choose to save. OAuth state is temporarily
@@ -207,7 +208,7 @@
   <ul>
     <li>Encrypted account metadata and a Google refresh credential in Cloudflare D1. The stored data alone does not reveal the credential or authorize Drive access.</li>
     <li>Diary entries and milestones available to Linger under your Google Drive authorization. The backend receives tokens transiently during authorized operations. An administrator who changes deployed code could use those tokens to access diary files or capture content in the browser.</li>
-    <li>If you enable S3 backup, the configured bucket's contents within the permissions of your AWS IAM role during authorized operations. Linger uses temporary credentials in request memory to mirror and restore entries.</li>
+    <li>If you enable S3 backup, the configured bucket's contents within the permissions of your AWS IAM role during authorized operations. An administrator who changes the deployed code could capture the temporary credentials in your browser or use the Google identity token during sign-in.</li>
     <li>Operational records available in Cloudflare, such as sync status, entry dates and versions, backfill progress, and service logs or error details.</li>
   </ul>
   <h3>Information the current backend does not receive or grant general access to</h3>
@@ -227,14 +228,15 @@
   <h2>6. Optional AWS S3 Backup</h2>
   <p>
     S3 backup is off unless you configure and enable it in Settings. You provide an AWS IAM role,
-    bucket, and region. Linger stores those settings in your Google Drive and uses your Google
-    sign-in identity to request temporary AWS credentials from AWS Security Token Service. When
+    bucket, and region. Linger stores those settings in your Google Drive. Your browser sends
+    your Google ID token directly to AWS Security Token Service for temporary AWS credentials. When
     backup is enabled, Linger backfills existing Drive entries and mirrors later saves and deletions
     to the configured bucket. The backup covers diary entries, not milestones or other app settings.
     Diary text and entry dates are sent to that bucket; AWS also receives
     the identity token used to assume the role and the requests needed to write the objects. Linger
     does not ask you for long-term AWS access keys. Backup work advances while the app is open
-    and authorized; credentials are not saved in durable background jobs.
+    and authorized. Encrypted retry records on this device let the browser resume interrupted
+    transfers. AWS credentials are never included in those records.
   </p>
   <p>
     The bucket is in your AWS account and its permissions, region, versioning, lifecycle, and other

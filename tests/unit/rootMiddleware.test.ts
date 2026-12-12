@@ -89,3 +89,13 @@ describe('root CSP nonce middleware', () => {
     expect(res.headers.get('Content-Security-Policy')).toBe(existingCsp)
   })
 })
+
+it('restricts regional AWS connections to STS and bucket endpoints', async () => {
+  const response = htmlResponse({ headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': CSP + "; connect-src 'self'" } })
+  const res = await onRequest(makeContext(response) as never)
+  const policy = res.headers.get('Content-Security-Policy')
+  expect(policy).toContain('https://sts.ap-northeast-1.amazonaws.com')
+  expect(policy).toContain('https://*.s3.ap-northeast-1.amazonaws.com')
+  expect(policy).not.toContain('https://*.amazonaws.com')
+  expect(scriptSrc(policy)).not.toContain('amazonaws')
+})

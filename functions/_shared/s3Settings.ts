@@ -1,8 +1,6 @@
 import type { Env, SessionData } from './session'
-import { forwardS3Backup } from './s3BackupRequest'
-import { getValidIdToken, saveSession } from './session'
-import { ensureFolder, findJsonFile, readJsonFile, writeJsonFile, listEntries, getEntryContent, getEntryMeta, findCurrentEntryMeta, DriveError } from './drive'
-import { assumeRoleWithWebIdentity, putObjectIfNewer, deleteObject, describeError, S3Error, type AssumedCredentials } from './s3'
+import { saveSession } from './session'
+import { ensureFolder, findJsonFile, readJsonFile, writeJsonFile, getEntryMeta, DriveError } from './drive'
 
 export const S3_SETTINGS_FILE_NAME = 's3_settings.json'
 // Sync status (lastSyncError*/backfillProgress) lives in its own file, separate from
@@ -25,46 +23,19 @@ export const S3_REGION_RE = /^[a-z]{2}-[a-z]+-\d$/
 // while saving a Drive files.list call on nearly every save/delete for Drive-only users.
 export const S3_SETTINGS_NEGATIVE_CACHE_MS = 5 * 60 * 1000
 
-// Progress of the one-time initial backfill (or a subsequent retry of just its
-// failed entries — see backfillAllEntries's `onlyDates` param). `failed` holds
-// the dates that errored on this run; `finishedAt` is absent while still running.
-// `remaining` is this run's exact target scope minus whatever's been attempted so
-// far — the sole source of truth for what a continuation chunk should cover. It's
-// tracked explicitly (rather than derived from a Drive listing position/count) so
-// entries added or removed mid-run can't shift a positional cursor and silently
-// skip a date — see backfillAllEntries. Absent on records written before this field
-// existed; api/s3/backfill-continue.ts treats that as unsafe to resume by position.
+// Exact scope is persisted in Drive. A listing offset would skip or repeat
+// entries when the user creates or removes a file during an interrupted run.
 export interface BackfillProgress {
   total: number
   done: number
   failed: string[]
   remaining?: string[]
-  finishedAt?: string // ISO timestamp
-  // Stamped fresh on every write (see writeBackfillProgress/finishBackfill) — lets
-  // isBackfillRunActive tell a genuinely still-running run from one that was
-  // orphaned mid-flight (e.g. the isolate driving it died, or the client that would
-  // have kept polling backfill-continue.ts never came back) and would otherwise
-  // block every future resync/retry with "already running" forever, since nothing
-  // else ever sets finishedAt on an abandoned run. Absent on records written before
-  // this field existed — treated as stale, same as any other unwritten value.
-  updatedAt?: string // ISO timestamp
+  finishedAt?: string
+  updatedAt?: string
 }
 
-// How long a backfillProgress with no finishedAt is still trusted to mean "genuinely
-// still running" before the resync/retry/migrate guards below treat it as abandoned
-// and allow a new run to start. Comfortably longer than one chunk should ever take
-// (backfillAllEntries's own chunk size is tuned to finish well within a single
-// invocation's timeout — see its chunkSize doc comment) so a run that's actually
-// still healthy is never second-guessed, while a truly orphaned one doesn't block
-// every future attempt indefinitely.
 const STALE_BACKFILL_MS = 10 * 60 * 1000
 
-// Whether `progress` represents a chunked run a new resync/retry/migrate-resync must
-// not be started alongside (see backfill-retry.ts's original guard for why: two runs
-// sharing this same total/done/remaining/finishedAt bookkeeping race, and whichever
-// finishes its own scope first truncates the other). A run with no recent write is
-// treated as abandoned rather than active, so an orphaned run can never permanently
-// block every future attempt.
 export function isBackfillRunActive(progress: BackfillProgress | undefined): boolean {
   if (!progress || progress.finishedAt) return false
   if (!progress.updatedAt) return false
@@ -276,18 +247,7 @@ export async function loadS3SettingsRecord(token: string, sessionId: string, ses
 
 export async function getS3Settings(token: string, sessionId: string, session: SessionData, env: Env): Promise<S3Settings | null> {
   const record = await loadS3SettingsRecord(token, sessionId, session, env)
-  return record ? { ...record.config, ...record.status } : null
-}
-
-// STS credentials are request-local and discarded when the current operation ends.
-export async function getAssumedCredentials(
-  idToken: string, _sessionId: string, _session: SessionData, _env: Env, config: Pick<S3Config, "roleArn" | "region">,
-): Promise<AssumedCredentials> {
-  return assumeRoleWithWebIdentity(idToken, config.roleArn, config.region)
-}
-
-export function entryKey(date: string): string {
-  return `diary-${date}.txt`
+  return record ? { ...record.status, ...record.config } : null
 }
 
 // All status mutations run in the account coordinator. Re-read to preserve
@@ -308,13 +268,7 @@ async function withFreshS3Status(
   record.status = updated
 }
 
-// `date` is the specific date this failure occurred for, when there is one
-// (mirrorEntrySave/mirrorEntryDelete/resyncSingleEntry all operate on exactly one
-// date); absent for a run-level failure not tied to any single date
-// (backfillAllEntries's own top-level catch-all). Compares both date *and*
-// message for the dedup check — comparing message alone would let an identical
-// error recurring for a *different* date silently keep lastSyncErrorDate
-// pointing at the first, stale date instead of updating it.
+// Deduplicate only failures for the same date.
 async function recordMirrorFailure(token: string, record: S3SettingsRecord, message: string, date?: string): Promise<void> {
   if (record.status.lastSyncError === message && record.status.lastSyncErrorDate === date) return
   await withFreshS3Status(token, record, current => {
@@ -341,64 +295,6 @@ async function recordMirrorSuccess(token: string, record: S3SettingsRecord, date
   })
 }
 
-// Hints supplied by a completed save/delete may already be stale by the time
-// its background task runs. Only pass the date; the coordinator reads Drive's
-// current identity, content and version immediately before touching S3.
-export async function mirrorEntrySave(
-  accessToken: string, sessionId: string, session: SessionData, env: Env,
-  date: string, _content: string, _fileId: string, _driveVersion?: string,
-): Promise<void> {
-  await mirrorCurrentEntry(accessToken, sessionId, session, env, date)
-}
-
-export async function mirrorEntryDelete(
-  accessToken: string, sessionId: string, session: SessionData, env: Env, date: string,
-): Promise<void> {
-  await mirrorCurrentEntry(accessToken, sessionId, session, env, date)
-}
-
-export async function mirrorCurrentEntry(accessToken: string, sessionId: string, session: SessionData, env: Env, date: string): Promise<void> {
-  const response = await forwardS3Backup({ env, data: { accessToken, sessionId, session } }, { kind: 'reconcile', date })
-  if (!response.ok) console.error('S3 reconciliation deferred; retry from the open application')
-}
-
-// The caller holds the account's S3 queue. Drive can still change during remote
-// I/O, so reconcile again after every mutation until identity and version agree.
-// An ambiguous Drive failure never authorizes deleting a backup.
-export async function reconcileS3Entry(
-  token: string, sessionId: string, session: SessionData, env: Env,
-  config: S3Config, creds: AssumedCredentials, date: string,
-): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const meta = await findCurrentEntryMeta(token, sessionId, session, env, date)
-    if (!meta) {
-      await deleteObject(creds, config.bucket, config.region, entryKey(date))
-      if (await findCurrentEntryMeta(token, sessionId, session, env, date)) continue
-      return
-    }
-    if (!meta.version) throw new Error('Drive version unavailable')
-    let content: string
-    try { content = (await getEntryContent(token, meta.id, date)).content }
-    catch (error) {
-      if (error instanceof DriveError && error.status === 404) continue
-      throw error
-    }
-    await putObjectIfNewer(creds, config.bucket, config.region, entryKey(date), content, meta.version, undefined, { fileId: meta.id })
-    const current = await findCurrentEntryMeta(token, sessionId, session, env, date)
-    if (current?.id === meta.id && current.version === meta.version) return
-  }
-  throw new S3Error(409, 'Drive entry changed during S3 reconciliation')
-}
-
-// Additively removes `date` from backfillProgress.failed on a successful
-// resyncSingleEntry — the only write resyncSingleEntry is allowed to make to
-// backfillProgress. Never touches total/done/remaining/finishedAt: those belong
-// exclusively to the chunked run that's actually tracking them (backfillAllEntries,
-// driven by settings.ts/resync.ts/backfill-retry.ts/backfill-continue.ts), and a run
-// can be genuinely in flight at the same moment a user retries an unrelated single
-// entry from its badge. Only a run that's already finished, with nothing else still
-// outstanding, is fully cleared here — the same terminal state finishBackfill leaves
-// behind when every entry succeeds.
 async function clearBackfillFailedDate(token: string, record: S3SettingsRecord, date: string): Promise<void> {
   if (!record.status.backfillProgress?.failed.includes(date)) return // nothing recorded to clear
   await withFreshS3Status(token, record, current => {
@@ -416,52 +312,13 @@ async function clearBackfillFailedDate(token: string, record: S3SettingsRecord, 
   })
 }
 
-// Re-mirrors exactly one date — the tap-to-retry action on a single entry's sync
-// badge (see api/s3/entry-resync.ts), once entry-status has given up waiting
-// and reported 'unconfirmed'/'failed'. Deliberately does *not* reuse
-// backfillAllEntries: that function's chunk/finish bookkeeping (total/done/remaining/
-// finishedAt) belongs to whichever chunked run is actually driving it, and this is
-// never one — it's a single ad hoc mirror that can happen at any moment, including
-// while a real chunked backfill/resync is mid-flight. Reusing backfillAllEntries here
-// previously let a single-date retry stamp finishedAt over — and silently truncate —
-// a genuinely in-progress account-wide run. Never throws; failures are recorded via
-// recordMirrorFailure same as mirrorEntrySave, and reported back to the caller so the
-// HTTP response can reflect them.
-export async function resyncSingleEntry(
-  accessToken: string,
-  sessionId: string,
-  session: SessionData,
-  env: Env,
-  record: S3SettingsRecord,
-  date: string,
-): Promise<{ ok: boolean; error?: string }> {
-  try {
-    const idToken = await getValidIdToken(sessionId, session, env)
-    if (!idToken) throw new Error('No Google ID token in this session — sign out and sign in again')
-
-    const creds = await getAssumedCredentials(idToken, sessionId, session, env, record.config)
-    await reconcileS3Entry(accessToken, sessionId, session, env, record.config, creds, date)
-    await clearBackfillFailedDate(accessToken, record, date)
-    await recordMirrorSuccess(accessToken, record, date)
-    return { ok: true }
-  } catch (e) {
-    console.error('s3Settings.ts: resyncSingleEntry failed')
-    const message = describeError(e)
-    await recordMirrorFailure(accessToken, record, message, date)
-    return { ok: false, error: message }
-  }
+export async function recordBrowserResult(token: string, record: S3SettingsRecord, date: string, ok: boolean) {
+  if (!ok) return recordMirrorFailure(token, record, 'S3 backup failed', date)
+  await recordMirrorSuccess(token, record, date)
+  await clearBackfillFailedDate(token, record, date)
 }
 
-// Diary filenames only ever look like diary-YYYY-MM-DD.txt (legacy .md files are migrated
-// to .txt long before this can run); anything else in the folder (e.g. s3_settings.json,
-// s3_sync_status.json, milestones.json) is skipped.
 export const DIARY_FILENAME_RE = /^diary-(\d{4}-\d{2}-\d{2})\.txt$/
-
-// How often (at most) backfill progress is written back to Drive while running — writing
-// on every single entry would multiply Drive API calls for large diaries; this keeps the
-// UI's polling reasonably fresh without that cost. The final state is always written
-// regardless of this throttle.
-const BACKFILL_PROGRESS_WRITE_INTERVAL_MS = 2000
 
 export async function writeBackfillProgress(token: string, record: S3SettingsRecord, progress: BackfillProgress): Promise<void> {
   await withFreshS3Status(token, record, current => ({ ...current, backfillProgress: { ...progress, updatedAt: new Date().toISOString() } }))
@@ -490,100 +347,4 @@ export async function finishBackfill(token: string, record: S3SettingsRecord, to
       lastSyncErrorAt: finishedAt,
     }
   })
-}
-
-// Mirrors existing entries to S3: the first time backup is enabled (without this, only
-// entries saved/deleted after enabling would ever reach the bucket, silently leaving prior
-// history un-backed-up despite the feature being labeled a "backup"); a retry of just the
-// entries a previous run failed on, when `onlyDates` is given (see api/s3/backfill-retry.ts);
-// or a full resync of every entry regardless of prior failures (api/s3/resync.ts) — safe to
-// run any time since putObjectIfNewer no-ops anything already at least as new as Drive.
-// `runLabel` only affects the wording of any recorded lastSyncError/backfillProgress message.
-// Never throws. A per-entry failure (transient network/S3/Drive hiccup) is recorded and
-// skipped rather than aborting the rest of the run; progress and the resulting failed-dates
-// list are persisted so the UI can show and retry them.
-//
-// `chunkSize` limits how many entries are processed per invocation. Cloudflare Pages
-// Functions have a wall-clock timeout, so processing hundreds of entries sequentially
-// in a single waitUntil call would be killed mid-backfill. The caller (typically
-// backfill-continue.ts) passes only the remaining dates via `onlyDates` and a modest
-// `chunkSize` so each invocation completes well within the timeout. Progress is
-// cumulative across chunks (total/done carry over from prior runs).
-export async function backfillAllEntries(
-  accessToken: string,
-  sessionId: string,
-  session: SessionData,
-  env: Env,
-  record: S3SettingsRecord,
-  onlyDates?: string[],
-  runLabel = 'Initial backfill',
-  chunkSize?: number,
-): Promise<void> {
-  try {
-    const idToken = await getValidIdToken(sessionId, session, env)
-    if (!idToken) throw new Error('No Google ID token in this session — sign out and sign in again')
-
-    const creds = await getAssumedCredentials(idToken, sessionId, session, env, record.config)
-    // Looked up by date (never by array position) below, so an entry added or removed
-    // elsewhere in the account between chunks can't shift which dates this chunk covers.
-    const driveByDate = new Map(
-      (await listEntries(accessToken, sessionId, session, env))
-        .map(meta => ({ meta, date: meta.name.match(DIARY_FILENAME_RE)?.[1] }))
-        .filter((e): e is { meta: typeof e.meta; date: string } => !!e.date)
-        .map(e => [e.date, e.meta] as const),
-    )
-
-    // Carry over cumulative progress from prior chunks so total/done are accurate
-    // across multiple invocations. When onlyDates is unset (full resync / initial
-    // backfill) we always start from zero — the caller wants to re-check every
-    // entry, so carrying over a stale `done` from a previous run would let the
-    // counter race ahead of the actual work and cause finishBackfill to fire
-    // prematurely (or a later parallel chunk to overwrite a higher done with a
-    // lower value, making the progress bar jump backwards).
-    const existingProgress = record.status.backfillProgress
-    const freshStart = !onlyDates
-    // `scope` is this run's exact target date list, established once (a fresh run's
-    // scope is every diary date that currently exists; a scoped/continuing run's
-    // scope is exactly what the caller passed — backfill-continue.ts passes
-    // `backfillProgress.remaining` verbatim, retry.ts/migrate.ts their own explicit
-    // target list) and never re-derived from a re-listed Drive folder's order/count.
-    const scope = freshStart ? [...driveByDate.keys()] : onlyDates
-    const totalAll = freshStart ? scope.length : (existingProgress?.total ?? scope.length)
-    const baseDone = freshStart ? 0 : (existingProgress?.done ?? 0)
-    const existingFailed = freshStart ? [] : (existingProgress?.failed ?? [])
-
-    const chunkTargets = chunkSize ? scope.slice(0, chunkSize) : scope
-    const newRemaining = chunkSize ? scope.slice(chunkSize) : []
-
-    const failed: string[] = [...existingFailed]
-    let done = baseDone
-    // Persist the entire scope before any remote work; interruption before the
-    // first entry is just as resumable as interruption in the middle of a chunk.
-    await writeBackfillProgress(accessToken, record, { total: totalAll, done, failed: [...failed], remaining: [...scope] })
-    let lastProgressWriteAt = Date.now()
-    for (const [i, date] of chunkTargets.entries()) {
-      try {
-        await reconcileS3Entry(accessToken, sessionId, session, env, record.config, creds, date)
-        const failedIdx = failed.indexOf(date)
-        if (failedIdx !== -1) failed.splice(failedIdx, 1)
-      } catch {
-        console.error('s3Settings.ts: backfill failed')
-        if (!failed.includes(date)) failed.push(date)
-      }
-      done += 1
-      const now = Date.now()
-      const isLastInChunk = i === chunkTargets.length - 1
-      if (now - lastProgressWriteAt >= BACKFILL_PROGRESS_WRITE_INTERVAL_MS || isLastInChunk) {
-        lastProgressWriteAt = now
-        await writeBackfillProgress(accessToken, record, { total: totalAll, done, failed: [...failed], remaining: scope.slice(i + 1) })
-      }
-    }
-    // Only finalise once this run's whole scope has been attempted across all chunks.
-    if (newRemaining.length === 0) {
-      await finishBackfill(accessToken, record, totalAll, failed, runLabel)
-    }
-  } catch (e) {
-    console.error('s3Settings.ts: backfillAllEntries failed')
-    await recordMirrorFailure(accessToken, record, `${runLabel} failed: ${describeError(e)}`)
-  }
 }

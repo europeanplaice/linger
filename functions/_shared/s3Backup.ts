@@ -3,7 +3,7 @@ import { jsonResponse, saveSession } from './session'
 import { ensureFolder, listEntries, writeJsonFile } from './drive'
 import {
   DIARY_FILENAME_RE, S3_SETTINGS_FILE_NAME, finishBackfill, isBackfillRunActive,
-  isValidS3Settings, loadS3SettingsRecord, backfillAllEntries, resyncSingleEntry,
+  isValidS3Settings, loadS3SettingsRecord, recordBrowserResult,
   writeBackfillProgress, type S3SettingsRecord,
 } from './s3Settings'
 import type { S3BackupOperation } from './s3Workflow'
@@ -42,10 +42,32 @@ async function beginBackfill(token: string, sessionId: string, session: SessionD
   if (!remaining.length) await finishBackfill(token, record, 0, [], 'Backfill')
 }
 
-// Called with a fresh, authorized session *inside* S3SyncIndex's serial queue.
-// Progress remains in the user's Drive. No dates or credentials are persisted
-// in the coordinator's own storage.
-export async function executeS3Backup(token: string, sessionId: string, session: SessionData, env: Env, operation: S3BackupOperation): Promise<Response> {
+// Bind acknowledgements to the exact target and chunk reserved by this account.
+// The coordinator stores only the encrypted lease, never a token or diary text.
+export interface BrowserTransfer {
+  id: string
+  expiresAt: number
+  folderId: string
+  config: S3SettingsRecord['config']
+  dates: string[]
+  checkpoint?: { done: number; updatedAt?: string }
+}
+
+export interface TransferStore {
+  read(): Promise<BrowserTransfer | null>
+  write(value: BrowserTransfer | null): Promise<void>
+}
+
+export async function executeS3Backup(token: string, sessionId: string, session: SessionData, env: Env, operation: S3BackupOperation, store: TransferStore): Promise<Response> {
+  const lease = await store.read()
+  const active = lease && lease.expiresAt > Date.now()
+  if (operation.kind === 'finish') {
+    if (!active || operation.id !== lease.id || operation.outcomes.length !== lease.dates.length) {
+      return jsonResponse({ error: 'Stale S3 transfer' }, 409)
+    }
+  } else if (active) {
+    return jsonResponse({ error: 'Another browser is syncing' }, 409)
+  }
   if (operation.kind === 'start' && operation.dates?.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date))) {
     return jsonResponse({ error: 'Invalid date' }, 400)
   }
@@ -82,20 +104,44 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     return jsonResponse(meta)
   }
   if (!record) {
-    if (operation.kind === 'reconcile') return jsonResponse({ ok: true })
+    if (operation.kind === 'reconcile') return jsonResponse({ disabled: true })
     return jsonResponse({ error: 'S3 backup is not configured' }, 400)
   }
   if (!record.config.enabled) {
-    if (operation.kind === 'reconcile') return jsonResponse({ ok: true })
+    if (operation.kind === 'reconcile') return jsonResponse({ disabled: true })
     return jsonResponse({ error: 'S3 backup is not enabled' }, 400)
   }
-  if (operation.kind === 'reconcile') {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(operation.date)) return jsonResponse({ error: 'Invalid date' }, 400)
-    const result = await resyncSingleEntry(token, sessionId, session, env, record, operation.date)
-    await emitDiaryEvent(env, session.user_id, { type: 'S3_STATUS_UPDATED', date: operation.date })
-    return jsonResponse(result, result.ok ? 200 : 502)
-  }
   const progress = record.status.backfillProgress
+  if (operation.kind === 'finish') {
+    if (!lease || lease.folderId !== record.folderId || lease.config.bucket !== record.config.bucket ||
+        lease.config.roleArn !== record.config.roleArn || lease.config.region !== record.config.region) {
+      return jsonResponse({ error: 'S3 target changed' }, 409)
+    }
+    if (lease.checkpoint) {
+      if (!progress?.remaining || progress.finishedAt || progress.done !== lease.checkpoint.done ||
+          progress.updatedAt !== lease.checkpoint.updatedAt || lease.dates.some((d, i) => progress.remaining?.[i] !== d)) {
+        return jsonResponse({ error: 'S3 progress changed' }, 409)
+      }
+      const remaining = progress.remaining.slice(lease.dates.length)
+      const failed = [...progress.failed, ...lease.dates.filter((_, i) => !operation.outcomes[i])]
+      if (!remaining.length) await finishBackfill(token, record, progress.total, failed, 'Backfill')
+      else await writeBackfillProgress(token, record, { ...progress, remaining, failed, done: progress.done + lease.dates.length })
+      await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
+    } else {
+      const date = lease.dates[0]
+      await recordBrowserResult(token, record, date, operation.outcomes[0])
+      await emitDiaryEvent(env, session.user_id, { type: 'S3_STATUS_UPDATED', date })
+    }
+    await store.write(null)
+    return jsonResponse({ ok: true })
+  }
+  const reserve = async (dates: string[], checkpoint?: BrowserTransfer['checkpoint']) => {
+    if (dates.some(date => !/^\d{4}-\d{2}-\d{2}$/.test(date))) return jsonResponse({ error: 'Invalid backup date' }, 400)
+    const transfer = { id: crypto.randomUUID(), config: record.config, folderId: record.folderId, dates, expiresAt: Date.now() + 120_000, checkpoint }
+    await store.write(transfer)
+    return jsonResponse(transfer)
+  }
+  if (operation.kind === 'reconcile') return reserve([operation.date])
   if (operation.kind === 'continue') {
     if (!progress || progress.finishedAt) return jsonResponse({ ok: true, done: true })
     if (operation.checkpoint && (progress.done !== operation.checkpoint.done || progress.updatedAt !== operation.checkpoint.updatedAt)) {
@@ -108,7 +154,7 @@ export async function executeS3Backup(token: string, sessionId: string, session:
     } else if (!progress.remaining.length) {
       await finishBackfill(token, record, progress.total, progress.failed, 'Backfill')
     } else {
-      await backfillAllEntries(token, sessionId, session, env, record, progress.remaining, 'Backfill', 20)
+      return reserve(progress.remaining.slice(0, 6), { done: progress.done, updatedAt: progress.updatedAt })
     }
     await emitDiaryEvent(env, session.user_id, backfillProgressEvent(record))
     return jsonResponse({ ok: true, remaining: record.status.backfillProgress?.remaining?.length ?? 0 })
