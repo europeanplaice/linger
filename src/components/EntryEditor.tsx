@@ -2933,11 +2933,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   }, [cancelDayNavLongPress, reducedMotion])
 
   const handleSwipeDragEnd = useCallback(({ committed }: { committed: boolean }) => {
-    // Vibrate on release, not at threshold crossing: a mid-drag tick is
-    // masked by the moving finger, so fast swipes felt like no vibration.
     if (committed) {
       pendingSwipeCommitRef.current = true
-      haptics.tap()
     } else if (!reducedMotion) {
       triggerDateTransitionMask()
     }
@@ -2968,10 +2965,11 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // goes through the same onPrevDay/onNextDay path as the buttons, so the
   // unsaved-changes guard and the directional slide animation apply unchanged.
   const swipeNavHandlers = useMemo(() => ({
-    onSwipeLeft: onNextDay,
-    onSwipeRight: onPrevDay,
-    onDeepSwipeLeft: deepNextDate ? () => onSelectDate(deepNextDate) : undefined,
-    onDeepSwipeRight: deepPrevDate ? () => onSelectDate(deepPrevDate) : undefined,
+    // Choose the pulse on release, once the actual destination is known.
+    onSwipeLeft: () => { haptics.tap(); onNextDay() },
+    onSwipeRight: () => { haptics.tap(); onPrevDay() },
+    onDeepSwipeLeft: deepNextDate ? () => { haptics.jump(); onSelectDate(deepNextDate) } : undefined,
+    onDeepSwipeRight: deepPrevDate ? () => { haptics.jump(); onSelectDate(deepPrevDate) } : undefined,
     disabled: swipeDisabled,
     allowEdgeSwipe: true,
     onDragMove: handleSwipeDragMove,

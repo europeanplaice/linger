@@ -4367,19 +4367,19 @@ test.describe('EntryEditor — swipe day navigation', () => {
   // useSwipeNav unit tests; these verify the wiring to onPrevDay/onNextDay.
   async function dispatchTouchSequence(
     page: import('@playwright/test').Page,
-    steps: { type: string; x: number; y: number }[],
+    steps: { type: string; x: number; y: number; timeStamp?: number }[],
     selector = 'textarea.editor-textarea',
   ) {
-    await page.evaluate(({ steps, selector }) => {
-      const el = document.querySelector(selector)!
+    await page.locator(selector).evaluate((el, steps) => {
       for (const s of steps) {
         const e = new Event(s.type, { bubbles: true })
+        if (s.timeStamp !== undefined) Object.defineProperty(e, 'timeStamp', { value: s.timeStamp })
         const point = { clientX: s.x, clientY: s.y }
         Object.defineProperty(e, 'touches', { value: s.type === 'touchend' ? [] : [point] })
         Object.defineProperty(e, 'changedTouches', { value: [point] })
         el.dispatchEvent(e)
       }
-    }, { steps, selector })
+    }, steps)
   }
 
   for (const [width, s3BackupEnabled] of [[350, true], [390, false]] as const) {
@@ -4475,7 +4475,7 @@ test.describe('EntryEditor — swipe day navigation', () => {
     expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
   })
 
-  test('vibrates once on swipe release, not mid-drag or on cancelled drags', async ({ page }) => {
+  async function recordVibrations(page: import('@playwright/test').Page) {
     await page.addInitScript(() => {
       const w = window as unknown as { __vibrations: unknown[] }
       w.__vibrations = []
@@ -4484,9 +4484,13 @@ test.describe('EntryEditor — swipe day navigation', () => {
         value: (pattern: unknown) => { w.__vibrations.push(pattern); return true },
       })
     })
+    return () => page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)
+  }
+
+  test('vibrates once on swipe release, not mid-drag or on cancelled drags', async ({ page }) => {
+    const vibrations = await recordVibrations(page)
     await loadHarness(page)
     await renderEditor(page, { initialContent: 'hello', version: '1' })
-    const vibrations = () => page.evaluate(() => (window as unknown as { __vibrations: unknown[] }).__vibrations)
 
     // Drag right past the threshold and hold: no vibration until release.
     await dispatchTouchSequence(page, [
@@ -4509,6 +4513,60 @@ test.describe('EntryEditor — swipe day navigation', () => {
     ])
     await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
     expect(await vibrations()).toEqual([20])
+  })
+
+  test('deep swipe vibrates twice only when jumping over empty days', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const vibrations = await recordVibrations(page)
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-10',
+      initialContent: 'hello',
+      version: '1',
+      knownDates: ['2026-05-01', '2026-05-10', '2026-05-11'],
+      diaryListLoaded: true,
+    })
+
+    const dragBody = (startX: number, endX: number) => dispatchTouchSequence(page, [
+      { type: 'touchstart', x: startX, y: 240, timeStamp: 0 },
+      { type: 'touchmove', x: endX, y: 240, timeStamp: 180 },
+    ])
+    const releaseBody = (x: number) => dispatchTouchSequence(page, [
+      { type: 'touchend', x, y: 240, timeStamp: 200 },
+    ])
+
+    // Right swipe (prev): 2026-05-09 has no entry -> deep swipe to 2026-05-01
+    await dragBody(100, 260)
+    const peek = page.locator('.editor-swipe-peek')
+    await expect(peek).toHaveClass(/is-deep-reached/)
+    await expect(peek).toContainText('May 1')
+    expect(await vibrations()).toEqual([])
+    await releaseBody(260)
+    expect(await vibrations()).toEqual([[15, 50, 15]])
+
+    await expect.poll(() => page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual(['2026-05-01'])
+    expect(await page.evaluate(() => window.editorHarness.prevDayCount())).toBe(0)
+
+    // Left swipe (next): 2026-05-11 already has an entry -> normal next-day swipe
+    await dragBody(300, 140)
+    await expect(peek).toHaveClass(/is-reached/)
+    await expect(peek).not.toHaveClass(/is-deep-reached/)
+    await releaseBody(140)
+
+    await expect.poll(() => page.evaluate(() => window.editorHarness.nextDayCount())).toBe(1)
+    expect(await vibrations()).toEqual([[15, 50, 15], 20])
+
+    // One skipped day gives the same pulse as a longer jump. Pulling back cancels it.
+    await page.evaluate(() => window.editorHarness.setKnownDates(['2026-05-10', '2026-05-12']))
+    await dragBody(300, 140)
+    await expect(peek).toHaveClass(/is-deep-reached/)
+    await releaseBody(240)
+    expect(await vibrations()).toEqual([[15, 50, 15], 20])
+
+    await dragBody(300, 140)
+    await releaseBody(140)
+    expect(await page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual(['2026-05-01', '2026-05-12'])
+    expect(await vibrations()).toEqual([[15, 50, 15], 20, [15, 50, 15]])
   })
 
   test('dragging horizontally shows the adjacent date peek pill with entry dot and hides on release', async ({ page }) => {
@@ -4849,66 +4907,6 @@ test.describe('EntryEditor — fast-forward entry navigation', () => {
       })
       await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
     })
-  })
-
-  test('deep swipe jumps to adjacent entry only when neighbor day has no entry', async ({ page }) => {
-    await loadHarness(page)
-    await renderEditor(page, {
-      date: '2026-05-10',
-      initialContent: 'hello',
-      version: '1',
-      knownDates: ['2026-05-01', '2026-05-10', '2026-05-11'],
-      diaryListLoaded: true,
-    })
-
-    const dragBody = async (startX: number, endX: number) => {
-      await page.evaluate(({ x }) => {
-        const el = document.querySelector('textarea.editor-textarea')!
-        const e = new Event('touchstart', { bubbles: true })
-        const point = { clientX: x, clientY: 240 }
-        Object.defineProperty(e, 'touches', { value: [point] })
-        Object.defineProperty(e, 'changedTouches', { value: [point] })
-        el.dispatchEvent(e)
-      }, { x: startX })
-      await page.waitForTimeout(180)
-      await page.evaluate(({ x }) => {
-        const el = document.querySelector('textarea.editor-textarea')!
-        const e = new Event('touchmove', { bubbles: true })
-        const point = { clientX: x, clientY: 240 }
-        Object.defineProperty(e, 'touches', { value: [point] })
-        Object.defineProperty(e, 'changedTouches', { value: [point] })
-        el.dispatchEvent(e)
-      }, { x: endX })
-    }
-
-    const releaseBody = async (endX: number) => {
-      await page.evaluate(({ x }) => {
-        const el = document.querySelector('textarea.editor-textarea')!
-        const e = new Event('touchend', { bubbles: true })
-        const point = { clientX: x, clientY: 240 }
-        Object.defineProperty(e, 'touches', { value: [] })
-        Object.defineProperty(e, 'changedTouches', { value: [point] })
-        el.dispatchEvent(e)
-      }, { x: endX })
-    }
-
-    // Right swipe (prev): 2026-05-09 has no entry -> deep swipe to 2026-05-01
-    await dragBody(100, 260)
-    const peek = page.locator('.editor-swipe-peek')
-    await expect(peek).toHaveClass(/is-deep-reached/)
-    await expect(peek).toContainText('May 1')
-    await releaseBody(260)
-
-    await expect.poll(() => page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual(['2026-05-01'])
-    expect(await page.evaluate(() => window.editorHarness.prevDayCount())).toBe(0)
-
-    // Left swipe (next): 2026-05-11 already has an entry -> normal next-day swipe
-    await dragBody(300, 140)
-    await expect(peek).toHaveClass(/is-reached/)
-    await expect(peek).not.toHaveClass(/is-deep-reached/)
-    await releaseBody(140)
-
-    await expect.poll(() => page.evaluate(() => window.editorHarness.nextDayCount())).toBe(1)
   })
 })
 

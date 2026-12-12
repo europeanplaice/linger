@@ -20,6 +20,9 @@ describe('haptics', () => {
     haptics.tap()
     expect(vibrate).toHaveBeenCalledWith(20)
 
+    haptics.jump()
+    expect(vibrate).toHaveBeenCalledWith([15, 50, 15])
+
     haptics.success()
     expect(vibrate).toHaveBeenCalledWith(10)
 
@@ -39,6 +42,7 @@ describe('haptics', () => {
     const haptics = await loadHaptics()
 
     expect(() => haptics.tap()).not.toThrow()
+    expect(() => haptics.jump()).not.toThrow()
     expect(() => haptics.success()).not.toThrow()
     expect(() => haptics.warning()).not.toThrow()
     expect(() => haptics.error()).not.toThrow()
