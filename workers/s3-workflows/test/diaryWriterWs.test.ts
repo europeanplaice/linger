@@ -1,10 +1,11 @@
-import { env, createExecutionContext } from 'cloudflare:test'
+import { env, createExecutionContext, runInDurableObject } from 'cloudflare:test'
 import { describe, expect, it, vi } from 'vitest'
 import { revokeD1Session, sessionStorageId } from '../../../functions/_shared/authStore'
 import { DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_URL } from '../../../functions/_shared/diaryWriter'
 import { onRequestGet as loadMilestones, onRequestPost as notifyMilestones } from '../../../functions/api/drive/milestones'
 import { onRequestPost as issueTicket } from '../../../functions/api/drive/ws-ticket'
 import { onRequestGet as connectDiary } from '../../../functions/ws/diary'
+import type { DiaryWriter } from '../src/diaryWriter'
 import type { WorkflowEnv } from '../src/types'
 import { createTestSession, testSession, vaultKey } from './auth'
 
@@ -219,6 +220,20 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       expect(msg2.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('2026-12-01'))).toBe(true)
     })
     expect(msg1.some(m => m.type === 'EDITING_PRESENCE' && Array.isArray(m.dates) && m.dates.includes('2026-12-01'))).toBe(false)
+
+    // Simulate a suspended client without waiting for a real two-minute lease.
+    const beforeExpiry = msg2.length
+    await runInDurableObject(stub, async (instance: DiaryWriter, state) => {
+      expect(await state.storage.getAlarm()).not.toBeNull()
+      for (const socket of state.getWebSockets()) {
+        const attachment = socket.deserializeAttachment()
+        if (attachment?.editingDate) socket.serializeAttachment({ ...attachment, editingUntil: Date.now() - 1 })
+      }
+      await instance.alarm()
+    })
+    await vi.waitFor(() => {
+      expect(msg2.slice(beforeExpiry)).toContainEqual({ type: 'EDITING_PRESENCE', dates: [] })
+    })
 
     // Bulk state, share appended, and folder sharing report
     const importId = crypto.randomUUID()

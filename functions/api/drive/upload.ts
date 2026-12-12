@@ -33,6 +33,21 @@ export const onRequestPost: PagesFunction<Env, string, Data> = async ({ request,
     accessToken, idToken, expiresAt: session.expires_at ?? 0, vaultKey: session.vault_key }
   let input: DiaryUploadInput
   const fields = Object.keys(body)
+  // Share the writer's per-account queue and pending upload checks. Only
+  // the identity and reviewed version travel through Linger, never the text.
+  if (action === 'trash' && fields.every(key => ['action', 'date', 'operationId', 'fileId', 'baseVersion'].includes(key))
+    && typeof fileId === 'string' && /^[\w-]{10,200}$/.test(fileId)
+    && typeof baseVersion === 'string' && /^\d{1,64}$/.test(baseVersion)) {
+    const deletion = { ...auth, method: 'DELETE' as const, fileId, baseVersion }
+    try {
+      const response = service
+        ? await service.mutateDiaryEntry(deletion)
+        : await writer!.getByName(session.user_id).mutate(deletion)
+      return response.status === 204 ? jsonResponse({ deleted: true }) : response
+    } catch {
+      return jsonResponse({ error: 'Diary writer temporarily unavailable' }, 503)
+    }
+  }
   if (action === 'complete' && fields.every(key => ['action', 'date', 'operationId'].includes(key))) {
     input = { ...auth, action }
   } else if (action === 'prepare' && typeof bytes === 'number' && Number.isInteger(bytes) && bytes >= 0 && bytes <= 1_000_000

@@ -11,7 +11,7 @@ const DRIVE_FILES_URL = `${GOOGLE_DRIVE}/drive/v3/files`
 const DRIVE_CHANGES_URL = `${GOOGLE_DRIVE}/drive/v3/changes`
 const MAX_DRIVE_SEARCH_TERMS = 10
 const FILES_PAGE_SIZE = 1000
-const DIARY_FILE_FIELDS = encodeURIComponent('id,name,modifiedTime,version,mimeType,parents,trashed')
+const DIARY_FILE_FIELDS = encodeURIComponent('id,name,modifiedTime,version,mimeType,parents,trashed,sha256Checksum')
 
 let cachedFolder: { key: string; folderId: string } | null = null
 // Bumped on every explicit clear; an in-flight resolution that started
@@ -435,51 +435,6 @@ export async function apiFetch<T>(url: string, init?: RequestInit, acceptedStatu
   }
 }
 
-async function apiFetchNoContent(url: string, init?: RequestInit): Promise<void> {
-  assertAuthenticatedApiUrl(url)
-  const needsGoogleAuth = requiresGoogleToken(url)
-  const account = accountRequest(init)
-  const headers = new Headers(account.init.headers)
-  if (needsGoogleAuth) {
-    const accessToken = getAccessToken()
-    const idToken = getIdToken()
-    if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`)
-    if (idToken) headers.set('X-Linger-Google-ID-Token', idToken)
-  } else {
-    headers.delete('Authorization')
-    headers.delete('X-Linger-Google-ID-Token')
-  }
-  setVaultKeyHeader(headers)
-  const requestInit = { ...account.init, headers, redirect: 'error' as RequestRedirect }
-  let retriedCredentials = false
-  for (let attempt = 0; ; attempt++) {
-    account.assertCurrent()
-    if (init?.signal?.aborted) throw new DOMException('Request cancelled', 'AbortError')
-    const res = await fetch(url, { ...requestInit, credentials: 'include', cache: 'no-store' })
-    account.assertCurrent()
-    if (res.headers.get('X-Linger-Account-Changed') === '1' || res.headers.get('X-Linger-Session-Revoked') === '1') {
-      invalidateAccount()
-      throw new DOMException('Account changed', 'AbortError')
-    }
-
-    if (res.ok || res.status === 204) return
-    if (res.status === 401) {
-      if (needsGoogleAuth && !retriedCredentials && replaceStaleCredentials(headers)) { retriedCredentials = true; continue }
-      throw new TokenExpiredError()
-    }
-
-    const body = await res.text()
-    if (shouldRetry(res.status) && attempt < MAX_RETRIES) {
-      let delay = retryDelay(attempt)
-      const ra = res.headers.get('Retry-After')
-      if (ra) { const s = parseFloat(ra); if (!isNaN(s)) delay = s * 1000 }
-      await waitForRetry(delay * (1 + 0.2 * (Math.random() * 2 - 1)), init?.signal)
-      continue
-    }
-    throw new DriveHttpError(res.status, body)
-  }
-}
-
 async function getStartPageTokenDirect(signal?: AbortSignal): Promise<string> {
   const data = await driveJson<{ startPageToken?: string }>(
     `${DRIVE_CHANGES_URL}/startPageToken?supportsAllDrives=false`,
@@ -631,6 +586,11 @@ interface DriveReadAuthorization {
 }
 
 export async function readDriveEntry(fileId: string, date: string, auth: DriveReadAuthorization = {}, signal?: AbortSignal, revisionId?: string, priority?: RequestPriority): Promise<DiaryEntry | null> {
+  const bytes = await readDriveBytes(fileId, auth, signal, revisionId, priority)
+  return bytes && parseDriveEntry(new TextDecoder().decode(bytes), date)
+}
+
+async function readDriveBytes(fileId: string, auth: DriveReadAuthorization, signal?: AbortSignal, revisionId?: string, priority?: RequestPriority): Promise<ArrayBuffer | null> {
   const account = accountRequest({ signal })
   const file = `/drive/v3/files/${encodeURIComponent(fileId)}`
   const revision = revisionId === undefined ? '' : `/revisions/${encodeURIComponent(revisionId)}`
@@ -650,10 +610,10 @@ export async function readDriveEntry(fileId: string, date: string, auth: DriveRe
     })
     account.assertCurrent()
     if (res.ok) {
-      const text = await res.text()
+      const bytes = await res.arrayBuffer()
       account.assertCurrent()
       signal?.throwIfAborted()
-      return parseDriveEntry(text, date)
+      return bytes
     }
     await res.body?.cancel()
     if (res.status === 404) return null
@@ -726,7 +686,7 @@ async function findEntryMetaDirect(
   const run = async (refresh: boolean): Promise<DriveFileMeta | null> => {
     const folderId = await resolveCurrentFolderId(signal, refresh, refresh)
     const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and (name='diary-${date}.md' or name='diary-${date}.txt')`)
-    const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version,mimeType,parents,trashed)')
+    const fields = encodeURIComponent('nextPageToken,files(id,name,modifiedTime,version,mimeType,parents,trashed,sha256Checksum)')
     const res = await driveFetch(
       `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&pageSize=2`,
       { method: 'GET' },
@@ -811,42 +771,51 @@ export async function checkEntryMetadata(date: string, cachedVersion?: string, f
 export async function getEntryByDate(date: string, cachedVersion?: string, fileId?: string, signal?: AbortSignal, priority?: RequestPriority): Promise<LoadedDiaryEntry | null | 'not-modified'> {
   const account = accountRequest({ signal })
   const initialToken = fileId && !cachedVersion ? getAccessToken() : null
-  if (fileId && !cachedVersion && initialToken) {
-    const contentController = new AbortController()
-    const contentSignal = signal ? AbortSignal.any([signal, contentController.signal]) : contentController.signal
-    const metaPromise = resolveEntryMetaDirect(date, fileId, false, signal, priority)
-    const contentPromise = readDriveEntry(fileId, date, { accessToken: initialToken }, contentSignal, undefined, priority)
-    contentPromise.catch(() => {})
-
-    let meta: DriveFileMeta | null
-    try {
-      meta = await metaPromise
-    } catch (error) {
-      contentController.abort()
-      throw error
-    }
+  const controller = new AbortController()
+  const contentSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+  const metadata = resolveEntryMetaDirect(date, fileId, false, signal, priority)
+  const speculative = fileId && initialToken
+    ? readDriveBytes(fileId, { accessToken: initialToken }, contentSignal, undefined, priority)
+    : null
+  speculative?.catch(() => {})
+  try {
+    let meta = await metadata
     account.assertCurrent()
-    if (!meta) { contentController.abort(); return null }
-    if (cachedVersion && meta.version && cachedVersion === meta.version) {
-      contentController.abort()
-      return 'not-modified'
-    }
-    const currentToken = getAccessToken()
-    if (meta.id === fileId && currentToken === initialToken) {
-      const entry = await contentPromise
-      return entry && { entry, meta }
-    }
-    contentController.abort()
-    const entry = await readDriveEntry(meta.id, date, {}, signal, undefined, priority)
-    return entry && { entry, meta }
-  }
+    if (!meta) return null
+    if (cachedVersion && meta.version === cachedVersion) return 'not-modified'
 
-  const meta = await resolveEntryMetaDirect(date, fileId, false, signal, priority)
-  account.assertCurrent()
-  if (!meta) return null
-  if (cachedVersion && meta.version && cachedVersion === meta.version) return 'not-modified'
-  const entry = await readDriveEntry(meta.id, date, {}, signal, undefined, priority)
-  return entry && { entry, meta }
+    // Parallel requests can straddle a write. Verify the original file text
+    // before stripping legacy frontmatter or pairing it with a Drive version.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const checksum = meta.sha256Checksum
+      const parallel = attempt === 0 && speculative && checksum && meta.id === fileId && initialToken === getAccessToken()
+      if (!parallel) controller.abort()
+      const rawBody = parallel ? await speculative : await readDriveBytes(meta.id, {}, signal, undefined, priority)
+      account.assertCurrent()
+      if (!rawBody) return null
+      const parse = () => parseDriveEntry(new TextDecoder().decode(rawBody), date)
+      if (checksum) {
+        const digest = await crypto.subtle.digest('SHA-256', rawBody)
+        account.assertCurrent()
+        signal?.throwIfAborted()
+        if (Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') === checksum.toLowerCase()) {
+          const verified = { ...meta }
+          delete verified.sha256Checksum
+          return { entry: parse(), meta: verified }
+        }
+      }
+      // Without a checksum, bracket a non-speculative read with metadata
+      // checks. A changed version always requires another body download.
+      const after = await resolveEntryMetaDirect(date, meta.id, false, signal, priority)
+      account.assertCurrent()
+      if (!after) return null
+      if (!checksum && meta.version && after.id === meta.id && after.version === meta.version) return { entry: parse(), meta }
+      meta = after
+    }
+    throw new DriveHttpError(409, 'Diary changed while loading. Please retry.')
+  } finally {
+    controller.abort()
+  }
 }
 
 interface UploadResponse {
@@ -939,35 +908,20 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
 }
 
 export async function deleteEntry(date: string, signal?: AbortSignal, target?: { fileId: string; baseVersion: string }): Promise<void> {
+  if (!target?.fileId || !target.baseVersion) throw new DriveHttpError(428, 'Reload the entry before deleting it')
   const account = accountRequest({ signal })
-  const meta = await findEntryMetaDirect(date, signal)
-  account.assertCurrent()
-  if (meta) {
-    if (!target?.fileId || !target?.baseVersion) {
-      throw new DriveHttpError(428, 'Reload the entry before deleting it')
-    }
-    if (meta.id !== target.fileId || meta.version !== target.baseVersion) {
-      const remote = await readDriveEntry(meta.id, date, {}, signal)
-      account.assertCurrent()
-      throw new SaveConflictError(remote ? { entry: remote, meta } : null)
-    }
-    const res = await driveFetch(
-      `${DRIVE_FILES_URL}/${encodeURIComponent(meta.id)}`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trashed: true }),
-      },
-      { signal, acceptStatuses: [404], errorMessage: 'Could not delete entry from Google Drive' },
-    )
-    await res.body?.cancel()
-  }
-  await apiFetchNoContent(`${BASE}/entry`, {
-    method: 'POST',
-    signal,
+  const { status, data, accessToken } = await apiFetch<{ deleted?: boolean; conflict?: DriveFileMeta }>(`${BASE}/upload`, {
+    method: 'POST', signal,
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action: 'deleted', date }),
-  })
+    body: JSON.stringify({ action: 'trash', date, operationId: crypto.randomUUID(), fileId: target.fileId, baseVersion: target.baseVersion }),
+  }, [409])
+  if (status === 409) {
+    const meta = data?.conflict
+    const remote = meta && await readDriveEntry(meta.id, date, { accessToken }, signal)
+    account.assertCurrent()
+    throw new SaveConflictError(remote && meta ? { entry: remote, meta } : null)
+  }
+  if (!data?.deleted) throw new DriveHttpError(status, 'Could not confirm diary deletion')
 }
 
 export interface MigrateExtensionsResult {

@@ -719,6 +719,21 @@ describe('coordinated direct Drive uploads', () => {
     )
   })
 
+  it('protects the winning direct upload from a concurrent deletion of the reviewed version', async () => {
+    const { auth, service, input } = await account()
+    const meta = await (await service.mutateDiaryEntry(input('original'))).json() as DriveFileMeta
+    const target = { ...auth, date, fileId: meta.id, baseVersion: meta.version }
+    const upload = { ...target, action: 'prepare' as const, operationId: crypto.randomUUID(), origin: 'https://linger.example', bytes: 3 }
+    expect((await service.uploadDiaryEntry(upload)).status).toBe(200)
+    const deletion = { ...target, method: 'DELETE' as const }
+    expect((await service.mutateDiaryEntry(deletion)).status).toBe(429)
+    const updated = { ...meta, version: '2' }
+    files.set(meta.id, { meta: updated, content: 'new' })
+    vi.mocked(drive.entryUploadStatus).mockResolvedValue(updated)
+    expect((await service.mutateDiaryEntry(deletion)).status).toBe(409)
+    expect(drive.trashEntry).not.toHaveBeenCalled()
+  })
+
   it('returns conflict metadata without reading either version of the entry', async () => {
     const { auth, service, input } = await account()
     const meta = await (await service.mutateDiaryEntry(input('previous version'))).json() as DriveFileMeta

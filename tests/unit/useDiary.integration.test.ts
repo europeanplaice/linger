@@ -1,3 +1,5 @@
+import { conflictBackups } from '../../src/lib/conflictBackup'
+import { driveChecksum } from '../helpers/driveChecksum'
 import 'fake-indexeddb/auto'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -85,7 +87,7 @@ beforeEach(async () => {
         if (!response.ok) return response
         const loaded = await response.json() as LoadedDiaryEntry
         contents.set(loaded.meta.id, loaded.entry.content)
-        return json({ files: [loaded.meta] })
+        return json({ files: [{ ...loaded.meta, sha256Checksum: await driveChecksum(loaded.entry.content) }] })
       }
       return json({ files })
     }
@@ -112,7 +114,7 @@ beforeEach(async () => {
         if (!response.ok) return response
         const loaded = await response.json() as LoadedDiaryEntry
         contents.set(loaded.meta.id, loaded.entry.content)
-        return json(loaded.meta)
+        return json({ ...loaded.meta, sha256Checksum: await driveChecksum(loaded.entry.content) })
       } finally {
         releaseRead()
         if (pendingReads.get(requestedFileId) === readGate) pendingReads.delete(requestedFileId)
@@ -126,6 +128,7 @@ beforeEach(async () => {
     }
     if (url.pathname === '/api/drive/upload') {
       const { action, date: uploadDate, operationId, ...metadata } = JSON.parse(String(init?.body))
+      if (action === 'trash') return json({ deleted: true })
       if (action === 'prepare') {
         // The feature tests exercise the hook's storage and replay semantics.
         // Drive's body transfer itself is asserted in driveEntries.test.ts.
@@ -240,6 +243,7 @@ describe('useDiary HTTP and storage integration', () => {
     act(() => { pending = result.current.save(date, 'A\nlocal', '1', false, 'A', { mergeOnConflict: true }) })
     await waitFor(() => expect(write).toHaveBeenCalledTimes(2))
     expect(write).toHaveBeenLastCalledWith(date, expect.objectContaining({ fileId: meta().id, baseVersion: '2', force: false }))
+    expect(await conflictBackups(email).get(date)).toMatchObject({ local: 'A\nlocal', remote: 'A\nremote' })
     const previous = (await getAllDrafts(email))[0]
     await putDraft({ ...previous, savedAt: previous.savedAt + 1, content: 'A\nlocal\nlater' })
     await act(async () => {

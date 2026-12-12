@@ -1,3 +1,4 @@
+import { driveChecksum } from './helpers/driveChecksum'
 import { useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useDiary, EntryConflictError } from '../src/hooks/useDiary'
@@ -76,7 +77,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
         if (resp.status === 200) {
           const loaded = resp.body as LoadedDiaryEntry
           contentById.set(loaded.meta.id, loaded.entry.content)
-          return Response.json(normalizeDriveFile(loaded.meta as unknown as Record<string, unknown>))
+          return Response.json(normalizeDriveFile({ ...loaded.meta, sha256Checksum: await driveChecksum(loaded.entry.content) }))
         }
         return Response.json(resp.body ?? null, { status: resp.status })
       } finally {
@@ -100,7 +101,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (resp.status === 200) {
         const loaded = resp.body as LoadedDiaryEntry
         contentById.set(loaded.meta.id, loaded.entry.content)
-        return Response.json({ files: [normalizeDriveFile(loaded.meta as unknown as Record<string, unknown>)] })
+        return Response.json({ files: [normalizeDriveFile({ ...loaded.meta, sha256Checksum: await driveChecksum(loaded.entry.content) })] })
       }
       return Response.json(resp.body ?? null, { status: resp.status })
     }

@@ -9,6 +9,7 @@ export type MockResponse = {
   ok: boolean
   headers: Headers
   json: () => Promise<unknown>
+  arrayBuffer?: () => Promise<ArrayBuffer>
   text: () => Promise<string>
 }
 
@@ -28,6 +29,7 @@ export function textResponse(body: string, status: number, extraHeaders?: Record
     ok: status >= 200 && status < 300,
     headers: new Headers(extraHeaders),
     json: async () => JSON.parse(body),
+    arrayBuffer: async () => new TextEncoder().encode(body).buffer,
     text: async () => body,
   }
 }

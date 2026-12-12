@@ -1,5 +1,5 @@
 import type { S3BackupRequest, S3WorkflowService } from './s3Workflow'
-import type { DiaryFolderSelection, DiaryWriterAuth } from './diaryWriter'
+import type { DiaryFolderSelection, DiaryMutationInput, DiaryWriterAuth } from './diaryWriter'
 import type { DriveFileMeta } from './drive'
 import type { DiarySyncChange } from '../../src/types'
 import { createD1Session, isD1SessionRevoked, legacyAuthEnabled, readD1Session, readD1SessionByStorageId, revokeD1Session, saveD1Session } from './authStore'
@@ -38,6 +38,7 @@ export interface Env {
       getFolderId(input: DiaryWriterAuth): Promise<string | null>
       claimFolder(input: DiaryWriterAuth & { folderId: string }): Promise<string>
       invalidateFolder(input: DiaryWriterAuth & { expectedFolderId?: string }): Promise<string | null>
+      mutate(input: DiaryMutationInput): Promise<Response>
       markEntryDeleted(input: DiaryWriterAuth & { date: string }): Promise<void>
       getEntryFileIdHint(input: DiaryWriterAuth & { date: string }): Promise<string | null>
       fetch(request: Request): Promise<Response>

@@ -46,6 +46,11 @@ Linger checks the upload result with Google before confirming the save. If the
 browser disconnects before confirmation, a later authorized request can recover
 the result and start the existing S3 reconciliation.
 
+The browser sends a deletion request with the reviewed file ID and version to
+the same authenticated upload endpoint. DiaryWriter checks for pending saves
+and verifies the target before moving it to the Drive trash. The browser
+downloads any conflicting text directly from Drive.
+
 Diary files are plaintext in Drive and in the optional S3 backup. S3 backup and
 restore, and compatibility requests from older clients, still process text in
 the backend. An operator who can alter the running backend or frontend can use

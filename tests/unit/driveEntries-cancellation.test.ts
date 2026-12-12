@@ -6,7 +6,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 const operations = [
   { name: 'save', run: (signal: AbortSignal) => saveEntry('2026-05-01', { date: '2026-05-01', content: 'account A secret' }, { signal }) },
-  { name: 'delete', run: (signal: AbortSignal) => deleteEntry('2026-05-01', signal) },
+  { name: 'delete', run: (signal: AbortSignal) => deleteEntry('2026-05-01', signal, { fileId: 'entry-12345', baseVersion: '1' }) },
   { name: 'list', run: (signal: AbortSignal) => listEntries(signal) },
 ]
 

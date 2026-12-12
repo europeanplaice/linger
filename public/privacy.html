@@ -247,7 +247,7 @@
   <h2>7. Browser Storage, Exports, and Sharing</h2>
   <p>
     Linger uses browser <code>localStorage</code> and IndexedDB for preferences and local data.
-    New account-scoped diary caches, local mirrors, drafts, milestones, and pending sync operations
+    New account-scoped diary caches, local mirrors, drafts, conflict backups, milestones, and pending sync operations
     are encrypted using keys derived from the unlocked passkey-protected account key. Account-owned
     legacy drafts and caches migrate when possible. Older unattributed cached entries, milestones, diary mirrors,
     and shared sync queues require you to choose whether to import them; unimported, malformed,
@@ -259,6 +259,9 @@
     so the latest edits may be missing after an abrupt shutdown. Encrypted pending changes may remain
     on this browser after sign-out and can be opened after the matching account is unlocked. You can
     remove local data by clearing this site's browser data.
+    When resolving conflicting edits, Linger keeps the most recent pair of versions for that
+    date in encrypted storage on this browser. You can remove this copy from the entry.
+    Deleting the Drive file does not remove this local copy.
   </p>
   <p>
     To help prevent accidental repeat passkey registration, this browser also stores a hash of

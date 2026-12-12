@@ -67,6 +67,7 @@ async function setup(context: BrowserContext, options: { blockFirstNotifications
         await route.fulfill({ status: 410, json: {} }); return
       }
       const { action, operationId } = payload
+      if (action === 'trash') { deletions.push(requestDate); await route.fulfill({ json: { deleted: true } }); return }
       if (action === 'prepare' && operationId) uploads.set(operationId, account)
       await route.fulfill({ json: action === 'prepare' ? { uploadUrl: mockUploadUrl(operationId!) } : { meta } }); return
     }
@@ -143,8 +144,8 @@ test('server account binding rejects an old tab even when all notifications are 
 test('independent offline deletes survive and replay once across two tabs', async ({ context }) => {
   const { first, second, deletions } = await setup(context)
   await Promise.all([
-    first.evaluate(() => window.multitabHarness.queue.enqueue({ id: 'a', type: 'REMOVE', date: '2026-05-03', timestamp: 1 })),
-    second.evaluate(() => window.multitabHarness.queue.enqueue({ id: 'b', type: 'REMOVE', date: '2026-05-02', timestamp: 2 })),
+    first.evaluate(() => window.multitabHarness.queue.enqueue({ id: 'a', type: 'REMOVE', date: '2026-05-03', fileId: 'file-account-A-2026-05-03', baseVersion: '1', timestamp: 1 })),
+    second.evaluate(() => window.multitabHarness.queue.enqueue({ id: 'b', type: 'REMOVE', date: '2026-05-02', fileId: 'file-account-A-2026-05-02', baseVersion: '1', timestamp: 2 })),
   ])
   expect((await first.evaluate(() => window.multitabHarness.queue.getPending())).map(item => item.id)).toEqual(['a', 'b'])
   await Promise.all([first.evaluate(() => window.multitabHarness.processQueue()), second.evaluate(() => window.multitabHarness.processQueue())])

@@ -9,13 +9,15 @@ import type { DraftEntry } from '../lib/diaryCache'
 import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Milestone, type LoadedDiaryEntry, type S3EntrySyncStatus, type S3EntryStatusResult } from '../types'
 import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, sameMonthDayInPastYears, milestonesNearEntry, shiftDate, findAdjacentEntryDate } from '../utils/date'
-import { diffConflictDetailed, mergeConflictTexts, type DetailedDiffLine } from '../utils/conflictDiff'
+import { diffConflictDetailed, mergeConflictTexts, reviewConflict, type ConflictChoice, type DetailedDiffLine } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
 import { HistoryModal, MilestoneFormModal } from './lazy'
 import { StartupEntryPreview } from './StartupEntryPreview'
 import { shareEntry } from '../utils/share'
 import { preloadEntryFonts } from '../fonts/preloadEntryFonts'
 import { useI18n } from '../i18n'
+import { preserveConflict } from '../lib/conflictBackup'
+import { useConflictBackup } from '../hooks/useConflictBackup'
 import { useSaveProgress } from '../hooks/useSaveProgress'
 import { useEvent, useLatestRef } from '../hooks/useEvent'
 import { isRecoveryOnly, useAutoSave, type AutoSaveSaveOptions } from '../hooks/useAutoSave'
@@ -693,6 +695,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const lastSaveAtRef = useRef<{ date: string; at: string } | null>(null)
   const [hasConflict, setHasConflictState] = useState(false)
   const [conflictRemote, setConflictRemote] = useState<LoadedDiaryEntry | null>(null)
+  const conflictRemoteRef = useLatestRef(conflictRemote)
+  const { backup, forget } = useConflictBackup(draftOwner, date)
+  const [choices, setChoices] = useState<ConflictChoice[]>([])
+  const [newerConflict, setNewerConflict] = useState<{ entry: LoadedDiaryEntry | null } | null>(null)
+  const newerConflictRef = useLatestRef(newerConflict)
+  const [preserving, setPreserving] = useState(false)
+  const preservingRef = useRef(false)
+  const comparisonRequest = useRef(0)
   const [remoteCopied, setRemoteCopied] = useState(false)
   const remoteCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [refreshing, setRefreshing] = useState(false)
@@ -868,11 +878,12 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       setDraftWrite(null)
       // A manual save only covers the text the user submitted.
       if (pendingOfflineSaveRef.current && !autoSaveRef.current) setPendingOfflineSave(false)
+      if (hasConflictRef.current) setChoices([])
       textEditGenRef.current += 1
     }
     textRef.current = value
     setTextState(value)
-  }, [clearConflictUndo, textRef, pendingOfflineSaveRef, autoSaveRef, setPendingOfflineSave])
+  }, [clearConflictUndo, textRef, hasConflictRef, pendingOfflineSaveRef, autoSaveRef, setPendingOfflineSave])
 
   const setSavedTextValue = useCallback((value: string | null) => {
     if (baseContentRef.current !== value) clearConflictUndo()
@@ -897,6 +908,9 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       clearedConflictRef.current = false
       clearConflictUndo()
     }
+    comparisonRequest.current++
+    setNewerConflict(null)
+    setChoices([])
     hasConflictRef.current = value
     setHasConflictState(value)
   }, [clearConflictUndo, hasConflictRef])
@@ -1081,9 +1095,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     setSavedTextValue(draft.baseContent)
     setBaseVersionValue(draft.baseVersion)
     setFileIdValue(draft.baseFileId ?? null)
+    setAutoSavePausedValue(Boolean(draft.reviewPending))
     setPendingOfflineSave(!isRecoveryOnly(draft))
     setStatus(t.entry.draftRestored)
-  }, [setBaseVersionValue, setFileIdValue, setPendingOfflineSave, setSavedTextValue, setText, t])
+  }, [setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setPendingOfflineSave, setSavedTextValue, setText, t])
 
   const dateKnownAbsent = diaryListLoaded === true && knownDates !== undefined && !knownDates.has(date)
   const isNewEmptyEntry = dateKnownAbsent && text === '' && savedText === '' && baseVersion === null
@@ -1427,7 +1442,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
         owner: draftOwner,
         date: forDate,
         content,
-        recoveryOnly: !autoSaveRef.current && !submitted,
+        recoveryOnly: autoSavePausedRef.current || (!autoSaveRef.current && !submitted),
+        ...(autoSavePausedRef.current ? { reviewPending: true } : {}),
         baseFileId: fileIdRef.current,
         baseVersion: baseVersionRef.current,
         baseContent: baseContentRef.current,
@@ -1446,7 +1462,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       }
       return false
     }
-  }, [draftOwner, baseVersionRef, savedTextRef, savingRef, textRef, isOnline, autoSaveRef, pendingOfflineSaveRef])
+  }, [draftOwner, baseVersionRef, savedTextRef, savingRef, textRef, isOnline, autoSaveRef, pendingOfflineSaveRef, autoSavePausedRef])
 
   const flushLocalDraft = useCallback((options?: { force?: boolean }): Promise<boolean> => {
     if (draftTimerRef.current !== null) {
@@ -1529,8 +1545,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   }, [draftOwner, flushLocalDraft])
 
   useEffect(() => {
-    onDirtyChange(isDirty && !editorLockUnavailable)
-  }, [isDirty, editorLockUnavailable, onDirtyChange])
+    onDirtyChange((isDirty || hasConflict) && !editorLockUnavailable)
+  }, [isDirty, hasConflict, editorLockUnavailable, onDirtyChange])
 
   const displayedReauthResult = useRef<LoadedDiaryEntry | null>(null)
   useEffect(() => {
@@ -2045,6 +2061,54 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     onPendingNavigate()
   }, [pendingNavDate, autoSave, autoSavePaused, hasConflict, loadFailed, isOnline, date, draftOwner, flushLocalDraft, save, onPendingNavigate, trackBackgroundSave, captureShareAppend, notifySavedShare, onBackgroundSaveErrorRef, reportBackgroundSaveError])
 
+  // Retain both sides before any destructive decision. If the editor
+  // changed during encryption the decision no longer covers what is shown.
+  const withBackup = async (action: () => void | Promise<void>) => {
+    if (preservingRef.current || !hasConflictRef.current || savingRef.current || editorLockUnavailable || currentDateRef.current !== date) return
+    const generation = dateGenerationRef.current
+    const revision = textEditGenRef.current
+    preservingRef.current = true
+    setPreserving(true)
+    try {
+      if (draftOwner) await preserveConflict(draftOwner, date, text, conflictRemote?.entry.content ?? null)
+      if (dateGenerationRef.current !== generation || textEditGenRef.current !== revision || textRef.current !== text ||
+        conflictRemoteRef.current !== conflictRemote || newerConflictRef.current !== newerConflict || !hasConflictRef.current || savingRef.current ||
+        editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
+      await action()
+    } catch {
+      if (dateGenerationRef.current === generation) setDraftWriteFailed(true)
+    } finally {
+      preservingRef.current = false
+      setPreserving(false)
+    }
+  }
+
+  const deferConflict = async () => {
+    const target = pendingNavDate
+    if (!draftOwner || !target) return
+    cancelPendingDraftWrite()
+    if (!await persistLocalDraft(text, date, true, { force: true })) return
+    const stored = await getDraft(date, draftOwner)
+    if (stored?.conflicted && stored.content === text && currentDateRef.current === date && textRef.current === text &&
+      hasConflictRef.current && pendingNavDateRef.current === target) onPendingNavigate()
+  }
+
+  const restoreBackup = (content: string) => {
+    if (currentDateRef.current !== date || editorLockUnavailable || savingRef.current || loadingRef.current || textRef.current !== savedTextRef.current || hasConflictRef.current) return
+    if (content === savedTextRef.current) return
+    // Reopen comparison against the current base, so even an autosave user
+    // gets a chance to review before uploading a recovered copy.
+    const remote = fileIdRef.current ? {
+      entry: { date, content: savedTextRef.current },
+      meta: { id: fileIdRef.current, name: '', version: baseVersionRef.current ?? undefined },
+    } : null
+    setText(content)
+    setConflictRemote(remote)
+    setHasConflict(true)
+    setStatus(t.entry.draftRestored)
+    void persistLocalDraft(content, date, true)
+  }
+
   const loadRemote = (focusUndo: boolean) => {
     // The exiting conflict panel can still dispatch clicks until it unmounts.
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
@@ -2130,7 +2194,8 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const mergeRemote = (event: ReactMouseEvent<HTMLButtonElement>) => {
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return
     if (!conflictRemote) return
-    const merged = mergeConflictTexts(textRef.current, conflictRemote.entry.content, followupMergeBase ?? baseContentRef.current)
+    const merged = conflictMerge
+    if (!merged) return
     if (merged.text === conflictRemote.entry.content) {
       loadRemote(event.detail === 0)
       return
@@ -2310,7 +2375,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
       setHasConflict(Boolean(restoredDraft?.conflicted))
       setConflictRemote(restoredDraft?.conflicted ? entry : null)
       setFollowupMergeBase(null)
-      setAutoSavePausedValue(false)
+      if (!restoredDraft) setAutoSavePausedValue(false)
       if (restoredDraft?.conflicted) setStatus(t.entry.changedElsewhere)
       else if (syncedEdit) setStatus('')
       else if (silent && remoteChanged && !restoredDraft) {
@@ -2326,12 +2391,34 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
     }
   }, [date, draftOwner, applyDraft, applyLoadedEntry, resetS3ForVersion, setHasConflict])
 
+  const checkComparison = useEvent(async (network: boolean) => {
+    const request = ++comparisonRequest.current
+    const generation = dateGenerationRef.current
+    try {
+      const entry = await getContentRef.current(date, { forceNetwork: network })
+      if (request !== comparisonRequest.current || dateGenerationRef.current !== generation ||
+        !hasConflictRef.current || savingRef.current) return
+      const changed = entry?.meta.id !== conflictRemote?.meta.id || entry?.meta.version !== conflictRemote?.meta.version ||
+        entry?.entry.content !== conflictRemote?.entry.content
+      setNewerConflict(changed ? { entry } : null)
+    } catch { /* Keep both reviewed versions and retry on the next update. */ }
+  })
+
+  useEffect(() => {
+    if (!hasConflict || !isSignedIn || !isOnline) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && !savingRef.current) void checkComparison(true)
+    }, FRESHNESS_POLL_INTERVAL_MS)
+    return () => window.clearInterval(timer)
+  }, [hasConflict, isSignedIn, isOnline, checkComparison])
+
   const loadFreshEntryRef = useLatestRef(loadFreshEntry)
   useEffect(() => {
     if (refreshSignal <= 0) return
-    if (loadingRef.current || savingRef.current || refreshingRef.current || hasConflictRef.current) return
-    void loadFreshEntryRef.current('silent')
-  }, [refreshSignal, loadFreshEntryRef])
+    if (loadingRef.current || savingRef.current || refreshingRef.current) return
+    if (hasConflictRef.current) void checkComparison(false)
+    else void loadFreshEntryRef.current('silent')
+  }, [refreshSignal, loadFreshEntryRef, hasConflictRef, checkComparison])
 
   // --- Sibling-tab edit lock (Web Locks) ---
   // One tab per (account, date) owns editing; other tabs open on the same
@@ -2712,10 +2799,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   )
   const conflictMerge = useMemo(
     () => hasConflict && conflictRemote && text !== '' && conflictRemote.entry.content !== ''
-      ? mergeConflictTexts(text, conflictRemote.entry.content, followupMergeBase ?? savedBaseContent)
+      ? reviewConflict(text, conflictRemote.entry.content, followupMergeBase ?? savedBaseContent, choices)
       : null,
-    [hasConflict, conflictRemote, text, followupMergeBase, savedBaseContent],
+    [hasConflict, conflictRemote, text, followupMergeBase, savedBaseContent, choices],
   )
+  const reviewDisabled = saving || preserving || editorLockUnavailable || newerConflict !== null
 
   useKeyboardInset()
   useFooterInset(footerRef)
@@ -3575,10 +3663,14 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
             exit={{ opacity: 0, y: -6, scale: 0.98 }}
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
           >
-            <span>{t.entry.unsavedLeave}</span>
+            <span>{hasConflict && draftOwner ? t.entry.deferHint : t.entry.unsavedLeave}</span>
             <div className="notice-actions">
-              <button className="notice-action" onClick={handleSaveAndNavigate} disabled={saving}>{t.common.save}</button>
-              <button className="notice-action" onClick={onPendingNavigate}>{t.common.discard}</button>
+              {hasConflict && draftOwner ? (
+                <button className="notice-action" onClick={() => void withBackup(deferConflict)} disabled={saving || preserving || editorLockUnavailable}>{t.entry.defer}</button>
+              ) : <>
+                <button className="notice-action" onClick={handleSaveAndNavigate} disabled={saving}>{t.common.save}</button>
+                <button className="notice-action" onClick={onPendingNavigate}>{t.common.discard}</button>
+              </>}
               <button className="notice-action" onClick={onCancelNavigation}>{t.common.cancel}</button>
             </div>
           </motion.div>
@@ -3612,27 +3704,52 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           </motion.div>
         )}
       </AnimatePresence>
+      {backup && !hasConflict && !loading && !loadFailed && !isDirty && !discardedConflict && (
+        <details className="conflict-comparison conflict-backup">
+          <summary>{t.entry.backup} · {new Date(backup.savedAt).toLocaleString(locale)}</summary>
+          <div className="conflict-comparison-grid">
+            {([backup.local, backup.remote]).map((content, index) => content !== null && (
+              <div key={index}>
+                <strong>{index ? t.entry.backupRemote : t.entry.yourVersion}</strong>
+                <pre dir="auto">{content || t.entry.emptyVersion}</pre>
+                <button type="button" className="notice-action" disabled={editorLockUnavailable || saving || text === content} onClick={() => restoreBackup(content)}>{t.entry.restoreCopy}</button>
+              </div>
+            ))}
+          </div>
+          <button type="button" className="notice-action" onClick={() => void forget().catch(() => setDraftWriteFailed(true))}>{t.entry.forgetBackup}</button>
+        </details>
+      )}
       <AnimatePresence>
         {hasConflict && (
           <motion.div
             key="conflict-wrap"
+            className="conflict-review"
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
           >
+          {newerConflict && (
+            <div className="editor-notice notice notice-info notice-row" role="status">
+              <span>{t.entry.changedAgain}</span>
+              <button className="notice-action" type="button" disabled={preserving || saving} onClick={() => {
+                setConflictRemote(newerConflict.entry)
+                setHasConflict(true)
+              }}>{t.entry.updateComparison}</button>
+            </div>
+          )}
           <div className="conflict-panel editor-notice notice notice-warning notice-row">
           <div>
             <strong>{t.entry.conflictTitle}</strong>
             <p>{conflictRemote ? t.entry.conflictRemote : t.entry.conflictDeleted}</p>
           </div>
           <div className="notice-actions">
-            <button className="notice-action" type="button" onClick={event => loadRemote(event.detail === 0)} disabled={editorLockUnavailable}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
+            <button className="notice-action" type="button" onClick={event => void withBackup(() => loadRemote(event.detail === 0))} disabled={reviewDisabled}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
             {conflictMerge && (
-              <button className="notice-action" type="button" onClick={mergeRemote} disabled={saving || editorLockUnavailable}>{t.entry.mergeBoth}</button>
+              <button className="notice-action" type="button" onClick={event => void withBackup(() => mergeRemote(event))} disabled={reviewDisabled}>{choices.length ? t.entry.applyChoices : t.entry.mergeBoth}</button>
             )}
-            <button className="notice-action" type="button" onClick={keepLocal} disabled={editorLockUnavailable}>{t.entry.keepLocal}</button>
-            <button className="notice-action btn-delete" type="button" onClick={overwriteRemote} disabled={saving || editorLockUnavailable}>{t.entry.overwrite}</button>
+            <button className="notice-action" type="button" onClick={() => void withBackup(keepLocal)} disabled={saving || preserving || editorLockUnavailable}>{t.entry.keepLocal}</button>
+            <button className="notice-action btn-delete" type="button" onClick={() => void withBackup(overwriteRemote)} disabled={reviewDisabled}>{t.entry.overwrite}</button>
           </div>
         </div>
         <details className="conflict-comparison" open>
@@ -3666,6 +3783,28 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               </pre>
             </div>
           </div>
+          {conflictMerge?.hunks.map((hunk, index) => (
+            <fieldset key={index} className="conflict-hunk" disabled={reviewDisabled}>
+              <legend>{t.entry.conflictPart(index + 1)}</legend>
+              <div className="conflict-comparison-grid">
+                <div><strong>{t.entry.yourVersion}</strong><pre dir="auto">{hunk.local || t.entry.emptyVersion}</pre></div>
+                <div><strong>{t.entry.otherVersion}</strong><pre dir="auto">{hunk.remote || t.entry.emptyVersion}</pre></div>
+              </div>
+              <div className="notice-actions">
+                {(['local', 'remote', 'both'] as const).map(choice => (
+                  <button type="button" className="notice-action" key={choice}
+                    aria-pressed={(choices[index] ?? 'both') === choice}
+                    onClick={() => setChoices(previous => {
+                      const next = previous.slice()
+                      next[index] = choice
+                      return next
+                    })}>
+                    {choice === 'local' ? t.entry.useLocal : choice === 'remote' ? t.entry.useRemote : t.entry.useBoth}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+          ))}
           {conflictMerge && (
             <div>
               <strong>{t.entry.mergePreview}</strong>

@@ -414,12 +414,54 @@ function mergeAppends(local: string, remote: string, base: string): string | nul
   return remote + join + localLines.slice(shared).join('\n')
 }
 
+export type ConflictChoice = 'local' | 'remote' | 'both'
+export interface ConflictHunk { local: string; remote: string }
+
+const graphemes = typeof Intl.Segmenter === 'function'
+  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null
+
+// Use one conservative range per side. Require an untouched gap, and refuse
+// ambiguous placements in repeated text (e.g. deleting one of two identical letters).
+function mergeLine(base: string, local: string, remote: string): string | null {
+  if (!graphemes || !base || !local || !remote || Math.max(base.length, local.length, remote.length) > 4096) return null
+  const split = (text: string) => Array.from(graphemes!.segment(text), part => part.segment)
+  const original = split(base)
+  const edit = (text: string) => {
+    const next = split(text)
+    const length = Math.min(original.length, next.length)
+    let prefix = 0
+    let suffix = 0
+    while (prefix < length && original[prefix] === next[prefix]) prefix++
+    while (suffix < length && original[original.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++
+    if (prefix + suffix > length) return null
+    return { start: prefix, end: original.length - suffix, content: next.slice(prefix, next.length - suffix) }
+  }
+  const left = edit(local)
+  const right = edit(remote)
+  if (!left || !right) return null
+  const [first, second] = left.start < right.start ? [left, right] : [right, left]
+  if (first.end >= second.start) return null
+  return [...original.slice(0, first.start), ...first.content, ...original.slice(first.end, second.start),
+    ...second.content, ...original.slice(second.end)].join('')
+}
+
+export function reviewConflict(local: string, remote: string, base: string | null, choices: readonly ConflictChoice[] = []) {
+  const hunks: ConflictHunk[] = []
+  const result = mergeConflictTexts(local, remote, base, undefined, hunk => {
+    const index = hunks.push(hunk) - 1
+    return choices[index] ?? 'both'
+  })
+  return { ...result, hunks }
+}
+
 /** A combined result is a preview for review. Only clean results can be saved automatically. */
 export function mergeConflictTexts(
   local: string,
   remote: string,
   base: string | null | undefined,
   separator = '\n\n---\n\n',
+  choose?: (hunk: ConflictHunk) => ConflictChoice,
 ): MergeConflictResult {
   if (local === remote || remote === base) return { text: local, kind: 'three-way' }
   if (local === base) return { text: remote, kind: 'three-way' }
@@ -480,8 +522,18 @@ export function mergeConflictTexts(
     if (leftLines.length === rightLines.length && leftText === rightText) {
       appendLines(out, leftLines)
     } else {
+      const inline = groupEnd === groupStart + 1 && leftLines.length === 1 && rightLines.length === 1
+        ? mergeLine(baseLines[groupStart], leftText, rightText) : null
+      if (inline !== null) {
+        out.push(inline)
+        start = groupEnd
+        continue
+      }
       kind = 'combined'
-      if (leftLines.length && rightLines.length) out.push(`${rightText}${separator}${leftText}`)
+      const choice = choose?.({ local: leftText, remote: rightText })
+      if (choice === 'local') appendLines(out, leftLines)
+      else if (choice === 'remote') appendLines(out, rightLines)
+      else if (leftLines.length && rightLines.length) out.push(`${rightText}${separator}${leftText}`)
       else appendLines(out, rightLines.length ? rightLines : leftLines)
     }
     start = groupEnd

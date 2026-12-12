@@ -3,6 +3,7 @@ import { onRequestPost } from '../../functions/api/drive/entry'
 import { onRequestPost as onUpload } from '../../functions/api/drive/upload'
 
 function context(method: string, body?: string, headers?: HeadersInit) {
+  const mutateDiaryEntry = vi.fn(async () => new Response(null, { status: 204 }))
   const markEntryDeleted = vi.fn(async () => {})
   const getEntryFileIdHint = vi.fn(async () => 'hint-file-1')
   const uploadDiaryEntry = vi.fn(async () => ({ status: 200, body: { uploadUrl: 'test-url' } }))
@@ -10,7 +11,7 @@ function context(method: string, body?: string, headers?: HeadersInit) {
     request: new Request('https://example.com/api/drive/entry', { method, body, headers }),
     params: {},
     data: { sessionId: 'session-a', session: { google_sub: 'google-a', user_id: 'account-a', vault_key: 'request-key' } },
-    env: { S3_WORKFLOW_SERVICE: { markEntryDeleted, getEntryFileIdHint, uploadDiaryEntry } },
+    env: { S3_WORKFLOW_SERVICE: { mutateDiaryEntry, markEntryDeleted, getEntryFileIdHint, uploadDiaryEntry } },
     markEntryDeleted,
     getEntryFileIdHint,
     uploadDiaryEntry,
@@ -18,6 +19,20 @@ function context(method: string, body?: string, headers?: HeadersInit) {
 }
 
 describe('Pages to coordinated diary writer', () => {
+  it('serializes a versioned trash request and rejects missing targets or extra content', async () => {
+    const target = { action: 'trash', date: '2026-10-31', operationId: crypto.randomUUID(), fileId: 'file-123456', baseVersion: '7' }
+    const ctx = context('POST', JSON.stringify(target))
+    expect(await (await onUpload(ctx as never)).json()).toEqual({ deleted: true })
+    expect(ctx.env.S3_WORKFLOW_SERVICE.mutateDiaryEntry).toHaveBeenCalledWith(expect.objectContaining({
+      method: 'DELETE', fileId: target.fileId, baseVersion: target.baseVersion, date: target.date,
+    }))
+    for (const extra of [{ fileId: '' }, { baseVersion: undefined }, { content: 'private' }]) {
+      const invalid = context('POST', JSON.stringify({ ...target, ...extra }))
+      expect((await onUpload(invalid as never)).status).toBe(400)
+      expect(invalid.env.S3_WORKFLOW_SERVICE.mutateDiaryEntry).not.toHaveBeenCalled()
+    }
+  })
+
   it('rejects legacy content-bearing saves with 410 without contacting the writer', async () => {
     for (const payload of [
       { date: '2026-10-31', content: 'private', fileId: 'file-a', baseVersion: '7' },

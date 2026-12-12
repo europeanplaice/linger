@@ -1,3 +1,4 @@
+import { driveChecksum } from '../helpers/driveChecksum'
 import { expect, test, vi } from 'vitest'
 import type { DriveFileMeta } from '../../src/types'
 import {
@@ -52,21 +53,21 @@ test.describe('driveEntries direct & coordinator API', () => {
         }
         return jsonResponse({ files: [] })
       }
-      // delete flow: first Drive lookup returns 401 while credentials refresh in-flight, retry succeeds with no file
+      // The coordinator retries with refreshed credentials.
       if (!finishDrive) {
         return new Promise<Response>(resolve => { finishDrive = resolve })
       }
-      return jsonResponse({ files: [] })
+      return jsonResponse({ deleted: true })
     })
     vi.stubGlobal('fetch', fetch)
 
-    const pending = operation === 'read' ? listEntries(undefined, false) : deleteEntry('2026-05-01')
+    const pending = operation === 'read' ? listEntries(undefined, false) : deleteEntry('2026-05-01', undefined, { fileId: 'entry-12345', baseVersion: '1' })
     await vi.waitFor(() => expect(typeof finishDrive).toBe('function'))
     setOAuthCredentials(credentials('new'))
     finishDrive(new Response(null, { status: 401 }))
     await pending
 
-    const driveCalls = fetch.mock.calls.filter(([u]) => String(u).startsWith('https://www.googleapis.com/'))
+    const driveCalls = fetch.mock.calls.filter(([u]) => u === '/api/drive/upload' || String(u).startsWith('https://www.googleapis.com/'))
     expect(driveCalls).toHaveLength(2)
     expect(new Headers(driveCalls[1][1]?.headers).get('Authorization')).toBe('Bearer new')
   })
@@ -148,7 +149,7 @@ test.describe('driveEntries direct & coordinator API', () => {
   test('loads metadata and content directly from Drive with omit credentials', async () => {
     const entry = { date: '2026-04-29', content: 'today' }
     const meta = validMeta('entry-12345', '2026-04-29', '3')
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ files: [meta] }), textResponse('today', 200))
+    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ files: [{ ...meta, sha256Checksum: await driveChecksum('today') }] }), textResponse('today', 200))
 
     expect(await getEntryByDate('2026-04-29')).toEqual({ entry, meta })
     expect(fetchMock.calls[0].url).toBe('/api/drive/folders?current=1')
@@ -190,9 +191,26 @@ test.describe('driveEntries direct & coordinator API', () => {
     const pending = getEntryByDate('2026-04-29', undefined, 'entry-12345')
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
 
-    resolveMeta(jsonResponse(meta))
+    resolveMeta(jsonResponse({ ...meta, sha256Checksum: await driveChecksum('parallel body') }))
     resolveContent(textResponse('parallel body', 200))
     await expect(pending).resolves.toEqual({ entry: { date: '2026-04-29', content: 'parallel body' }, meta })
+  })
+
+  test('retries when the parallel body predates the version metadata', async () => {
+    const meta = { ...validMeta('entry-12345'), sha256Checksum: await driveChecksum('new') }
+    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), jsonResponse(meta), textResponse('old', 200),
+      jsonResponse(meta), textResponse('new', 200))
+    await expect(getEntryByDate('2026-04-29', undefined, meta.id)).resolves.toMatchObject({
+      entry: { content: 'new' }, meta: { version: '3' },
+    })
+  })
+
+  test('brackets an unchecksummed download and refuses a continually moving version', async () => {
+    const meta = validMeta('entry-12345')
+    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ files: [meta] }),
+      textResponse('v3', 200), jsonResponse({ ...meta, version: '4' }),
+      textResponse('v4', 200), jsonResponse({ ...meta, version: '5' }))
+    await expect(getEntryByDate('2026-04-29')).rejects.toMatchObject({ status: 409 })
   })
 
   test('discards parallel content download when Drive metadata verification returns 404', async () => {
@@ -212,12 +230,12 @@ test.describe('driveEntries direct & coordinator API', () => {
   test('forwards request priority to Drive metadata and content fetches', async () => {
     const meta = validMeta('entry-12345', '2026-04-29', '3')
 
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), jsonResponse(meta), textResponse('high', 200))
+    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ ...meta, sha256Checksum: await driveChecksum('high') }), textResponse('high', 200))
     await getEntryByDate('2026-04-29', undefined, 'entry-12345', undefined, 'high')
     expect((fetchMock.calls[1].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('high')
     expect((fetchMock.calls[2].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('high')
 
-    fetchMock.mock(jsonResponse({ files: [meta] }), textResponse('low', 200))
+    fetchMock.mock(jsonResponse({ files: [{ ...meta, sha256Checksum: await driveChecksum('low') }] }), textResponse('low', 200))
     await getEntryByDate('2026-04-29', undefined, undefined, undefined, 'low')
     expect((fetchMock.calls[0].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('low')
     expect((fetchMock.calls[1].init as RequestInit & { priority?: RequestPriority })?.priority).toBe('low')
@@ -358,42 +376,29 @@ test.describe('driveEntries direct & coordinator API', () => {
     await expect(getChanges()).rejects.toBeInstanceOf(TokenExpiredError)
   })
 
-  test('deleteEntry trashes directly on Drive then sends token-free deleted notification', async () => {
-    const meta = validMeta('original-file', '2026-04-29', '7')
-    fetchMock.mock(
-      jsonResponse({ folderId: FOLDER_ID }),
-      jsonResponse({ files: [meta] }),
-      jsonResponse({ id: 'original-file' }),
-      textResponse('', 204),
-    )
-
-    await expect(deleteEntry('2026-04-29', undefined, { fileId: 'original-file', baseVersion: '7' })).resolves.toBeUndefined()
-
-    expect(fetchMock.calls[2].url).toBe('https://www.googleapis.com/drive/v3/files/original-file')
-    expect(fetchMock.calls[2].init?.method).toBe('PATCH')
-    expect(JSON.parse(String(fetchMock.calls[2].init?.body))).toEqual({ trashed: true })
-    expect(fetchMock.calls[3].url).toBe('/api/drive/entry')
-    expect(fetchMock.calls[3].init?.method).toBe('POST')
-    expect(new Headers(fetchMock.calls[3].init?.headers).has('Authorization')).toBe(false)
-    expect(JSON.parse(String(fetchMock.calls[3].init?.body))).toEqual({
-      action: 'deleted',
-      date: '2026-04-29',
+  test('deleteEntry only sends the reviewed target to the serialized writer', async () => {
+    fetchMock.mock(jsonResponse({ deleted: true }))
+    const target = { fileId: 'original-file', baseVersion: '7' }
+    await deleteEntry('2026-04-29', undefined, target)
+    expect(fetchMock.calls).toHaveLength(1)
+    expect(fetchMock.calls[0].url).toBe('/api/drive/upload')
+    expect(JSON.parse(String(fetchMock.calls[0].init?.body))).toEqual({
+      action: 'trash', date: '2026-04-29', operationId: expect.any(String), ...target,
     })
   })
 
   test('deleteEntry reports a version conflict without trashing or retrying the deletion', async () => {
     const meta = validMeta('new-file-123', '2026-04-29', '8')
     fetchMock.mock(
-      jsonResponse({ folderId: FOLDER_ID }),
-      jsonResponse({ files: [meta] }),
+      jsonResponse({ conflict: meta }, 409),
       textResponse('updated', 200),
     )
 
     const error = await deleteEntry('2026-04-29', undefined, { fileId: 'old-file-123', baseVersion: '7' }).catch(e => e)
     expect(error).toBeInstanceOf(SaveConflictError)
     expect(error.remote).toEqual({ entry: { date: '2026-04-29', content: 'updated' }, meta })
-    expect(fetchMock.calls).toHaveLength(3)
-    expect(fetchMock.calls[2].url).toBe('https://www.googleapis.com/drive/v3/files/new-file-123?alt=media')
+    expect(fetchMock.calls).toHaveLength(2)
+    expect(fetchMock.calls[1].url).toBe('https://www.googleapis.com/drive/v3/files/new-file-123?alt=media')
   })
 
   test('migrateExtensions renames legacy .md files directly on Drive and triggers scoped S3 resync', async () => {

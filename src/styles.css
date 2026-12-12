@@ -5271,10 +5271,37 @@ dialog.milestone-form-dialog::backdrop {
 }
 
 .conflict-comparison {
+  --notice-border: var(--border);
+  --notice-text: var(--text);
+  --notice-bg: var(--card-bg);
   margin: 0 0 0.5rem;
   color: var(--text);
   font-size: 0.85rem;
 }
+.conflict-review,
+.conflict-backup {
+  min-height: 0;
+  max-height: 48dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.conflict-hunk {
+  min-width: 0;
+  margin: 0.75rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.conflict-hunk legend { font-weight: 600; }
+.conflict-hunk .notice-actions { flex-wrap: wrap; }
+.conflict-hunk [aria-pressed="true"],
+.conflict-hunk [aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--text);
+  color: var(--card-bg);
+  border-color: var(--text);
+}
+.conflict-backup summary { color: var(--text-muted); }
+.conflict-backup .notice-action { margin-bottom: 0.5rem; }
 .conflict-comparison summary { cursor: pointer; padding: 0.5rem 0; }
 .conflict-comparison-grid {
   display: grid;

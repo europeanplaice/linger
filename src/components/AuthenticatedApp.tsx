@@ -216,7 +216,7 @@ export function AuthenticatedApp({
   const [socketConnected, setSocketConnected] = useState(false)
   const socketConnectedRef = useLatestRef(socketConnected)
   const [editingPresenceDates, setEditingPresenceDates] = useState<string[]>([])
-  const siblingEditingByTabRef = useRef<Map<string, string>>(new Map())
+  const siblingEditingByTabRef = useRef<Map<string, { date: string; expires: number }>>(new Map())
   const [tabEditingDates, setTabEditingDates] = useState<string[]>([])
   const [connectedSessionsCount, setConnectedSessionsCount] = useState<number | null>(null)
   const [passkeyRefreshSignal, setPasskeyRefreshSignal] = useState(0)
@@ -294,6 +294,23 @@ export function AuthenticatedApp({
     return () => { cancelled = true }
   }, [tokenExpired, email, editorDirty, hasBackgroundSaves])
 
+  const refreshTabPresence = useCallback(() => {
+    const now = Date.now()
+    const dates = new Set<string>()
+    for (const [id, presence] of siblingEditingByTabRef.current) {
+      if (presence.expires <= now) siblingEditingByTabRef.current.delete(id)
+      else dates.add(presence.date)
+    }
+    const next = [...dates].sort()
+    setTabEditingDates(prev => prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next)
+  }, [])
+
+  useEffect(() => {
+    if (!tabEditingDates.length) return
+    const timer = setInterval(refreshTabPresence, 30_000)
+    return () => clearInterval(timer)
+  }, [tabEditingDates.length, refreshTabPresence])
+
   useTabSync(useCallback((event) => {
     if (event.type === 'DIARY_UPDATED' || event.type === 'DIARY_REMOVED') {
       if (remoteBulkOperations.current.size) return
@@ -304,14 +321,13 @@ export function AuthenticatedApp({
         .catch(() => {})
     } else if (event.type === 'EDITING_STATE') {
       if (event.tabId === tabId) return
-      if (event.date) siblingEditingByTabRef.current.set(event.tabId, event.date)
+      if (event.date) siblingEditingByTabRef.current.set(event.tabId, { date: event.date, expires: Date.now() + 120_000 })
       else siblingEditingByTabRef.current.delete(event.tabId)
-      const next = [...new Set(siblingEditingByTabRef.current.values())].sort()
-      setTabEditingDates(prev => prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next)
+      refreshTabPresence()
     } else if (event.type === 'MILESTONES_UPDATED') {
       void refreshMilestones('tab')
     }
-  }, [diary.refreshSocketEntries, refreshMilestones, tabId]))
+  }, [diary.refreshSocketEntries, refreshMilestones, tabId, refreshTabPresence]))
 
   const refreshDiary = useCallback(() => {
     void diary.refreshSocketEntries()
@@ -414,17 +430,24 @@ export function AuthenticatedApp({
 
   useEffect(() => {
     if (!socket.connected) return
-    socket.send({ type: 'EDITING_STATE', date: editorDirty ? selectedDate : null })
+    const publish = () => socket.send({ type: 'EDITING_STATE', date: editorDirty ? selectedDate : null })
+    publish()
+    if (!editorDirty) return
+    const timer = setInterval(publish, 45_000)
+    return () => clearInterval(timer)
   }, [socket.connected, socket.send, editorDirty, selectedDate])
 
   useEffect(() => {
     if (!isSignedIn || tokenExpired) return
     const activeDate = editorDirty ? selectedDate : null
-    broadcastMessage({ type: 'EDITING_STATE', tabId, date: activeDate })
+    const publish = () => broadcastMessage({ type: 'EDITING_STATE', tabId, date: activeDate })
+    publish()
     if (!activeDate) return
+    const timer = setInterval(publish, 45_000)
     const clear = () => broadcastMessage({ type: 'EDITING_STATE', tabId, date: null })
     window.addEventListener('pagehide', clear)
     return () => {
+      clearInterval(timer)
       window.removeEventListener('pagehide', clear)
       clear()
     }

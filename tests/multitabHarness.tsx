@@ -16,7 +16,11 @@ function Harness() {
   const auth = useAuth()
   const diary = useDiary(auth.status, auth.email, auth.handleExpired)
   const queue = useMemo(() => new SyncQueueManager(auth.email ?? undefined), [auth.email])
-  window.multitabHarness = { auth, diary, queue, getAllCached, processQueue: () => queue.process(async item => { await deleteEntry(item.date); return true }) }
+  window.multitabHarness = { auth, diary, queue, getAllCached, processQueue: () => queue.process(async item => {
+    if (!item.fileId || !item.baseVersion) return false
+    await deleteEntry(item.date, undefined, { fileId: item.fileId, baseVersion: item.baseVersion })
+    return true
+  }) }
   return <div id="ready" data-status={auth.status} data-email={auth.email} data-loaded={String(diary.freshListLoaded)} />
 }
 createRoot(document.getElementById('root')!).render(<Harness />)

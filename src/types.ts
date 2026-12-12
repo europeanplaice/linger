@@ -10,6 +10,7 @@ export interface DiaryExportResult {
 }
 
 export interface DriveFileMeta {
+  sha256Checksum?: string
   id: string
   name: string
   modifiedTime?: string

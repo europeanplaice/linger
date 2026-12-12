@@ -8,6 +8,7 @@ import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nex
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
 import { SyncQueueManager, subscribeSyncQueueChanges } from '../lib/syncQueue'
+import { preserveConflict } from '../lib/conflictBackup'
 import { mergeConflictTexts } from '../utils/conflictDiff'
 import { broadcastMessage } from '../utils/tabSync'
 import { accountIdentity, getAccountSnapshot, readAuthEvent } from '../lib/accountSession'
@@ -785,6 +786,10 @@ export function useDiary(authStatus: AuthStatus, email: string | null, onExpired
           const merged = mergeConflictTexts(content, remote.entry.content, baseContent)
           if (merged.kind === 'combined') throw error
 
+          if (email && content !== remote.entry.content) {
+            await preserveConflict(email, date, content, remote.entry.content)
+            if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
+          }
           entry = { date, content: merged.text }
           meta = await saveEntry(date, entry, {
             ...requestOptions, fileId: remote.meta.id, baseVersion: remote.meta.version, baseContent: remote.entry.content, force: false,

@@ -401,7 +401,7 @@ describe('browser credential lifetime', () => {
       const url = String(input)
       if (url === '/api/drive/folders?current=1') return new Response(JSON.stringify({ folderId: secretFolderId }), { status: 200 })
       if (url === '/api/drive/entry') return new Response(null, { status: 204 })
-      if (url === '/api/drive/upload') return new Response(JSON.stringify({ meta: { ...entryMeta, version: '2' } }), { status: 200 })
+      if (url === '/api/drive/upload') return new Response(JSON.stringify({ deleted: true, meta: { ...entryMeta, version: '2' } }), { status: 200 })
       if (url === '/api/drive/folders') return new Response(JSON.stringify({ selectedFolderId: secretFolderId }), { status: 200 })
       if (url === '/api/s3/entry-status') return new Response(JSON.stringify({ status: 'synced' }), { status: 200 })
       if (url === '/api/s3/entry-resync') return new Response(JSON.stringify({ ok: true }), { status: 200 })

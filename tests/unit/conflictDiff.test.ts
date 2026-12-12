@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { diffConflictDetailed, diffConflictLines, mergeConflictTexts } from '../../src/utils/conflictDiff'
+import { diffConflictDetailed, diffConflictLines, mergeConflictTexts, reviewConflict } from '../../src/utils/conflictDiff'
 
 describe('diffConflictLines', () => {
   it('marks identical lines as unchanged and differing lines as changed', () => {
@@ -215,4 +215,21 @@ describe('mergeConflictTexts', () => {
     expect(res.kind).toBe('combined')
     expect(res.text).toBe('Header\nRemote edit\n\n---\n\nLocal edit\nMiddle\nFooter local')
   })
+})
+
+it('merges separate grapheme edits in a Japanese line and defers overlapping or ambiguous edits', () => {
+  expect(mergeConflictTexts('夜は☕、昼はパン', '朝は☕、昼はご飯', '朝は☕、昼はパン')).toEqual({
+    text: '夜は☕、昼はご飯', kind: 'three-way',
+  })
+  expect(mergeConflictTexts('👩🏽‍💻日記', '👩🏻‍🎨日記', '👩🏻‍💻日記').kind).toBe('combined')
+  expect(mergeConflictTexts('あいう', 'ああいえ', 'ああいう').kind).toBe('combined')
+})
+
+it('applies independent choices and preserves clean edits, including deletion versus replacement', () => {
+  const base = 'Header\nA\nB\nC\nD\nE'
+  const local = 'Edited\nA\nL\nC\nE'
+  const remote = 'Header\nA\nR\nC\nX\nE'
+  const review = reviewConflict(local, remote, base, ['remote', 'local'])
+  expect(review.hunks).toEqual([{ local: 'L', remote: 'R' }, { local: '', remote: 'X' }])
+  expect(review.text).toBe('Edited\nA\nR\nC\nE')
 })

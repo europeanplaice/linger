@@ -26,6 +26,8 @@ export interface DraftEntry {
   // Manual edits are local recovery points until Save is requested.
   // Older records have no flag and follow the stored autosave preference.
   recoveryOnly?: boolean
+  // A proposed resolution must be reviewed before autosave resumes.
+  reviewPending?: boolean
   // Set when a background sync hit a conflict; the draft is then left for the
   // user to resolve in the editor instead of being retried automatically.
   conflicted?: boolean

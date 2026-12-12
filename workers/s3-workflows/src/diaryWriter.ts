@@ -29,6 +29,7 @@ const MIGRATION_TTL_MS = 30 * 60_000
 
 interface WsAttachment {
   editingDate?: string | null
+  editingUntil?: number
   importId?: string | null
   bulkKind?: 'import' | 'migrate' | null
 }
@@ -46,7 +47,7 @@ function readWsAttachment(ws: WebSocket): WsAttachment {
     const editingDate = typeof record.editingDate === 'string' && DATE_RE.test(record.editingDate) ? record.editingDate : null
     const importId = typeof record.importId === 'string' && BULK_ID_RE.test(record.importId) ? record.importId : null
     const bulkKind = record.bulkKind === 'migrate' ? 'migrate' : record.bulkKind === 'import' ? 'import' : null
-    return { editingDate, importId, bulkKind }
+    return { editingDate, editingUntil: typeof record.editingUntil === 'number' ? record.editingUntil : undefined, importId, bulkKind }
   } catch {
     return {}
   }
@@ -326,6 +327,17 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       const now = Date.now()
       const sockets = await this.authorizedSockets()
       let next = Infinity
+      let expired = false
+      for (const { socket } of sockets) {
+        const state = readWsAttachment(socket)
+        if (!state.editingDate) continue
+        if (state.editingUntil && state.editingUntil > now) next = Math.min(next, state.editingUntil)
+        else {
+          writeWsAttachment(socket, { ...state, editingDate: null, editingUntil: undefined })
+          expired = true
+        }
+      }
+      if (expired) this.broadcastEditingPresence(sockets)
       for (const [key, expiresAt] of migrations) {
         if (expiresAt > now) {
           next = Math.min(next, expiresAt)
@@ -351,9 +363,13 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       const attachment = readWsAttachment(ws)
       switch (parsed.type) {
         case 'EDITING_STATE': {
-          if (attachment.editingDate === parsed.date) return
-          writeWsAttachment(ws, { ...attachment, editingDate: parsed.date })
-          this.broadcastEditingPresence(sockets)
+          const editingUntil = parsed.date ? Date.now() + 120_000 : undefined
+          if (editingUntil) {
+            const scheduled = await this.ctx.storage.getAlarm()
+            if (scheduled === null || scheduled > editingUntil) await this.ctx.storage.setAlarm(editingUntil)
+          }
+          writeWsAttachment(ws, { ...attachment, editingDate: parsed.date, editingUntil })
+          if (attachment.editingDate !== parsed.date) this.broadcastEditingPresence(sockets)
           break
         }
         case 'BULK_STATE': {
@@ -723,7 +739,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       const response = await (input.method === 'POST' ? saveDiaryEntry(context) : removeDiaryEntry(context))
       if (session.folder_id) await this.writeMetadata('folder', input, session.folder_id)
       if (response.ok && input.method === 'DELETE') {
-        await this.ctx.storage.delete([key, reservationKey])
+        await this.ctx.storage.delete([key, reservationKey, `${UPLOAD_RECEIPT_PREFIX}${dateKey}`])
         this.queueSyncEvent({ type: 'DIARY_REMOVED', date: input.date }, input.sessionId)
       } else if (response.ok) {
         const meta = await response.clone().json() as DriveFileMeta
