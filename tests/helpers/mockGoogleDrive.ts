@@ -18,6 +18,7 @@ export async function mockGoogleDrive(
   target: Page | BrowserContext,
   options: {
     folderId?: string
+    generatedFileId?: string
     entries?: DirectDriveEntryFixture[] | (() => DirectDriveEntryFixture[])
     lookupEntry?: (date: string, request: PlaywrightRequest) => Promise<DirectDriveEntryFixture | null> | DirectDriveEntryFixture | null
     preferences?: () => unknown
@@ -46,8 +47,8 @@ export async function mockGoogleDrive(
     const url = new URL(request.url())
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: corsHeaders })
 
-    if (url.pathname === '/drive/v3/files/generateIds' && url.searchParams.has('type')) {
-      return route.fulfill({ headers: corsHeaders, json: { ids: ['file-123456'] } })
+    if (url.pathname === '/drive/v3/files/generateIds') {
+      return route.fulfill({ headers: corsHeaders, json: { ids: [options.generatedFileId ?? 'file-123456'] } })
     }
     if (url.searchParams.get('uploadType') === 'resumable') {
       const id = url.pathname.split('/').pop()!
@@ -56,9 +57,6 @@ export async function mockGoogleDrive(
       sessions.set(operation, request.method() === 'POST' ? request.postDataJSON()
         : { id, name: existing?.name ?? 'diary-' + id.slice(-10) + '.txt' })
       return route.fulfill({ headers: { ...corsHeaders, Location: mockUploadUrl(operation) } })
-    }
-    if (url.pathname === '/drive/v3/files/generateIds' && options.preferences) {
-      return route.fulfill({ status: 200, headers: corsHeaders, json: { ids: ['settings-1'] } })
     }
     if (url.pathname === '/drive/v3/changes/startPageToken') {
       return route.fulfill({ status: 200, headers: corsHeaders, json: { startPageToken: 'tok-start' } })

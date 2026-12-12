@@ -38,6 +38,7 @@ function sharedDrive(overlap = false) {
     })
     await mockGoogleDrive(device, {
       entries: [],
+      generatedFileId: file.id,
       preferences: () => settings,
       createFile: body => {
         const parts = body.split('\r\n')
