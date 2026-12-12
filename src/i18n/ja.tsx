@@ -425,7 +425,7 @@ export const ja: Dictionary = {
     placeholder: 'ここに記入してください...',
     newPlaceholder: 'この日のことを、少しだけ書いてみませんか？',
     editorLabel: (date: string) => `${date}の日記の本文`,
-    charCount: (n: number) => `${n}文字`,
+    charCount: (n: number | null) => `${n ?? '—'}文字`,
     relatedEntries: '関連する日記',
     relatedShort: '関連する日記',
     openThisEntry: 'この日を開く',

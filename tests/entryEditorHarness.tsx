@@ -162,6 +162,7 @@ function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPending
   return (
     <EntryEditor
       date={date}
+      cachedCharCount={contentByDate.get(date)?.content.length}
       autoSave={autoSave}
       refreshSignal={refreshSignal}
       knownDates={knownDates === undefined ? undefined : new Set(knownDates)}

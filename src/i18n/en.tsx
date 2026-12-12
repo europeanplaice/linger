@@ -437,7 +437,7 @@ export const en = {
     placeholder: 'Write your thoughts here...',
     newPlaceholder: 'What would you like to remember about this day?',
     editorLabel: (date: string) => `Diary entry for ${date}`,
-    charCount: (n: number) => `${n} ${n === 1 ? 'char' : 'chars'}`,
+    charCount: (n: number | null) => `${n ?? '—'} ${n === 1 ? 'char' : 'chars'}`,
     discardedUndo: 'Changes discarded.',
     loadedLatestUndo: 'Loaded latest version — local edits discarded.',
     milestoneOn: (label: string, nthYear?: number) => nthYear ? `${label} (Year ${nthYear})` : label,

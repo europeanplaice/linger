@@ -5544,6 +5544,9 @@ dialog.session-expired-dialog::backdrop {
   position: relative;
   z-index: 2;
 }
+.editor-footer-meta--empty {
+  display: none;
+}
 .editor-charcount {
   margin-left: auto;
   text-align: right;
@@ -6270,8 +6273,17 @@ dialog.history-dialog::backdrop {
     touch-action: pan-y pinch-zoom;
   }
 
+  /* Keep the measured footer height constant for the floating Today button.
+     The focus rule below still reclaims this space while typing. */
+  .editor-footer-meta--empty {
+    display: flex;
+    visibility: hidden;
+  }
   .editor-charcount {
     text-align: left;
+    line-height: 1.4;
+    min-height: 1.4em;
+    font-variant-numeric: tabular-nums;
   }
 
   .editor-header {

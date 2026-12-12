@@ -94,6 +94,7 @@ function countOccurrences(content: string, text: string): number {
 interface Props {
   date: string
   getContent: (date: string, options?: { forceNetwork?: boolean }) => Promise<LoadedDiaryEntry | null>
+  cachedCharCount?: number
   startupCachedContent?: string
   onStartupEntryLoaded?: () => void
   onCheckRemoteFreshness?: (date: string, knownVersion: string | null) => Promise<boolean>
@@ -580,13 +581,12 @@ function SaveStatusSlot({
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, recollectionYearsAgo, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
+export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, recollectionYearsAgo, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
   const savedStatus = t.entry.savedStatus
   const [text, setTextState] = useState('')
-  const charCount = text.length
   const [savedBaseContent, setSavedBaseContent] = useState<string | null>('')
   const savedText = savedBaseContent ?? ''
   const [baseVersion, setBaseVersion] = useState<string | null>(null)
@@ -1345,6 +1345,10 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
   const isSwiping = swipePeek !== null
   const isDatePending = syncedDate !== date
   const showLoading = loading || isDatePending
+  // Never flash the outgoing day's length or the temporary empty editor.
+  // Keep the label in place until this date's content or draft is ready.
+  const showCharCount = showLoading ? !dateKnownAbsent : !loadFailed && !isNewEmptyEntry
+  const charCount = showLoading ? startupCachedContent?.length ?? cachedCharCount ?? null : text.length
   const showSkeletonNow = showLoading && !isDatePending && startupCachedContent === undefined && skeletonDelayReady
 
   useEffect(() => {
@@ -3974,13 +3978,11 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
           )}
         </p>
       )}
-      {!loading && !loadFailed && !isNewEmptyEntry && (
-        <div className="editor-footer-meta">
-          <div className="editor-charcount" aria-hidden="true">
-            {t.entry.charCount(charCount)}
-          </div>
+      <div className={`editor-footer-meta${showCharCount ? '' : ' editor-footer-meta--empty'}`}>
+        <div className="editor-charcount" aria-hidden="true">
+          {showCharCount && t.entry.charCount(charCount)}
         </div>
-      )}
+      </div>
       {visibleDates && visibleDates.length > 0 && (
         <div className="editor-related">
           <span className="editor-related-label"><Sparkles size={11} strokeWidth={1.8} aria-hidden="true" />{t.entry.relatedEntries}</span>

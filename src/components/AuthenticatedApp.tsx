@@ -1213,6 +1213,7 @@ export function AuthenticatedApp({
         <EntryEditor
           key={`account:${googleSub ?? email ?? 'unknown'}`}
           date={selectedDate}
+          cachedCharCount={diary.entryLengths.get(selectedDate)}
           startupCachedContent={startupPreview?.date === selectedDate ? startupPreview.content : undefined}
           onStartupEntryLoaded={dismissStartupPreview}
           getContent={diary.getContent}

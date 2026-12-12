@@ -4078,6 +4078,59 @@ test.describe('EntryEditor — save button appearance', () => {
 })
 
 test.describe('EntryEditor — Today FAB', () => {
+  test('keeps the mobile Today button and character count row steady across saved, loading and empty days', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.clock.setFixedTime(new Date('2026-05-10T12:00:00Z'))
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-01', initialContent: 'Hello', version: '1',
+      diaryListLoaded: true, knownDates: ['2026-05-01', '2026-05-02', '2026-05-04'],
+    })
+    const count = page.locator('.editor-charcount')
+    const today = page.locator('.btn-today-fab')
+    await expect(count).toHaveText('5 chars')
+    await expect(today).toHaveCSS('transform', 'none')
+    const sample = await page.evaluateHandle(() => {
+      const button = document.querySelector('.btn-today-fab')!
+      const top = button.getBoundingClientRect().top
+      let shift = 0
+      let id: number
+      const measure = () => {
+        shift = Math.max(shift, Math.abs(button.getBoundingClientRect().top - top))
+        id = requestAnimationFrame(measure)
+      }
+      measure()
+      return () => { cancelAnimationFrame(id); return shift }
+    })
+
+    await page.evaluate(() => {
+      const h = window.editorHarness
+      h.setContentForDate('2026-05-02', 'Next entry', '2')
+      h.blockGetContent('2026-05-02')
+      h.setDate('2026-05-02')
+    })
+    await expect(page.locator('.entry-skeleton')).toBeVisible()
+    await expect(count).toHaveText('10 chars')
+    await page.evaluate(() => window.editorHarness.unblockGetContent())
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('Next entry')
+    await expect(count).toHaveText('10 chars')
+
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-03'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('')
+    await expect(count).toBeHidden()
+    await page.evaluate(() => {
+      const h = window.editorHarness
+      h.blockGetContent('2026-05-04')
+      h.setDate('2026-05-04')
+    })
+    await expect(page.locator('.entry-skeleton')).toBeVisible()
+    await expect(count).toHaveText('— chars')
+    await page.evaluate(() => window.editorHarness.unblockGetContent())
+    await expect(count).toHaveText('5 chars')
+    await expect(today).toBeVisible()
+    expect(await sample.evaluate(stop => stop())).toBeLessThanOrEqual(0.5)
+  })
+
   test('btn-today-fab is not in the DOM when viewing today', async ({ page }) => {
     await loadHarness(page)
     const today = await page.evaluate(() => {

@@ -788,6 +788,7 @@ export function DemoApp({
               key={`demo:${resetCounter}:${editorGeneration}`}
               demoMode
               date={selectedDate}
+              cachedCharCount={entryLengths.get(selectedDate)}
               getContent={getContent}
               onSave={handleSave}
               onDelete={handleDelete}
