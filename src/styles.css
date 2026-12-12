@@ -6383,6 +6383,25 @@ dialog.history-dialog::backdrop {
     gap: 0.3rem 0.4rem;
     padding-bottom: 0.4rem;
   }
+  /* Anchor Drive to the first row's trailing edge, even while a second
+     row of memories appears or the saved label is hidden. */
+  .editor-meta-drive-slot {
+    flex-direction: row-reverse;
+  }
+  .editor-meta-sync--exiting {
+    max-height: 44px;
+  }
+  /* Choose the compact layout independently of the selected day's links. */
+  @media (max-width: 22.5rem) {
+    .editor-drive-status {
+      display: none;
+    }
+  }
+  @media (max-width: 25rem) {
+    .editor-meta-sync:has(.editor-meta-s3-slot) .editor-drive-status {
+      display: none;
+    }
+  }
   .editor-meta-milestones {
     /* Let longer notices wrap to another row before the buttons disappear. */
     min-width: min(7rem, 45%);
@@ -6615,11 +6634,6 @@ dialog.history-dialog::backdrop {
   }
 
   @media (max-width: 340px) {
-    /* The badge is already labelled. Keep the memory action and icon on
-       one line when the Drive status disappears during day navigation. */
-    .editor-meta:has(.editor-mobile-memory) .editor-drive-status {
-      display: none;
-    }
     .editor-header {
       gap: 0.25rem;
     }

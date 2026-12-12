@@ -4329,6 +4329,71 @@ test.describe('EntryEditor — swipe day navigation', () => {
     }, { steps, selector })
   }
 
+  for (const [width, s3BackupEnabled] of [[350, true], [390, false]] as const) {
+    test(`keeps Drive anchored while swiping across related, unrelated and empty days (${width}px)`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 })
+      await page.addInitScript(() => localStorage.setItem('linger_language', 'ja'))
+      await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
+      await loadHarness(page)
+      await page.route('**/api/s3/entry-status', route => route.fulfill({ json: { status: 'synced' } }))
+      await page.evaluate(s3BackupEnabled => {
+        const h = window.editorHarness
+        h.render({
+          date: '2026-05-01', initialContent: 'First', version: '1', s3BackupEnabled,
+          knownDates: ['2025-05-01', '2026-05-01', '2026-05-02'], diaryListLoaded: true, getContentDelayMs: 30,
+        })
+        h.setContentForDate('2026-05-02', 'Second', '2')
+      }, s3BackupEnabled)
+      const memory = page.locator('.editor-mobile-memory')
+      const drive = page.locator('.editor-meta-drive-slot')
+      await expect(memory).toHaveText('関連する日記')
+      await expect(drive).toHaveCSS('opacity', '1')
+      if (s3BackupEnabled) await expect(page.locator('.editor-meta-s3-slot')).toBeVisible()
+
+      // Sample the actual logo, including frames where it is leaving layout.
+      const recording = await page.evaluateHandle(() => {
+        const frames: { x?: number; y?: number; bottom: number }[] = []
+        let id: number
+        const sample = () => {
+          const icon = document.querySelector('.editor-meta-drive-slot svg')?.getBoundingClientRect()
+          const meta = document.querySelector('.editor-meta')!.getBoundingClientRect()
+          frames.push({ x: icon?.x, y: icon?.y, bottom: meta.bottom })
+          id = requestAnimationFrame(sample)
+        }
+        sample()
+        return () => { cancelAnimationFrame(id); return frames }
+      })
+      const swipe = async (date: string, direction: 1 | -1) => {
+        await dispatchTouchSequence(page, [
+          { type: 'touchstart', x: 180, y: 240 },
+          { type: 'touchmove', x: 180 - direction * 60, y: 240 },
+          { type: 'touchend', x: 180 - direction * 100, y: 240 },
+        ])
+        await page.evaluate(date => window.editorHarness.setDate(date), date)
+      }
+      await swipe('2026-05-02', 1)
+      await expect(page.locator('textarea.editor-textarea')).toHaveValue('Second')
+      await expect(memory).toHaveCount(0)
+      await expect(drive).toHaveCSS('opacity', '1')
+      await swipe('2026-05-03', 1)
+      await expect(memory).toHaveText('ふりかえり')
+      await expect(drive).toHaveCount(0)
+      await swipe('2026-05-02', -1)
+      await expect(drive).toHaveCSS('opacity', '1')
+      await swipe('2026-05-01', -1)
+      await expect(memory).toHaveText('関連する日記')
+      await expect(drive).toHaveCSS('opacity', '1')
+      const frames = await recording.evaluate(stop => stop())
+      for (const frame of frames) {
+        if (frame.x !== undefined) {
+          expect(frame.x).toBeCloseTo(frames[0].x!, 0)
+          expect(frame.y).toBeCloseTo(frames[0].y!, 0)
+        }
+        expect(frame.bottom).toBeCloseTo(frames[0].bottom, 0)
+      }
+    })
+  }
+
   test('swiping left on the entry body navigates to the next day', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { initialContent: 'hello', version: '1' })

@@ -406,6 +406,20 @@ function SyncBadgesSlot({
   syncEnterDelay,
 }: SyncBadgesSlotProps) {
   const isPresent = useIsPresent()
+  // Keep the icon anchored even when its label changes width. A quick switch
+  // between saved days can cancel the fade before the loading skeleton appears.
+  const fade = {
+    initial: { opacity: 0 },
+    animate: { opacity: 1 },
+    transition: { duration: reducedMotion ? 0.08 : 0.2, ease: EASE_LINGER, delay: syncEnterDelay },
+    variants: {
+      exit: (loadingSavedDay: boolean) => ({
+        opacity: 0,
+        transition: { duration: reducedMotion ? 0.08 : 0.1, delay: loadingSavedDay ? SKELETON_DELAY_MS / 1000 : 0 },
+      }),
+    },
+    exit: 'exit',
+  }
   return (
     <div
       className={`editor-meta-sync${!isPresent ? ' editor-meta-sync--exiting' : ''}`}
@@ -416,12 +430,7 @@ function SyncBadgesSlot({
         <motion.span
           key="drive"
           className="editor-meta-drive-slot"
-          initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: 2 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={reducedMotion
-            ? { opacity: 0, transition: { duration: 0.08 } }
-            : { opacity: 0, scale: 0.84, y: -2, transition: { duration: 0.1, ease: 'easeOut' } }}
-          transition={{ duration: 0.2, ease: EASE_LINGER, delay: syncEnterDelay }}
+          {...fade}
         >
           <SyncBadge
             status="synced"
@@ -438,12 +447,7 @@ function SyncBadgesSlot({
         <motion.span
           key="s3"
           className="editor-meta-s3-slot"
-          initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.86, y: 2 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={reducedMotion
-            ? { opacity: 0, transition: { duration: 0.08 } }
-            : { opacity: 0, scale: 0.84, y: -2, transition: { duration: 0.1, ease: 'easeOut' } }}
-          transition={{ duration: 0.2, ease: EASE_LINGER, delay: syncEnterDelay }}
+          {...fade}
         >
           <SyncBadge
             status={s3Status}
@@ -3562,7 +3566,7 @@ export function EntryEditor({ date, getContent, startupCachedContent, onStartupE
               />
             )}
           </AnimatePresence>
-          <AnimatePresence initial={false}>
+          <AnimatePresence initial={false} custom={showLoading && knownDates?.has(date)}>
             {hasSyncBadges && (
               <SyncBadgesSlot
                 key="sync"

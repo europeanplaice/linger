@@ -216,6 +216,7 @@ function App({ date, autoSave, getContentDelayMs, pendingNavDate: initialPending
         }
       }}
       onMenuClick={() => { menuClickCount++ }}
+      onOpenRecollection={knownDates?.some(day => day < date) ? () => {} : undefined}
       onGoToToday={() => { goToTodayCount++ }}
       onDirtyChange={(isDirty) => { dirtyChanges.push(isDirty) }}
       onPrevDay={() => { prevDayCount++ }}
