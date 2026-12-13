@@ -49,6 +49,9 @@ const S3_RECENT_SAVE_CARRY_MS = 30_000
 // Lightweight metadata-only freshness check cadence while an entry stays open.
 const FRESHNESS_POLL_INTERVAL_MS = 30_000
 const FIRST_EDIT_CHECK_COOLDOWN_MS = 30_000
+// Wait for typing to genuinely pause before swapping "Editing" to "Saved on this
+// device" (while keeping the 350ms local recovery draft write fast in the background).
+const LOCAL_STATUS_SETTLE_MS = 1500
 
 export interface ReauthSaveFailure {
   date: string
@@ -288,6 +291,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const draftMayExistRef = useRef(false)
   const saveDraftOverwrittenRef = useRef(false)
   const [draftWrite, setDraftWrite] = useState<{ date: string; content: string; state: 'pending' | 'saved' | 'failed' } | null>(null)
+  const [localStatusSettled, setLocalStatusSettled] = useState<{ date: string; content: string } | null>(null)
   useEffect(() => {
     const warn = () => setDraftWriteFailed(true)
     window.addEventListener(DRAFT_STORAGE_ERROR_EVENT, warn)
@@ -568,6 +572,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     if (textRef.current !== value) {
       clearConflictUndo()
       setDraftWrite(null)
+      setLocalStatusSettled(null)
       // A manual save only covers the text the user submitted.
       if (pendingOfflineSaveRef.current && !autoSaveRef.current) setPendingOfflineSave(false)
       if (hasConflictRef.current) setChoices([])
@@ -641,6 +646,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     keptLocalRef.current = false
     setText(draft.content)
     setDraftWrite({ date: draft.date, content: draft.content, state: 'saved' })
+    setLocalStatusSettled({ date: draft.date, content: draft.content })
     setSavedTextValue(draft.baseContent)
     setBaseVersionValue(draft.baseVersion)
     setFileIdValue(draft.baseFileId ?? null)
@@ -731,6 +737,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     setDraftKeyMismatch(false)
     setDraftWriteFailed(false)
     setDraftWrite(null)
+    setLocalStatusSettled(null)
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
@@ -978,7 +985,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     }
   }, [draftOwner, baseVersionRef, savedTextRef, savingRef, textRef, isOnline, autoSaveRef, pendingOfflineSaveRef, autoSavePausedRef])
 
-  const flushLocalDraft = useCallback((options?: { force?: boolean }): Promise<boolean> => {
+  const flushLocalDraft = useCallback((options?: { force?: boolean; settle?: boolean }): Promise<boolean> => {
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
@@ -986,7 +993,15 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     if (loadingRef.current) return Promise.resolve(false)
     const conflicted = hasConflictRef.current
     if (!conflicted && textRef.current === savedTextRef.current) return Promise.resolve(true)
-    return persistLocalDraft(textRef.current, currentDateRef.current, conflicted, options).then(ok => ok && !conflicted)
+    const forDate = currentDateRef.current
+    const content = textRef.current
+    return persistLocalDraft(content, forDate, conflicted, options).then(ok => {
+      const settled = ok && !conflicted
+      if (settled && options?.settle && currentDateRef.current === forDate && textRef.current === content) {
+        setLocalStatusSettled({ date: forDate, content })
+      }
+      return settled
+    })
   }, [hasConflictRef, loadingRef, persistLocalDraft, savedTextRef, textRef])
 
   // Keep a small, account-scoped local recovery point while typing, and remove
@@ -1043,6 +1058,18 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       if (draftTimerRef.current === timer) draftTimerRef.current = null
     }
   }, [date, draftOwner, isDirty, loading, hasConflict, isComposing, editorLockUnavailable, text, cancelPendingDraftWrite, persistLocalDraft, isOnline, autoSave, textRef])
+
+  useEffect(() => {
+    if (autoSave || !draftOwner || loading || isComposing || editorLockUnavailable || !isDirty || hasConflict) return
+    const forDate = date
+    const content = text
+    const timer = window.setTimeout(() => {
+      if (currentDateRef.current === forDate && textRef.current === content && !isComposingRef.current) {
+        setLocalStatusSettled({ date: forDate, content })
+      }
+    }, LOCAL_STATUS_SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [autoSave, date, draftOwner, editorLockUnavailable, hasConflict, isComposing, isComposingRef, isDirty, loading, text, textRef])
 
   // Flush the 350ms debounced local draft immediately when the tab is hidden or
   // leaving so keystrokes typed in the last moments are still recovered locally.
@@ -2551,13 +2578,14 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const currentDraftState = draftWrite?.date === date && draftWrite.content === text
     ? draftWrite.state
     : null
+  const isLocalStatusSettled = localStatusSettled?.date === date && localStatusSettled.content === text
   const savePhase = hasConflict ? 'conflict'
     : saving ? 'saving'
     : isOnline && status === t.entry.saveFailed && isDirty ? 'error'
     : isDirty && currentDraftState === 'failed' ? 'draft-error'
     : !isOnline && isDirty && (autoSave || pendingOfflineSave || (draftOwner !== null && currentDraftState !== null)) ? 'offline'
     : autoSave && autoSavePaused && isDirty ? 'paused'
-    : isDirty && currentDraftState === 'saved' && !draftWriteFailed ? 'local'
+    : !autoSave && isDirty && currentDraftState === 'saved' && isLocalStatusSettled && !draftWriteFailed ? 'local'
     : isDirty ? 'waiting'
     : baseVersion !== null ? 'saved'
     : 'idle'
@@ -3448,6 +3476,13 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 onBlur={e => {
                   if (e.relatedTarget instanceof HTMLElement && e.relatedTarget.classList.contains('editor-save-retry')) return
                   flushPendingAutoSave()
+                  if (!autoSave && isDirty && !hasConflict && !editorLockUnavailable && draftOwner && !isComposingRef.current) {
+                    if (draftWrite?.date === date && draftWrite.content === text && draftWrite.state === 'saved' && !draftWriteFailed) {
+                      setLocalStatusSettled({ date, content: text })
+                    } else {
+                      void flushLocalDraft({ settle: true })
+                    }
+                  }
                 }}
                 readOnly={loadFailed || editorLockUnavailable}
                 placeholder={isNewEmptyEntry ? t.entry.newPlaceholder : t.entry.placeholder}
@@ -3491,7 +3526,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         <p className="editor-notice notice notice-error" role="alert">
           {t.entry.draftWriteFailed}
           {savePhase === 'draft-error' && !editorLockUnavailable && (
-            <button type="button" className="notice-action" onClick={() => void flushLocalDraft()}>{t.entry.saveRetry}</button>
+            <button type="button" className="notice-action" onClick={() => void flushLocalDraft({ settle: true })}>{t.entry.saveRetry}</button>
           )}
         </p>
       )}

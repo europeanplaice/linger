@@ -3678,6 +3678,48 @@ test.describe('EntryEditor — unsaved indicator', () => {
     await expect(page.getByRole('button', { name: 'Save now' })).toHaveCount(0)
   })
 
+  test('auto-save stays on Editing instead of flipping to Saved on this device while waiting to sync', async ({ page }) => {
+    await page.clock.install({ time: 0 })
+    await loadHarness(page)
+    await clearDraftDb(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: true, token: 'tok' })
+
+    await page.fill('textarea.editor-textarea', 'edited content')
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
+    await page.clock.fastForward(1600)
+
+    await expect.poll(() => getDrafts(page)).toMatchObject([
+      { owner: 'test@example.com', date: '2026-05-01', content: 'edited content' },
+    ])
+    const status = page.locator('.editor-save-status')
+    await expect(status).toHaveAttribute('data-phase', 'waiting')
+    await expect(status).toHaveText('Editing')
+  })
+
+  test('manual mode keeps Editing during brief pauses while still persisting the recovery draft, then settles to Saved on this device', async ({ page }) => {
+    await page.clock.install({ time: 0 })
+    await loadHarness(page)
+    await clearDraftDb(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: false, token: 'tok' })
+
+    const textarea = page.locator('textarea.editor-textarea')
+    const status = page.locator('.editor-save-status')
+
+    await textarea.fill('first pause')
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)))
+    await page.clock.fastForward(600)
+
+    await expect.poll(() => getDrafts(page)).toMatchObject([
+      { owner: 'test@example.com', date: '2026-05-01', content: 'first pause' },
+    ])
+    await expect(status).toHaveAttribute('data-phase', 'waiting')
+    await expect(status).toHaveText('Editing')
+
+    await page.clock.fastForward(1000)
+    await expect(status).toHaveAttribute('data-phase', 'local')
+    await expect(status).toHaveText('Saved on this device')
+  })
+
   test('unsaved label disappears after saving', async ({ page }) => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-05-01', initialContent: 'saved content', version: '1', autoSave: false })
