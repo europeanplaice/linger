@@ -50,6 +50,7 @@ const ISOLATED_JSDOM_TESTS = [
   'tests/unit/deletionSafety.test.ts',
   'tests/unit/demoMode.test.tsx',
   'tests/unit/deviceUnlockNotice.test.tsx',
+  'tests/unit/diaryConflict.jsdom.pbt.test.ts',
   'tests/unit/diaryFolderSettings.test.tsx',
   'tests/unit/entryEditorDraftCleanup.test.tsx',
   'tests/unit/entryEditorFontPreload.test.tsx',
