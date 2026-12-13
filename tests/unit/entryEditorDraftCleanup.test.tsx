@@ -413,4 +413,62 @@ describe('EntryEditor draft cleanup', () => {
       expect(await getDraft(date, owner)).toBeUndefined()
     })
   })
+
+  it('marks kept-local drafts as recoveryOnly in manual mode and passes preserveConflict on Overwrite', async () => {
+    const remoteEntry: LoadedDiaryEntry = {
+      entry: { date, content: 'remote version' },
+      meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+    }
+    const onSave = vi.fn().mockRejectedValueOnce(new EntryConflictError(remoteEntry))
+
+    // Seed a manual-mode draft that was previously marked submitted (recoveryOnly: false).
+    await putDraft({
+      owner,
+      date,
+      content: 'local edit',
+      baseFileId: 'file-1',
+      baseVersion: '1',
+      baseContent: 'saved content',
+      savedAt: Date.now(),
+      recoveryOnly: false,
+    })
+
+    renderEditor({ onSave })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000, interval: 5 })
+    await waitFor(() => expect((textbox as HTMLTextAreaElement).value).toBe('local edit'))
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    })
+
+    const keepLocalBtn = await screen.findByRole('button', { name: 'Keep local' }, { timeout: 5000, interval: 5 })
+    await act(async () => {
+      fireEvent.click(keepLocalBtn)
+    })
+
+    await waitDraft(async () => {
+      const stored = await getDraft(date, owner)
+      expect(stored).toMatchObject({ content: 'local edit', recoveryOnly: true, reviewPending: true })
+      expect(stored?.conflicted).toBeUndefined()
+    })
+
+    // A later conflict followed by Overwrite must pass preserveConflict: true.
+    onSave.mockRejectedValueOnce(new EntryConflictError(remoteEntry))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    })
+    const overwriteBtn = await screen.findByRole('button', { name: 'Overwrite' }, { timeout: 5000, interval: 5 })
+    onSave.mockRejectedValueOnce(new EntryConflictError({ ...remoteEntry, meta: { ...remoteEntry.meta, version: '3' } }))
+    fireEvent.click(overwriteBtn)
+    await waitFor(() => {
+      expect(onSave).toHaveBeenLastCalledWith(
+        date,
+        'local edit',
+        '2',
+        false,
+        'remote version',
+        expect.objectContaining({ baseFileId: 'file-1', preserveConflict: true }),
+      )
+    }, { timeout: 5000, interval: 5 })
+  })
 })

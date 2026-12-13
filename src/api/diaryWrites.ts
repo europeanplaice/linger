@@ -181,16 +181,16 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
         if (!target) {
           await lock.finish(record, 'removed')
           if (keep) throw new DriveHttpError(404, 'Entry no longer available')
-        } else if (target.version && /^\d+$/.test(target.version) && /^\d+$/.test(record.baseVersion)
-          && BigInt(target.version) > BigInt(record.baseVersion)) {
+        } else if (retryTrash?.fileId === record.fileId && retryTrash.baseVersion === record.baseVersion && target.version === record.baseVersion) {
+          return { ...lock, fileId: record.fileId, staged: true }
+        } else if (target.version && ((/^\d+$/.test(target.version) && /^\d+$/.test(record.baseVersion)
+          && BigInt(target.version) >= BigInt(record.baseVersion)) || target.version === record.baseVersion)) {
           // Never replay the old trash request or silently discard it. Only
-          // acknowledge the exact newer version the user elected to keep.
+          // acknowledge the exact intact or newer version the user elected to keep.
           if (keep?.version !== target.version) {
             throw new DeletionReviewRequired({ date: record.date, fileId: target.id, version: target.version, pending })
           }
           await lock.finish(record, target)
-        } else if (retryTrash?.fileId === record.fileId && retryTrash.baseVersion === record.baseVersion && target.version === record.baseVersion) {
-          return { ...lock, fileId: record.fileId, staged: true }
         } else {
           throw new DriveHttpError(409, 'Previous trash request is unresolved. Check Drive before retrying deletion.')
         }

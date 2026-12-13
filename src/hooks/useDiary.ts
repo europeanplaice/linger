@@ -53,6 +53,7 @@ export interface DiarySaveOptions {
   baseFileId?: string | null
   keepalive?: boolean
   mergeOnConflict?: boolean
+  preserveConflict?: boolean
 }
 
 interface SaveOptions extends DiarySaveOptions {
@@ -118,7 +119,7 @@ export class EntryConflictError extends Error {
   }
 }
 
-type PendingSave = { date: string; content: string; baseFileId: string | null; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number }
+type PendingSave = { date: string; content: string; baseFileId: string | null; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number; preserveConflict?: boolean }
 
 const SEARCH_REMOTE_FETCH_LIMIT = 30
 const MAX_IN_MEMORY_CONTENT = 16
@@ -845,7 +846,17 @@ export function useDiary(
     // ordered after this captured snapshot.
     const checkpointTime = email !== null && !options?.skipDraftCheckpoint ? nextDraftCheckpointTime() : options?.draftSavedAt
     const checkpointDraft = email !== null && !options?.skipDraftCheckpoint && checkpointTime !== undefined
-      ? { owner: email, date, content, baseFileId, baseVersion, baseContent: baseContent ?? null, savedAt: checkpointTime, recoveryOnly: false }
+      ? {
+          owner: email,
+          date,
+          content,
+          baseFileId,
+          baseVersion,
+          baseContent: baseContent ?? null,
+          savedAt: checkpointTime,
+          recoveryOnly: false,
+          ...(options?.preserveConflict ? { conflicted: true } : {}),
+        }
       : null
     const checkpoint = checkpointDraft
       ? putDraft(checkpointDraft).then(
@@ -921,7 +932,7 @@ export function useDiary(
       } catch (e) {
         if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
         if (e instanceof TokenExpiredError) {
-          pendingSaveRef.current = { date, content, baseFileId, baseVersion, baseContent, draftSavedAt: checkpointTime }
+          pendingSaveRef.current = { date, content, baseFileId, baseVersion, baseContent, draftSavedAt: checkpointTime, preserveConflict: options?.preserveConflict }
           setPendingSaveDate(date)
           onExpiredRef.current()
           throw e
@@ -941,7 +952,7 @@ export function useDiary(
               return next
             })
           }
-          if (options?.mergeOnConflict && checkpointDraft) {
+          if ((options?.mergeOnConflict || options?.preserveConflict) && checkpointDraft) {
             await checkpoint
             await markDraftConflicted(checkpointDraft).catch(reportDraftStorageError)
           }
@@ -1210,7 +1221,7 @@ export function useDiary(
     pendingSaveRef.current = null
     setPendingSaveDate(null)
     return save(pending.date, pending.content, pending.baseVersion, false, pending.baseContent, {
-      baseFileId: pending.baseFileId, skipDraftCheckpoint: true, draftSavedAt: pending.draftSavedAt,
+      baseFileId: pending.baseFileId, skipDraftCheckpoint: true, draftSavedAt: pending.draftSavedAt, preserveConflict: pending.preserveConflict,
     })
   }, [save])
 

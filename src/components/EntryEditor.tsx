@@ -644,7 +644,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const applyDraft = useCallback((draft: DraftEntry) => {
     draftMayExistRef.current = true
     laggingLocalBaseRef.current = true
-    keptLocalRef.current = false
+    keptLocalRef.current = Boolean(draft.reviewPending && !draft.conflicted)
     setText(draft.content)
     setDraftWrite({ date: draft.date, content: draft.content, state: 'saved' })
     setLocalStatusSettled({ date: draft.date, content: draft.content })
@@ -959,14 +959,16 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       saveDraftOverwrittenRef.current = true
       const nextConflicted = conflicted ? true : (clearedConflictRef.current ? false : existing?.conflicted)
       // A late pagehide/lock flush must not demote the same submitted snapshot.
-      const submitted = savingContentRef.current === content || pendingOfflineSaveRef.current ||
+      const submitted = !keptLocalRef.current && (
+        savingContentRef.current === content || pendingOfflineSaveRef.current ||
         (existing?.content === content && existing.recoveryOnly === false)
+      )
       await putDraft({
         owner: draftOwner,
         date: forDate,
         content,
-        recoveryOnly: autoSavePausedRef.current || (!autoSaveRef.current && !submitted),
-        ...(autoSavePausedRef.current ? { reviewPending: true } : {}),
+        recoveryOnly: autoSavePausedRef.current || keptLocalRef.current || (!autoSaveRef.current && !submitted),
+        ...((autoSavePausedRef.current || keptLocalRef.current) ? { reviewPending: true } : {}),
         baseFileId: fileIdRef.current,
         baseVersion: baseVersionRef.current,
         baseContent: baseContentRef.current,
@@ -1320,6 +1322,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     if (explicit) {
       setStatus('')
       setAutoSavePausedValue(false)
+      keptLocalRef.current = false
     }
     let resolveResult!: (value: InFlightSaveResult) => void
     const resultPromise = new Promise<InFlightSaveResult>(resolve => { resolveResult = resolve })
@@ -1794,6 +1797,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       const targetBaseContent = conflictRemote?.entry.content ?? null
       const saved = await onSaveRef.current(date, currentText, targetVersion, false, targetBaseContent, {
         baseFileId: conflictRemote?.meta.id ?? null,
+        preserveConflict: true,
       })
       notifySavedShare(sharedAppend, saved)
       if (dateGenerationRef.current !== dateGeneration) {
@@ -2250,6 +2254,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
 
   const handleManualAutoSave = useCallback(() => {
     setAutoSavePausedValue(false)
+    keptLocalRef.current = false
     void save(false)
   }, [save, setAutoSavePausedValue])
 

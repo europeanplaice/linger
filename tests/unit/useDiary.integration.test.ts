@@ -907,4 +907,16 @@ describe('useDiary HTTP and storage integration', () => {
     await waitFor(async () => expect(await getAllDrafts(email)).toEqual([]))
     expect(write).toHaveBeenCalledOnce()
   })
+
+  it('keeps the draft conflicted when overwrite save with preserveConflict hits a new conflict', async () => {
+    const { result } = await start([meta()])
+    const newer = entry(date, '3', 'newer remote')
+    write.mockResolvedValueOnce(json({ conflict: newer }, 409))
+    await act(async () => {
+      await expect(result.current.save(date, 'overwrite text', '2', false, 'old remote', {
+        baseFileId: meta().id, preserveConflict: true,
+      })).rejects.toMatchObject({ remote: newer })
+    })
+    expect(await getAllDrafts(email)).toMatchObject([{ content: 'overwrite text', conflicted: true }])
+  })
 })

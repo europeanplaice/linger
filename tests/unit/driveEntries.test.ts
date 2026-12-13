@@ -389,6 +389,32 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT' || c.init?.method === 'PATCH')).toBe(false)
   })
 
+  test('surfaces a review for an unresolved unchanged trash request so it can be kept or retried', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + key, { date: day, ...update })
+    const interrupted = () => jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() })
+    const review = { date: day, fileId: id, version: current.version, pending }
+
+    fetchMock.mock(jsonResponse({ status: 'ok', entries: [key] }), interrupted(),
+      jsonResponse({ folderId: FOLDER_ID }), jsonResponse(current), ok())
+    expect(await recoverDiaryWrites()).toMatchObject({ recovered: false, reviews: [review] })
+
+    // Retrying deletion of the exact staged version still works without triggering review.
+    fetchMock.mock(interrupted(), jsonResponse(current), ...folder(), jsonResponse(current),
+      jsonResponse({ id, trashed: true }), ok())
+    await deleteEntry(day, undefined, update)
+    expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(true)
+
+    // Keeping the intact entry clears the stalled lock without sending a trash request.
+    fetchMock.mock(interrupted(), jsonResponse(current), ok())
+    await keepUpdatedEntry(review)
+    expect(fetchMock.calls.some(c => c.init?.method === 'PATCH' || c.init?.method === 'PUT')).toBe(false)
+    const finish = JSON.parse(String(fetchMock.calls.at(-1)?.init?.body))
+    expect(finish.action).toBe('finish')
+    expect(await vault.open('event', finish.event)).toEqual({ type: 'DIARY_UPDATED', date: day, version: current.version })
+  })
+
   test('keeps a changed entry only after review and never sends a trash request', async () => {
     const vault = diaryCrypto()
     const key = await vault.entryKey(day)
