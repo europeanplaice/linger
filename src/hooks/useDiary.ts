@@ -1091,8 +1091,11 @@ export function useDiary(
     const expected = target ?? (existing?.meta.version ? { fileId: existing.meta.id, baseVersion: existing.meta.version } : undefined)
     if (!expected) throw new EntryConflictError(null)
     const writeKey = `remove:${date}:${expected.fileId}`
+    let deletionGeneration: number | undefined
     try {
-      await deleteEntry(date, scope.controller.signal, expected)
+      await deleteEntry(date, scope.controller.signal, expected, {
+        onGeneration: generation => { deletionGeneration ??= generation },
+      })
       if (!scope.active) return
       await applyRemoval(scope, date, expected.fileId)
       if (scope.active && draft) await deleteDraft(date, scope.email ?? undefined, draft.content, draft.savedAt).catch(reportDraftStorageError)
@@ -1109,6 +1112,7 @@ export function useDiary(
           await syncQueue.enqueue({
             id: crypto.randomUUID(), type: 'REMOVE', date, timestamp: Date.now(),
             fileId: expected.fileId, baseVersion: expected.baseVersion,
+            deletionGeneration,
           })
         } catch {
           if (scope.active) setFailedWrites(previous => new Set(previous).add(writeKey))

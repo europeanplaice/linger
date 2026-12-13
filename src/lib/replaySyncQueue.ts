@@ -53,7 +53,9 @@ export async function replaySyncQueue(queue: SyncQueueManager, { owner, signal, 
           result.deletionCancelled = true
           return true
         }
-        await deleteEntry(item.date, signal, { fileId: item.fileId, baseVersion: item.baseVersion })
+        await deleteEntry(item.date, signal, { fileId: item.fileId, baseVersion: item.baseVersion }, {
+          generation: item.deletionGeneration ?? 0,
+        })
         if (signal.aborted) return false
         await onDeleted(item.date, item.fileId)
       } else {

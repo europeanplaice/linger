@@ -84,6 +84,32 @@ describe('opaque diary locks', () => {
     await writer.coordinate({ action: 'retire', entryKey, newKey: acquire.entryKey, event: null, hint: pending, pending }, handle)
     expect(await writer.coordinate(acquire, handle)).toMatchObject({ status: 'ok' })
   })
+
+  it('advances the deletion generation only when the current lease keeps a pending entry', async () => {
+    const { writer, handle } = await account()
+    const first = await writer.coordinate(acquire, handle) as { lease: string; deletionGeneration?: number }
+    expect(first.deletionGeneration).toBeUndefined()
+    await writer.coordinate({ action: 'stage', entryKey, lease: first.lease, pending }, handle)
+    await writer.coordinate({ action: 'release', entryKey, lease: first.lease }, handle)
+
+    const review = await writer.coordinate(acquire, handle) as { lease: string; pending: string }
+    expect(review.pending).toBe(pending)
+    const keep = { action: 'finish' as const, entryKey, hint: pending, event: pending, keep: true as const }
+    expect(await writer.coordinate({ ...keep, lease: first.lease }, handle)).toEqual({ status: 'stale' })
+    expect(await writer.coordinate({ ...keep, lease: review.lease }, handle)).toEqual({ status: 'ok' })
+    expect(await writer.coordinate({ ...keep, lease: review.lease }, handle)).toEqual({ status: 'stale' })
+
+    const next = await writer.coordinate(acquire, handle) as {
+      lease: string; pending?: string; deletionGeneration: number; keptDeletion: string
+    }
+    expect(next.pending).toBeUndefined()
+    expect(next.deletionGeneration).toBe(1)
+    expect(next.keptDeletion).toMatch(/^[a-f0-9]{64}$/)
+    expect(await writer.coordinate({ action: 'stage', entryKey, lease: first.lease, pending }, handle)).toEqual({ status: 'stale' })
+    await writer.coordinate({ action: 'stage', entryKey, lease: next.lease, pending }, handle)
+    await writer.coordinate({ action: 'finish', entryKey, lease: next.lease, hint: null, event: null }, handle)
+    expect(await writer.coordinate(acquire, handle)).toMatchObject({ deletionGeneration: 1 })
+  })
 })
 
 describe('preference write coordination', () => {

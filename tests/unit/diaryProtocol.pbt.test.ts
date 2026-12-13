@@ -44,6 +44,14 @@ const validCommandArb: fc.Arbitrary<WriteCommand> = fc.oneof(
     hint: fc.option(sealedArb, { nil: null }),
     event: sealedEventArb,
   }),
+  fc.record({
+    action: fc.constant('finish' as const),
+    entryKey: entryKeyArb,
+    lease: uuidArb,
+    hint: sealedArb,
+    event: sealedArb,
+    keep: fc.constant(true as const),
+  }),
 )
 
 describe('diaryProtocol property tests', () => {
@@ -85,7 +93,7 @@ describe('diaryProtocol property tests', () => {
     fc.assert(
       fc.property(
         validCommandArb,
-        fc.string({ minLength: 1 }).filter(k => !['action', 'entryKey', 'lease', 'pending', 'newKey', 'hint', 'event'].includes(k)),
+        fc.string({ minLength: 1 }).filter(k => !['action', 'entryKey', 'lease', 'pending', 'newKey', 'hint', 'event', 'keep'].includes(k)),
         fc.anything(),
         (cmd, extraKey, extraVal) => {
           const mutated: Record<string, unknown> = { ...cmd }

@@ -1,6 +1,6 @@
 import { ENTRY_BYTES } from './limitedResponse'
 import { diaryCrypto } from '../lib/diaryCrypto'
-import type { WriteCommand, WriteReply } from '../lib/diaryProtocol'
+import { deletionReceipt, WRITE_LEASE_MS, type WriteCommand, type WriteReply } from '../lib/diaryProtocol'
 import type { DiaryEntry, DriveFileMeta } from '../types'
 import {
   apiFetch, checkedUploadUrl, DIARY_SUMMARY_FIELDS, DRIVE_FILES_URL as FILES, DriveHttpError, driveFetch,
@@ -15,6 +15,7 @@ const JSON_HEADERS = { 'Content-Type': 'application/json' }
 type Upload = { date: string; fileId: string; url: string; bytes: number }
 type Trash = { date: string; fileId: string; baseVersion: string }
 type Pending = Upload | Trash
+type DeletionAttempt = { generation: number } | { onGeneration: (generation: number) => void }
 
 // The opaque record distinguishes two interrupted deletions of the same file.
 // Keep it in memory and compare it again under a fresh lease on confirmation.
@@ -117,37 +118,42 @@ async function existing(fileId: string, date: string, signal?: AbortSignal) {
   }
 }
 
-type Recovery = { drain: true; keep?: DeletionReview } | { drain?: false; retryTrash?: Trash }
+type Recovery =
+  | { drain: true; keep?: DeletionReview }
+  | { drain?: false; retryTrash?: Trash; deletionAttempt?: DeletionAttempt }
 
 async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, recovery: Recovery = {}) {
   const { drain } = recovery
   const keep = drain ? recovery.keep : undefined
   const retryTrash = !drain ? recovery.retryTrash : undefined
+  const deletionAttempt = !drain ? recovery.deletionAttempt : undefined
   const check = () => {
     vault.assertCurrent()
     signal?.throwIfAborted()
   }
   for (let i = 0; i < 3; i++) {
     check()
-    const { lease, pending, hint } = await request(vault, { action: 'acquire', entryKey }, signal)
+    const { lease, pending, hint, deletionGeneration = 0, keptDeletion } = await request(vault, { action: 'acquire', entryKey }, signal)
     if (!lease) throw new DriveHttpError(503, 'No write lease')
     const owner = { entryKey, lease }
     let finished = false
     const lock = {
       check,
-      async stage(record: Pending, keepalive = false) {
-        const sealed = await vault.seal('pending:' + entryKey, record)
+      async stage(record: Pending, keepalive = false, existingEnvelope?: string) {
+        const sealed = existingEnvelope ?? await vault.seal('pending:' + entryKey, record)
         check()
         await request(vault, { ...owner, action: 'stage', pending: sealed }, signal, keepalive)
         check()
       },
-      async finish(record: Pending, result: DriveFileMeta | 'removed' | null) {
+      async finish(record: Pending, result: DriveFileMeta | 'removed' | null, kept = false) {
         const event = result === 'removed' ? { type: 'DIARY_REMOVED', date: record.date }
           : result ? { type: 'DIARY_UPDATED', date: record.date, version: result.version } : null
         const payload = event && await vault.seal('event', event)
         const next = result === 'removed' ? null : await vault.seal('hint:' + entryKey, record.fileId)
         check()
-        await request(vault, { ...owner, action: 'finish', hint: next, event: payload }, signal, true)
+        await request(vault, {
+          ...owner, action: 'finish', hint: next, event: payload, ...(kept ? { keep: true } : {}),
+        }, signal, true)
         finished = true
       },
       async release() {
@@ -162,11 +168,24 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
     }
     try {
       check()
-      if (keep && pending && pending !== keep.pending) throw new DriveHttpError(409, 'Deletion record changed')
+      if (deletionAttempt) {
+        if ('generation' in deletionAttempt) {
+          if (deletionAttempt.generation !== deletionGeneration) throw new DriveHttpError(409, 'Queued deletion was cancelled')
+        } else {
+          deletionAttempt.onGeneration(deletionGeneration)
+        }
+      }
+      if (keep && pending !== keep.pending) {
+        // An earlier Keep can have committed even if its response was lost.
+        if (pending || !keptDeletion || keptDeletion !== await deletionReceipt(keep.pending)) {
+          throw new DriveHttpError(409, 'Deletion record changed')
+        }
+        if (!await existing(keep.fileId, keep.date, signal)) throw new DriveHttpError(404, 'Entry no longer available')
+      }
       if (!pending) {
         const fileId = hint && await vault.open<string>('hint:' + entryKey, hint)
         if (drain) await lock.release()
-        return { ...lock, fileId, staged: false }
+        return { ...lock, fileId, staged: undefined }
       }
       const record = await vault.open<Pending>('pending:' + entryKey, pending)
       if (await vault.entryKey(record.date) !== entryKey) throw new Error('Invalid recovery key')
@@ -182,7 +201,7 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
           await lock.finish(record, 'removed')
           if (keep) throw new DriveHttpError(404, 'Entry no longer available')
         } else if (retryTrash?.fileId === record.fileId && retryTrash.baseVersion === record.baseVersion && target.version === record.baseVersion) {
-          return { ...lock, fileId: record.fileId, staged: true }
+          return { ...lock, fileId: record.fileId, staged: pending }
         } else if (target.version && ((/^\d+$/.test(target.version) && /^\d+$/.test(record.baseVersion)
           && BigInt(target.version) >= BigInt(record.baseVersion)) || target.version === record.baseVersion)) {
           // Never replay the old trash request or silently discard it. Only
@@ -190,12 +209,12 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
           if (keep?.version !== target.version) {
             throw new DeletionReviewRequired({ date: record.date, fileId: target.id, version: target.version, pending })
           }
-          await lock.finish(record, target)
+          await lock.finish(record, target, true)
         } else {
           throw new DriveHttpError(409, 'Previous trash request is unresolved. Check Drive before retrying deletion.')
         }
       }
-      if (drain) return { ...lock, fileId: undefined, staged: false }
+      if (drain) return { ...lock, fileId: undefined, staged: undefined }
     } catch (error) {
       await lock.release()
       throw error
@@ -230,10 +249,10 @@ export async function keepUpdatedEntry(review: DeletionReview, signal?: AbortSig
   await acquire(vault, key, signal, { drain: true, keep: review })
 }
 
-async function startWrite(vault: Vault, date: string, signal?: AbortSignal, trash?: Trash) {
+async function startWrite(vault: Vault, date: string, signal?: AbortSignal, trash?: Trash, deletionAttempt?: DeletionAttempt) {
   const key = await vault.entryKey(date)
   for (let attempt = 0; ; attempt++) {
-    const lock = await acquire(vault, key, signal, { retryTrash: trash })
+    const lock = await acquire(vault, key, signal, { retryTrash: trash, deletionAttempt })
     try {
       const folderId = await resolveCurrentFolderId(signal, true, true)
       lock.check()
@@ -319,11 +338,13 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   } finally { await lock.release() }
 }
 
-export async function deleteEntry(date: string, signal?: AbortSignal, target?: { fileId: string; baseVersion: string }): Promise<void> {
+export async function deleteEntry(
+  date: string, signal?: AbortSignal, target?: { fileId: string; baseVersion: string }, attempt?: DeletionAttempt,
+): Promise<void> {
   if (!target?.fileId || !target.baseVersion || !ID.test(target.fileId)) throw new DriveHttpError(428, 'Reload the entry before deleting it')
   const vault = diaryCrypto()
   const record = { date, fileId: target.fileId, baseVersion: target.baseVersion }
-  const { lock } = await startWrite(vault, date, signal, record)
+  const { lock } = await startWrite(vault, date, signal, record, attempt)
   try {
     const meta = await currentFile(date, lock.fileId, target.fileId, signal)
     if (!meta) {
@@ -333,8 +354,13 @@ export async function deleteEntry(date: string, signal?: AbortSignal, target?: {
     if (meta.id !== target.fileId || meta.version !== target.baseVersion) {
       throw new SaveConflictError(await readVerifiedEntry(meta, date, signal))
     }
-    if (!lock.staged) await lock.stage(record)
+    // Refresh the lease immediately before dispatch, including a retry of an existing record.
+    const stageStartedAt = Date.now()
+    await lock.stage(record, false, lock.staged)
     lock.check()
+    if (Date.now() - stageStartedAt >= WRITE_LEASE_MS) {
+      throw new DriveHttpError(503, 'Deletion lease may have expired')
+    }
     const response = await driveFetch(FILES + '/' + meta.id + '?fields=id,trashed', {
       method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify({ trashed: true }),
     }, { signal, acceptStatuses: [400, 401, 403, 404, 412], retry: false })

@@ -53,7 +53,7 @@ it('uses the editor deletion snapshot even when the hook has a newer cached vers
   const hook = await diary()
   const expected = { fileId: 'older-file', baseVersion: '1' }
   await act(async () => { await hook.result.current.remove(date, expected) })
-  expect(api.deleteEntry).toHaveBeenCalledWith(date, expect.any(AbortSignal), expected)
+  expect(api.deleteEntry).toHaveBeenCalledWith(date, expect.any(AbortSignal), expected, { onGeneration: expect.any(Function) })
 })
 
 it('persists the exact file identity and version with an offline deletion', async () => {
@@ -70,13 +70,18 @@ it('retries a transient Drive deletion while online with no drafts or S3 work', 
     const queue = new SyncQueueManager(owner)
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
     await new Promise(resolve => setTimeout(resolve, 100))
-    vi.mocked(api.deleteEntry).mockRejectedValueOnce(new api.DriveHttpError(503, 'unavailable'))
+    vi.mocked(api.deleteEntry).mockImplementationOnce(async (_date, _signal, _target, attempt) => {
+      if (attempt && 'onGeneration' in attempt) attempt.onGeneration(3)
+      throw new api.DriveHttpError(503, 'unavailable')
+    })
     await act(async () => { await expect(hook.result.current.remove(date)).rejects.toBeInstanceOf(QueuedDeletionError) })
-    expect(await queue.getPending()).toMatchObject([{ type: 'REMOVE' }])
+    expect(await queue.getPending()).toMatchObject([{ type: 'REMOVE', deletionGeneration: 3 }])
     await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
     await waitFor(async () => expect(await queue.getPending()).toEqual([]))
     expect(api.deleteEntry).toHaveBeenCalledTimes(2)
-    expect(api.deleteEntry).toHaveBeenLastCalledWith(date, expect.any(AbortSignal), { fileId: meta.id, baseVersion: '7' })
+    expect(api.deleteEntry).toHaveBeenLastCalledWith(
+      date, expect.any(AbortSignal), { fileId: meta.id, baseVersion: '7' }, { generation: 3 },
+    )
   } finally { vi.useRealTimers() }
 })
 

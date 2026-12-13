@@ -86,4 +86,19 @@ describe('highlightText', () => {
     expect(highlightText('ﬁabc', ['a'])).toEqual(['ﬁ', { text: 'a', highlight: true }, 'bc'])
     expect(highlightText('e\u0301abc', ['é'])).toEqual([{ text: 'e\u0301', highlight: true }, 'abc'])
   })
+
+  it('maps a match after marks that reorder and compose across source characters', () => {
+    expect(highlightText('ﬁa\u0315\u0300xyz', ['xy'])).toEqual([
+      'ﬁa\u0315\u0300', { text: 'xy', highlight: true }, 'z',
+    ])
+    expect(highlighted(highlightText('a\u0315\u0300x', ['\u0315']))).toEqual(['\u0315'])
+    expect(highlighted(highlightText('a\u0315\u0300x', ['à\u0315']))).toEqual(['a\u0315\u0300'])
+  })
+
+  it('keeps Hangul compatibility composition and lowercase expansions aligned', () => {
+    expect(highlightText('ㄱㅏx', ['가'])).toEqual([{ text: 'ㄱㅏ', highlight: true }, 'x'])
+    expect(highlightText('ΟΣ İx', ['ς', '̇x'])).toEqual([
+      'Ο', { text: 'Σ', highlight: true }, ' ', { text: 'İx', highlight: true },
+    ])
+  })
 })

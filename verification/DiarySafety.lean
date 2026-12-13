@@ -1,0 +1,183 @@
+import Std
+
+namespace DiarySafety
+
+namespace Deletion
+
+-- A writer is scoped to one opaque diary-entry key. IDs model fresh leases.
+structure Writer where
+  generation : Nat
+  lease : Nat
+  active : Bool
+  pending : Option Nat
+
+def keep (s : Writer) : Writer :=
+  { s with generation := s.generation + 1, active := false, pending := none }
+
+inductive Step : Writer → Writer → Prop
+  | acquire (s) : Step s { s with lease := s.lease + 1, active := true }
+  | stage (s) (record) : Step s { s with pending := some record }
+  | release (s) : Step s { s with active := false }
+  | finish (s) : Step s { s with active := false, pending := none }
+  | keep (s) (record) (h : s.pending = some record) : Step s (keep s)
+
+inductive Later : Writer → Writer → Prop
+  | now (s) : Later s s
+  | step : Later start s → Step s next → Later start next
+
+def mayDispatch (s : Writer) (queued observed lease : Nat) : Prop :=
+  queued = observed ∧ s.active = true ∧ s.lease = lease
+
+theorem generation_monotone (h : Later s t) : s.generation ≤ t.generation := by
+  induction h with
+  | now => exact Nat.le_refl _
+  | step _ step ih =>
+    cases step <;> simp_all [keep] <;> omega
+
+theorem active_lease_after_keep_is_new (h : Later (keep s) t) :
+    s.lease ≤ t.lease ∧ (t.active = true → s.lease < t.lease) := by
+  induction h with
+  | now => simp [keep]
+  | step _ step ih =>
+    cases step <;> simp_all [keep] <;> omega
+
+-- A queue can take a new lease and observe the new generation, or retain a
+-- snapshot from an earlier lease. In the latter case a new stage must fail.
+theorem pre_keep_queue_cannot_dispatch (h : Later (keep s) t)
+    (old : queued ≤ s.generation)
+    (snapshot : observed = t.generation ∨ lease ≤ s.lease) :
+    ¬mayDispatch t queued observed lease := by
+  rintro ⟨same, active, ticket⟩
+  rcases snapshot with fresh | stale
+  · have clock := generation_monotone h
+    simp only [keep] at clock
+    omega
+  · have newer := (active_lease_after_keep_is_new h).2 active
+    omega
+
+theorem new_queue_may_dispatch (active : s.active = true) :
+    mayDispatch s s.generation s.generation s.lease := ⟨rfl, active, rfl⟩
+
+theorem keep_clears_record_and_advances_clock (s : Writer) :
+    (keep s).pending = none ∧ (keep s).generation = s.generation + 1 := ⟨rfl, rfl⟩
+
+-- Time since sending Stage is an upper bound on time since the server renewed it.
+theorem acknowledged_stage_is_still_live (sent renewed dispatch duration : Nat)
+    (order : sent ≤ renewed) (withinClientWindow : dispatch < sent + duration) :
+    dispatch < renewed + duration := by
+  omega
+
+end Deletion
+
+namespace Highlight
+
+-- JavaScript supplies the Unicode decompositions. The model checks occurrence
+-- lookup once the source and output decompositions have equal per-character
+-- counts, as they do when they differ only by canonical reordering.
+def origins (part : Char) (source : List (Char × Nat)) : List Nat :=
+  (source.filter (fun item ↦ item.1 == part)).map Prod.snd
+
+def origin (source : List (Char × Nat)) (before : List Char) (part : Char) :
+    Option Nat :=
+  (origins part source)[before.count part]?
+
+theorem count_lookup_exists (before after : List Char) (part : Char)
+    (counts : (origins part source).length = (before ++ part :: after).count part) :
+    ∃ index, origin source before part = some index := by
+  have available : before.count part < (origins part source).length := by
+    rw [counts, List.count_append, List.count_cons_self]
+    omega
+  exact ⟨(origins part source)[before.count part], List.getElem?_eq_getElem available⟩
+
+theorem lookup_exists_after_reordering (before after : List Char) (part : Char)
+    (reordered : (source.map Prod.fst).Perm (before ++ part :: after)) :
+    ∃ index, origin source before part = some index := by
+  apply count_lookup_exists before after part
+  rw [← reordered.count_eq part, List.count_eq_length_filter, List.filter_map]
+  simp [origins, Function.comp_def]
+
+-- Adding another occurrence of the same part advances its queue cursor.
+theorem next_occurrence_consumes_new_slot (before middle : List Char) (part : Char) :
+    before.count part < (before ++ part :: middle).count part := by
+  rw [List.count_append, List.count_cons_self]
+  omega
+
+abbrev Span := Nat × Nat
+
+def join (a b : Span) : Span := (min a.1 b.1, max a.2 b.2)
+
+def covers (outer inner : Span) : Prop := outer.1 ≤ inner.1 ∧ inner.2 ≤ outer.2
+
+theorem covers_trans (ab : covers a b) (bc : covers b c) : covers a c :=
+  ⟨Nat.le_trans ab.1 bc.1, Nat.le_trans bc.2 ab.2⟩
+
+theorem join_covers_left (a b : Span) : covers (join a b) a := by
+  simp [covers, join, Nat.min_le_left, Nat.le_max_left]
+
+theorem join_covers_right (a b : Span) : covers (join a b) b := by
+  simp [covers, join, Nat.min_le_right, Nat.le_max_right]
+
+theorem join_minimal (a b outer : Span) (ha : covers outer a) (hb : covers outer b) :
+    covers outer (join a b) := by
+  exact ⟨Nat.le_min.mpr ⟨ha.1, hb.1⟩, Nat.max_le.mpr ⟨ha.2, hb.2⟩⟩
+
+def span (seed : Span) (rest : List Span) : Span := rest.foldl join seed
+
+theorem fold_covers_all (seed : Span) (rest : List Span) (item : Span)
+    (h : item ∈ seed :: rest) : covers (span seed rest) item := by
+  induction rest generalizing seed item with
+  | nil =>
+    simp at h
+    subst item
+    exact ⟨Nat.le_refl _, Nat.le_refl _⟩
+  | cons head tail ih =>
+    change covers (span (join seed head) tail) item
+    simp only [List.mem_cons] at h
+    obtain rfl | rfl | h := h
+    · exact covers_trans (ih _ _ (List.mem_cons_self ..)) (join_covers_left ..)
+    · exact covers_trans (ih _ _ (List.mem_cons_self ..)) (join_covers_right ..)
+    · exact ih _ _ (List.mem_cons_of_mem _ h)
+
+theorem fold_is_smallest (seed : Span) (rest : List Span) (outer : Span)
+    (all : ∀ item ∈ seed :: rest, covers outer item) : covers outer (span seed rest) := by
+  induction rest generalizing seed with
+  | nil => exact all seed (List.mem_cons_self ..)
+  | cons head tail ih =>
+    apply ih (join seed head)
+    intro item h
+    simp only [List.mem_cons] at h
+    rcases h with rfl | h
+    · exact join_minimal _ _ _ (all seed (by simp)) (all head (by simp))
+    · exact all item (by simp [h])
+
+theorem span_in_bounds (length : Nat) (seed : Span) (rest : List Span)
+    (nonempty : seed.1 < seed.2)
+    (bounded : ∀ item ∈ seed :: rest, covers (0, length) item) :
+    (span seed rest).1 < (span seed rest).2 ∧ (span seed rest).2 ≤ length := by
+  have containsSeed := fold_covers_all seed rest seed (List.mem_cons_self ..)
+  have fits := fold_is_smallest seed rest (0, length) bounded
+  exact ⟨Nat.lt_of_le_of_lt containsSeed.1 (Nat.lt_of_lt_of_le nonempty containsSeed.2), fits.2⟩
+
+-- "ﬁa" + U+0315 + U+0300 + "xyz" expands and reorders before matching "xy".
+def reorderedSource : List (Char × Nat) :=
+  [('f', 0), ('i', 0), ('a', 1), ('\u0315', 2), ('\u0300', 3), ('x', 4), ('y', 5), ('z', 6)]
+
+theorem reordered_bigram_has_original_offsets :
+    origin reorderedSource ['f', 'i', 'a', '\u0300', '\u0315'] 'x' = some 4 ∧
+      origin reorderedSource ['f', 'i', 'a', '\u0300', '\u0315', 'x'] 'y' = some 5 ∧
+      span (4, 5) [(5, 6)] = (4, 6) := by
+  decide
+
+end Highlight
+
+end DiarySafety
+
+#print axioms DiarySafety.Deletion.pre_keep_queue_cannot_dispatch
+#print axioms DiarySafety.Deletion.new_queue_may_dispatch
+#print axioms DiarySafety.Deletion.acknowledged_stage_is_still_live
+#print axioms DiarySafety.Highlight.lookup_exists_after_reordering
+#print axioms DiarySafety.Highlight.next_occurrence_consumes_new_slot
+#print axioms DiarySafety.Highlight.fold_covers_all
+#print axioms DiarySafety.Highlight.fold_is_smallest
+#print axioms DiarySafety.Highlight.span_in_bounds
+#print axioms DiarySafety.Highlight.reordered_bigram_has_original_offsets

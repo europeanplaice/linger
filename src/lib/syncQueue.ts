@@ -11,6 +11,7 @@ export interface QueueItem {
   content?: string
   baseVersion?: string | null
   fileId?: string
+  deletionGeneration?: number
   timestamp: number
 }
 

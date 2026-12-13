@@ -1,7 +1,10 @@
 import { sealVaultValue } from '../../functions/_shared/vaultCrypto'
 import { keepUpdatedEntry, recoverDiaryWrites } from '../../src/api/diaryWrites'
 import { diaryCrypto } from '../../src/lib/diaryCrypto'
+import { deletionReceipt, WRITE_LEASE_MS } from '../../src/lib/diaryProtocol'
 import { clearVaultKey, unlockVaultWithKey, vaultKeyHeader } from '../../src/lib/passkeyVault'
+import { replaySyncQueue } from '../../src/lib/replaySyncQueue'
+import type { QueueItem, SyncQueueManager } from '../../src/lib/syncQueue'
 import { driveChecksum } from '../helpers/driveChecksum'
 import { expect, test, vi } from 'vitest'
 import type { DriveFileMeta } from '../../src/types'
@@ -323,6 +326,26 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect(fetchMock.calls[5]).toMatchObject({ url: expect.stringContaining('/files/' + id), init: { method: 'PATCH', body: '{"trashed":true}' } })
   })
 
+  test('does not send a trash request when the staging acknowledgement arrives after lease expiry', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const stage = {
+      ...ok(),
+      json: async () => {
+        clock.mockReturnValue(now + WRITE_LEASE_MS)
+        return { status: 'ok' }
+      },
+    }
+    try {
+      fetchMock.mock(lease(), ...folder(), jsonResponse(current), stage, ok())
+      await expect(deleteEntry(day, undefined, update)).rejects.toMatchObject({ status: 503 })
+      expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(false)
+      expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   test('does not delete a replacement with the same version', async () => {
     fetchMock.mock(lease(), ...folder(), jsonResponse({}, 404), jsonResponse({ files: [current] }), textResponse('updated', 200), jsonResponse(current), ok())
     await expect(deleteEntry(day, undefined, { ...update, fileId: 'old-file-123' })).rejects.toBeInstanceOf(SaveConflictError)
@@ -402,9 +425,10 @@ test.describe('driveEntries direct & coordinator API', () => {
 
     // Retrying deletion of the exact staged version still works without triggering review.
     fetchMock.mock(interrupted(), jsonResponse(current), ...folder(), jsonResponse(current),
-      jsonResponse({ id, trashed: true }), ok())
+      ok(), jsonResponse({ id, trashed: true }), ok())
     await deleteEntry(day, undefined, update)
     expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(true)
+    expect(fetchMock.calls.some(c => String(c.init?.body).includes('"pending":"' + pending + '"'))).toBe(true)
 
     // Keeping the intact entry clears the stalled lock without sending a trash request.
     fetchMock.mock(interrupted(), jsonResponse(current), ok())
@@ -412,7 +436,45 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect(fetchMock.calls.some(c => c.init?.method === 'PATCH' || c.init?.method === 'PUT')).toBe(false)
     const finish = JSON.parse(String(fetchMock.calls.at(-1)?.init?.body))
     expect(finish.action).toBe('finish')
+    expect(finish.keep).toBe(true)
     expect(await vault.open('event', finish.event)).toEqual({ type: 'DIARY_UPDATED', date: day, version: current.version })
+  })
+
+  test('blocks replay after Keep even if the file still has the same version', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + key, { date: day, ...update })
+    fetchMock.mock(
+      jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID(), deletionGeneration: 2 }),
+      jsonResponse({ folderId: FOLDER_ID }), jsonResponse(current), ok(),
+    )
+    await keepUpdatedEntry({ date: day, fileId: id, version: current.version, pending })
+    expect(JSON.parse(String(fetchMock.calls.at(-1)?.init?.body))).toMatchObject({ action: 'finish', keep: true })
+
+    const keptDeletion = await deletionReceipt(pending)
+    const afterKeep = () => jsonResponse({ status: 'ok', lease: crypto.randomUUID(), deletionGeneration: 3, keptDeletion })
+    fetchMock.mock(afterKeep(), jsonResponse(current), ok())
+    await keepUpdatedEntry({ date: day, fileId: id, version: current.version, pending })
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
+
+    for (const deletionGeneration of [undefined, 2]) {
+      const queued: QueueItem = { id: 'old', type: 'REMOVE', date: day, ...update, timestamp: 1, deletionGeneration }
+      const queue: Pick<SyncQueueManager, 'process'> = {
+        process: async handler => { expect(await handler(queued)).toBe(true) },
+      }
+      const onDeleted = vi.fn()
+      fetchMock.mock(afterKeep(), ok())
+      const result = await replaySyncQueue(queue as SyncQueueManager, {
+        owner: 'test@example.com', signal: new AbortController().signal, onDeleted,
+      })
+      expect(result).toMatchObject({ storageFailed: false, deletionCancelled: true })
+      expect(onDeleted).not.toHaveBeenCalled()
+      expect(fetchMock.calls.map(c => JSON.parse(String(c.init?.body)).action)).toEqual(['acquire', 'release'])
+    }
+
+    fetchMock.mock(afterKeep(), ...folder(), jsonResponse(current), ok(), jsonResponse({ id, trashed: true }), ok())
+    await deleteEntry(day, undefined, update, { generation: 3 })
+    expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(true)
   })
 
   test('keeps a changed entry only after review and never sends a trash request', async () => {

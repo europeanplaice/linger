@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 import type { PublicChange, WriteCommand, WriteReply } from '../../../src/lib/diaryProtocol'
-import { parseCommand, SEALED } from '../../../src/lib/diaryProtocol'
+import { deletionReceipt, parseCommand, SEALED, WRITE_LEASE_MS } from '../../../src/lib/diaryProtocol'
 import { DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_TICKET_TTL_SECONDS, DIARY_WS_URL } from '../../../functions/_shared/diaryWriter'
 import { activePasskeySessionHandles, durableSessionHandle } from '../../../functions/_shared/authStore'
 import type { BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent } from '../../../src/types'
@@ -8,8 +8,9 @@ import type { WorkflowEnv } from './types'
 const PREFERENCE_WRITE_KEY = 'preferences:writer'
 const LOCK = 'lock:v3:'
 const HINT = 'hint:v3:'
-const LEASE_MS = 60_000
+const DELETION_GENERATION = 'deletion-generation:v1:'
 interface Lock { lease: string; handle: string; until: number; pending?: string }
+interface KeptDeletion { generation: number; receipt: string }
 export interface Pointers { folder?: string; preferences?: string }
 
 const PENDING_UPLOAD_PREFIX = 'upload:pending:'
@@ -411,23 +412,33 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       }
       const key = LOCK + command.entryKey
       const hintKey = HINT + command.entryKey
+      const generationKey = DELETION_GENERATION + command.entryKey
       if (command.action === 'hint') return { status: 'ok', hint: await storage.get<string>(hintKey) }
       const lock = await storage.get<Lock>(key)
       if (command.action === 'acquire') {
         if (lock && lock.until > Date.now()) return { status: 'busy' }
         if (!lock && (await this.liveLocks()).size >= 32) return { status: 'busy' }
         const lease = crypto.randomUUID()
-        const hint = await storage.get<string>(hintKey)
-        await storage.put(key, { lease, handle, until: Date.now() + LEASE_MS, pending: lock?.pending } satisfies Lock)
-        return { status: 'ok', lease, pending: lock?.pending, hint }
+        const [hint, keep] = await Promise.all([
+          storage.get<string>(hintKey), storage.get<KeptDeletion>(generationKey),
+        ])
+        await storage.put(key, { lease, handle, until: Date.now() + WRITE_LEASE_MS, pending: lock?.pending } satisfies Lock)
+        return { status: 'ok', lease, pending: lock?.pending, hint, deletionGeneration: keep?.generation, keptDeletion: keep?.receipt }
       }
       if (!lock || lock.lease !== command.lease || lock.handle !== handle) return { status: 'stale' }
       if (command.action === 'stage') {
         if (lock.until <= Date.now() || (lock.pending && lock.pending !== command.pending)) return { status: 'stale' }
-        await storage.put(key, { ...lock, pending: command.pending, until: Date.now() + LEASE_MS })
+        await storage.put(key, { ...lock, pending: command.pending, until: Date.now() + WRITE_LEASE_MS })
       } else if (command.action === 'finish') {
         if (!lock.pending) return { status: 'stale' }
+        const receipt = command.keep && await deletionReceipt(lock.pending)
         await storage.transaction(async txn => {
+          if (receipt) {
+            // Fence queued deletes in the same transaction that clears the pending request.
+            const generation = ((await txn.get<KeptDeletion>(generationKey))?.generation ?? 0) + 1
+            if (!Number.isSafeInteger(generation)) throw new Error('Deletion generation exhausted')
+            await txn.put(generationKey, { generation, receipt } satisfies KeptDeletion)
+          }
           if (command.hint) await txn.put(hintKey, command.hint)
           else await txn.delete(hintKey)
           await txn.delete(key)

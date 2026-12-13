@@ -6,7 +6,13 @@ export type PublicChange = Exclude<DiarySyncChange, { type: 'DIARY_UPDATED' | 'D
 // The coordinator can compare entry keys but cannot open any of these envelopes.
 export const SEALED = /^v1\.[\w-]{16}\.[\w-]{22,12288}$/
 export const ENTRY_KEY = /^[\w-]{43}$/
+export const WRITE_LEASE_MS = 60_000
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/
+
+export async function deletionReceipt(pending: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pending))
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+}
 
 export type WriteCommand =
   | { action: 'inspect' }
@@ -15,18 +21,21 @@ export type WriteCommand =
   | { action: 'acquire'; entryKey: string }
   | ({ entryKey: string; lease: string } & (
       | { action: 'stage'; pending: string }
-      | { action: 'finish'; hint: string | null; event: string | null }
+      | { action: 'finish'; hint: string | null; event: string | null; keep?: true }
       | { action: 'release' }
     ))
 
 export type WriteReply =
   | { status: 'busy' | 'stale' }
   | { status: 'legacy'; entryKey: string; pending: string }
-  | { status: 'ok'; lease?: string; pending?: string; hint?: string; entries?: string[]; active?: boolean }
+  | {
+      status: 'ok'; lease?: string; pending?: string; hint?: string; entries?: string[]; active?: boolean
+      deletionGeneration?: number; keptDeletion?: string
+    }
 
 export function parseCommand(value: unknown): WriteCommand | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const { action, entryKey, lease, pending, event, hint, newKey } = value as Record<string, unknown>
+  const { action, entryKey, lease, pending, event, hint, newKey, keep } = value as Record<string, unknown>
   const size = Object.keys(value).length
   if (action === 'inspect' && size === 1) return { action }
   if (typeof entryKey !== 'string' || !ENTRY_KEY.test(entryKey)) return null
@@ -39,10 +48,11 @@ export function parseCommand(value: unknown): WriteCommand | null {
   if (typeof lease !== 'string' || !UUID.test(lease)) return null
   if (action === 'release' && size === 3) return { action, entryKey, lease }
   if (action === 'stage' && size === 4 && typeof pending === 'string' && SEALED.test(pending)) return { action, entryKey, lease, pending }
-  if (action === 'finish' && size === 5
+  if (action === 'finish'
     && (hint === null || (typeof hint === 'string' && SEALED.test(hint)))
     && (event === null || (typeof event === 'string' && event.length <= 512 && SEALED.test(event)))) {
-    return { action, entryKey, lease, hint, event }
+    if (size === 5 && keep === undefined) return { action, entryKey, lease, hint, event }
+    if (size === 6 && keep === true && hint && event) return { action, entryKey, lease, hint, event, keep }
   }
   return null
 }

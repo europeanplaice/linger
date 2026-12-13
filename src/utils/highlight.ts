@@ -1,4 +1,31 @@
 export type TextSegment = string | { text: string; highlight: true }
+type Span = [start: number, end: number]
+
+// Canonical reordering preserves the relative order of equal codepoints.
+// Match each decomposed output occurrence to the same occurrence in the source.
+function normalizationSpans(chars: string[], normalized: string): Span[] {
+  const occurrences = new Map<string, { positions: number[]; used: number }>()
+  for (const [index, char] of chars.entries()) {
+    for (const part of char.normalize('NFKD')) {
+      const occurrence = occurrences.get(part)
+      if (occurrence) occurrence.positions.push(index)
+      else occurrences.set(part, { positions: [index], used: 0 })
+    }
+  }
+  const spans: Span[] = []
+  for (const char of normalized) {
+    let start = chars.length
+    let end = 0
+    for (const part of char.normalize('NFD')) {
+      const occurrence = occurrences.get(part)!
+      const index = occurrence.positions[occurrence.used++]
+      start = Math.min(start, index)
+      end = Math.max(end, index + 1)
+    }
+    spans.push([start, end])
+  }
+  return spans
+}
 
 /**
  * Splits `text` into plain and highlighted segments based on `tokens`.
@@ -18,47 +45,20 @@ export function highlightText(text: string, tokens: string[]): TextSegment[] {
   if (tokens.length === 0) return [text]
 
   const chars = [...text]
-  const normalized = [...text.normalize('NFKC').toLowerCase()]
-
-  // Map each normalized codepoint back to its [start, end) range in `chars`
-  // so NFKC expansions (e.g. 'ﬁ' -> 'fi') and combining contractions stay aligned.
-  const cpStart: number[] = []
-  const cpEnd: number[] = []
-  if (chars.length > 0) {
-    let clusterStart = 0
-    let clusterRaw = chars[0]
-    let clusterNorm = [...clusterRaw.normalize('NFKC').toLowerCase()]
-    let chNormCache = clusterNorm
-    for (let i = 1; i <= chars.length; i++) {
-      if (i < chars.length) {
-        const ch = chars[i]
-        chNormCache = [...ch.normalize('NFKC').toLowerCase()]
-        const combinedNorm = [...(clusterRaw + ch).normalize('NFKC').toLowerCase()]
-        const merges =
-          combinedNorm.length !== clusterNorm.length + chNormCache.length ||
-          combinedNorm.some((c, idx) =>
-            idx < clusterNorm.length ? c !== clusterNorm[idx] : c !== chNormCache[idx - clusterNorm.length],
-          )
-        if (merges) {
-          clusterRaw += ch
-          clusterNorm = combinedNorm
-          continue
-        }
-      }
-      for (let k = 0; k < clusterNorm.length; k++) {
-        cpStart.push(clusterStart)
-        cpEnd.push(i)
-      }
-      if (i < chars.length) {
-        clusterStart = i
-        clusterRaw = chars[i]
-        clusterNorm = chNormCache
-      }
-    }
+  const nfkc = text.normalize('NFKC')
+  const normalized = [...nfkc.toLowerCase()]
+  const sourceSpans = nfkc === text ? chars.map((_, index): Span => [index, index + 1]) : normalizationSpans(chars, nfkc)
+  const spans: Span[] = []
+  // Default lowercase keeps the width of contextual mappings (Greek final sigma).
+  // Match against whole-string lowercase and use these widths for expansions.
+  let index = 0
+  for (const char of nfkc) {
+    const span = sourceSpans[index++]
+    for (const _lower of char.toLowerCase()) spans.push(span)
   }
 
   // Find all [start, end) ranges in original codepoint space
-  const ranges: [number, number][] = []
+  const ranges: Span[] = []
   for (const token of tokens) {
     const tChars = [...token]
     const tLen = tChars.length
@@ -67,11 +67,15 @@ export function highlightText(text: string, tokens: string[]): TextSegment[] {
       for (let j = 0; j < tLen; j++) {
         if (normalized[i + j] !== tChars[j]) continue outer
       }
-      const start = cpStart[i]
-      const end = cpEnd[i + tLen - 1]
-      if (start !== undefined && end !== undefined && start < end) {
-        ranges.push([start, end])
+      // Composition can reorder source positions within a match.
+      let start = chars.length
+      let end = 0
+      for (let j = i; j < i + tLen; j++) {
+        const [from, to] = spans[j]
+        start = Math.min(start, from)
+        end = Math.max(end, to)
       }
+      ranges.push([start, end])
     }
   }
 
@@ -79,7 +83,7 @@ export function highlightText(text: string, tokens: string[]): TextSegment[] {
 
   // Sort and merge overlapping/adjacent ranges
   ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  const merged: [number, number][] = []
+  const merged: Span[] = []
   for (const [start, end] of ranges) {
     const last = merged[merged.length - 1]
     if (last && start <= last[1]) {
