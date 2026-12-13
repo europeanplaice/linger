@@ -4605,6 +4605,7 @@ dialog.milestone-form-dialog::backdrop {
 }
 .editor-meta-sync .editor-meta-drive-slot {
   width: auto;
+  gap: 0.35rem;
 }
 .editor-drive-status {
   font-size: 0.8125rem;
