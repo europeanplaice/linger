@@ -17,6 +17,7 @@ memo.txt
 staging-plan.md
 staging-rollout-summary.md
 privacy-passkey-plan.md
+cloudflare-workflows-plan.md
 test-results/
 *.tsbuildinfo
 my_project/
