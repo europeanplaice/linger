@@ -1223,7 +1223,7 @@ export function AuthenticatedApp({
           cachedCharCount={diary.entryLengths.get(selectedDate)}
           startupCachedContent={startupPreview?.date === selectedDate ? startupPreview.content : undefined}
           onStartupEntryLoaded={dismissStartupPreview}
-          getContent={diary.getContent}
+          getContent={handleGetContent}
           onCheckRemoteFreshness={diary.checkEntryFreshness}
           onSave={handleSave}
           onDelete={diary.remove}
@@ -1254,6 +1254,7 @@ export function AuthenticatedApp({
           onOpenRecollection={hasPastEntries ? () => setRecollectionOpen(true) : undefined}
           recollectionYearsAgo={hint?.kind === 'onThisDay' ? hint.yearsAgo : undefined}
           relatedDates={relatedDates}
+          relatedDatesPending={tfIdf.building || (tfIdf.ready && !tfIdf.hasEntry(selectedDate))}
           onSelectRelated={handleSelectRelated}
           getRelatedTokens={handleGetRelatedTokens}
           backDate={previousDate ?? undefined}

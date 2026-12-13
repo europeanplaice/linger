@@ -60,6 +60,7 @@ function buildIndexInWorker(
 
 export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) {
   const [ready, setReady] = useState(false)
+  const [building, setBuilding] = useState(false)
   const [indexVersion, setIndexVersion] = useState(0)
   const indexRef = useRef<TfIdfIndex | null>(null)
   const overridesRef = useRef<Map<string, string>>(new Map())
@@ -73,8 +74,9 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
     indexRef.current = null
     overridesRef.current = new Map()
     buildingRef.current = Boolean(owner)
+    setBuilding(Boolean(owner))
     setReady(false)
-    if (!owner) return () => { cancelled = true; buildingRef.current = false; rebuildGenerationRef.current++ }
+    if (!owner) return () => { cancelled = true; buildingRef.current = false; setBuilding(false); rebuildGenerationRef.current++ }
 
     const isStale = () => cancelled || generation !== rebuildGenerationRef.current
 
@@ -100,16 +102,20 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
         }
         overridesRef.current.clear()
         buildingRef.current = false
+        setBuilding(false)
         indexRef.current = merged
         setReady(true)
         setIndexVersion(v => v + 1)
       })
       .catch(() => {
-        if (!isStale()) buildingRef.current = false
+        if (!isStale()) {
+          buildingRef.current = false
+          setBuilding(false)
+        }
         // IndexedDB unavailable — feature silently disabled
       })
 
-    return () => { cancelled = true; buildingRef.current = false; rebuildGenerationRef.current++ }
+    return () => { cancelled = true; buildingRef.current = false; setBuilding(false); rebuildGenerationRef.current++ }
   }, [owner, folderRevision])
 
   const updateEntry = useCallback((date: string, content: string) => {
@@ -166,5 +172,5 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
     return indexRef.current?.vectors.has(date) ?? false
   }, [])
 
-  return { ready, indexVersion, searchLocal, getSimilar, getSharedTokens, updateEntry, hasEntry }
+  return { ready, building, indexVersion, searchLocal, getSimilar, getSharedTokens, updateEntry, hasEntry }
 }

@@ -107,6 +107,7 @@ interface Window {
       milestones?: import('../src/types').Milestone[]
       enableMilestoneAdd?: boolean
       relatedDates?: string[]
+      relatedDatesPending?: boolean
       s3BackupEnabled?: boolean | null
     }) => void
     saveCalls: () => { date: string; content: string; baseVersion: string | null; force?: boolean }[]
@@ -142,6 +143,7 @@ interface Window {
     expiredCalls: () => number
     setDate: (date: string) => void
     setKnownDates: (dates: string[]) => void
+    setRelatedDates: (dates: string[] | undefined, pending?: boolean) => void
     setRefreshSignal: (n: number) => void
     setReauthSaveResult: (entry: import('../src/types').LoadedDiaryEntry | null) => void
     setContentForDate: (date: string, content: string, version: string | null) => void

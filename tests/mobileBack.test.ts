@@ -277,3 +277,66 @@ test('mobile edge-swipe guard blocks margin defaultPrevented, shows unsaved warn
   await page.locator('.unsaved-nav-banner').getByRole('button', { name: 'Discard' }).click()
   await expect(page).toHaveURL(/#2026-05-01$/)
 })
+
+test('mobile related entries open after swiping to an unindexed entry and tapping during loading', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
+  let releaseNextEntry!: () => void
+  let markNextEntryRequested!: () => void
+  const nextEntryGate = new Promise<void>(resolve => { releaseNextEntry = resolve })
+  const nextEntryRequested = new Promise<void>(resolve => { markNextEntryRequested = resolve })
+
+  await mockGoogleDrive(page, {
+    entries: [
+      { id: 'f-2026-04-20', name: 'diary-2026-04-20.txt', version: '1', content: 'Lanterns by the river festival night.' },
+      { id: 'f-2026-05-01', name: 'diary-2026-05-01.txt', version: '1', content: 'Walked by the river festival lanterns.' },
+      { id: 'f-2026-05-02', name: 'diary-2026-05-02.txt', version: '1', content: 'Remembered the river festival lanterns.' },
+    ],
+  })
+  await page.route('https://www.googleapis.com/drive/v3/files/f-2026-05-02?alt=media', async route => {
+    markNextEntryRequested()
+    await nextEntryGate
+    await route.fallback()
+  })
+
+  await page.goto(`${baseUrl}/#2026-04-20`)
+  const editor = page.locator('textarea.editor-textarea')
+  await expect(editor).toHaveValue('Lanterns by the river festival night.')
+
+  await page.evaluate(() => { window.location.hash = '#2026-05-01' })
+  await expect(editor).toHaveValue('Walked by the river festival lanterns.')
+
+  const memory = page.locator('.editor-mobile-memory')
+  await expect(memory).toHaveText('Related')
+
+  // Swipe left over the editor body to move from 2026-05-01 to 2026-05-02 while 2026-05-02 is still unindexed.
+  await editor.evaluate((el) => {
+    const dispatch = (type: string, x: number, t: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true }) as Event & {
+        touches: { clientX: number; clientY: number }[]
+        changedTouches: { clientX: number; clientY: number }[]
+      }
+      const pt = { clientX: x, clientY: 260 }
+      ev.touches = type === 'touchend' ? [] : [pt]
+      ev.changedTouches = [pt]
+      Object.defineProperty(ev, 'timeStamp', { value: t })
+      el.dispatchEvent(ev)
+    }
+    dispatch('touchstart', 260, 1000)
+    dispatch('touchmove', 160, 1080)
+    dispatch('touchend', 80, 1160)
+  })
+
+  await expect(page).toHaveURL(/#2026-05-02$/)
+  await nextEntryRequested
+
+  const box = await memory.boundingBox()
+  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
+  await expect(memory).toHaveAttribute('data-pending', 'true')
+  await expect(page.locator('.related-preview-dialog')).toBeHidden()
+
+  releaseNextEntry()
+
+  const preview = page.locator('.related-preview-dialog')
+  await expect(preview).toBeVisible()
+  await expect(preview.locator('.related-preview-content')).toContainText('river')
+})

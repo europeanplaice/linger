@@ -117,6 +117,7 @@ interface Props {
   onOpenRecollection?: () => void
   recollectionYearsAgo?: number
   relatedDates?: string[]
+  relatedDatesPending?: boolean
   onSelectRelated?: (date: string) => void
   getRelatedTokens?: (previewDate: string) => string[]
   backDate?: string
@@ -266,7 +267,7 @@ function TodayIcon() {
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, recollectionYearsAgo, relatedDates, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
+export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -696,6 +697,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     // its snapshot immediately without showing the loading skeleton.
     const isNav = directionRef.current !== 0
     setSyncedDate(date)
+    setPreviewDate(null)
     setHadSkeleton(false)
     setSkeletonDelayReady(!isNav)
     setLoadingValue(forceNetwork || (!resumeBgSave && (!dateKnownAbsentRef.current || !!draftOwner)))
@@ -2571,9 +2573,18 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // Never let a tap open a suggestion from the day we just left.
   const [lastSuggestions, setLastSuggestions] = useState<{ action: typeof memoryAction; dates?: string[] } | null>(null)
   const [pendingMemoryTap, setPendingMemoryTap] = useState<string | null>(null)
+  const waitingForRelatedDates =
+    pendingMemoryTap === date &&
+    !showLoading &&
+    relatedDatesPending &&
+    showSuggestions &&
+    hasText &&
+    memoryAction === null
   useLayoutEffect(() => {
-    if (!showLoading) setLastSuggestions({ action: memoryAction, dates: footerDates })
-  }, [showLoading, memoryAction, footerDates])
+    if (!showLoading && !waitingForRelatedDates) {
+      setLastSuggestions({ action: memoryAction, dates: footerDates })
+    }
+  }, [showLoading, waitingForRelatedDates, memoryAction, footerDates])
   useEffect(() => {
     if (!pendingMemoryTap) return
     if (pendingMemoryTap !== date) {
@@ -2581,12 +2592,15 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       return
     }
     if (showLoading) return
-    setPendingMemoryTap(null)
     if (memoryAction === 'related' && mobileRelatedDates.length > 0) {
+      setPendingMemoryTap(null)
       setPreviewDate(mobileRelatedDates[0])
+      return
     }
-  }, [date, memoryAction, mobileRelatedDates, pendingMemoryTap, showLoading])
-  const visibleAction = showLoading ? lastSuggestions?.action : memoryAction
+    if (relatedDatesPending && showSuggestions && hasText) return
+    setPendingMemoryTap(null)
+  }, [date, hasText, memoryAction, mobileRelatedDates, pendingMemoryTap, relatedDatesPending, showLoading, showSuggestions])
+  const visibleAction = (showLoading || waitingForRelatedDates) ? lastSuggestions?.action : memoryAction
   const visibleDates = showSkeletonNow ? undefined : showLoading ? lastSuggestions?.dates : footerDates
   const currentDraftState = draftWrite?.date === date && draftWrite.content === text
     ? draftWrite.state
@@ -3028,12 +3042,12 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           <button
             type="button"
             className="editor-mobile-memory"
-            aria-disabled={showLoading || undefined}
+            aria-disabled={showLoading || waitingForRelatedDates || undefined}
             aria-busy={pendingMemoryTap === date || undefined}
             data-pending={pendingMemoryTap === date ? 'true' : undefined}
             aria-label={t.entry.relatedEntries}
             onClick={() => {
-              if (showLoading) {
+              if (showLoading || waitingForRelatedDates) {
                 setPendingMemoryTap(date)
                 return
               }

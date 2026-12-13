@@ -50,7 +50,9 @@ describe('useTfIdfSearch', () => {
     mockGetAllCached.mockResolvedValueOnce([makeEntry('2024-01-01', 'hello world')])
     const { result } = renderHook(() => useTfIdfSearch('user@example.com'))
     expect(result.current.ready).toBe(false)
+    expect(result.current.building).toBe(true)
     await waitFor(() => expect(result.current.ready).toBe(true))
+    expect(result.current.building).toBe(false)
   })
 
   it('searchLocal returns empty array before ready', async () => {
