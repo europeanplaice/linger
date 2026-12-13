@@ -188,7 +188,13 @@ export default defineConfig({
       },
     },
   },
+  optimizeDeps: {
+    entries: ['index.html', 'tests/*Harness.html'],
+  },
   server: {
+    warmup: {
+      clientFiles: ['src/main.tsx', 'src/App.tsx', 'tests/*Harness.tsx'],
+    },
     ...(devHttps ? { https: devHttps } : {}),
     proxy: {
       '/api': apiProxyTarget,

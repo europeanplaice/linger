@@ -5,7 +5,7 @@ import { useDemoLanguage } from '../../src/App'
 import { createDemoData } from '../../src/data/demoData'
 import { DemoApp } from '../../src/components/DemoApp'
 import { PasskeyGate } from '../../src/components/PasskeyGate'
-import { I18nProvider, useI18n } from '../../src/i18n'
+import { I18nProvider, preloadLanguage, useI18n } from '../../src/i18n'
 import type { AccentColor } from '../../src/hooks/useAccentColor'
 import type { ThemeMode } from '../../src/hooks/useTheme'
 import type { FontMode } from '../../src/hooks/useFont'
@@ -57,8 +57,13 @@ function LanguageProbe() {
 
 let fetchSpy: ReturnType<typeof vi.fn>
 
+const waitFast = <T,>(fn: () => T | Promise<T>, timeout = 3000) => waitFor(fn, { timeout, interval: 5 })
+
 beforeAll(async () => {
-  await import('../../src/components/SettingsModal')
+  await Promise.all([
+    import('../../src/components/SettingsModal'),
+    preloadLanguage('ja'),
+  ])
 }, 15_000)
 
 beforeEach(() => {
@@ -156,7 +161,7 @@ describe('DemoApp', () => {
     const saveBtn = await screen.findByRole('button', { name: 'Save' })
     fireEvent.click(saveBtn)
 
-    await waitFor(() => {
+    await waitFast(() => {
       expect(screen.getByRole('button', { name: 'Reset' })).toBeTruthy()
       expect(screen.getByText('Saved in demo only')).toBeTruthy()
     })
@@ -167,16 +172,16 @@ describe('DemoApp', () => {
     // Search finds the newly saved entry
     const searchInput = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search entries...' })
     fireEvent.change(searchInput, { target: { value: 'lanterns' } })
-    await waitFor(() => {
+    await waitFast(() => {
       expect(screen.getByText('1 result')).toBeTruthy()
       expect(screen.getByRole('button', { name: /My custom demo memory about river lanterns/ })).toBeTruthy()
       expect(document.querySelector('.search-result-capped')).toBeNull()
-    }, { timeout: 2000 })
+    }, 2000)
 
     // Reset restores sample content and clears user changes
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
     fireEvent.click(screen.getByRole('button', { name: 'Discard and reset' }))
-    const resetTextbox = await screen.findByRole<HTMLTextAreaElement>('textbox')
+    const resetTextbox = await screen.findByRole<HTMLTextAreaElement>('textbox', {}, { interval: 5 })
     expect(resetTextbox.value).toBe(initialValue)
     expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull()
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -187,26 +192,26 @@ describe('DemoApp', () => {
     const yesterday = shiftDate(today, -1)
     render(<DemoHarness onExitDemo={vi.fn()} />)
 
-    const textbox = await screen.findByRole<HTMLTextAreaElement>('textbox')
+    const textbox = await screen.findByRole<HTMLTextAreaElement>('textbox', {}, { interval: 5 })
     fireEvent.change(textbox, { target: { value: 'Edited today entry in memory' } })
-    fireEvent.click(await screen.findByRole('button', { name: 'Save' }))
-    await waitFor(() => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Save' }, { interval: 5 }))
+    await waitFast(() => {
       expect(screen.getByRole('button', { name: 'Reset' })).toBeTruthy()
       expect(document.querySelector('[data-phase="saved"]')).toBeTruthy()
       expect(screen.getByTestId('demo-harness').dataset.dirty).toBe('false')
-    }, { timeout: 3000 })
+    })
 
     // Navigate to yesterday (untouched sample entry)
     const prevBtn = screen.getByRole('button', { name: 'Previous day' })
     fireEvent.click(prevBtn)
-    await waitFor(() => {
+    await waitFast(() => {
       const tb = screen.getByRole<HTMLTextAreaElement>('textbox')
       expect(tb.value).toContain('evening walk along the river')
-    }, { timeout: 3000 })
+    })
 
     // Open Settings -> check Data & Account -> switch language to Japanese
     fireEvent.click(screen.getByRole('button', { name: /Demo mode/i }))
-    await screen.findByRole('dialog', undefined, { timeout: 5000 })
+    await screen.findByRole('dialog', undefined, { timeout: 5000, interval: 5 })
     expect(fetchSpy).not.toHaveBeenCalled()
 
     // Account tab shows demo explanation & actions instead of Google account/passkeys
@@ -225,25 +230,25 @@ describe('DemoApp', () => {
     fireEvent.click(langTrigger)
     fireEvent.click(screen.getByRole('option', { name: 'Japanese', hidden: true }))
 
-    await waitFor(() => {
+    await waitFast(() => {
       expect(screen.getByText('変更は再読み込みやデモ終了で消えます')).toBeTruthy()
-    }, { timeout: 3000 })
+    })
     expect(localStorage.getItem('linger_language')).toBeNull()
 
     // Close settings and verify untouched yesterday entry switched to Japanese
     fireEvent.click(screen.getByRole('button', { name: '設定を閉じる' }))
-    await waitFor(() => {
+    await waitFast(() => {
       const tb = screen.getByRole<HTMLTextAreaElement>('textbox')
       expect(tb.value).toContain('川沿いをゆっくり散歩した')
-    }, { timeout: 3000 })
+    })
 
     // Navigate back to today and verify user-edited entry stayed preserved
     fireEvent.click(screen.getByRole('button', { name: '次の日' }))
-    await waitFor(() => {
+    await waitFast(() => {
       expect(window.location.hash).toBe(`#${today}`)
       const tb = screen.getByRole<HTMLTextAreaElement>('textbox')
       expect(tb.value).toBe('Edited today entry in memory')
-    }, { timeout: 3000 })
+    })
     expect(yesterday).not.toBe(today)
   }, 15_000)
 
@@ -267,7 +272,7 @@ describe('DemoApp', () => {
     const onExitDemo = vi.fn()
     render(<DemoHarness onExitDemo={onExitDemo} />)
     await screen.findByRole('textbox')
-    await waitFor(() => expect(document.querySelector('[data-phase="saved"]')).toBeTruthy())
+    await waitFast(() => expect(document.querySelector('[data-phase="saved"]')).toBeTruthy())
 
     fireEvent.click(screen.getByRole('button', { name: 'Get started' }))
     expect(onExitDemo).toHaveBeenCalledWith({ startSetup: true })
@@ -316,14 +321,14 @@ describe('useDemoLanguage', () => {
       </I18nProvider>,
     )
 
-    await waitFor(() => expect(screen.getByTestId('lang-probe').textContent).toBe('ja'))
+    await waitFast(() => expect(screen.getByTestId('lang-probe').textContent).toBe('ja'))
 
     rerender(
       <I18nProvider>
         <DemoLanguageHarness inDemo={true} landingLanguage="en" />
       </I18nProvider>,
     )
-    await waitFor(() => expect(screen.getByTestId('lang-probe').textContent).toBe('en'))
+    await waitFast(() => expect(screen.getByTestId('lang-probe').textContent).toBe('en'))
     expect(localStorage.getItem('linger_language')).toBe('ja')
 
     rerender(
@@ -331,7 +336,7 @@ describe('useDemoLanguage', () => {
         <DemoLanguageHarness inDemo={false} landingLanguage="en" />
       </I18nProvider>,
     )
-    await waitFor(() => expect(screen.getByTestId('lang-probe').textContent).toBe('ja'))
+    await waitFast(() => expect(screen.getByTestId('lang-probe').textContent).toBe('ja'))
     expect(localStorage.getItem('linger_language')).toBe('ja')
   })
 })

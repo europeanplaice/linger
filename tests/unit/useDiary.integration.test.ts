@@ -140,8 +140,7 @@ beforeEach(async () => {
 afterEach(async () => {
   cleanup()
   // Drain outstanding IDB operations before clearing storage for the next case.
-  await getAllCached()
-  await getAllDrafts(email)
+  await Promise.all([getAllCached(), getAllDrafts(email)])
   vi.unstubAllGlobals()
   setActiveAccount(null)
   clearVaultKey()
@@ -153,8 +152,8 @@ async function start(initialFiles: DriveFileMeta[] = []) {
   const onExpired = vi.fn()
   const onEvicted = vi.fn()
   const hook = renderHook(() => useDiary('signedIn', email, onExpired, onEvicted))
-  await waitFor(() => expect(hook.result.current.freshListLoaded).toBe(true))
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(1 + Math.min(3, initialFiles.length)))
+  await waitFor(() => expect(hook.result.current.freshListLoaded).toBe(true), { interval: 5 })
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1 + Math.min(3, initialFiles.length)), { interval: 5 })
   await act(async () => {})
   expect(hook.result.current.error).toBeNull()
   fetchMock.mockClear()

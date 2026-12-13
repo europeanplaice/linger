@@ -63,7 +63,7 @@ PAR_LABELS=(
   "Bundle split tests"
   "Deployment checker tests"
   "CI configuration tests"
-  "Privacy compliance tests"
+  "Privacy compliance tests (Pages)"
   "Workflows Worker tests"
 )
 PAR_CMDS=(
@@ -73,8 +73,8 @@ PAR_CMDS=(
   "USE_EXISTING_DIST=1 npm run test:build"
   "npm run test:deployment"
   "npm run test:ci"
-  "npm run test:privacy"
-  "SKIP_PRIVACY_TESTS=1 npm run test:workers"
+  "npm run test:privacy:pages"
+  "npm run test:workers"
 )
 PAR_PIDS=()
 

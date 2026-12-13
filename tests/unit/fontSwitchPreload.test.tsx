@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { I18nProvider, useI18n } from '../../src/i18n'
+import { I18nProvider, preloadLanguage, useI18n } from '../../src/i18n'
 import { useWritingLanguage } from '../../src/hooks/useWritingLanguage'
 import { deferred } from '../helpers/deferred'
 
@@ -68,6 +68,7 @@ describe('I18nProvider UI font preparation', () => {
   })
 
   it('switches immediately when prepareUiFonts returns undefined', async () => {
+    await preloadLanguage('ja')
     const prepareUiFonts = vi.fn(() => undefined)
     render(
       <I18nProvider initialLanguage="en" prepareUiFonts={prepareUiFonts}>

@@ -43,6 +43,7 @@ describe('useMobileSidebar', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    window.history.replaceState(null, '', '/')
     if (originalMatchMediaDescriptor) {
       Object.defineProperty(window, 'matchMedia', originalMatchMediaDescriptor)
     } else {

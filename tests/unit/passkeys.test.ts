@@ -1,5 +1,5 @@
 import { webcrypto } from 'node:crypto'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { deletePasskey, listPasskeys, loginWithPasskey, registerPasskey } from '../../src/api/passkeys'
 import { clearVaultKey, createWrappedMasterKey, serializeWrappedMasterKey } from '../../src/lib/passkeyVault'
 import * as vault from '../../src/lib/passkeyVault'
@@ -7,6 +7,10 @@ import { deferred } from '../helpers/deferred'
 import { hasAnyRegisteredPasskey, hasRegisteredPasskey, rememberPasskeyRegistration } from '../../src/lib/passkeyRegistrationHistory'
 
 const toBase64Url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+
+beforeEach(() => {
+  localStorage.clear()
+})
 
 afterEach(() => {
   localStorage.clear()

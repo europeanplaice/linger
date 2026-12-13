@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EntryEditor } from '../../src/components/EntryEditor'
 import { ResponseTooLargeError } from '../../src/api/limitedResponse'
@@ -12,10 +12,17 @@ import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
 import { deferred } from '../helpers/deferred'
 import type { LoadedDiaryEntry } from '../../src/types'
 
+vi.mock('motion/react', async importOriginal => ({
+  ...await importOriginal<typeof import('motion/react')>(),
+  AnimatePresence: ({ children }: { children: ReactNode }) => children,
+}))
+
 vi.mock('../../src/api/s3Settings', () => ({
   getS3EntryStatus: vi.fn().mockResolvedValue({ status: 'disabled' }),
   retryS3EntrySync: vi.fn(),
 }))
+
+const waitDraft = <T,>(fn: () => T | Promise<T>) => waitFor(fn, { timeout: 5000, interval: 5 })
 
 const date = '2026-05-01'
 const noop = () => {}
@@ -97,32 +104,32 @@ describe('EntryEditor draft cleanup', () => {
     renderEditor({ autoSave, isOnline: false })
     const textbox = await screen.findByRole('textbox')
     fireEvent.change(textbox, { target: { value: 'offline edit' } })
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect(await getDraft(date, owner)).toMatchObject({ content: 'offline edit', recoveryOnly: !autoSave })
     })
   })
 
   it('gives the editor textarea an accessible name tied to the entry date', async () => {
     renderEditor()
-    const textbox = await screen.findByRole('textbox', { name: /Diary entry for 2026-05-01/i }, { timeout: 5000 })
+    const textbox = await screen.findByRole('textbox', { name: /Diary entry for 2026-05-01/i }, { timeout: 5000, interval: 5 })
     expect((textbox as HTMLTextAreaElement).value).toBe('saved content')
   })
 
   it('deletes the local draft when edits are reverted back to the saved text', async () => {
     const { rerender } = renderEditor()
-    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000, interval: 5 })
     expect((textbox as HTMLTextAreaElement).value).toBe('saved content')
 
     fireEvent.change(textbox, { target: { value: 'saved content + edit' } })
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect((await getDraft(date, owner))?.content).toBe('saved content + edit')
-    }, { timeout: 5000 })
+    })
 
     // User undoes / backspaces back to the exact saved text without clicking Discard.
     fireEvent.change(textbox, { target: { value: 'saved content' } })
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect(await getDraft(date, owner)).toBeUndefined()
-    }, { timeout: 5000 })
+    })
 
     // Subsequent silent refresh (e.g., S3_STATUS_UPDATED / window focus) must not restore the reverted edit.
     rerender(
@@ -171,7 +178,7 @@ describe('EntryEditor draft cleanup', () => {
     })
 
     const { rerender } = renderEditor({ getContent, onSave })
-    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000, interval: 5 })
 
     fireEvent.change(textbox, { target: { value: 'first' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -179,14 +186,14 @@ describe('EntryEditor draft cleanup', () => {
     // Type further while the first save is in flight so a local draft is written,
     // then revert back to what is already being saved.
     fireEvent.change(textbox, { target: { value: 'first + extra' } })
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect((await getDraft(date, owner))?.content).toBe('first + extra')
-    }, { timeout: 5000 })
+    })
 
     fireEvent.change(textbox, { target: { value: 'first' } })
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect((await getDraft(date, owner))?.content).toBe('first')
-    }, { timeout: 5000 })
+    })
 
     savedTextOnDrive = 'first'
     await act(async () => {
@@ -196,9 +203,9 @@ describe('EntryEditor draft cleanup', () => {
       })
     })
 
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect(await getDraft(date, owner)).toBeUndefined()
-    }, { timeout: 5000 })
+    })
 
     rerender(
       <I18nProvider initialLanguage="en">
@@ -276,7 +283,7 @@ describe('EntryEditor draft cleanup', () => {
     }
 
     const { rerender } = renderEditor(baseProps)
-    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000, interval: 5 })
 
     fireEvent.change(textbox, { target: { value: 'first' } })
     await act(async () => {
@@ -287,9 +294,9 @@ describe('EntryEditor draft cleanup', () => {
     // Edit further while the save is in flight so IDB gets overwritten,
     // then revert back to the in-flight text and navigate away before 350ms.
     fireEvent.change(textbox, { target: { value: 'first + extra' } })
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect((await getDraft(date, owner))?.content).toBe('first + extra')
-    }, { timeout: 5000 })
+    })
 
     fireEvent.change(textbox, { target: { value: 'first' } })
     rerender(
@@ -351,26 +358,26 @@ describe('EntryEditor draft cleanup', () => {
       })
     })
 
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect(await getDraft(date, owner)).toBeUndefined()
-    }, { timeout: 5000 })
+    })
   })
 
   it('deletes the earlier debounced draft when Discard is clicked within 350ms of a further edit', async () => {
     renderEditor()
-    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000, interval: 5 })
 
     fireEvent.change(textbox, { target: { value: 'edit 1' } })
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect((await getDraft(date, owner))?.content).toBe('edit 1')
-    }, { timeout: 5000 })
+    })
 
     fireEvent.change(textbox, { target: { value: 'edit 2' } })
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
 
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect(await getDraft(date, owner)).toBeUndefined()
-    }, { timeout: 5000 })
+    })
     expect((textbox as HTMLTextAreaElement).value).toBe('saved content')
   })
 
@@ -382,28 +389,28 @@ describe('EntryEditor draft cleanup', () => {
     const onSave = vi.fn().mockRejectedValueOnce(new EntryConflictError(remoteEntry))
 
     renderEditor({ onSave })
-    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000, interval: 5 })
 
     fireEvent.change(textbox, { target: { value: 'local line\nsaved content' } })
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     })
 
-    const combineBtn = await screen.findByRole('button', { name: 'Combine both' }, { timeout: 5000 })
+    const combineBtn = await screen.findByRole('button', { name: 'Combine both' }, { timeout: 5000, interval: 5 })
     await act(async () => {
       fireEvent.click(combineBtn)
     })
 
-    await waitFor(async () => {
+    await waitDraft(async () => {
       const stored = await getDraft(date, owner)
       expect(stored?.content).toContain('remote line')
       expect(stored?.content).toContain('local line')
-    }, { timeout: 5000 })
+    })
 
     // Reverting to the remote content after Combine both must remove the draft.
     fireEvent.change(textbox, { target: { value: remoteEntry.entry.content } })
-    await waitFor(async () => {
+    await waitDraft(async () => {
       expect(await getDraft(date, owner)).toBeUndefined()
-    }, { timeout: 5000 })
+    })
   })
 })
