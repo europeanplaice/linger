@@ -13,7 +13,7 @@ import { CalendarView } from './CalendarView'
 import { SidebarShell } from './SidebarShell'
 import { EntryEditor } from './EntryEditor'
 import { SearchBar, type SearchBarHandle } from './SearchBar'
-import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal } from './lazy'
+import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal, loadRecollectionJourney } from './lazy'
 import { AppIcon } from './AppIcon'
 import { useI18n } from '../i18n'
 import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryExportResult, type LoadedDiaryEntry, type Milestone } from '../types'
@@ -687,6 +687,7 @@ export function DemoApp({
                   <motion.button
                     className="btn-recollection"
                     layout
+                    onPointerDown={() => void loadRecollectionJourney()}
                     onClick={() => setRecollectionOpen(true)}
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}

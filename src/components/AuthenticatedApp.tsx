@@ -36,7 +36,7 @@ import { EntryEditor } from './EntryEditor'
 import type { ReauthSaveFailure } from './EntryEditor'
 import { SearchBar } from './SearchBar'
 import type { SearchBarHandle } from './SearchBar'
-import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal } from './lazy'
+import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal, loadRecollectionJourney } from './lazy'
 import { AppIcon } from './AppIcon'
 import { dateFromHash, initialDiaryDate, todayYmd, shiftDate, findAdjacentEntryDate } from '../utils/date'
 import { recollectionDatesToPrefetch, recollectionRandomCandidates } from '../utils/recollectionDates'
@@ -1079,6 +1079,7 @@ export function AuthenticatedApp({
             <motion.button
               className="btn-recollection"
               layout
+              onPointerDown={() => void loadRecollectionJourney()}
               onClick={() => setRecollectionOpen(true)}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}

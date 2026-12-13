@@ -5172,6 +5172,34 @@ test.describe('EntryEditor — related entries', () => {
     expect(await bodyTop()).toBeCloseTo(top, 0)
   })
 
+  test('opens the mobile related preview once loading finishes when tapped immediately after switching days', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 844 })
+    await page.addInitScript(() => localStorage.setItem('linger_language', 'ja'))
+    await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-05-01', initialContent: 'First day', version: '1', s3BackupEnabled: false,
+      relatedDates: ['2026-04-30'],
+    })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-04-30', 'Related entry body', '1')
+      window.editorHarness.setContentForDate('2026-05-02', 'Next day', '1')
+      window.editorHarness.blockGetContent('2026-05-02')
+      window.editorHarness.setDate('2026-05-02')
+    })
+    const button = page.locator('.editor-mobile-memory')
+    await expect(button).toBeDisabled()
+    const box = await button.boundingBox()
+    await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
+    await expect(button).toHaveAttribute('data-pending', 'true')
+    await expect(page.locator('.related-preview-dialog')).toBeHidden()
+
+    await page.evaluate(() => window.editorHarness.unblockGetContent())
+    const preview = page.locator('.related-preview-dialog')
+    await expect(preview).toBeVisible()
+    await expect(preview.locator('.related-preview-content')).toHaveText('Related entry body')
+  })
+
   test('skips future and removed suggestions on mobile', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.clock.setFixedTime(new Date(2026, 4, 1, 12))

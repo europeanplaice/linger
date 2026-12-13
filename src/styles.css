@@ -6539,9 +6539,13 @@ dialog.history-dialog::backdrop {
     cursor: pointer;
     padding: 0 0.2rem;
   }
-  .editor-mobile-memory:disabled {
+  .editor-mobile-memory:disabled,
+  .editor-mobile-memory[aria-disabled="true"] {
     opacity: 1;
     cursor: default;
+  }
+  .editor-mobile-memory[data-pending="true"] {
+    opacity: 0.65;
   }
   .editor-mobile-memory span {
     color: var(--text-muted);

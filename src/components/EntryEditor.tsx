@@ -13,7 +13,7 @@ import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryFolderSharing, type Mil
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, sameMonthDayInPastYears, milestonesNearEntry, shiftDate, findAdjacentEntryDate } from '../utils/date'
 import { diffConflictDetailed, mergeConflictTexts, reviewConflict, type ConflictChoice, type DetailedDiffLine } from '../utils/conflictDiff'
 import { highlightText } from '../utils/highlight'
-import { HistoryModal, MilestoneFormModal } from './lazy'
+import { HistoryModal, MilestoneFormModal, loadRecollectionJourney } from './lazy'
 import { StartupEntryPreview } from './StartupEntryPreview'
 import { shareEntry } from '../utils/share'
 import { preloadEntryFonts } from '../fonts/preloadEntryFonts'
@@ -2570,9 +2570,22 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // once the loading skeleton appears.
   // Never let a tap open a suggestion from the day we just left.
   const [lastSuggestions, setLastSuggestions] = useState<{ action: typeof memoryAction; dates?: string[] } | null>(null)
+  const [pendingMemoryTap, setPendingMemoryTap] = useState<string | null>(null)
   useLayoutEffect(() => {
     if (!showLoading) setLastSuggestions({ action: memoryAction, dates: footerDates })
   }, [showLoading, memoryAction, footerDates])
+  useEffect(() => {
+    if (!pendingMemoryTap) return
+    if (pendingMemoryTap !== date) {
+      setPendingMemoryTap(null)
+      return
+    }
+    if (showLoading) return
+    setPendingMemoryTap(null)
+    if (memoryAction === 'related' && mobileRelatedDates.length > 0) {
+      setPreviewDate(mobileRelatedDates[0])
+    }
+  }, [date, memoryAction, mobileRelatedDates, pendingMemoryTap, showLoading])
   const visibleAction = showLoading ? lastSuggestions?.action : memoryAction
   const visibleDates = showSkeletonNow ? undefined : showLoading ? lastSuggestions?.dates : footerDates
   const currentDraftState = draftWrite?.date === date && draftWrite.content === text
@@ -3012,13 +3025,32 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           </motion.span>
         )}
         {visibleAction === 'related' && (
-          <button type="button" className="editor-mobile-memory" disabled={showLoading} aria-label={t.entry.relatedEntries} onClick={() => setPreviewDate(mobileRelatedDates[0])}>
+          <button
+            type="button"
+            className="editor-mobile-memory"
+            aria-disabled={showLoading || undefined}
+            aria-busy={pendingMemoryTap === date || undefined}
+            data-pending={pendingMemoryTap === date ? 'true' : undefined}
+            aria-label={t.entry.relatedEntries}
+            onClick={() => {
+              if (showLoading) {
+                setPendingMemoryTap(date)
+                return
+              }
+              setPreviewDate(mobileRelatedDates[0])
+            }}
+          >
             <Sparkles size={14} aria-hidden="true" />
             {t.entry.relatedShort}
           </button>
         )}
         {visibleAction === 'recollection' && (
-          <button type="button" className="editor-mobile-memory" disabled={showLoading} onClick={onOpenRecollection}>
+          <button
+            type="button"
+            className="editor-mobile-memory"
+            onPointerDown={() => void loadRecollectionJourney()}
+            onClick={onOpenRecollection}
+          >
             <History size={15} aria-hidden="true" />
             {t.recollection.open}
             {recollectionYearsAgo && <span>{t.recollection.hintOnThisDay(recollectionYearsAgo)}</span>}
@@ -3558,6 +3590,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         ref={previewDialogRef}
         className="related-preview-dialog"
         aria-label={t.entry.relatedEntries}
+        onClose={() => { if (previewDate !== null) setPreviewDate(null) }}
         onCancel={e => { e.preventDefault(); setPreviewDate(null) }}
         onClick={e => { if (e.target === previewDialogRef.current) setPreviewDate(null) }}
       >
