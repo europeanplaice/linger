@@ -71,3 +71,28 @@ describe('localized landing build', () => {
     expect(html).toContain(`hreflang="ja" href="${origin}/ja/"`)
   })
 })
+
+describe('entry font-display policy', () => {
+  test('keeps unicode-range CJK entry fonts on swap while base/UI fonts use block', () => {
+    const fontsDir = resolve(ASSETS, 'fonts')
+    const jaCssFile = readdirSync(fontsDir).find((file) => /^entry-fonts-ja-.+\.css$/.test(file))
+    expect(jaCssFile, 'entry-fonts-ja CSS should be emitted').toBeDefined()
+    const jaCss = readFileSync(resolve(fontsDir, jaCssFile!), 'utf-8')
+
+    const faceBlocks = jaCss.match(/@font-face\{[^}]+\}/g) ?? []
+    expect(faceBlocks.length).toBeGreaterThan(0)
+
+    const notoBlocks = faceBlocks.filter((block) => /Noto (?:Sans|Serif) /.test(block))
+    expect(notoBlocks.length).toBeGreaterThan(0)
+    for (const block of notoBlocks) {
+      expect(block).toContain('font-display:swap')
+      expect(block).not.toContain('font-display:block')
+    }
+
+    const lineSeedBlocks = faceBlocks.filter((block) => block.includes('LINE Seed JP'))
+    expect(lineSeedBlocks.length).toBeGreaterThan(0)
+    for (const block of lineSeedBlocks) {
+      expect(block).toContain('font-display:block')
+    }
+  })
+})

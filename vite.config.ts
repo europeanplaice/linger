@@ -147,6 +147,17 @@ export default defineConfig({
           postcssPlugin: 'font-display-block',
           AtRule: {
             'font-face'(atRule) {
+              // Keep unicode-range-split CJK entry fonts on `swap`: during IME
+              // composition, newly converted characters fetch uncached slices
+              // on demand, and `block` puts the active line (or textarea) into
+              // FOIT until the slice arrives.
+              let isCjkEntryFont = false
+              atRule.walkDecls('font-family', decl => {
+                if (/['"]?Noto (?:Sans|Serif) /.test(decl.value)) {
+                  isCjkEntryFont = true
+                }
+              })
+              if (isCjkEntryFont) return
               atRule.walkDecls('font-display', decl => {
                 if (decl.value === 'swap') decl.value = 'block'
               })

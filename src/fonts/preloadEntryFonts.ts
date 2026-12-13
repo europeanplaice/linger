@@ -7,8 +7,8 @@ import { ensureEntryFontStylesheet } from './entryFontStylesheets'
 // cold-cache times for a ~400-character Japanese entry (≈28 unicode-range
 // subsets, 430–800 KB): ~170ms on broadband (20ms RTT, 50Mbps), 430–730ms on
 // fast 4G, 2–4s on slow 4G. 250ms covers broadband with headroom; slower links
-// fall back to the normal font-display: block behaviour rather than holding the
-// skeleton for seconds.
+// fall back to font-display: swap for CJK entry fonts (preventing FOIT during
+// IME typing) rather than holding the skeleton for seconds.
 export const DEFAULT_PRELOAD_TIMEOUT_MS = 250
 
 function readFontMode(): FontMode {
