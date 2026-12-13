@@ -6539,6 +6539,11 @@ dialog.history-dialog::backdrop {
     cursor: pointer;
     padding: 0 0.2rem;
   }
+  /* Keep touch capture on the button when its icon or hint changes mid-tap. */
+  .editor-mobile-memory > *,
+  .btn-today-fab > * {
+    pointer-events: none;
+  }
   .editor-mobile-memory span {
     color: var(--text-muted);
     font-weight: 400;

@@ -411,3 +411,69 @@ test('mobile opens Looking Back when a tap during navigation lands on an empty e
     releaseNextEntry()
   }
 })
+
+test.describe('mobile controls that move during a tap', () => {
+  test.use({ hasTouch: true })
+  test.beforeEach(({ browserName }) => {
+    test.skip(browserName !== 'chromium', 'Uses Chromium touch start and end events')
+  })
+
+  test('opens Related with one tap when the Looking Back hint disappears under the finger', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
+    await mockGoogleDrive(page, {
+      entries: [
+        { id: 'f-2025-12-12', name: 'diary-2025-12-12.txt', content: 'A year ago.' },
+        { id: 'f-2025-05-02', name: 'diary-2025-05-02.txt', content: 'Lanterns by the river.' },
+        { id: 'f-2026-05-02', name: 'diary-2026-05-02.txt', content: 'Back to the river.' },
+      ],
+    })
+    let releaseEntry!: () => void
+    const entryGate = new Promise<void>(resolve => { releaseEntry = resolve })
+    await page.route('https://www.googleapis.com/drive/v3/files/f-2026-05-02?alt=media', async route => {
+      await entryGate
+      await route.fallback()
+    })
+
+    try {
+      await page.goto(`${baseUrl}/#2026-05-01`)
+      const hint = page.locator('.editor-mobile-memory span')
+      await expect(hint).toHaveText('1 year ago today')
+      await page.getByRole('button', { name: 'Next day' }).tap()
+      await expect(page).toHaveURL(/#2026-05-02$/)
+      const box = (await hint.boundingBox())!
+      const point = { x: Math.round(box.x + 5), y: Math.round(box.y + box.height / 2) }
+      const cdp = await page.context().newCDPSession(page)
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+
+      releaseEntry()
+      await expect(page.getByRole('button', { name: 'Related entries' })).toBeVisible()
+      expect(await page.evaluate(({ x, y }) => Boolean(document.elementFromPoint(x, y)?.closest('.editor-mobile-memory')), point)).toBe(false)
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+
+      await expect(page.locator('.related-preview-content')).toHaveText('Lanterns by the river.')
+    } finally {
+      releaseEntry()
+    }
+  })
+
+  test('opens today with one tap when the footer moves the Today button under the finger', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
+    await mockGoogleDrive(page, {
+      entries: [{ id: 'f-2026-05-02', name: 'diary-2026-05-02.txt', content: 'Back to the river.' }],
+    })
+    await page.goto(`${baseUrl}/#2026-12-12`)
+    await page.getByRole('button', { name: 'Previous day' }).tap()
+    await expect(page).toHaveURL(/#2026-12-11$/)
+    const today = page.locator('.btn-today-fab')
+    await expect(today).toHaveCSS('transform', 'none')
+    const box = (await today.boundingBox())!
+    const point = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await page.locator('.editor-footer').evaluate(el => { el.style.minHeight = '100px' })
+    await expect.poll(async () => (await today.boundingBox())!.y).toBeLessThan(box.y - 55)
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+
+    await expect(page).toHaveURL(/#2026-12-12$/)
+  })
+})

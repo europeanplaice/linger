@@ -1,6 +1,6 @@
 import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, Suspense } from 'react'
-import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react'
+import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { EntryConflictError, QueuedDeletionError, type DiarySaveOptions } from '../hooks/useDiary'
 import { ResponseTooLargeError } from '../api/limitedResponse'
@@ -40,6 +40,7 @@ const dayNavWhileTap = { scale: 0.82 }
 const dayNavTransition = { type: 'spring' as const, stiffness: 600, damping: 25 }
 const DAY_NAV_LONG_PRESS_MS = 380
 const DAY_NAV_LONG_PRESS_MOVE_PX = 10
+const MOBILE_TAP_MOVE_PX = 10
 const MILESTONE_DRAG_THRESHOLD_PX = 5
 
 // How long after this tab's own save its `since` timestamp is still trusted
@@ -356,6 +357,13 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const [previewContent, setPreviewContent] = useState<string | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const previewDialogRef = useRef<HTMLDialogElement>(null)
+  const mobileButtonTouch = useRef<{
+    date: string
+    button: HTMLButtonElement
+    identifier: number
+    x: number
+    y: number
+  } | null>(null)
   const openRelatedPreview = useCallback((targetDate: string) => {
     setPreviewContent(null)
     setPreviewLoading(true)
@@ -2626,6 +2634,54 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     }
   }, [date, firstRelatedDate, memoryAction, memoryLoading, onOpenRecollection, openRelatedPreview, pendingRelatedPreview, showSuggestions])
   const visibleAction = memoryLoading ? lastSuggestions?.action : memoryAction
+  const activateMemory = () => {
+    if (visibleAction === 'recollection' && onOpenRecollection) {
+      onOpenRecollection()
+    } else if (memoryLoading) {
+      setRelatedPreview({ date, kind: 'pending' })
+    } else if (firstRelatedDate) {
+      openRelatedPreview(firstRelatedDate)
+    } else {
+      setRelatedPreview({ date, kind: 'empty' })
+    }
+  }
+  const activateToday = () => {
+    haptics.tap()
+    onGoToToday?.()
+  }
+  const clearMobileButtonTouch = () => { mobileButtonTouch.current = null }
+  const mobileButtonTouchHandlers = {
+    onTouchStart(event: ReactTouchEvent<HTMLButtonElement>) {
+      const touch = event.touches[0]
+      mobileButtonTouch.current = event.touches.length === 1
+        ? { date, button: event.currentTarget, identifier: touch.identifier, x: touch.clientX, y: touch.clientY }
+        : null
+    },
+    onTouchMove(event: ReactTouchEvent<HTMLButtonElement>) {
+      const start = mobileButtonTouch.current
+      if (!start) return
+      const touch = event.touches[0]
+      if (event.touches.length !== 1 || Math.hypot(touch.clientX - start.x, touch.clientY - start.y) >= MOBILE_TAP_MOVE_PX) {
+        clearMobileButtonTouch()
+      }
+    },
+    onTouchCancel: clearMobileButtonTouch,
+    onContextMenu: clearMobileButtonTouch,
+  }
+  const handleMobileButtonTouchEnd = (event: ReactTouchEvent<HTMLButtonElement>, activate: () => void) => {
+    const start = mobileButtonTouch.current
+    clearMobileButtonTouch()
+    const touch = event.changedTouches[0]
+    if (!start || start.date !== date || start.button !== event.currentTarget || !touch || touch.identifier !== start.identifier) return
+    if (event.touches.length || !event.cancelable || event.defaultPrevented) return
+    if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) >= MOBILE_TAP_MOVE_PX) return
+    const target = document.elementFromPoint(Math.round(touch.clientX), Math.round(touch.clientY))
+    if (event.currentTarget.contains(target)) return
+    // The button moved under a stationary finger. Chrome can send the click
+    // to the element now under that point, even though the touch ended here.
+    event.preventDefault()
+    activate()
+  }
   const visibleDates = showSkeletonNow ? undefined : showLoading ? lastSuggestions?.dates : footerDates
   const currentDraftState = draftWrite?.date === date && draftWrite.content === text
     ? draftWrite.state
@@ -2948,7 +3004,9 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 type="button"
                 className="btn-today-fab"
                 onPointerDown={preventFocusSteal}
-                onClick={() => { haptics.tap(); onGoToToday?.() }}
+                {...mobileButtonTouchHandlers}
+                onTouchEnd={event => handleMobileButtonTouchEnd(event, activateToday)}
+                onClick={activateToday}
                 aria-label={t.common.today}
                 title={t.common.today}
                 initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.9 }}
@@ -3071,17 +3129,9 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
             className="editor-mobile-memory"
             aria-label={visibleAction === 'related' ? t.entry.relatedEntries : undefined}
             onPointerDown={visibleAction === 'recollection' ? () => void loadRecollectionJourney() : undefined}
-            onClick={() => {
-              if (visibleAction === 'recollection' && onOpenRecollection) {
-                onOpenRecollection()
-              } else if (memoryLoading) {
-                setRelatedPreview({ date, kind: 'pending' })
-              } else if (firstRelatedDate) {
-                openRelatedPreview(firstRelatedDate)
-              } else {
-                setRelatedPreview({ date, kind: 'empty' })
-              }
-            }}
+            {...mobileButtonTouchHandlers}
+            onTouchEnd={event => handleMobileButtonTouchEnd(event, activateMemory)}
+            onClick={activateMemory}
           >
             {visibleAction === 'related' ? (
               <>
