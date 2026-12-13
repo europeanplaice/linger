@@ -4458,7 +4458,7 @@ test.describe('EntryEditor — swipe day navigation', () => {
   ) {
     await page.locator(selector).evaluate((el, steps) => {
       for (const s of steps) {
-        const e = new Event(s.type, { bubbles: true })
+        const e = new Event(s.type, { bubbles: true, cancelable: true })
         if (s.timeStamp !== undefined) Object.defineProperty(e, 'timeStamp', { value: s.timeStamp })
         const point = { clientX: s.x, clientY: s.y }
         Object.defineProperty(e, 'touches', { value: s.type === 'touchend' ? [] : [point] })
@@ -4795,9 +4795,11 @@ test.describe('EntryEditor — swipe day navigation', () => {
         const w = window as unknown as {
           __vibrateCalls: Array<{ pattern: unknown; ok: boolean }>
           __pointerEvents: string[]
+          __scrollPrevented: boolean[]
         }
         w.__vibrateCalls = []
         w.__pointerEvents = []
+        w.__scrollPrevented = []
         const original = Navigator.prototype.vibrate
         if (typeof original === 'function') {
           Object.defineProperty(Navigator.prototype, 'vibrate', {
@@ -4816,6 +4818,11 @@ test.describe('EntryEditor — swipe day navigation', () => {
         }
         window.addEventListener('pointerup', track, true)
         window.addEventListener('pointercancel', track, true)
+        document.addEventListener('touchmove', e => {
+          if (e.target instanceof HTMLElement && e.target.closest('.editor-scroll-wrap')) {
+            w.__scrollPrevented.push(e.defaultPrevented)
+          }
+        }, { passive: true })
       })
       await loadHarness(page)
       const longContent = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} with enough content`).join('\n')
@@ -4854,9 +4861,15 @@ test.describe('EntryEditor — swipe day navigation', () => {
         expect(await page.evaluate(() => window.editorHarness.prevDayCount())).toBe(0)
         expect(await page.evaluate(() => window.editorHarness.nextDayCount())).toBe(0)
         expect(await page.evaluate(() => (window as unknown as { __vibrateCalls: unknown[] }).__vibrateCalls)).toEqual([])
+        const verticalMoves = await page.evaluate(() => (window as unknown as { __scrollPrevented: boolean[] }).__scrollPrevented)
+        expect(verticalMoves.length).toBeGreaterThan(0)
+        expect(verticalMoves).not.toContain(true)
 
-        // Clear pointer log from the vertical scroll before testing horizontal swipe.
-        await page.evaluate(() => { (window as unknown as { __pointerEvents: string[] }).__pointerEvents = [] })
+        await page.evaluate(() => {
+          const w = window as unknown as { __pointerEvents: string[]; __scrollPrevented: boolean[] }
+          w.__pointerEvents = []
+          w.__scrollPrevented = []
+        })
 
         // Horizontal swipe over the scrollable textarea must end with pointerup (not pointercancel) and vibrate.
         const startX = Math.round(box.x + box.width * 0.25)
@@ -4868,7 +4881,7 @@ test.describe('EntryEditor — swipe day navigation', () => {
         for (let i = 1; i <= 5; i++) {
           await cdp.send('Input.dispatchTouchEvent', {
             type: 'touchMove',
-            touchPoints: [{ x: Math.round(startX + ((endX - startX) * i) / 5), y: midY, id: 2 }],
+            touchPoints: [{ x: Math.round(startX + ((endX - startX) * i) / 5), y: midY - i * 6, id: 2 }],
           })
         }
         await cdp.send('Input.dispatchTouchEvent', {
@@ -4879,6 +4892,11 @@ test.describe('EntryEditor — swipe day navigation', () => {
         await expect.poll(() => page.evaluate(() => window.editorHarness.prevDayCount())).toBe(1)
         expect(await page.evaluate(() => (window as unknown as { __pointerEvents: string[] }).__pointerEvents)).toEqual(['pointerup'])
         expect(await page.evaluate(() => (window as unknown as { __vibrateCalls: unknown[] }).__vibrateCalls)).toEqual([{ pattern: 20, ok: true }])
+        const horizontalMoves = await page.evaluate(() => (window as unknown as { __scrollPrevented: boolean[] }).__scrollPrevented)
+        expect(horizontalMoves[0]).toBe(true)
+        const more = page.getByRole('button', { name: 'More options' })
+        await more.tap()
+        await expect(more).toHaveAttribute('aria-expanded', 'true')
       } finally {
         await cdp.detach()
       }

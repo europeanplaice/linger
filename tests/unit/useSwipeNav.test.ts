@@ -11,12 +11,13 @@ interface FakeTouchInit {
   timeStamp?: number
   touchCount?: number
   target?: EventTarget
+  cancelable?: boolean
 }
 
 // jsdom cannot construct real TouchEvents, so fabricate plain events carrying
 // the touches/changedTouches shape the hook reads.
-function dispatchTouch(el: EventTarget, { type, x, y, timeStamp, touchCount = 1, target }: FakeTouchInit) {
-  const e = new Event(type, { bubbles: true }) as Event & {
+function dispatchTouch(el: EventTarget, { type, x, y, timeStamp, touchCount = 1, target, cancelable = true }: FakeTouchInit) {
+  const e = new Event(type, { bubbles: true, cancelable }) as Event & {
     touches: { clientX: number; clientY: number }[]
     changedTouches: { clientX: number; clientY: number }[]
   }
@@ -29,6 +30,7 @@ function dispatchTouch(el: EventTarget, { type, x, y, timeStamp, touchCount = 1,
     Object.defineProperty(e, 'timeStamp', { value: timeStamp })
   }
   ;(target ?? el).dispatchEvent(e)
+  return e
 }
 
 function swipe(el: EventTarget, fromX: number, toX: number, y = 200, opts: { durationMs?: number; toY?: number; target?: EventTarget } = {}) {
@@ -64,7 +66,7 @@ describe('useSwipeNav', () => {
     }
   })
 
-  function render(opts: { disabled?: boolean; allowEdgeSwipe?: boolean; withDrag?: boolean; onDeepSwipeLeft?: () => void; onDeepSwipeRight?: () => void } = {}) {
+  function render(opts: { disabled?: boolean; allowEdgeSwipe?: boolean; preventNativeScrollOnSwipe?: boolean; withDrag?: boolean; onDeepSwipeLeft?: () => void; onDeepSwipeRight?: () => void } = {}) {
     const ref = { current: el }
     return renderHook(
       ({ disabled }: { disabled?: boolean }) =>
@@ -77,6 +79,7 @@ describe('useSwipeNav', () => {
             onDeepSwipeRight: opts.onDeepSwipeRight,
             disabled,
             allowEdgeSwipe: opts.allowEdgeSwipe,
+            preventNativeScrollOnSwipe: opts.preventNativeScrollOnSwipe,
             ...(opts.withDrag ? { onDragMove, onDragEnd } : {}),
           },
         ),
@@ -89,6 +92,34 @@ describe('useSwipeNav', () => {
     swipe(el, 300, 200)
     expect(onSwipeLeft).toHaveBeenCalledTimes(1)
     expect(onSwipeRight).not.toHaveBeenCalled()
+  })
+
+  it('claims an editor touch when it locks horizontally and leaves a vertical drag native', () => {
+    render({ preventNativeScrollOnSwipe: true })
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    const vertical = dispatchTouch(el, { type: 'touchmove', x: 295, y: 150, timeStamp: 1050 })
+    dispatchTouch(el, { type: 'touchend', x: 295, y: 100, timeStamp: 1100 })
+
+    expect(vertical.defaultPrevented).toBe(false)
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1200 })
+    const horizontal = dispatchTouch(el, { type: 'touchmove', x: 260, y: 185, timeStamp: 1250 })
+    dispatchTouch(el, { type: 'touchend', x: 200, y: 175, timeStamp: 1300 })
+
+    expect(horizontal.defaultPrevented).toBe(true)
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not commit a day swipe once the browser has claimed the touch', () => {
+    render({ preventNativeScrollOnSwipe: true, withDrag: true })
+    dispatchTouch(el, { type: 'touchstart', x: 300, y: 200, timeStamp: 1000 })
+    dispatchTouch(el, { type: 'touchmove', x: 265, y: 185, timeStamp: 1040, cancelable: false })
+    dispatchTouch(el, { type: 'touchmove', x: 225, y: 180, timeStamp: 1080, cancelable: false })
+    dispatchTouch(el, { type: 'touchend', x: 180, y: 175, timeStamp: 1120, cancelable: false })
+
+    expect(onDragMove).not.toHaveBeenCalled()
+    expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
   it('fires onSwipeRight for a long rightward swipe', () => {

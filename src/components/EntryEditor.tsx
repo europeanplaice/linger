@@ -2543,6 +2543,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     onDeepSwipeRight: deepPrevDate ? () => { haptics.jump(); onSelectDate(deepPrevDate) } : undefined,
     disabled: swipeDisabled,
     allowEdgeSwipe: true,
+    preventNativeScrollOnSwipe: true,
     onDragMove: handleSwipeDragMove,
     onDragEnd: handleSwipeDragEnd,
   }), [onNextDay, onPrevDay, deepNextDate, deepPrevDate, onSelectDate, swipeDisabled, handleSwipeDragMove, handleSwipeDragEnd])

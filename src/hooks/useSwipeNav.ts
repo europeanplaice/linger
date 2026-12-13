@@ -51,6 +51,7 @@ export interface SwipeNavHandlers {
   onDeepSwipeRight?: () => void
   disabled?: boolean
   allowEdgeSwipe?: boolean
+  preventNativeScrollOnSwipe?: boolean
   onDragMove?: (state: SwipeDragState) => void
   onDragEnd?: (result: SwipeDragEnd) => void
 }
@@ -86,12 +87,12 @@ function hasTextSelection(target: EventTarget | null): boolean {
   return Boolean(sel && !sel.isCollapsed)
 }
 
-// Detects deliberate horizontal touch swipes on the given element. Listeners
-// are passive and never call preventDefault, so native vertical scrolling and
-// long-press text selection keep working; pair with `touch-action: pan-y` on
-// the element so the browser knows horizontal panning is handled here.
+// Detect deliberate horizontal touch swipes on an element with
+// `touch-action: pan-y`. Leave vertical scrolling and long-press selection
+// to the browser.
 export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeNavHandlers) {
   const handlersRef = useRef(handlers)
+  const preventNativeScrollOnSwipe = handlers.preventNativeScrollOnSwipe ?? false
   useEffect(() => { handlersRef.current = handlers }, [handlers])
 
   useEffect(() => {
@@ -168,6 +169,16 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
         if (axis === 'y') return
       }
       if (axis !== 'x') return
+
+      if (preventNativeScrollOnSwipe) {
+        if (!e.cancelable) {
+          // A vertical scroll already claimed the touch. Committing a day
+          // swipe too can leave a browser fling that consumes the next tap.
+          cancelDrag()
+          return
+        }
+        e.preventDefault()
+      }
 
       minDx = Math.min(minDx, rawDx)
       maxDx = Math.max(maxDx, rawDx)
@@ -255,7 +266,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
 
     const opts: AddEventListenerOptions = { passive: true }
     el.addEventListener('touchstart', onTouchStart, opts)
-    el.addEventListener('touchmove', onTouchMove, opts)
+    el.addEventListener('touchmove', onTouchMove, { passive: !preventNativeScrollOnSwipe })
     el.addEventListener('touchend', onTouchEnd, opts)
     el.addEventListener('touchcancel', onTouchCancel, opts)
     return () => {
@@ -265,5 +276,5 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       el.removeEventListener('touchend', onTouchEnd)
       el.removeEventListener('touchcancel', onTouchCancel)
     }
-  }, [ref])
+  }, [ref, preventNativeScrollOnSwipe])
 }
