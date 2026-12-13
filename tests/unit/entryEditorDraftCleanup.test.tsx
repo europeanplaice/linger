@@ -585,4 +585,161 @@ describe('EntryEditor draft cleanup', () => {
       expect(stored?.conflicted).toBeUndefined()
     })
   })
+
+  it.each([
+    { label: 'manual mode', autoSave: false, reviewPending: false },
+    { label: 'kept-local reviewPending in autosave mode', autoSave: true, reviewPending: true },
+  ])('deletes a restored draft when discarding from the unsaved navigation banner ($label)', async ({ autoSave, reviewPending }) => {
+    const otherDate = '2026-05-02'
+    await putDraft({
+      owner,
+      date,
+      content: 'restored local draft',
+      baseFileId: 'file-1',
+      baseVersion: '1',
+      baseContent: 'saved content',
+      savedAt: Date.now(),
+      recoveryOnly: true,
+      ...(reviewPending ? { reviewPending: true } : {}),
+    })
+
+    const onPendingNavigate = vi.fn()
+    const getContent = async (d: string): Promise<LoadedDiaryEntry> => ({
+      entry: { date: d, content: d === date ? 'saved content' : 'second day' },
+      meta: { id: d === date ? 'file-1' : 'file-2', name: `diary-${d}.md`, version: '1' },
+    })
+
+    const makeProps = (d: string, pendingNavDate: string | null): ComponentProps<typeof EntryEditor> => ({
+      date: d,
+      getContent,
+      onSave: vi.fn(),
+      onDelete: vi.fn(),
+      onMenuClick: noop,
+      onDirtyChange: noop,
+      autoSave,
+      onPrevDay: noop,
+      onNextDay: noop,
+      onSelectDate: noop,
+      pendingNavDate,
+      onPendingNavigate,
+      onCancelNavigation: noop,
+      reauthSaveResult: null,
+      isSignedIn: true,
+      draftOwner: owner,
+      isOnline: true,
+      onExpired: noop,
+    })
+
+    const { container, rerender } = render(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...makeProps(date, null)} />
+      </I18nProvider>,
+    )
+
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    expect((textbox as HTMLTextAreaElement).value).toBe('restored local draft')
+    expect(screen.getByText('Restored unsaved changes from this device.')).toBeTruthy()
+
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...makeProps(date, otherDate)} />
+      </I18nProvider>,
+    )
+
+    const banner = container.querySelector('.unsaved-nav-banner')
+    expect(banner).not.toBeNull()
+    const discardButton = Array.from(banner!.querySelectorAll('button')).find(b => b.textContent === 'Discard')
+    expect(discardButton).toBeDefined()
+
+    await act(async () => {
+      fireEvent.click(discardButton!)
+    })
+
+    await waitFor(() => expect(onPendingNavigate).toHaveBeenCalledTimes(1), { timeout: 5000 })
+    expect(await getDraft(date, owner)).toBeUndefined()
+
+    // Navigate to the other date, then return to the original date.
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...makeProps(otherDate, null)} />
+      </I18nProvider>,
+    )
+    await waitFor(() => {
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('second day')
+    }, { timeout: 5000 })
+
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...makeProps(date, null)} />
+      </I18nProvider>,
+    )
+
+    await waitFor(() => {
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('saved content')
+    }, { timeout: 5000 })
+    expect(screen.queryByText('Restored unsaved changes from this device.')).toBeNull()
+  })
+
+  it('keeps the user on the entry with an error if deleting the draft fails on navigation discard', async () => {
+    await putDraft({
+      owner,
+      date,
+      content: 'restored local draft',
+      baseFileId: 'file-1',
+      baseVersion: '1',
+      baseContent: 'saved content',
+      savedAt: Date.now(),
+      recoveryOnly: true,
+    })
+
+    const onPendingNavigate = vi.fn()
+    const baseProps: ComponentProps<typeof EntryEditor> = {
+      date,
+      getContent: async () => ({
+        entry: { date, content: 'saved content' },
+        meta: { id: 'file-1', name: `diary-${date}.md`, version: '1' },
+      }),
+      onSave: vi.fn(),
+      onDelete: vi.fn(),
+      onMenuClick: noop,
+      onDirtyChange: noop,
+      autoSave: false,
+      onPrevDay: noop,
+      onNextDay: noop,
+      onSelectDate: noop,
+      pendingNavDate: null,
+      onPendingNavigate,
+      onCancelNavigation: noop,
+      reauthSaveResult: null,
+      isSignedIn: true,
+      draftOwner: owner,
+      isOnline: true,
+      onExpired: noop,
+    }
+
+    const { container, rerender } = render(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...baseProps} />
+      </I18nProvider>,
+    )
+
+    await screen.findByText('Restored unsaved changes from this device.', {}, { timeout: 5000 })
+
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...baseProps} pendingNavDate="2026-05-02" />
+      </I18nProvider>,
+    )
+
+    // Lock vault so deleteDraft fails; navigation must not proceed while the draft remains stored.
+    clearVaultKey()
+    const banner = container.querySelector('.unsaved-nav-banner')
+    const discardButton = Array.from(banner!.querySelectorAll('button')).find(b => b.textContent === 'Discard')
+    await act(async () => {
+      fireEvent.click(discardButton!)
+    })
+
+    await screen.findByRole('alert', {}, { timeout: 5000 })
+    expect(onPendingNavigate).not.toHaveBeenCalled()
+  })
 })

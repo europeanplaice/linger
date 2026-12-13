@@ -309,6 +309,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const [deleting, setDeleting] = useState(false)
   const [discardedText, setDiscardedText] = useState<string | null>(null)
   const discardToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [discardingNav, setDiscardingNav] = useState(false)
+  const discardingNavDateRef = useRef<string | null>(null)
   const [discardedConflict, setDiscardedConflict] = useState<{
     text: string
     sharedAppend: PendingShareAppend | undefined
@@ -964,6 +966,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     // shared draft. The takeover flush runs while still 'held', before the
     // state flips to 'blocked', so it is unaffected.
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return true
+    if (discardingNavDateRef.current === forDate) return true
     // An online Drive request in flight is already the recovery path for its
     // snapshot (unless a newer draft already overwrote it). Offline edits still
     // need a completed encrypted local write. Takeover flushes pass force=true
@@ -1024,6 +1027,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     const conflicted = hasConflictRef.current
     if (!conflicted && textRef.current === savedTextRef.current) return Promise.resolve(true)
     const forDate = currentDateRef.current
+    if (discardingNavDateRef.current === forDate) return Promise.resolve(true)
     const content = textRef.current
     return persistLocalDraft(content, forDate, conflicted, options).then(ok => {
       const settled = ok && !conflicted
@@ -1429,6 +1433,46 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     if (ok) onPendingNavigate()
     else onCancelNavigation()
   }, [save, onPendingNavigate, onCancelNavigation, pendingNavDateRef])
+
+  const handleDiscardAndNavigate = useCallback(async () => {
+    const target = pendingNavDateRef.current
+    if (!target || discardingNavDateRef.current !== null) return
+    const capturedDate = date
+    const generation = dateGenerationRef.current
+    const revision = textEditGenRef.current
+    const isLockUnavailable = () =>
+      editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked'
+    if (isLockUnavailable()) {
+      onPendingNavigate()
+      return
+    }
+    cancelPendingDraftWrite()
+    draftMayExistRef.current = false
+    shareAppends.current.delete(capturedDate)
+    if (!draftOwner) {
+      onPendingNavigate()
+      return
+    }
+    discardingNavDateRef.current = capturedDate
+    setDiscardingNav(true)
+    try {
+      await deleteDraft(capturedDate, draftOwner)
+      if (dateGenerationRef.current !== generation || textEditGenRef.current !== revision ||
+        pendingNavDateRef.current !== target) return
+      if (isLockUnavailable()) return
+      onPendingNavigate()
+    } catch {
+      if (dateGenerationRef.current === generation) {
+        draftMayExistRef.current = true
+        setDraftWriteFailed(true)
+      }
+    } finally {
+      if (discardingNavDateRef.current === capturedDate) {
+        discardingNavDateRef.current = null
+        setDiscardingNav(false)
+      }
+    }
+  }, [date, draftOwner, cancelPendingDraftWrite, onPendingNavigate, pendingNavDateRef])
 
   const isOfflineForNav = !isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)
   const autoNavHandled = pendingNavDate !== null && autoSave && !autoSavePaused && !hasConflict && !loadFailed && failedAutoNavDate !== pendingNavDate
@@ -3360,8 +3404,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               {hasConflict && draftOwner ? (
                 <button className="notice-action" onClick={() => void withBackup(deferConflict)} disabled={saving || preserving || editorLockUnavailable}>{t.entry.defer}</button>
               ) : <>
-                <button className="notice-action" onClick={handleSaveAndNavigate} disabled={saving}>{t.common.save}</button>
-                <button className="notice-action" onClick={onPendingNavigate}>{t.common.discard}</button>
+                <button className="notice-action" onClick={handleSaveAndNavigate} disabled={saving || discardingNav}>{t.common.save}</button>
+                <button className="notice-action" onClick={() => void handleDiscardAndNavigate()} disabled={discardingNav}>{t.common.discard}</button>
               </>}
               <button className="notice-action" onClick={onCancelNavigation}>{t.common.cancel}</button>
             </div>

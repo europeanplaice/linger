@@ -4358,6 +4358,40 @@ test.describe('EntryEditor — offline drafts', () => {
     ])
   })
 
+  test('deletes a restored draft when discarding from the unsaved navigation banner and does not restore it on return', async ({ page }) => {
+    await loadHarness(page)
+    await clearDraftDb(page)
+    await seedDraft(page, {
+      date: '2026-05-01',
+      content: 'restored draft to discard',
+      baseVersion: '1',
+      baseContent: 'saved text',
+      savedAt: Date.now(),
+    })
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'saved text', version: '1', token: 'tok', autoSave: false })
+    await page.evaluate(() => {
+      window.editorHarness.setContentForDate('2026-05-02', 'second day', '2')
+    })
+
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('restored draft to discard')
+    await expect(page.locator('.editor-status-line')).toHaveText('Restored unsaved changes from this device.')
+
+    await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
+    await page.locator('.unsaved-nav-banner').getByRole('button', { name: 'Discard' }).click()
+    await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
+    await expect.poll(() => getDrafts(page)).toEqual([])
+
+    await page.evaluate(() => {
+      window.editorHarness.setPendingNavDate(null)
+      window.editorHarness.setDate('2026-05-02')
+    })
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('second day')
+
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-01'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('saved text')
+    await expect(page.locator('.editor-status-line')).toHaveCount(0)
+  })
+
   test('persists current typing and restores it after a page reload under the same account', async ({ page }) => {
     await loadHarness(page)
     await clearDraftDb(page)
