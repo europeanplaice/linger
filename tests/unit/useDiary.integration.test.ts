@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EntryConflictError, useDiary } from '../../src/hooks/useDiary'
 import { DriveHttpError, SaveConflictError, TokenExpiredError, clearCachedFolderId, type SaveEntryOptions } from '../../src/api/driveEntries'
 import { clearCache as clearLegacyCache, getAllDrafts as getLegacyDrafts, deleteDraft as deleteLegacyDraft } from '../../src/lib/diaryCache'
-import { clearCache, getAllCached } from '../../src/lib/secureCache'
+import { clearCache, getAllCached, putCached } from '../../src/lib/secureCache'
 import { SyncQueueManager } from '../../src/lib/syncQueue'
 import { deleteDraft, getAllDrafts, putDraft } from '../../src/lib/draftStorage'
 import { setActiveAccount } from '../../src/lib/accountSession'
@@ -190,6 +190,41 @@ describe('useDiary HTTP and storage integration', () => {
     loaded.meta.ownedByMe = false
     await act(async () => { await result.current.refreshSocketEntries(date) })
     expect(result.current.sharedEntryId).toBe(meta().id)
+  })
+
+  it('persists sharing metadata to IndexedDB even when content is not in memory', async () => {
+    const oldDates = Array.from({ length: 17 }, (_, i) => `2026-04-${String(i + 1).padStart(2, '0')}`)
+    const target = oldDates[0]
+    for (const d of oldDates) {
+      await putCached({ owner: email, date: d, meta: meta(d), content: entry(d).entry, snippet: 'hello' })
+    }
+    files = oldDates.map(d => meta(d))
+
+    const { result } = renderHook((day: string) => useDiary('signedIn', email, vi.fn(), undefined, day), { initialProps: oldDates[16] })
+    await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+
+    // Sharing changed via refreshEntries for an LRU-evicted entry without in-memory content
+    changes = [{ removed: false, fileId: meta(target).id, file: { ...meta(target), shared: true, ownedByMe: true } }]
+    await act(async () => { expect(await result.current.refreshEntries()).toBe(false) })
+    await waitFor(async () => {
+      const stored = (await getAllCached()).find(e => e.date === target)
+      expect(stored?.meta.shared).toBe(true)
+      expect(stored?.content?.content).toBe('hello')
+    })
+
+    // Sharing cleared via checkEntryFreshness without evicting IDB content
+    fetchMock.mockImplementation(async (url: string | URL | Request) => {
+      const u = new URL(typeof url === 'string' ? url : url instanceof URL ? url.href : url.url, window.location.origin)
+      if (u.pathname.endsWith('/api/drive/folders')) return json({ folderId: 'folder-1' })
+      if (u.pathname.includes(`/drive/v3/files/${meta(target).id}`)) return json({ ...meta(target), shared: false, ownedByMe: true })
+      return json({ files })
+    })
+    await act(async () => { expect(await result.current.checkEntryFreshness(target, '1')).toBe(false) })
+    await waitFor(async () => {
+      const stored = (await getAllCached()).find(e => e.date === target)
+      expect(stored?.meta.shared).toBe(false)
+      expect(stored?.content?.content).toBe('hello')
+    })
   })
 
   it.each([true, undefined])('keeps manual drafts local across startup and reconnect (recoveryOnly=%s)', async recoveryOnly => {

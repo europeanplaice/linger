@@ -30,3 +30,29 @@ it('checks the frame origin, window and request, disposes on success and renews 
   expect(onToken).toHaveBeenLastCalledWith('')
   expect(container.querySelector('iframe')?.src).not.toBe(frame.src)
 })
+
+it('cancels idle token renewal when paused during passkey authentication', () => {
+  vi.useFakeTimers()
+  const origin = 'https://verify.example.org'
+  vi.stubEnv('VITE_TURNSTILE_FRAME_ORIGIN', origin)
+  const onToken = vi.fn()
+  const { container, rerender } = render(<I18nProvider initialLanguage="en">
+    <Turnstile action="login" language="en" resetKey={0} onToken={onToken} paused={false} />
+  </I18nProvider>)
+  const frame = container.querySelector('iframe')!
+  const request = new URLSearchParams(new URL(frame.src).hash.slice(1)).get('request')
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow, origin, data: { request, event: 'token', token: 'valid' },
+    }))
+  })
+  expect(onToken).toHaveBeenCalledWith('valid')
+  expect(container.querySelector('iframe')).toBeNull()
+
+  rerender(<I18nProvider initialLanguage="en">
+    <Turnstile action="login" language="en" resetKey={0} onToken={onToken} paused={true} />
+  </I18nProvider>)
+  act(() => { vi.advanceTimersByTime(240_000) })
+  expect(container.querySelector('iframe')).toBeNull()
+  expect(onToken).toHaveBeenCalledTimes(1)
+})

@@ -1,5 +1,6 @@
 import { getAllCached as getLegacyCached } from './diaryCache'
 import type { CachedEntry } from './diaryCache'
+import type { DriveFileMeta } from '../types'
 import { draftOwnerHash, migrateEncryptedCache, readEncryptedLocal, syncEncryptedLocalBatch, writeEncryptedLocal } from './encryptedLocalStore'
 import { accountIdentity, getAccountSnapshot } from './accountSession'
 import { getVaultRevision } from './passkeyVault'
@@ -127,6 +128,22 @@ export async function putCached(entry: CachedEntry): Promise<void> {
     await migrate(state)
     state.assertCurrent()
     await records.update(entry.date, () => entry)
+  })
+}
+
+export async function updateCachedMeta(owner: string, date: string, meta: DriveFileMeta): Promise<void> {
+  return ordered(date, async () => {
+    const state = await prepareLocalContext(owner)
+    if (!owner || !sameLocalOwner(owner, state.owner)) throw new Error('A verified cache owner is required')
+    await migrate(state)
+    state.assertCurrent()
+    await records.update(date, current => {
+      if (!current) return { owner, date, meta }
+      if (current.meta.id === meta.id && current.meta.version === meta.version) {
+        return { ...current, meta }
+      }
+      return current
+    })
   })
 }
 

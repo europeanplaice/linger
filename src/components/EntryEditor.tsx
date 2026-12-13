@@ -4,7 +4,8 @@ import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as Reac
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
 import { EntryConflictError, QueuedDeletionError, type DiarySaveOptions } from '../hooks/useDiary'
 import { ResponseTooLargeError } from '../api/limitedResponse'
-import { DriveHttpError, TokenExpiredError } from '../api/driveEntries'
+import { TokenExpiredError } from '../api/driveEntries'
+import { isTransientDriveError } from '../lib/replaySyncQueue'
 import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftConflicted, clearDraftConflict, nextDraftCheckpointTime } from '../lib/draftStorage'
 import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
 import type { DraftEntry } from '../lib/diaryCache'
@@ -1142,9 +1143,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     if (!mountedRef.current) return
     if (error instanceof TokenExpiredError) return
     if (error instanceof DOMException && error.name === 'AbortError') return
-    const isTransient = (typeof navigator !== 'undefined' && !navigator.onLine) ||
-      error instanceof TypeError || (error instanceof DriveHttpError && error.status >= 500)
-    if (isTransient) return
+    if (isTransientDriveError(error)) return
     onBackgroundSaveErrorRef.current?.({
       date: forDate,
       kind: error instanceof EntryConflictError ? 'conflict' : 'error',

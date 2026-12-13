@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DeletionReviewRequired, keepUpdatedEntry, recoverDiaryWrites, type DeletionReview } from '../api/diaryWrites'
-import { TokenExpiredError } from '../api/driveClient'
-import { broadcastMessage } from '../utils/tabSync'
+import { DriveHttpError, TokenExpiredError } from '../api/driveClient'
+import { broadcastMessage, subscribeTabSync } from '../utils/tabSync'
 import { useEvent } from './useEvent'
 
 export function useDiaryWriteRecovery(account: string | null, connected: boolean, onRecovered: () => void, onExpired: () => void) {
@@ -23,6 +23,15 @@ export function useDiaryWriteRecovery(account: string | null, connected: boolean
       confirmation.current?.abort()
       confirmation.current = null
     }
+  }, [account])
+
+  useEffect(() => {
+    if (!account) return
+    return subscribeTabSync(event => {
+      if (event.type !== 'DIARY_UPDATED' && event.type !== 'DIARY_REMOVED') return
+      setReviews(previous => previous.filter(item => item.date !== event.date))
+      setFailed(previous => previous === event.date ? null : previous)
+    })
   }, [account])
 
   useEffect(() => {
@@ -63,6 +72,12 @@ export function useDiaryWriteRecovery(account: string | null, connected: boolean
     } catch (error) {
       if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) return
       if (error instanceof TokenExpiredError) return expire()
+      if (error instanceof DriveHttpError && error.status === 404) {
+        setReviews(previous => previous.filter(item => item.pending !== review.pending))
+        broadcastMessage({ type: 'DIARY_REMOVED', date: review.date })
+        refresh()
+        return
+      }
       if (error instanceof DeletionReviewRequired) report(error.review)
       setFailed(review.date)
     } finally {

@@ -30,7 +30,7 @@ test('no app shell shown during auth check when no prior session', async ({ page
 
 test('app shell shown during auth check when prior session hint is set', async ({ page }) => {
   await page.addInitScript(() => {
-    window.localStorage.setItem('linger_had_session', 'true')
+    if (window === window.top) window.localStorage.setItem('linger_had_session', 'true')
   })
 
   let releaseSession!: () => void
@@ -90,7 +90,7 @@ test('sets linger_had_session to false after failed session check', async ({ pag
 
 test('clears linger_had_session on sign-out', async ({ page }) => {
   await page.addInitScript(() => {
-    window.localStorage.setItem('linger_had_session', 'true')
+    if (window === window.top) window.localStorage.setItem('linger_had_session', 'true')
   })
 
   await page.route('/auth/session', async route => {

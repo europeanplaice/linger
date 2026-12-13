@@ -453,4 +453,51 @@ describe('split-key device unlock and cross-tab handoff', () => {
     observer.close()
     stop()
   })
+
+  it('skips HANDOFF_CHECKING when offline and resolves promptly if sharing is disabled mid-decrypt', async () => {
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    await unlockVaultWithKey('sender', new Uint8Array(32).fill(9))
+    const stop = subscribeVaultHandoff({ respondToRequests: true })
+    const observer = new MockBroadcastChannel('linger_vault_handoff')
+    const seen: unknown[] = []
+    observer.addEventListener('message', event => seen.push(event.data))
+
+    vi.stubGlobal('navigator', { onLine: false })
+    expect(await requestVaultKeyFromSiblingTab(30)).toBeNull()
+    expect(seen).toEqual([expect.objectContaining({ type: 'HANDOFF_REQUEST' })])
+    vi.unstubAllGlobals()
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    stop()
+    observer.close()
+    clearVaultKey()
+
+    // Disable sharing while the receiver is decrypting HANDOFF_RESPONSE.
+    const { handoffKeys, handoffCipher } = await import('../../src/lib/handoffCrypto')
+    const responder = await handoffKeys()
+    const originalDecrypt = crypto.subtle.decrypt.bind(crypto.subtle)
+    const spy = vi.spyOn(crypto.subtle, 'decrypt').mockImplementation((...args) => {
+      setHandoffEnabled(false)
+      return originalDecrypt(...args)
+    })
+    const sibling = new MockBroadcastChannel('linger_vault_handoff')
+    sibling.addEventListener('message', event => {
+      const msg = event.data as { type?: string; requestId?: string; publicKey?: Uint8Array<ArrayBuffer> }
+      if (msg.type === 'HANDOFF_REQUEST' && msg.requestId && msg.publicKey) {
+        sibling.postMessage({ type: 'HANDOFF_CHECKING', requestId: msg.requestId })
+        void handoffCipher(responder.privateKey, msg.publicKey, msg.requestId, 'sender').then(cipher =>
+          cipher.encrypt(new Uint8Array(32).fill(5)),
+        ).then(sealed => {
+          sibling.postMessage({
+            type: 'HANDOFF_RESPONSE', requestId: msg.requestId, userId: 'sender',
+            publicKey: responder.publicKey, ...sealed,
+          })
+        })
+      }
+    })
+    const start = Date.now()
+    expect(await requestVaultKeyFromSiblingTab(30)).toBeNull()
+    expect(Date.now() - start).toBeLessThan(1000)
+    spy.mockRestore()
+    sibling.close()
+  })
 })

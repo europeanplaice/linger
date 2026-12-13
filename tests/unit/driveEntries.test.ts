@@ -427,6 +427,24 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
   })
 
+  test('retires the pending deletion and rejects with 404 when the file is gone during review', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + key, { date: day, ...update })
+    const review = { date: day, fileId: id, version: '4', pending }
+    fetchMock.mock(
+      jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() }),
+      jsonResponse({ folderId: FOLDER_ID }),
+      new Response(null, { status: 404 }),
+      ok(),
+    )
+    await expect(keepUpdatedEntry(review)).rejects.toMatchObject({ status: 404 })
+    const finish = JSON.parse(String(fetchMock.calls.at(-1)?.init?.body))
+    expect(finish.action).toBe('finish')
+    expect(finish.hint).toBeNull()
+    expect(await vault.open('event', finish.event)).toEqual({ type: 'DIARY_REMOVED', date: day })
+  })
+
   test('settles a pre-upgrade session before acquiring a new lock', async () => {
     const legacyKey = 'L'.repeat(43)
     const pending = await sealVaultValue(vaultKeyHeader()!, 'test-vault', 'diary-writer:upload:pending:' + legacyKey,

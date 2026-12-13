@@ -24,6 +24,7 @@ vi.mock('../../src/lib/secureCache', () => ({
   getAllCached: vi.fn().mockResolvedValue([]),
   getCached: vi.fn().mockResolvedValue(null),
   putCached: vi.fn().mockResolvedValue(undefined),
+  updateCachedMeta: vi.fn().mockResolvedValue(undefined),
   syncCachedBatch: vi.fn().mockResolvedValue(undefined),
   deleteCached: vi.fn().mockResolvedValue(undefined),
   clearCache: vi.fn().mockResolvedValue(undefined),

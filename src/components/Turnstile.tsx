@@ -6,13 +6,21 @@ import { useLatestRef } from '../hooks/useEvent'
 const DEFAULT_TURNSTILE_SITE_KEY = '0x4AAAAAAGBh2FPKQPWYBSp1'
 const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || DEFAULT_TURNSTILE_SITE_KEY
 
-export function Turnstile({ action, onToken, onFailure, resetKey, language }: { action: 'login' | 'register'; onToken: (token: string) => void; onFailure?: () => void; resetKey: number; language: string }) {
+export function Turnstile({ action, onToken, onFailure, resetKey, language, paused = false }: { action: 'login' | 'register'; onToken: (token: string) => void; onFailure?: () => void; resetKey: number; language: string; paused?: boolean }) {
   const { t } = useI18n()
   const element = useRef<HTMLDivElement>(null)
   const callback = useLatestRef(onToken)
   const failure = useLatestRef(onFailure)
+  const pausedRef = useLatestRef(paused)
+  const renewTimerRef = useRef<number | null>(null)
   const [renew, setRenew] = useState(0)
   const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (paused && renewTimerRef.current !== null) {
+      window.clearTimeout(renewTimerRef.current)
+      renewTimerRef.current = null
+    }
+  }, [paused])
   useEffect(() => {
     const container = element.current
     if (!container) return
@@ -28,7 +36,7 @@ export function Turnstile({ action, onToken, onFailure, resetKey, language }: { 
       failure.current?.()
       setFailed(true)
     }
-    let timer = window.setTimeout(fail, 20_000)
+    const timer = window.setTimeout(fail, 20_000)
     const receive = (message: MessageEvent) => {
       if (!frame.contentWindow || message.source !== frame.contentWindow || message.origin !== origin) return
       const data = message.data
@@ -45,7 +53,12 @@ export function Turnstile({ action, onToken, onFailure, resetKey, language }: { 
         frame.remove()
         window.removeEventListener('message', receive)
         // Refresh before the five-minute token lifetime if sign-in is idle.
-        timer = window.setTimeout(() => setRenew(n => n + 1), 240_000)
+        if (!pausedRef.current) {
+          renewTimerRef.current = window.setTimeout(() => {
+            renewTimerRef.current = null
+            setRenew(n => n + 1)
+          }, 240_000)
+        }
         setFailed(false)
         callback.current(data.token)
       }
@@ -54,10 +67,14 @@ export function Turnstile({ action, onToken, onFailure, resetKey, language }: { 
     container.appendChild(frame)
     return () => {
       window.clearTimeout(timer)
+      if (renewTimerRef.current !== null) {
+        window.clearTimeout(renewTimerRef.current)
+        renewTimerRef.current = null
+      }
       window.removeEventListener('message', receive)
       frame.remove()
       callback.current('')
     }
-  }, [action, language, resetKey, renew, callback, failure])
+  }, [action, language, resetKey, renew, callback, failure, pausedRef])
   return <><div ref={element} />{failed && <p className="notice notice-error" role="alert">{t.login.turnstileLoadError}</p>}</>
 }

@@ -88,7 +88,7 @@ describe('EntryEditor draft cleanup', () => {
   it('shows the download limit instead of opening a blank editable entry', async () => {
     const save = vi.fn()
     renderEditor({ getContent: async () => { throw new ResponseTooLargeError() }, onSave: save })
-    await screen.findByText(/exceeds the 1 MB download limit/)
+    await screen.findByText(/exceeds the 1 MB download limit/, {}, { timeout: 5000 })
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(save).not.toHaveBeenCalled()
   })

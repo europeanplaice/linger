@@ -5,7 +5,7 @@ import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEnt
 import { DeletionReviewRequired, type DeletionReview } from '../api/diaryWrites'
 import { retryS3EntrySync } from '../api/s3Settings'
 import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
-import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch } from '../lib/secureCache'
+import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch, updateCachedMeta } from '../lib/secureCache'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
@@ -327,6 +327,7 @@ export function useDiary(
     const next = new Map<string, EntryCache>()
     const toUpsert: CachedEntry[] = []
     const toDelete: string[] = []
+    const sharingUpdates: Array<{ date: string; meta: DriveFileMeta }> = []
     const prevDates = new Set(prev.keys())
     const evicted: string[] = []
 
@@ -354,10 +355,18 @@ export function useDiary(
       )
       if (!canReuseContent && existing?.content) evicted.push(date)
       next.set(date, canReuseContent || metaUnchanged ? { ...existing!, meta: f } : { meta: f })
-      if (syncPersistentCache && (!metaUnchanged || (existing?.content && sharedFile(existing.meta) !== sharedFile(f)))) {
-        toUpsert.push(canReuseContent && existing?.content
-          ? { date, meta: f, content: existing.content, snippet: existing.snippet }
-          : { date, meta: f })
+      if (syncPersistentCache) {
+        if (!metaUnchanged) {
+          toUpsert.push(canReuseContent && existing?.content
+            ? { date, meta: f, content: existing.content, snippet: existing.snippet }
+            : { date, meta: f })
+        } else if (existing && sharedFile(existing.meta) !== sharedFile(f)) {
+          if (canReuseContent && existing.content) {
+            toUpsert.push({ date, meta: f, content: existing.content, snippet: existing.snippet })
+          } else {
+            sharingUpdates.push({ date, meta: f })
+          }
+        }
       }
     }
 
@@ -374,11 +383,14 @@ export function useDiary(
     updateCache(() => next)
     if (evicted.length) onEvictedRef.current?.(evicted)
 
-    if (syncPersistentCache && (toUpsert.length > 0 || toDelete.length > 0)) {
+    if (syncPersistentCache && (toUpsert.length > 0 || toDelete.length > 0 || sharingUpdates.length > 0)) {
       // Background IDB sync — non-blocking, batched in one transaction.
       const owner = scope.email ?? undefined
       const ownedUpserts = toUpsert.map(e => ({ ...e, owner }))
-      const syncing = syncCachedBatch(ownedUpserts, toDelete).catch(() => {})
+      const syncing = Promise.all([
+        ownedUpserts.length > 0 || toDelete.length > 0 ? syncCachedBatch(ownedUpserts, toDelete).catch(() => {}) : undefined,
+        ...(owner ? sharingUpdates.map(u => updateCachedMeta(owner, u.date, u.meta).catch(() => {})) : []),
+      ])
       if (currentFolder) await syncing
     }
 
@@ -453,6 +465,9 @@ export function useDiary(
               next.set(date, { meta, content: idbEntry.content, snippet: idbEntry.snippet })
               return next
             })
+            if (sharedFile(meta) !== sharedFile(idbEntry.meta)) {
+              void putCached({ owner: email, date, meta, content: idbEntry.content, snippet: idbEntry.snippet }).catch(() => {})
+            }
             return { entry: idbEntry.content, meta }
           }
         }
@@ -672,6 +687,7 @@ export function useDiary(
       const syncPersistentCache = email !== null
       const toUpsert: CachedEntry[] = []
       const toDelete: string[] = []
+      const sharingUpdates: Array<{ date: string; meta: DriveFileMeta }> = []
       const evicted: string[] = []
 
       // Permission-only changes update the warning but must not reload the editor.
@@ -715,8 +731,12 @@ export function useDiary(
             next.set(date, { meta })
             toUpsert.push({ date, meta })
           } else {
-            if (existing.content && sharedFile(existing.meta) !== sharedFile(meta)) {
-              toUpsert.push({ date, meta, content: existing.content, snippet: existing.snippet })
+            if (sharedFile(existing.meta) !== sharedFile(meta)) {
+              if (existing.content) {
+                toUpsert.push({ date, meta, content: existing.content, snippet: existing.snippet })
+              } else if (syncPersistentCache) {
+                sharingUpdates.push({ date, meta })
+              }
             }
             next.set(date, { ...existing, meta })
           }
@@ -730,10 +750,15 @@ export function useDiary(
 
       updateCache(() => next)
       if (evicted.length) onEvictedRef.current?.(evicted)
-      if (syncPersistentCache && (toUpsert.length > 0 || toDelete.length > 0)) {
+      if (syncPersistentCache && (toUpsert.length > 0 || toDelete.length > 0 || sharingUpdates.length > 0)) {
         const owner = scope.email ?? undefined
-        const ownedUpserts = toUpsert.map(e => ({ ...e, owner }))
-        syncCachedBatch(ownedUpserts, toDelete).catch(() => {})
+        if (toUpsert.length > 0 || toDelete.length > 0) {
+          const ownedUpserts = toUpsert.map(e => ({ ...e, owner }))
+          syncCachedBatch(ownedUpserts, toDelete).catch(() => {})
+        }
+        if (owner) {
+          for (const u of sharingUpdates) void updateCachedMeta(owner, u.date, u.meta).catch(() => {})
+        }
       }
       return contentChanged || toDelete.length > 0
     } catch (e) {
@@ -751,7 +776,10 @@ export function useDiary(
         sharedFile(current.meta) === sharedFile(meta)) return
     const entry = { ...current, meta: { ...current.meta, shared: meta.shared, ownedByMe: meta.ownedByMe, driveId: meta.driveId } }
     updateCache(previous => new Map(previous).set(date, entry))
-    if (email && entry.content) void putCached({ owner: email, date, ...entry }).catch(() => {})
+    if (email) {
+      if (entry.content) void putCached({ owner: email, date, ...entry }).catch(() => {})
+      else void updateCachedMeta(email, date, entry.meta).catch(() => {})
+    }
   }, [email, updateCache])
 
   const refreshSocketEntries = useCallback((date?: string, currentFolder = false): Promise<void> => {

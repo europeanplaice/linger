@@ -179,8 +179,8 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
       } else {
         const target = await existing(record.fileId, record.date, signal)
         if (!target) {
-          if (keep) throw new DriveHttpError(409, 'Entry no longer available')
           await lock.finish(record, 'removed')
+          if (keep) throw new DriveHttpError(404, 'Entry no longer available')
         } else if (target.version && /^\d+$/.test(target.version) && /^\d+$/.test(record.baseVersion)
           && BigInt(target.version) > BigInt(record.baseVersion)) {
           // Never replay the old trash request or silently discard it. Only

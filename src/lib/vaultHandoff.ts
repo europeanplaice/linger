@@ -59,6 +59,7 @@ export function broadcastDeviceSessionChanged(userId: string): void {
 }
 
 async function respond(channel: BroadcastChannel, requestId: string, peer: Bytes) {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return
   const userId = getVaultUserId()
   if (!userId || !canHandOffVault(userId) || !handoffEnabled()) return
   const revision = getVaultRevision()
@@ -73,7 +74,7 @@ async function respond(channel: BroadcastChannel, requestId: string, peer: Bytes
     credentials: 'include', cache: 'no-store', redirect: 'error', headers,
     signal: AbortSignal.timeout(CHECK_TIMEOUT),
   })
-  if (!response.ok) return
+  if (!response.ok) { await response.body?.cancel(); return }
   const session = await response.json() as { valid?: unknown } | null
   if (session?.valid !== true || !current()) return
   const { privateKey, publicKey } = await handoffKeys()
@@ -173,7 +174,7 @@ export async function requestVaultKeyFromSiblingTab(
       void handoffCipher(keys.privateKey, publicKey, requestId, userId)
         .then(cipher => cipher.decrypt(iv, ciphertext))
         .then(key => {
-          if (!handoffEnabled()) key.fill(0)
+          if (!handoffEnabled()) { key.fill(0); finish(null) }
           else finish({ userId, key })
         }).catch(() => {}) // Ignore invalid messages and allow another sender.
     }

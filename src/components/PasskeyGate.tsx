@@ -150,7 +150,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
           <p className="passkey-progress" role="status">{busy ? progress : ''}</p>
           {!staticPreview && (!setup || setupEmail) && (
             <div className="passkey-gate-turnstile">
-              <Turnstile key={setup ? 'register' : 'login'} action={setup ? 'register' : 'login'} onToken={receiveToken} onFailure={verificationError} resetKey={resetKey} language={language} />
+              <Turnstile key={setup ? 'register' : 'login'} action={setup ? 'register' : 'login'} onToken={receiveToken} onFailure={verificationError} resetKey={resetKey} language={language} paused={busy} />
             </div>
           )}
           <div className="passkey-gate-actions passkey-gate-navigation">

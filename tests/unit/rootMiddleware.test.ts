@@ -1,4 +1,4 @@
-import { onRequestGet } from '../../functions/verify-human'
+import { onRequest as onVerifyHumanOther, onRequestGet } from '../../functions/verify-human'
 import { describe, expect, it } from 'vitest'
 import { onRequest } from '../../functions/_middleware'
 
@@ -116,8 +116,14 @@ it.each([undefined, 'https://verify.example.org'])('separates frame and applicat
   const next = async () => htmlResponse({ headers: { 'Content-Type': 'text/html', 'Content-Security-Policy': "script-src 'self'; frame-src 'self'" } })
   const response = await onRequest({ request: new Request(app), env, next } as never)
   expect(response.headers.get('Content-Security-Policy')).toContain('frame-src ' + (frame ?? app) + '/verify-human')
+  const head = await onVerifyHumanOther({ env, request: new Request((frame ?? app) + '/verify-human', { method: 'HEAD' }) } as never)
+  expect(head.status).toBe(405)
+  expect(head.headers.get('Allow')).toBe('GET')
+  const post = await onVerifyHumanOther({ env, request: new Request((frame ?? app) + '/verify-human', { method: 'POST' }) } as never)
+  expect(post.status).toBe(405)
   if (frame) {
     expect((await onRequest({ request: new Request(frame + '/api/drive/folders'), env, next } as never)).status).toBe(404)
     expect((await onRequestGet({ request: new Request(app + '/verify-human'), env } as never)).status).toBe(404)
+    expect((await onVerifyHumanOther({ request: new Request(app + '/verify-human', { method: 'POST' }), env } as never)).status).toBe(404)
   }
 })
