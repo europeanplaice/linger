@@ -48,15 +48,12 @@ jobs:
 
       - run: npm run test:ci
 
-      - name: Check privacy storage and request boundaries
-        run: npm run test:privacy
+      - name: Check privacy storage and request boundaries (Pages)
+        run: npm run test:privacy:pages
 
-      # Tests the remaining s3-workflows Worker suites (privacy/index/runtime already
-      # ran in test:privacy above). Deployment happens via `wrangler deploy` in the
-      # deploy/deploy-staging jobs below.
-      - name: Run remaining Workflows Worker tests
-        env:
-          SKIP_PRIVACY_TESTS: '1'
+      # Runs all s3-workflows Worker suites (including privacy/index/runtime) in a single
+      # Miniflare/Vitest session. Deployment happens via `wrangler deploy` below.
+      - name: Run Workflows Worker tests
         run: npm run test:workers
 
   e2e-image:

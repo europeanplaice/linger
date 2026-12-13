@@ -29,7 +29,7 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:5173',
     storageState: 'tests/storageState.en.json',
-    trace: 'retain-on-failure',
+    trace: process.env.CI ? 'on-first-retry' : 'off',
     screenshot: 'only-on-failure',
   },
   projects: [
