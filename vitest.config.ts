@@ -22,6 +22,7 @@ const JSDOM_UNIT_TESTS = [
   'tests/unit/serendipitySeen.test.ts',
   'tests/unit/share.test.ts',
   'tests/unit/storageAdapter.test.ts',
+  'tests/unit/syncQueue.pbt.test.ts',
   'tests/unit/syncQueue.test.ts',
   'tests/unit/tabSession.test.ts',
   'tests/unit/tabSync.test.ts',
