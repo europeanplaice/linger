@@ -310,7 +310,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const [discardedText, setDiscardedText] = useState<string | null>(null)
   const discardToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [discardingNav, setDiscardingNav] = useState(false)
-  const discardingNavDateRef = useRef<string | null>(null)
+  const discardingNavRef = useRef<{ date: string; revision: number; target: string } | null>(null)
   const [discardedConflict, setDiscardedConflict] = useState<{
     text: string
     sharedAppend: PendingShareAppend | undefined
@@ -573,6 +573,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const loadingRef = useLatestRef(loading)
   const loadFailedRef = useLatestRef(loadFailed)
   const refreshingRef = useLatestRef(refreshing)
+  const pendingNavDateRef = useLatestRef(pendingNavDate)
 
   const clearConflictUndo = useCallback(() => {
     if (discardedConflictRef.current === null) return
@@ -760,6 +761,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       setFileIdValue(null)
     }
 
+    setDiscardingNav(false)
+    discardingNavRef.current = null
     setStatus('')
     setEntryTooLarge(false)
     setLoadFailed(false)
@@ -959,6 +962,11 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     draftWriteGenRef.current += 1
   }, [])
 
+  const isActiveNavDiscard = useCallback((forDate: string) => {
+    const active = discardingNavRef.current
+    return active !== null && active.date === forDate && active.revision === textEditGenRef.current && pendingNavDateRef.current === active.target
+  }, [pendingNavDateRef])
+
   const persistLocalDraft = useCallback(async (content: string, forDate: string, conflicted = false, options?: { force?: boolean; unsubmitted?: boolean }): Promise<boolean> => {
     if (!draftOwner) return false
     if (currentDateRef.current !== forDate) return true
@@ -966,7 +974,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     // shared draft. The takeover flush runs while still 'held', before the
     // state flips to 'blocked', so it is unaffected.
     if (editorLockStateRef.current === 'checking' || editorLockStateRef.current === 'blocked') return true
-    if (discardingNavDateRef.current === forDate) return true
+    if (isActiveNavDiscard(forDate)) return true
     // An online Drive request in flight is already the recovery path for its
     // snapshot (unless a newer draft already overwrote it). Offline edits still
     // need a completed encrypted local write. Takeover flushes pass force=true
@@ -1016,7 +1024,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       }
       return false
     }
-  }, [draftOwner, baseVersionRef, keptLocalRef, savedTextRef, savingRef, textRef, isOnline, autoSaveRef, pendingOfflineSaveRef, autoSavePausedRef])
+  }, [draftOwner, baseVersionRef, keptLocalRef, savedTextRef, savingRef, textRef, isOnline, autoSaveRef, pendingOfflineSaveRef, autoSavePausedRef, isActiveNavDiscard])
 
   const flushLocalDraft = useCallback((options?: { force?: boolean; settle?: boolean }): Promise<boolean> => {
     if (draftTimerRef.current !== null) {
@@ -1027,7 +1035,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     const conflicted = hasConflictRef.current
     if (!conflicted && textRef.current === savedTextRef.current) return Promise.resolve(true)
     const forDate = currentDateRef.current
-    if (discardingNavDateRef.current === forDate) return Promise.resolve(true)
+    if (isActiveNavDiscard(forDate)) return Promise.resolve(true)
     const content = textRef.current
     return persistLocalDraft(content, forDate, conflicted, options).then(ok => {
       const settled = ok && !conflicted
@@ -1036,7 +1044,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       }
       return settled
     })
-  }, [hasConflictRef, loadingRef, persistLocalDraft, savedTextRef, textRef])
+  }, [hasConflictRef, loadingRef, persistLocalDraft, savedTextRef, textRef, isActiveNavDiscard])
 
   // Keep a small, account-scoped local recovery point while typing, and remove
   // any stale non-conflicted draft if the user edits back to the saved text.
@@ -1173,7 +1181,6 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     setStatus(reauthSaveFailure.draftRetained ? t.session.saveStillDraft : t.session.saveStillUnsaved)
   }, [date, reauthSaveFailure, setHasConflict, t.session.saveStillDraft, t.session.saveStillUnsaved])
 
-  const pendingNavDateRef = useLatestRef(pendingNavDate)
   const onCancelNavigationRef = useLatestRef(onCancelNavigation)
   const onBackgroundSavingChangeRef = useLatestRef(onBackgroundSavingChange)
   const onBackgroundSaveErrorRef = useLatestRef(onBackgroundSaveError)
@@ -1436,7 +1443,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
 
   const handleDiscardAndNavigate = useCallback(async () => {
     const target = pendingNavDateRef.current
-    if (!target || discardingNavDateRef.current !== null) return
+    if (!target || discardingNavRef.current !== null) return
     const capturedDate = date
     const generation = dateGenerationRef.current
     const revision = textEditGenRef.current
@@ -1453,13 +1460,19 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       onPendingNavigate()
       return
     }
-    discardingNavDateRef.current = capturedDate
+    const lock = { date: capturedDate, revision, target }
+    discardingNavRef.current = lock
     setDiscardingNav(true)
     try {
       await deleteDraft(capturedDate, draftOwner)
-      if (dateGenerationRef.current !== generation || textEditGenRef.current !== revision ||
-        pendingNavDateRef.current !== target) return
-      if (isLockUnavailable()) return
+      if (dateGenerationRef.current !== generation || isLockUnavailable()) return
+      if (textEditGenRef.current !== revision || pendingNavDateRef.current !== target) {
+        if (discardingNavRef.current === lock) discardingNavRef.current = null
+        if (textRef.current !== savedTextRef.current || hasConflictRef.current || keptLocalRef.current) {
+          void persistLocalDraft(textRef.current, capturedDate, hasConflictRef.current, { force: true })
+        }
+        return
+      }
       onPendingNavigate()
     } catch {
       if (dateGenerationRef.current === generation) {
@@ -1467,12 +1480,14 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         setDraftWriteFailed(true)
       }
     } finally {
-      if (discardingNavDateRef.current === capturedDate) {
-        discardingNavDateRef.current = null
+      if (discardingNavRef.current === lock) {
+        discardingNavRef.current = null
+      }
+      if (dateGenerationRef.current === generation) {
         setDiscardingNav(false)
       }
     }
-  }, [date, draftOwner, cancelPendingDraftWrite, onPendingNavigate, pendingNavDateRef])
+  }, [date, draftOwner, cancelPendingDraftWrite, onPendingNavigate, pendingNavDateRef, persistLocalDraft, textRef, savedTextRef, hasConflictRef, keptLocalRef])
 
   const isOfflineForNav = !isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)
   const autoNavHandled = pendingNavDate !== null && autoSave && !autoSavePaused && !hasConflict && !loadFailed && failedAutoNavDate !== pendingNavDate

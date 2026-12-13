@@ -12,6 +12,21 @@ import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
 import { deferred } from '../helpers/deferred'
 import type { LoadedDiaryEntry } from '../../src/types'
 
+const deleteDraftControl = vi.hoisted(() => ({
+  override: null as ((date: string, owner?: string, expectedContent?: string, expectedSavedAt?: number) => Promise<void>) | null,
+}))
+
+vi.mock('../../src/lib/draftStorage', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/lib/draftStorage')>()
+  return {
+    ...actual,
+    deleteDraft: (date: string, owner?: string, expectedContent?: string, expectedSavedAt?: number) =>
+      deleteDraftControl.override
+        ? deleteDraftControl.override(date, owner, expectedContent, expectedSavedAt)
+        : actual.deleteDraft(date, owner, expectedContent, expectedSavedAt),
+  }
+})
+
 vi.mock('motion/react', async importOriginal => ({
   ...await importOriginal<typeof import('motion/react')>(),
   AnimatePresence: ({ children }: { children: ReactNode }) => children,
@@ -76,6 +91,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  deleteDraftControl.override = null
   cleanup()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -741,5 +757,164 @@ describe('EntryEditor draft cleanup', () => {
 
     await screen.findByRole('alert', {}, { timeout: 5000 })
     expect(onPendingNavigate).not.toHaveBeenCalled()
+  })
+
+  it('preserves a post-discard edit if the user types and flushes while navigation discard delete is in flight', async () => {
+    await putDraft({
+      owner,
+      date,
+      content: 'restored local draft',
+      baseFileId: 'file-1',
+      baseVersion: '1',
+      baseContent: 'saved content',
+      savedAt: Date.now(),
+      recoveryOnly: true,
+    })
+
+    const deleteGate = deferred<void>()
+    const onPendingNavigate = vi.fn()
+    const baseProps: ComponentProps<typeof EntryEditor> = {
+      date,
+      getContent: async () => ({
+        entry: { date, content: 'saved content' },
+        meta: { id: 'file-1', name: `diary-${date}.md`, version: '1' },
+      }),
+      onSave: vi.fn(),
+      onDelete: vi.fn(),
+      onMenuClick: noop,
+      onDirtyChange: noop,
+      autoSave: false,
+      onPrevDay: noop,
+      onNextDay: noop,
+      onSelectDate: noop,
+      pendingNavDate: null,
+      onPendingNavigate,
+      onCancelNavigation: noop,
+      reauthSaveResult: null,
+      isSignedIn: true,
+      draftOwner: owner,
+      isOnline: true,
+      onExpired: noop,
+    }
+
+    const { container, rerender } = render(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...baseProps} />
+      </I18nProvider>,
+    )
+
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...baseProps} pendingNavDate="2026-05-02" />
+      </I18nProvider>,
+    )
+
+    const { deleteDraft: realDeleteDraft } = await vi.importActual<typeof import('../../src/lib/draftStorage')>('../../src/lib/draftStorage')
+    deleteDraftControl.override = async (d, o, c, s) => {
+      await realDeleteDraft(d, o, c, s)
+      await deleteGate.promise
+    }
+
+    const banner = container.querySelector('.unsaved-nav-banner')
+    const discardButton = Array.from(banner!.querySelectorAll('button')).find(b => b.textContent === 'Discard')
+    fireEvent.click(discardButton!)
+
+    // User types while deleteDraft is still in flight and triggers pagehide flush.
+    fireEvent.change(textbox, { target: { value: 'typed during discard' } })
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+
+    await waitDraft(async () => {
+      expect((await getDraft(date, owner))?.content).toBe('typed during discard')
+    })
+
+    await act(async () => {
+      deleteGate.resolve()
+    })
+
+    expect(onPendingNavigate).not.toHaveBeenCalled()
+    await waitDraft(async () => {
+      expect((await getDraft(date, owner))?.content).toBe('typed during discard')
+    })
+  })
+
+  it('restores the local draft if navigation is cancelled while navigation discard delete is in flight', async () => {
+    await putDraft({
+      owner,
+      date,
+      content: 'restored local draft',
+      baseFileId: 'file-1',
+      baseVersion: '1',
+      baseContent: 'saved content',
+      savedAt: Date.now(),
+      recoveryOnly: true,
+    })
+
+    const deleteGate = deferred<void>()
+    const onPendingNavigate = vi.fn()
+    const baseProps: ComponentProps<typeof EntryEditor> = {
+      date,
+      getContent: async () => ({
+        entry: { date, content: 'saved content' },
+        meta: { id: 'file-1', name: `diary-${date}.md`, version: '1' },
+      }),
+      onSave: vi.fn(),
+      onDelete: vi.fn(),
+      onMenuClick: noop,
+      onDirtyChange: noop,
+      autoSave: false,
+      onPrevDay: noop,
+      onNextDay: noop,
+      onSelectDate: noop,
+      pendingNavDate: null,
+      onPendingNavigate,
+      onCancelNavigation: noop,
+      reauthSaveResult: null,
+      isSignedIn: true,
+      draftOwner: owner,
+      isOnline: true,
+      onExpired: noop,
+    }
+
+    const { container, rerender } = render(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...baseProps} />
+      </I18nProvider>,
+    )
+
+    await screen.findByText('Restored unsaved changes from this device.', {}, { timeout: 5000 })
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...baseProps} pendingNavDate="2026-05-02" />
+      </I18nProvider>,
+    )
+
+    const { deleteDraft: realDeleteDraft } = await vi.importActual<typeof import('../../src/lib/draftStorage')>('../../src/lib/draftStorage')
+    deleteDraftControl.override = async (d, o, c, s) => {
+      await realDeleteDraft(d, o, c, s)
+      await deleteGate.promise
+    }
+
+    const banner = container.querySelector('.unsaved-nav-banner')
+    const discardButton = Array.from(banner!.querySelectorAll('button')).find(b => b.textContent === 'Discard')
+    fireEvent.click(discardButton!)
+
+    // User cancels navigation before deleteDraft finishes.
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <EntryEditor {...baseProps} pendingNavDate={null} />
+      </I18nProvider>,
+    )
+
+    await act(async () => {
+      deleteGate.resolve()
+    })
+
+    expect(onPendingNavigate).not.toHaveBeenCalled()
+    await waitDraft(async () => {
+      expect((await getDraft(date, owner))?.content).toBe('restored local draft')
+    })
   })
 })

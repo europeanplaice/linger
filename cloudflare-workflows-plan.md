@@ -1,5 +1,7 @@
 # Cloudflare Workflows を使った S3 バックアップ再設計・実装計画
 
+> **注意（歴史的計画・背景ワークフロー廃止済み）**: この文書は当初 Cloudflare Workflows 上で S3 バックフィルを実行した際の設計計画です。現在の実装では、プライバシー境界およびパスキーメタデータ保護のため **バックグラウンドの Cloudflare Workflows（`S3BackfillWorkflow` / `S3MirrorWorkflow`）は廃止され、fail-closed（`NonRetryableError`）** になっています。`workers/s3-workflows` Worker は引き続き `S3SyncIndex` Durable Object と `DiaryWriter` Durable Object をホストしており、実際の Drive ↔ S3 転送（バックアップ・復元・再同期）はアプリを開いて認可している間に **ブラウザが直接実行** します。最新仕様は [README.md](README.md)、[OAUTH-PRIVACY.md](OAUTH-PRIVACY.md)、[PASSKEY-PRIVACY.md](PASSKEY-PRIVACY.md)、[self-hosted/aws-s3/README.md](self-hosted/aws-s3/README.md) を参照してください。
+
 ## 1. 目的と前提
 
 Linger の S3 バックアップは、現在 Pages Functions とブラウザのポーリングで過去エントリを分割処理している。そのため、タブを閉じる、端末がスリープする、ブラウザがバックグラウンド処理を停止する、といった条件でバックフィルが中断する。

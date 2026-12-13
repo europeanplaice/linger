@@ -49,7 +49,7 @@
     <a href="/" class="back">Open app</a>
   </nav>
   <h1>Terms of Service</h1>
-  <p class="meta">Last updated: November 15, 2026</p>
+  <p class="meta">Last updated: December 13, 2026</p>
 
   <h2>1. Acceptance of Terms</h2>
   <p>
@@ -61,10 +61,10 @@
   <p>
     Linger is a personal diary web app. It uses Google sign-in and Google Drive to store diary
     entries as plain-text files in your Google Drive. Cloudflare Pages and Workers provide the app's
-    hosting, authentication, and Drive metadata coordination. During ordinary reads and saves, your
-    browser transfers entry text directly to and from Google Drive; entry contents pass through the
-    backend during operations such as optional S3 backup and restore or compatibility requests from
-    older clients.
+    hosting, authentication, and Drive/backup metadata coordination. During ordinary reads and saves,
+    your browser transfers entry text directly to and from Google Drive; when optional S3 backup is
+    enabled, your browser transfers entry text directly between Google Drive and your configured S3
+    bucket (legacy backend proxy routes are retired).
   </p>
   <p>
     Linger is independently developed and operated by an individual. Support, maintenance, and
@@ -82,8 +82,8 @@
   </p>
   <p>
     S3 backup covers diary entries, not milestones or other app settings. It is not end-to-end
-    encrypted: entry contents pass through Linger's backend, and diary files remain readable in
-    Google Drive and the configured S3 bucket.
+    encrypted: diary files remain plain-text in Google Drive and the configured S3 bucket, and
+    Linger's backend still handles Google authorization and coordinates backup metadata.
   </p>
 
   <h2>3. Accounts and Authorization</h2>

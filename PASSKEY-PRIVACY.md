@@ -170,10 +170,12 @@ bodies that are missing from that window.
 
 Settings offers additional passkeys and a list of registered credentials. Users
 can remove a lost credential after signing in with another passkey for the same
-internal account. Adding or removing a credential requires a fresh passkey
+internal account. Adding or removing a credential, or locking other devices
+(`POST /auth/passkey/sessions/revoke-others`), requires a fresh passkey
 assertion, verified by the server for each operation. The current credential and the final credential are protected
 against deletion. Removing a credential also invalidates sessions authenticated
-with it. A synced copy of the same credential shares its registration; adding a
+with it, and locking other devices invalidates all other active sessions, clears
+their device-unlock grants, and closes their WebSocket connections. A synced copy of the same credential shares its registration; adding a
 separate passkey creates a separately removable registration.
 
 Recovery JSON files are no longer exported or accepted. Possession of a master

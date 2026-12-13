@@ -1,5 +1,26 @@
 # Authentication metadata in D1
 
+## Vault key domain separation (migration 0014)
+
+Apply `0014_vault_key_domain.sql` before deploying Pages code that uses
+domain-separated server metadata subkeys (`key_domain_version`). The migration
+adds `key_domain_version INTEGER NOT NULL DEFAULT 1` to `passkey_users`. New
+accounts start on version 2 and send an HKDF domain-separated server metadata
+subkey (`X-Linger-Vault-Key`) on authenticated requests instead of the raw master
+key. Legacy v1 accounts migrate on their next login via
+`POST /auth/passkey/migrate-vault-key`, which re-seals the account envelope
+under the server metadata subkey and updates `key_domain_version` to 2.
+
+## Session-revocation management grant (migration 0013)
+
+Apply `0013_revoke_sessions_grant.sql` before deploying Pages code that supports
+revoking other active sessions (`POST /auth/passkey/sessions/revoke-others`). The
+migration rebuilds `passkey_management_grants` so `action` accepts
+`'revoke_sessions'` alongside `'add'` and `'delete'`. Revoking other sessions
+requires a fresh passkey assertion and short-lived single-use grant, invalidates
+the other sessions and their device-unlock grants in D1, and closes their
+associated WebSocket connections.
+
 ## Opt-in browser device unlock grants (migration 0012)
 
 Apply `0012_device_unlock.sql` before deploying Pages code that supports
