@@ -19,6 +19,7 @@ staging-rollout-summary.md
 privacy-passkey-plan.md
 test-results/
 *.tsbuildinfo
+my_project/
 
 # Terraform
 infra/.terraform/
