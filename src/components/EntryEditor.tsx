@@ -65,6 +65,10 @@ interface PendingShareAppend {
   previousOccurrences: number
 }
 
+type RelatedPreview =
+  | { date: string; kind: 'pending' | 'empty' }
+  | { date: string; kind: 'entry'; targetDate: string }
+
 // Per-date Web Lock held by the one tab allowed to edit the open entry.
 // 'checking' while probing, 'held' while this tab owns editing, 'blocked'
 // when a sibling tab owns it (read-only here), 'unsupported' when Web Locks
@@ -115,6 +119,7 @@ interface Props {
   milestones?: Milestone[]
   onMilestoneAdd?: (label: string, date: string, emoji?: string, recurring?: boolean) => void
   onOpenRecollection?: () => void
+  showRecollection?: boolean
   recollectionYearsAgo?: number
   relatedDates?: string[]
   relatedDatesPending?: boolean
@@ -267,7 +272,7 @@ function TodayIcon() {
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
+export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -344,10 +349,18 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const { s3Issue, s3Status, s3PollDirection, s3Retrying, resetBackup, pollS3Status, resetS3ForVersion, handleS3Retry } =
     useEntryBackupStatus(date, baseVersion, s3BackupEnabled)
 
-  const [previewDate, setPreviewDate] = useState<string | null>(null)
+  const [relatedPreview, setRelatedPreview] = useState<RelatedPreview | null>(null)
+  const activeRelatedPreview = relatedPreview?.date === date ? relatedPreview : null
+  const previewDate = activeRelatedPreview?.kind === 'entry' ? activeRelatedPreview.targetDate : null
+  const pendingRelatedPreview = activeRelatedPreview?.kind === 'pending'
   const [previewContent, setPreviewContent] = useState<string | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const previewDialogRef = useRef<HTMLDialogElement>(null)
+  const openRelatedPreview = useCallback((targetDate: string) => {
+    setPreviewContent(null)
+    setPreviewLoading(true)
+    setRelatedPreview({ date, kind: 'entry', targetDate })
+  }, [date])
   const moreMenuRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const scrollWrapRef = useRef<HTMLDivElement>(null)
@@ -702,7 +715,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     // its snapshot immediately without showing the loading skeleton.
     const isNav = directionRef.current !== 0
     setSyncedDate(date)
-    setPreviewDate(null)
+    setRelatedPreview(previous => previous?.date === date ? previous : null)
     setHadSkeleton(false)
     setSkeletonDelayReady(!isNav)
     setLoadingValue(forceNetwork || (!resumeBgSave && (!dateKnownAbsentRef.current || !!draftOwner)))
@@ -2550,15 +2563,16 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     return () => { cancelled = true }
   }, [previewDate, getContent])
 
-  useEffect(() => {
+  const showRelatedPreview = activeRelatedPreview !== null
+  useLayoutEffect(() => {
     const dialog = previewDialogRef.current
     if (!dialog) return
-    if (previewDate) {
+    if (showRelatedPreview) {
       if (!dialog.open) dialog.showModal()
     } else {
       if (dialog.open) dialog.close()
     }
-  }, [previewDate])
+  }, [showRelatedPreview])
 
   async function handleShareEntry() {
     setShowMoreMenu(false)
@@ -2582,43 +2596,36 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   }, [relatedDates, knownDates, date, today])
   const hasText = text.trim().length > 0
   const showSuggestions = !loadFailed && !hasConflict && !isDirty
+  const firstRelatedDate = mobileRelatedDates[0]
   const memoryAction = !showSuggestions ? null : !hasText
-    ? (onOpenRecollection ? 'recollection' : null)
-    : mobileRelatedDates.length ? 'related' : null
+    ? (showRecollection ? 'recollection' : null)
+    : firstRelatedDate ? 'related' : null
   const footerDates = showSuggestions && hasText ? relatedDates : undefined
-  // Keep the mobile label mounted during navigation. Hide dated suggestions
-  // once the loading skeleton appears.
-  // Never let a tap open a suggestion from the day we just left.
+  const waitingForRelatedDates = relatedDatesPending && showSuggestions && hasText && memoryAction === null
+  const memoryLoading = showLoading || waitingForRelatedDates
+  // Keep the button available through both stages of loading. Resolve taps
+  // against the selected day's suggestions, even when the old label is shown.
   const [lastSuggestions, setLastSuggestions] = useState<{ action: typeof memoryAction; dates?: string[] } | null>(null)
-  const [pendingMemoryTap, setPendingMemoryTap] = useState<string | null>(null)
-  const waitingForRelatedDates =
-    pendingMemoryTap === date &&
-    !showLoading &&
-    relatedDatesPending &&
-    showSuggestions &&
-    hasText &&
-    memoryAction === null
   useLayoutEffect(() => {
-    if (!showLoading && !waitingForRelatedDates) {
-      setLastSuggestions({ action: memoryAction, dates: footerDates })
+    if (!showLoading) {
+      setLastSuggestions(previous => ({
+        action: waitingForRelatedDates ? previous?.action ?? null : memoryAction,
+        dates: footerDates,
+      }))
     }
   }, [showLoading, waitingForRelatedDates, memoryAction, footerDates])
   useEffect(() => {
-    if (!pendingMemoryTap) return
-    if (pendingMemoryTap !== date) {
-      setPendingMemoryTap(null)
-      return
+    if (!pendingRelatedPreview || memoryLoading) return
+    if (memoryAction === 'related') {
+      openRelatedPreview(firstRelatedDate)
+    } else if (memoryAction === 'recollection') {
+      setRelatedPreview(null)
+      onOpenRecollection?.()
+    } else {
+      setRelatedPreview(showSuggestions ? { date, kind: 'empty' } : null)
     }
-    if (showLoading) return
-    if (memoryAction === 'related' && mobileRelatedDates.length > 0) {
-      setPendingMemoryTap(null)
-      setPreviewDate(mobileRelatedDates[0])
-      return
-    }
-    if (relatedDatesPending && showSuggestions && hasText) return
-    setPendingMemoryTap(null)
-  }, [date, hasText, memoryAction, mobileRelatedDates, pendingMemoryTap, relatedDatesPending, showLoading, showSuggestions])
-  const visibleAction = (showLoading || waitingForRelatedDates) ? lastSuggestions?.action : memoryAction
+  }, [date, firstRelatedDate, memoryAction, memoryLoading, onOpenRecollection, openRelatedPreview, pendingRelatedPreview, showSuggestions])
+  const visibleAction = memoryLoading ? lastSuggestions?.action : memoryAction
   const visibleDates = showSkeletonNow ? undefined : showLoading ? lastSuggestions?.dates : footerDates
   const currentDraftState = draftWrite?.date === date && draftWrite.content === text
     ? draftWrite.state
@@ -3058,36 +3065,36 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
             {isFuture && t.entry.daysAhead(daysDiff)}
           </motion.span>
         )}
-        {visibleAction === 'related' && (
+        {visibleAction && (
           <button
             type="button"
             className="editor-mobile-memory"
-            aria-disabled={showLoading || waitingForRelatedDates || undefined}
-            aria-busy={pendingMemoryTap === date || undefined}
-            data-pending={pendingMemoryTap === date ? 'true' : undefined}
-            aria-label={t.entry.relatedEntries}
+            aria-label={visibleAction === 'related' ? t.entry.relatedEntries : undefined}
+            onPointerDown={visibleAction === 'recollection' ? () => void loadRecollectionJourney() : undefined}
             onClick={() => {
-              if (showLoading || waitingForRelatedDates) {
-                setPendingMemoryTap(date)
-                return
+              if (visibleAction === 'recollection' && onOpenRecollection) {
+                onOpenRecollection()
+              } else if (memoryLoading) {
+                setRelatedPreview({ date, kind: 'pending' })
+              } else if (firstRelatedDate) {
+                openRelatedPreview(firstRelatedDate)
+              } else {
+                setRelatedPreview({ date, kind: 'empty' })
               }
-              setPreviewDate(mobileRelatedDates[0])
             }}
           >
-            <Sparkles size={14} aria-hidden="true" />
-            {t.entry.relatedShort}
-          </button>
-        )}
-        {visibleAction === 'recollection' && (
-          <button
-            type="button"
-            className="editor-mobile-memory"
-            onPointerDown={() => void loadRecollectionJourney()}
-            onClick={onOpenRecollection}
-          >
-            <History size={15} aria-hidden="true" />
-            {t.recollection.open}
-            {recollectionYearsAgo && <span>{t.recollection.hintOnThisDay(recollectionYearsAgo)}</span>}
+            {visibleAction === 'related' ? (
+              <>
+                <Sparkles size={14} aria-hidden="true" />
+                {t.entry.relatedShort}
+              </>
+            ) : (
+              <>
+                <History size={15} aria-hidden="true" />
+                {t.recollection.open}
+                {recollectionYearsAgo && <span>{t.recollection.hintOnThisDay(recollectionYearsAgo)}</span>}
+              </>
+            )}
           </button>
         )}
         {milestoneBadges.length > 0 && (
@@ -3610,7 +3617,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 key={d}
                 disabled={showLoading}
                 className="editor-related-item"
-                onClick={() => setPreviewDate(d)}
+                onClick={() => openRelatedPreview(d)}
                 onPointerDown={preventFocusSteal}
               >
                 {diaryDateLabel(d, true, 'short', locale)}
@@ -3624,17 +3631,17 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         ref={previewDialogRef}
         className="related-preview-dialog"
         aria-label={t.entry.relatedEntries}
-        onClose={() => { if (previewDate !== null) setPreviewDate(null) }}
-        onCancel={e => { e.preventDefault(); setPreviewDate(null) }}
-        onClick={e => { if (e.target === previewDialogRef.current) setPreviewDate(null) }}
+        onClose={e => { if (showRelatedPreview && !e.currentTarget.open) setRelatedPreview(null) }}
+        onCancel={e => { e.preventDefault(); setRelatedPreview(null) }}
+        onClick={e => { if (e.target === previewDialogRef.current) setRelatedPreview(null) }}
       >
         <div className="related-preview-header">
           <span className="related-preview-date">
-            {previewDate && diaryDateLabel(previewDate, true, 'long', locale, false, true)}
+            {previewDate ? diaryDateLabel(previewDate, true, 'long', locale, false, true) : t.entry.relatedEntries}
           </span>
           <button
             className="related-preview-close"
-            onClick={() => setPreviewDate(null)}
+            onClick={() => setRelatedPreview(null)}
             aria-label={t.common.close}
           >×</button>
         </div>
@@ -3642,20 +3649,22 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           <div className="related-preview-choices" role="group" aria-label={t.entry.relatedEntries}>
             {mobileRelatedDates.map(day => (
               <button key={day} type="button" className="editor-related-item" aria-pressed={day === previewDate}
-                onClick={() => setPreviewDate(day)}>
+                onClick={() => { if (day !== previewDate) openRelatedPreview(day) }}>
                 {diaryDateLabel(day, true, 'short', locale, true)}
               </button>
             ))}
           </div>
         )}
         <div className="related-preview-body">
-          {previewLoading ? (
-            <div className="entry-skeleton" aria-label={t.entry.loadingEntry} aria-live="polite">
+          {pendingRelatedPreview || (previewDate && previewLoading) ? (
+            <div className="entry-skeleton" role="status" aria-label={t.entry.loadingEntry}>
               <div className="entry-skeleton-row short" />
               <div className="entry-skeleton-row" />
               <div className="entry-skeleton-row medium" />
             </div>
-          ) : previewContent ? (
+          ) : activeRelatedPreview?.kind === 'empty' ? (
+            <p className="related-preview-empty" role="status">{t.entry.noRelatedEntries}</p>
+          ) : previewDate && previewContent ? (
             <p className="related-preview-content entry-typography" lang={writing.language} dir="auto">
               {highlightText(
                 previewContent,
@@ -3670,17 +3679,18 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
             <p className="related-preview-empty">{t.entry.placeholder}</p>
           ) : null}
         </div>
-        <div className="related-preview-actions">
+        {previewDate && <div className="related-preview-actions">
           <button
             className="related-preview-open"
             onClick={() => {
-              if (previewDate) (onSelectRelated ?? onSelectDate)(previewDate)
-              setPreviewDate(null)
+              const selectPreview = onSelectRelated ?? onSelectDate
+              selectPreview(previewDate)
+              setRelatedPreview(null)
             }}
           >
             {t.entry.openThisEntry}
           </button>
-        </div>
+        </div>}
       </dialog>
     </div>
     </>

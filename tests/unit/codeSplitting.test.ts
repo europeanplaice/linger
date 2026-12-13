@@ -12,7 +12,7 @@ const SPLITS = [
   { name: 'DemoApp', marker: 'demo-banner' },
   { name: 'Japanese i18n dictionary', marker: 'Google でログイン' },
   { name: 'SettingsModal', marker: 'settings-dialog' },
-  { name: 'RecollectionJourney', marker: 'recollection-dialog' },
+  { name: 'RecollectionJourney', marker: 'recollection-sections' },
   { name: 'HistoryModal', marker: 'history-dialog' },
   { name: 'MilestoneFormModal', marker: 'milestone-form-dialog' },
 ]

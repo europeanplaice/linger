@@ -437,6 +437,7 @@ export const ja: Dictionary = {
     editorLabel: (date: string) => `${date}の日記の本文`,
     charCount: (n: number | null) => `${n ?? '—'}文字`,
     relatedEntries: '関連する日記',
+    noRelatedEntries: '関連する日記は見つかりませんでした。',
     relatedShort: '関連する日記',
     openThisEntry: 'この日を開く',
     backTo: (dateLabel: string) => `← ${dateLabel}`,

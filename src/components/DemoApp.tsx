@@ -12,6 +12,7 @@ import { createDemoData } from '../data/demoData'
 import { CalendarView } from './CalendarView'
 import { SidebarShell } from './SidebarShell'
 import { EntryEditor } from './EntryEditor'
+import { RecollectionDialog } from './RecollectionDialog'
 import { SearchBar, type SearchBarHandle } from './SearchBar'
 import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal, loadRecollectionJourney } from './lazy'
 import { AppIcon } from './AppIcon'
@@ -762,7 +763,7 @@ export function DemoApp({
           </AnimatePresence>
           <AnimatePresence>
             {recollectionOpen && (
-              <Suspense fallback={null}>
+              <RecollectionDialog onClose={() => setRecollectionOpen(false)}>
                 <RecollectionJourney
                   dates={dates}
                   getContent={getContent}
@@ -771,10 +772,9 @@ export function DemoApp({
                     setRecollectionOpen(false)
                     selectDate(d)
                   }}
-                  onClose={() => setRecollectionOpen(false)}
                   getSimilar={handleGetSimilar}
                 />
-              </Suspense>
+              </RecollectionDialog>
             )}
           </AnimatePresence>
           <AnimatePresence>
@@ -816,7 +816,8 @@ export function DemoApp({
               holidayCountry="off"
               milestones={milestones}
               onMilestoneAdd={addMilestone}
-              onOpenRecollection={hasPastEntries ? () => setRecollectionOpen(true) : undefined}
+              onOpenRecollection={() => setRecollectionOpen(true)}
+              showRecollection={hasPastEntries}
               recollectionYearsAgo={hint?.kind === 'onThisDay' ? hint.yearsAgo : undefined}
               relatedDates={relatedDates}
               onSelectRelated={handleSelectRelated}

@@ -455,6 +455,7 @@ export const en = {
     milestoneAfter: (label: string, n: number, nthYear?: number) => nthYear ? `${label} (Year ${nthYear}) ${n}d ago` : `${label} ${n}d ago`,
     milestoneOpen: (label: string, date: string) => `Open ${label} entry for ${date}`,
     relatedEntries: 'Related entries',
+    noRelatedEntries: 'No related entries found.',
     relatedShort: 'Related',
     openThisEntry: 'Open this entry',
     backTo: (dateLabel: string) => `← ${dateLabel}`,

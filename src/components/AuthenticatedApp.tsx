@@ -34,6 +34,7 @@ import { CalendarView } from './CalendarView'
 import { SidebarShell } from './SidebarShell'
 import { EntryEditor } from './EntryEditor'
 import type { ReauthSaveFailure } from './EntryEditor'
+import { RecollectionDialog } from './RecollectionDialog'
 import { SearchBar } from './SearchBar'
 import type { SearchBarHandle } from './SearchBar'
 import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal, loadRecollectionJourney } from './lazy'
@@ -1192,7 +1193,7 @@ export function AuthenticatedApp({
       </AnimatePresence>
       <AnimatePresence>
         {recollectionOpen && (
-          <Suspense fallback={null}>
+          <RecollectionDialog onClose={() => setRecollectionOpen(false)}>
             <RecollectionJourney
               dates={diary.dates}
               getContent={handleGetContent}
@@ -1201,10 +1202,9 @@ export function AuthenticatedApp({
                 setRecollectionOpen(false)
                 selectDate(d)
               }}
-              onClose={() => setRecollectionOpen(false)}
               getSimilar={tfIdf.getSimilar}
             />
-          </Suspense>
+          </RecollectionDialog>
         )}
       </AnimatePresence>
       <AnimatePresence>
@@ -1251,7 +1251,8 @@ export function AuthenticatedApp({
           holidayCountry={holidayCountry}
           milestones={milestones}
           onMilestoneAdd={addMilestone}
-          onOpenRecollection={hasPastEntries ? () => setRecollectionOpen(true) : undefined}
+          onOpenRecollection={() => setRecollectionOpen(true)}
+          showRecollection={hasPastEntries}
           recollectionYearsAgo={hint?.kind === 'onThisDay' ? hint.yearsAgo : undefined}
           relatedDates={relatedDates}
           relatedDatesPending={tfIdf.building || (tfIdf.ready && !tfIdf.hasEntry(selectedDate))}

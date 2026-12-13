@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, Clock3, Compass, Sparkles, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { CalendarDays, Clock3, Compass, Sparkles } from 'lucide-react'
 import { motion } from 'motion/react'
 import { haptics } from '../utils/haptics'
 import { useI18n } from '../i18n'
@@ -16,7 +16,6 @@ interface RecollectionJourneyProps {
   getContent: DiaryState['getContent']
   serendipityPrefetch?: readonly string[]
   onSelect: (date: string) => void
-  onClose: () => void
   getSimilar?: (date: string, limit?: number) => string[]
 }
 
@@ -40,9 +39,8 @@ const cardItemVariants = {
   visible: { opacity: 1, y: 0, transition: { duration: 0.28, ease: [0.22, 0.61, 0.36, 1] as [number, number, number, number] } },
 }
 
-export function RecollectionJourney({ dates, getContent, serendipityPrefetch, onSelect, onClose, getSimilar }: RecollectionJourneyProps) {
+export function RecollectionJourney({ dates, getContent, serendipityPrefetch, onSelect, getSimilar }: RecollectionJourneyProps) {
   const { t, locale } = useI18n()
-  const dialogRef = useRef<HTMLDialogElement>(null)
   const today = todayYmd()
 
   const onThisDay = useMemo(() => sameMonthDayInPastYears(dates, today), [dates, today])
@@ -151,21 +149,6 @@ export function RecollectionJourney({ dates, getContent, serendipityPrefetch, on
     return () => { cancelled = true }
   }, [onThisDay, periodic, randomDate, nextDate1, nextDate2, nextDate3, similarDates, getContent])
 
-  useEffect(() => {
-    const dialog = dialogRef.current!
-    dialog.showModal()
-    return () => { if (dialog.open) dialog.close() }
-  }, [])
-
-  const handleCancel = useCallback((e: React.SyntheticEvent) => {
-    e.preventDefault()
-    onClose()
-  }, [onClose])
-
-  const handleBackdropClick = useCallback((e: React.MouseEvent<HTMLDialogElement>) => {
-    if (e.target === dialogRef.current) onClose()
-  }, [onClose])
-
   const renderCard = (date: string, eyebrow: string) => {
     const preview = previews.get(date)
     const weekday = weekdayLabel(date, locale)
@@ -191,106 +174,85 @@ export function RecollectionJourney({ dates, getContent, serendipityPrefetch, on
 
   const hasAnything = onThisDay.length > 0 || periodic.length > 0 || randomDate !== null
 
+  if (!hasAnything) return <p className="recollection-empty">{t.recollection.empty}</p>
+
   return (
-    <motion.dialog
-      ref={dialogRef}
-      className="recollection-dialog"
-      aria-labelledby="recollection-title"
-      onCancel={handleCancel}
-      onClick={handleBackdropClick}
-      initial={{ opacity: 0, y: 18 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: 10 }}
-      transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-    >
-        <div className="recollection-header">
-          <h2 className="recollection-title" id="recollection-title">{t.recollection.title}</h2>
-          <button type="button" className="recollection-close" onClick={onClose} aria-label={t.recollection.close}>
-            <X size={18} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        </div>
+    <div className="recollection-sections">
+      {onThisDay.length > 0 && (
+        <section className="recollection-section">
+          <h3 className="recollection-section-heading">
+            <CalendarDays size={14} strokeWidth={1.8} className="recollection-section-glyph" aria-hidden="true" />
+            {t.recollection.onThisDay}
+          </h3>
+          <motion.div className="recollection-cards" variants={cardContainerVariants} initial="hidden" animate="visible">
+            {onThisDay.map(date => {
+              const p = parseYmd(date)
+              const ref = parseYmd(today)
+              const years = p && ref ? ref.y - p.y : 0
+              return renderCard(date, t.recollection.yearsAgo(years))
+            })}
+          </motion.div>
+        </section>
+      )}
 
-        {!hasAnything ? (
-          <p className="recollection-empty">{t.recollection.empty}</p>
-        ) : (
-          <div className="recollection-sections">
-            {onThisDay.length > 0 && (
-              <section className="recollection-section">
-                <h3 className="recollection-section-heading">
-                  <CalendarDays size={14} strokeWidth={1.8} className="recollection-section-glyph" aria-hidden="true" />
-                  {t.recollection.onThisDay}
-                </h3>
-                <motion.div className="recollection-cards" variants={cardContainerVariants} initial="hidden" animate="visible">
-                  {onThisDay.map(date => {
-                    const p = parseYmd(date)
-                    const ref = parseYmd(today)
-                    const years = p && ref ? ref.y - p.y : 0
-                    return renderCard(date, t.recollection.yearsAgo(years))
-                  })}
-                </motion.div>
-              </section>
-            )}
+      {periodic.length > 0 && (
+        <section className="recollection-section">
+          <h3 className="recollection-section-heading">
+            <Clock3 size={14} strokeWidth={1.8} className="recollection-section-glyph" aria-hidden="true" />
+            {t.recollection.aWhileAgo}
+          </h3>
+          <motion.div className="recollection-cards" variants={cardContainerVariants} initial="hidden" animate="visible">
+            {periodic.map(p => renderCard(p.date, p.eyebrow))}
+          </motion.div>
+        </section>
+      )}
 
-            {periodic.length > 0 && (
-              <section className="recollection-section">
-                <h3 className="recollection-section-heading">
-                  <Clock3 size={14} strokeWidth={1.8} className="recollection-section-glyph" aria-hidden="true" />
-                  {t.recollection.aWhileAgo}
-                </h3>
-                <motion.div className="recollection-cards" variants={cardContainerVariants} initial="hidden" animate="visible">
-                  {periodic.map(p => renderCard(p.date, p.eyebrow))}
-                </motion.div>
-              </section>
-            )}
+      {randomDate && (
+        <section className="recollection-section">
+          <h3 className="recollection-section-heading">
+            <Compass size={14} strokeWidth={1.8} className="recollection-section-glyph" aria-hidden="true" />
+            {t.recollection.serendipity}
+          </h3>
+          <motion.div className="recollection-cards" variants={cardContainerVariants} initial="hidden" animate="visible">
+            {renderCard(randomDate, (() => {
+              const p = parseYmd(randomDate)
+              const r = parseYmd(today)
+              if (!p || !r) return ''
+              const days = Math.round((new Date(r.y, r.m - 1, r.d).getTime() - new Date(p.y, p.m - 1, p.d).getTime()) / 86400000)
+              return days > 0 ? t.recollection.daysAgo(days) : ''
+            })())}
+          </motion.div>
+          {randomIdx < randomQueue.length - 1 && (
+            <button type="button" className="recollection-another" onClick={() => setRandomIdx(i => i + 1)}>
+              {t.recollection.another}
+            </button>
+          )}
+        </section>
+      )}
 
-            {randomDate && (
-              <section className="recollection-section">
-                <h3 className="recollection-section-heading">
-                  <Compass size={14} strokeWidth={1.8} className="recollection-section-glyph" aria-hidden="true" />
-                  {t.recollection.serendipity}
-                </h3>
-                <motion.div className="recollection-cards" variants={cardContainerVariants} initial="hidden" animate="visible">
-                  {renderCard(randomDate, (() => {
-                    const p = parseYmd(randomDate)
-                    const r = parseYmd(today)
-                    if (!p || !r) return ''
+      {similarDates.length > 0 && randomDate && (
+        <section className="recollection-section">
+          <h3 className="recollection-section-heading">
+            <Sparkles size={14} strokeWidth={1.8} className="recollection-section-glyph" aria-hidden="true" />
+            {t.recollection.similarDaysOf(diaryDateLabel(randomDate, true, 'long', locale, true))}
+          </h3>
+          <motion.div className="recollection-cards" variants={cardContainerVariants} initial="hidden" animate="visible">
+            {similarDates.map(date => {
+              const p = parseYmd(date)
+              const r = parseYmd(today)
+              const eyebrow = p && r
+                ? (() => {
                     const days = Math.round((new Date(r.y, r.m - 1, r.d).getTime() - new Date(p.y, p.m - 1, p.d).getTime()) / 86400000)
+                    if (days >= 365) return t.recollection.yearsAgo(Math.round(days / 365))
+                    if (days >= 30) return t.recollection.monthsAgo(Math.round(days / 30))
                     return days > 0 ? t.recollection.daysAgo(days) : ''
-                  })())}
-                </motion.div>
-                {randomIdx < randomQueue.length - 1 && (
-                  <button type="button" className="recollection-another" onClick={() => setRandomIdx(i => i + 1)}>
-                    {t.recollection.another}
-                  </button>
-                )}
-              </section>
-            )}
-
-            {similarDates.length > 0 && randomDate && (
-              <section className="recollection-section">
-                <h3 className="recollection-section-heading">
-                  <Sparkles size={14} strokeWidth={1.8} className="recollection-section-glyph" aria-hidden="true" />
-                  {t.recollection.similarDaysOf(diaryDateLabel(randomDate, true, 'long', locale, true))}
-                </h3>
-                <motion.div className="recollection-cards" variants={cardContainerVariants} initial="hidden" animate="visible">
-                  {similarDates.map(date => {
-                    const p = parseYmd(date)
-                    const r = parseYmd(today)
-                    const eyebrow = p && r
-                      ? (() => {
-                          const days = Math.round((new Date(r.y, r.m - 1, r.d).getTime() - new Date(p.y, p.m - 1, p.d).getTime()) / 86400000)
-                          if (days >= 365) return t.recollection.yearsAgo(Math.round(days / 365))
-                          if (days >= 30) return t.recollection.monthsAgo(Math.round(days / 30))
-                          return days > 0 ? t.recollection.daysAgo(days) : ''
-                        })()
-                      : ''
-                    return renderCard(date, eyebrow)
-                  })}
-                </motion.div>
-              </section>
-            )}
-          </div>
-        )}
-    </motion.dialog>
+                  })()
+                : ''
+              return renderCard(date, eyebrow)
+            })}
+          </motion.div>
+        </section>
+      )}
+    </div>
   )
 }

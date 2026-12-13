@@ -278,7 +278,7 @@ test('mobile edge-swipe guard blocks margin defaultPrevented, shows unsaved warn
   await expect(page).toHaveURL(/#2026-05-01$/)
 })
 
-test('mobile related entries open after swiping to an unindexed entry and tapping during loading', async ({ page }) => {
+test('mobile related entries open after swiping to an unindexed entry and tapping during loading', async ({ page, hasTouch }) => {
   await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
   let releaseNextEntry!: () => void
   let markNextEntryRequested!: () => void
@@ -329,14 +329,85 @@ test('mobile related entries open after swiping to an unindexed entry and tappin
   await expect(page).toHaveURL(/#2026-05-02$/)
   await nextEntryRequested
 
-  const box = await memory.boundingBox()
-  await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2)
-  await expect(memory).toHaveAttribute('data-pending', 'true')
-  await expect(page.locator('.related-preview-dialog')).toBeHidden()
-
-  releaseNextEntry()
-
   const preview = page.locator('.related-preview-dialog')
+  try {
+    const box = (await memory.boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    if (hasTouch) await page.touchscreen.tap(x, y)
+    else await page.mouse.click(x, y)
+    await expect(preview).toBeVisible({ timeout: 1500 })
+    await expect(preview.locator('.entry-skeleton')).toBeVisible()
+  } finally {
+    releaseNextEntry()
+  }
+
   await expect(preview).toBeVisible()
   await expect(preview.locator('.related-preview-content')).toContainText('river')
+})
+
+test('mobile Looking Back opens while its content is still loading after a day change', async ({ page, hasTouch }) => {
+  await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
+  await mockGoogleDrive(page, {
+    entries: [{ id: 'f-2025-12-12', name: 'diary-2025-12-12.txt', content: 'A year ago.' }],
+  })
+  let releaseJourney!: () => void
+  const journeyGate = new Promise<void>(resolve => { releaseJourney = resolve })
+  await page.route('**/RecollectionJourney.tsx*', async route => {
+    await journeyGate
+    await route.continue()
+  })
+
+  const dialog = page.getByRole('dialog', { name: 'Looking Back' })
+  try {
+    await page.goto(`${baseUrl}/#2026-05-01`)
+    const memory = page.locator('.editor-mobile-memory')
+    await expect(memory).toContainText('Looking back')
+    await page.getByRole('button', { name: 'Next day' }).click()
+    await expect(page).toHaveURL(/#2026-05-02$/)
+    await expect(memory).toContainText('Looking back')
+
+    if (hasTouch) await memory.tap()
+    else await memory.click()
+
+    await expect(dialog.getByRole('status')).toHaveText('Loading…', { timeout: 1500 })
+  } finally {
+    releaseJourney()
+  }
+  await expect(dialog.getByRole('heading', { name: 'On this day' })).toBeVisible()
+})
+
+test('mobile opens Looking Back when a tap during navigation lands on an empty entry', async ({ page, hasTouch }) => {
+  await page.clock.setFixedTime(new Date('2026-12-12T12:00:00Z'))
+  await mockGoogleDrive(page, {
+    entries: [
+      { id: 'f-2025-05-01', name: 'diary-2025-05-01.txt', content: 'Lanterns by the river.' },
+      { id: 'f-2026-05-01', name: 'diary-2026-05-01.txt', content: 'Back to the river.' },
+      { id: 'f-2026-05-02', name: 'diary-2026-05-02.txt', content: '' },
+    ],
+  })
+  let releaseNextEntry!: () => void
+  const nextEntryGate = new Promise<void>(resolve => { releaseNextEntry = resolve })
+  await page.route('https://www.googleapis.com/drive/v3/files/f-2026-05-02?alt=media', async route => {
+    await nextEntryGate
+    await route.fallback()
+  })
+
+  try {
+    await page.goto(`${baseUrl}/#2026-05-01`)
+    const memory = page.locator('.editor-mobile-memory')
+    await expect(memory).toHaveText('Related')
+    await page.getByRole('button', { name: 'Next day' }).click()
+    await expect(page).toHaveURL(/#2026-05-02$/)
+    await expect(page.locator('.entry-skeleton')).toBeVisible()
+
+    if (hasTouch) await memory.tap()
+    else await memory.click()
+    await expect(page.locator('.related-preview-dialog .entry-skeleton')).toBeVisible()
+
+    releaseNextEntry()
+    await expect(page.locator('.recollection-dialog')).toBeVisible()
+  } finally {
+    releaseNextEntry()
+  }
 })
