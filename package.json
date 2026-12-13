@@ -23,6 +23,7 @@
     "ci:local": "bash scripts/ci-local.sh",
     "test": "playwright test",
     "test:unit": "vitest run",
+    "test:pbt": "vitest run tests/unit/*.pbt.test.ts",
     "test:build": "vitest run --config vitest.build.config.ts",
     "test:ci": "node --test scripts/resolve-playwright-image.test.mjs scripts/dev-local.test.mjs scripts/deploy-pages-staging.test.mjs",
     "test:deployment": "node --test scripts/check-deployment.test.mjs scripts/verify-pages-deployment.test.mjs",

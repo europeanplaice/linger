@@ -80,4 +80,10 @@ describe('highlightText', () => {
     const emptyStrings = result.filter(s => typeof s === 'string' && s === '')
     expect(emptyStrings).toHaveLength(0)
   })
+
+  it('keeps character offsets aligned across NFKC expansions and combining marks', () => {
+    expect(highlightText('ﬁ', ['i'])).toEqual([{ text: 'ﬁ', highlight: true }])
+    expect(highlightText('ﬁabc', ['a'])).toEqual(['ﬁ', { text: 'a', highlight: true }, 'bc'])
+    expect(highlightText('e\u0301abc', ['é'])).toEqual([{ text: 'e\u0301', highlight: true }, 'abc'])
+  })
 })

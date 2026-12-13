@@ -20,7 +20,44 @@ export function highlightText(text: string, tokens: string[]): TextSegment[] {
   const chars = [...text]
   const normalized = [...text.normalize('NFKC').toLowerCase()]
 
-  // Find all [start, end) ranges in codepoint space
+  // Map each normalized codepoint back to its [start, end) range in `chars`
+  // so NFKC expansions (e.g. 'ﬁ' -> 'fi') and combining contractions stay aligned.
+  const cpStart: number[] = []
+  const cpEnd: number[] = []
+  if (chars.length > 0) {
+    let clusterStart = 0
+    let clusterRaw = chars[0]
+    let clusterNorm = [...clusterRaw.normalize('NFKC').toLowerCase()]
+    let chNormCache = clusterNorm
+    for (let i = 1; i <= chars.length; i++) {
+      if (i < chars.length) {
+        const ch = chars[i]
+        chNormCache = [...ch.normalize('NFKC').toLowerCase()]
+        const combinedNorm = [...(clusterRaw + ch).normalize('NFKC').toLowerCase()]
+        const merges =
+          combinedNorm.length !== clusterNorm.length + chNormCache.length ||
+          combinedNorm.some((c, idx) =>
+            idx < clusterNorm.length ? c !== clusterNorm[idx] : c !== chNormCache[idx - clusterNorm.length],
+          )
+        if (merges) {
+          clusterRaw += ch
+          clusterNorm = combinedNorm
+          continue
+        }
+      }
+      for (let k = 0; k < clusterNorm.length; k++) {
+        cpStart.push(clusterStart)
+        cpEnd.push(i)
+      }
+      if (i < chars.length) {
+        clusterStart = i
+        clusterRaw = chars[i]
+        clusterNorm = chNormCache
+      }
+    }
+  }
+
+  // Find all [start, end) ranges in original codepoint space
   const ranges: [number, number][] = []
   for (const token of tokens) {
     const tChars = [...token]
@@ -30,7 +67,11 @@ export function highlightText(text: string, tokens: string[]): TextSegment[] {
       for (let j = 0; j < tLen; j++) {
         if (normalized[i + j] !== tChars[j]) continue outer
       }
-      ranges.push([i, i + tLen])
+      const start = cpStart[i]
+      const end = cpEnd[i + tLen - 1]
+      if (start !== undefined && end !== undefined && start < end) {
+        ranges.push([start, end])
+      }
     }
   }
 

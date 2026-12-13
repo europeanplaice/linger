@@ -10,6 +10,7 @@ const sharedDefine = {
 
 const JSDOM_UNIT_TESTS = [
   'tests/unit/**/*.test.tsx',
+  'tests/unit/**/*.jsdom.pbt.test.ts',
   'tests/unit/use*.test.ts',
   'tests/unit/accountSession.test.ts',
   'tests/unit/dataProtection.test.ts',
