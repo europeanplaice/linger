@@ -2,7 +2,7 @@ import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError } from '../api/driveEntries'
-import { DeletionReviewRequired, type DeletionReview } from '../api/diaryWrites'
+import { DeletionReviewRequired, getKnownDeletionGeneration, type DeletionReview } from '../api/diaryWrites'
 import { retryS3EntrySync } from '../api/s3Settings'
 import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
 import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch, updateCachedMeta } from '../lib/secureCache'
@@ -54,10 +54,10 @@ export interface DiarySaveOptions {
   keepalive?: boolean
   mergeOnConflict?: boolean
   preserveConflict?: boolean
+  skipDraftCheckpoint?: boolean
 }
 
 interface SaveOptions extends DiarySaveOptions {
-  skipDraftCheckpoint?: boolean
   draftSavedAt?: number
 }
 
@@ -1015,7 +1015,13 @@ export function useDiary(
       const result = await replaySyncQueue(syncQueue, {
         owner: scope.email,
         signal: scope.controller.signal,
-        onDeleted: async (date, id) => {
+        onDeleted: async (date, id, deletedAt) => {
+          if (scope.email) {
+            const superseded = await getDraft(date, scope.email).catch(() => undefined)
+            if (superseded && superseded.savedAt <= deletedAt && (!superseded.baseFileId || superseded.baseFileId === id)) {
+              await deleteDraft(date, scope.email, superseded.content, superseded.savedAt).catch(() => {})
+            }
+          }
           await applyRemoval(scope, date, id)
           // The originating tab does not receive its own broadcast.
           if (scope.active) onEvictedRef.current?.([date])
@@ -1032,11 +1038,16 @@ export function useDiary(
         return
       }
 
-      const drafts = await getAllDrafts(scope.email ?? undefined).catch(() => [] as DraftEntry[])
+      const [drafts, pendingItems] = await Promise.all([
+        getAllDrafts(scope.email ?? undefined).catch(() => [] as DraftEntry[]),
+        syncQueue.getPending().catch(() => []),
+      ])
+      const pendingRemoves = pendingItems.filter(item => item.type === 'REMOVE')
       for (const draft of drafts) {
         if (!scope.active) return
         if (draft.owner !== undefined && draft.owner !== scope.email) continue
         if (draft.conflicted || isRecoveryOnly(draft)) continue
+        if (pendingRemoves.some(item => item.date === draft.date && draft.savedAt <= item.timestamp)) continue
         if (draft.date === selectedDateRef.current || saveQueueRef.current.has(draft.date)) continue
         if (await isEditingInSiblingTab(scope.email, draft.date)) continue
         const latestDraft = await getDraft(draft.date, scope.email ?? undefined).catch(() => undefined)
@@ -1108,11 +1119,13 @@ export function useDiary(
       }
       if (e instanceof SaveConflictError) throw new EntryConflictError(e.remote)
       if (isTransientDriveError(e)) {
+        const queuedGeneration = deletionGeneration ?? await getKnownDeletionGeneration(date).catch(() => undefined)
+        const queuedAt = Math.max(nextDraftCheckpointTime(), draft?.savedAt ?? 0)
         try {
           await syncQueue.enqueue({
-            id: crypto.randomUUID(), type: 'REMOVE', date, timestamp: Date.now(),
+            id: crypto.randomUUID(), type: 'REMOVE', date, timestamp: queuedAt,
             fileId: expected.fileId, baseVersion: expected.baseVersion,
-            deletionGeneration,
+            deletionGeneration: queuedGeneration,
           })
         } catch {
           if (scope.active) setFailedWrites(previous => new Set(previous).add(writeKey))

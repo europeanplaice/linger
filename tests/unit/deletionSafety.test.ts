@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { useDiary, EntryConflictError, QueuedDeletionError } from '../../src/hooks/useDiary'
 import * as api from '../../src/api/driveEntries'
-import { DeletionReviewRequired } from '../../src/api/diaryWrites'
+import { DeletionReviewRequired, getKnownDeletionGeneration } from '../../src/api/diaryWrites'
 import { clearCache, getAllCached } from '../../src/lib/secureCache'
 import { SyncQueueManager } from '../../src/lib/syncQueue'
 import { setActiveAccount } from '../../src/lib/accountSession'
@@ -20,6 +20,10 @@ vi.mock('../../src/utils/tabSync', () => ({ broadcastMessage: vi.fn() }))
 vi.mock('../../src/api/s3Settings', async original => ({
   ...await original<typeof import('../../src/api/s3Settings')>(),
   retryS3EntrySync: vi.fn(),
+}))
+vi.mock('../../src/api/diaryWrites', async original => ({
+  ...await original<typeof import('../../src/api/diaryWrites')>(),
+  getKnownDeletionGeneration: vi.fn(),
 }))
 
 const date = '2026-10-31'
@@ -40,6 +44,7 @@ beforeEach(async () => {
   vi.mocked(api.deleteEntry).mockResolvedValue(undefined)
   vi.mocked(api.saveEntry).mockResolvedValue({ ...meta, version: '8' })
   vi.mocked(s3Settings.retryS3EntrySync).mockResolvedValue(undefined)
+  vi.mocked(getKnownDeletionGeneration).mockResolvedValue(undefined)
 })
 afterEach(async () => { cleanup(); await clearCache(); setActiveAccount(null); clearVaultKey() })
 
@@ -357,4 +362,43 @@ it('clears an enqueue failure when the fallback transfer has actually finished',
     await act(async () => { finish() })
     await waitFor(() => expect(hook.result.current.queueError).toBe(false))
   } finally { write.mockRestore() }
+})
+
+it('uses the known deletion generation when an offline remove fails before acquire', async () => {
+  vi.mocked(getKnownDeletionGeneration).mockResolvedValueOnce(2)
+  const hook = await diary()
+  vi.mocked(api.deleteEntry).mockRejectedValueOnce(new TypeError('offline'))
+  await act(async () => { await expect(hook.result.current.remove(date)).rejects.toThrow('offline') })
+  expect(await new SyncQueueManager(owner).getPending()).toMatchObject([
+    { type: 'REMOVE', date, fileId: meta.id, baseVersion: '7', deletionGeneration: 2 },
+  ])
+})
+
+it('deletes a superseded pre-deletion draft when a queued deletion succeeds and skips it while retrying', async () => {
+  const queue = new SyncQueueManager(owner)
+  await putDraft({
+    owner,
+    date,
+    content: 'pre-delete edit',
+    baseFileId: meta.id,
+    baseVersion: '7',
+    baseContent: 'original',
+    savedAt: 100,
+    recoveryOnly: false,
+  })
+  await queue.enqueue({ id: 'del-1', type: 'REMOVE', date, fileId: meta.id, baseVersion: '7', timestamp: 200 })
+
+  // Transient failure keeps REMOVE pending and must NOT replay the pre-deletion draft.
+  vi.mocked(api.deleteEntry).mockRejectedValueOnce(new api.DriveHttpError(503, 'unavailable'))
+  await diary()
+  await waitFor(() => expect(api.deleteEntry).toHaveBeenCalledTimes(1))
+  expect(api.saveEntry).not.toHaveBeenCalled()
+  expect(await getDraft(date, owner)).toMatchObject({ content: 'pre-delete edit' })
+
+  // Once REMOVE succeeds, the superseded draft is deleted and never replayed/conflicted.
+  vi.mocked(api.deleteEntry).mockResolvedValueOnce(undefined)
+  act(() => { window.dispatchEvent(new Event('online')) })
+  await waitFor(async () => expect(await queue.getPending()).toEqual([]))
+  await waitFor(async () => expect(await getDraft(date, owner)).toBeUndefined())
+  expect(api.saveEntry).not.toHaveBeenCalled()
 })

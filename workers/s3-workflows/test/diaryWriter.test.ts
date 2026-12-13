@@ -96,8 +96,19 @@ describe('opaque diary locks', () => {
     expect(review.pending).toBe(pending)
     const keep = { action: 'finish' as const, entryKey, hint: pending, event: pending, keep: true as const }
     expect(await writer.coordinate({ ...keep, lease: first.lease }, handle)).toEqual({ status: 'stale' })
-    expect(await writer.coordinate({ ...keep, lease: review.lease }, handle)).toEqual({ status: 'ok' })
+    expect(await writer.coordinate({ ...keep, lease: review.lease }, handle)).toEqual({ status: 'ok', deletionGeneration: 1 })
     expect(await writer.coordinate({ ...keep, lease: review.lease }, handle)).toEqual({ status: 'stale' })
+    expect(await writer.coordinate({ action: 'inspect' }, handle)).toEqual({
+      status: 'ok',
+      entries: [],
+      active: false,
+      generations: { [entryKey]: 1 },
+    })
+    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toEqual({
+      status: 'ok',
+      hint: pending,
+      deletionGeneration: 1,
+    })
 
     const next = await writer.coordinate(acquire, handle) as {
       lease: string; pending?: string; deletionGeneration: number; keptDeletion: string

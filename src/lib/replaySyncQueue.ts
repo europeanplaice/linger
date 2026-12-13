@@ -13,7 +13,7 @@ export function isTransientDriveError(error: unknown) {
 interface ReplayOptions {
   owner: string | null
   signal: AbortSignal
-  onDeleted: (date: string, fileId: string) => Promise<void>
+  onDeleted: (date: string, fileId: string, deletedAt: number) => Promise<void>
   onReview?: (review: DeletionReview) => void
 }
 
@@ -57,7 +57,7 @@ export async function replaySyncQueue(queue: SyncQueueManager, { owner, signal, 
           generation: item.deletionGeneration ?? 0,
         })
         if (signal.aborted) return false
-        await onDeleted(item.date, item.fileId)
+        await onDeleted(item.date, item.fileId, item.timestamp)
       } else {
         await retryS3EntrySync(item.date, item.type === 'S3_REMOVE', item.fileId)
       }

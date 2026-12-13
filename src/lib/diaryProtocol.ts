@@ -30,7 +30,7 @@ export type WriteReply =
   | { status: 'legacy'; entryKey: string; pending: string }
   | {
       status: 'ok'; lease?: string; pending?: string; hint?: string; entries?: string[]; active?: boolean
-      deletionGeneration?: number; keptDeletion?: string
+      deletionGeneration?: number; keptDeletion?: string; generations?: Record<string, number>
     }
 
 export function parseCommand(value: unknown): WriteCommand | null {

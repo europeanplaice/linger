@@ -71,6 +71,8 @@ beforeEach(() => {
     unobserve() {}
     disconnect() {}
   })
+  HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  HTMLDialogElement.prototype.close = function () { this.open = false }
 })
 
 afterEach(async () => {
@@ -470,5 +472,117 @@ describe('EntryEditor draft cleanup', () => {
         expect.objectContaining({ baseFileId: 'file-1', preserveConflict: true }),
       )
     }, { timeout: 5000, interval: 5 })
+  })
+
+  it('persists a recoveryOnly kept-local draft even when text matches savedText in auto-save mode', async () => {
+    const remoteEntry: LoadedDiaryEntry = {
+      entry: { date, content: 'remote version' },
+      meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+    }
+    const onDelete = vi.fn().mockRejectedValueOnce(new EntryConflictError(remoteEntry))
+    renderEditor({ autoSave: true, onDelete })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000, interval: 5 })
+    expect((textbox as HTMLTextAreaElement).value).toBe('saved content')
+
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.change(screen.getByLabelText('confirm'), { target: { value: 'confirm' } })
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: 'Delete' })[0])
+    })
+
+    const keepLocalBtn = await screen.findByRole('button', { name: 'Keep local' }, { timeout: 5000, interval: 5 })
+    await act(async () => {
+      fireEvent.click(keepLocalBtn)
+    })
+
+    await waitDraft(async () => {
+      const stored = await getDraft(date, owner)
+      expect(stored).toMatchObject({ content: 'saved content', recoveryOnly: true, reviewPending: true })
+      expect(stored?.conflicted).toBeUndefined()
+    })
+    expect(screen.getByRole('button', { name: 'Save now' })).toBeTruthy()
+  })
+
+  it('marks manual-mode merge choices as recoveryOnly even when merged text equals local text', async () => {
+    const remoteEntry: LoadedDiaryEntry = {
+      entry: { date, content: 'line 1\nremote line 2' },
+      meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+    }
+    const onSave = vi.fn().mockRejectedValueOnce(new EntryConflictError(remoteEntry))
+    await putDraft({
+      owner,
+      date,
+      content: 'line 1\nlocal line 2',
+      baseFileId: 'file-1',
+      baseVersion: '1',
+      baseContent: 'line 1\nline 2',
+      savedAt: Date.now(),
+      recoveryOnly: false,
+    })
+
+    renderEditor({ autoSave: false, onSave })
+    await waitFor(async () => {
+      expect((await screen.findByRole('textbox') as HTMLTextAreaElement).value).toBe('line 1\nlocal line 2')
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    })
+
+    const useLocalBtn = await screen.findByRole('button', { name: 'Use my edits' }, { timeout: 5000, interval: 5 })
+    await act(async () => {
+      fireEvent.click(useLocalBtn)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Apply choices and edit' }))
+    })
+
+    await waitDraft(async () => {
+      const stored = await getDraft(date, owner)
+      expect(stored).toMatchObject({ content: 'line 1\nlocal line 2', recoveryOnly: true })
+      expect(stored?.conflicted).toBeUndefined()
+    })
+  })
+
+  it('clears conflicted flag on drafts typed while overwriteRemote is in flight', async () => {
+    const remoteEntry: LoadedDiaryEntry = {
+      entry: { date, content: 'remote version' },
+      meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+    }
+    const overwriteSave = deferred<LoadedDiaryEntry>()
+    const onSave = vi.fn()
+      .mockRejectedValueOnce(new EntryConflictError(remoteEntry))
+      .mockImplementationOnce(() => overwriteSave.promise)
+
+    renderEditor({ autoSave: true, onSave })
+    const textbox = await screen.findByRole('textbox', {}, { timeout: 5000, interval: 5 })
+    fireEvent.change(textbox, { target: { value: 'local edit' } })
+    await act(async () => {
+      fireEvent.blur(textbox)
+    })
+
+    const overwriteBtn = await screen.findByRole('button', { name: 'Overwrite' }, { timeout: 5000, interval: 5 })
+    fireEvent.click(overwriteBtn)
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2), { timeout: 5000, interval: 5 })
+
+    // Type further while overwriteRemote is in flight (hasConflict is still true).
+    fireEvent.change(textbox, { target: { value: 'local edit + extra' } })
+    await waitDraft(async () => {
+      expect(await getDraft(date, owner)).toMatchObject({ content: 'local edit + extra', conflicted: true })
+    })
+
+    await act(async () => {
+      overwriteSave.resolve({
+        entry: { date, content: 'local edit' },
+        meta: { id: 'file-1', name: `diary-${date}.md`, version: '3' },
+      })
+    })
+
+    await waitDraft(async () => {
+      const stored = await getDraft(date, owner)
+      expect(stored).toMatchObject({ content: 'local edit + extra', baseVersion: '3', baseContent: 'local edit' })
+      expect(stored?.conflicted).toBeUndefined()
+    })
   })
 })

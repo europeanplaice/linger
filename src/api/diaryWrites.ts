@@ -1,6 +1,9 @@
 import { ENTRY_BYTES } from './limitedResponse'
+import { getAccountSnapshot } from '../lib/accountSession'
 import { diaryCrypto } from '../lib/diaryCrypto'
 import { deletionReceipt, WRITE_LEASE_MS, type WriteCommand, type WriteReply } from '../lib/diaryProtocol'
+import { getVaultRevision, getVaultUserId } from '../lib/passkeyVault'
+import { SecureLocalData } from '../lib/secureLocalData'
 import type { DiaryEntry, DriveFileMeta } from '../types'
 import {
   apiFetch, checkedUploadUrl, DIARY_SUMMARY_FIELDS, DRIVE_FILES_URL as FILES, DriveHttpError, driveFetch,
@@ -34,6 +37,53 @@ export class DeletionReviewRequired extends DriveHttpError {
 
 type Vault = ReturnType<typeof diaryCrypto>
 
+const DELETION_GENERATION_STORE = 'deletion-generation'
+const knownGenerations = new Map<string, number>()
+
+function generationMemoryKey(entryKey: string): string {
+  return `${getVaultUserId() ?? ''}:${getVaultRevision()}:${entryKey}`
+}
+
+function generationStore(): SecureLocalData<number> | null {
+  if (typeof indexedDB === 'undefined') return null
+  const account = getAccountSnapshot()
+  if (!account.verifiedEmail || !getVaultUserId()) return null
+  return new SecureLocalData<number>(DELETION_GENERATION_STORE, account.verifiedEmail)
+}
+
+function recordDeletionGenerationForKey(entryKey: string, generation: number | undefined): void {
+  if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0) return
+  const key = generationMemoryKey(entryKey)
+  const previous = knownGenerations.get(key)
+  if (previous !== undefined && previous >= generation) return
+  knownGenerations.set(key, generation)
+  const store = generationStore()
+  if (store && generation > 0) {
+    void store.update(entryKey, current => Math.max(current ?? 0, generation)).catch(() => {})
+  }
+}
+
+export async function getKnownDeletionGeneration(date: string): Promise<number | undefined> {
+  try {
+    const vault = diaryCrypto()
+    const entryKey = await vault.entryKey(date)
+    vault.assertCurrent()
+    const cached = knownGenerations.get(generationMemoryKey(entryKey))
+    if (cached !== undefined) return cached
+    const store = generationStore()
+    if (!store) return undefined
+    const stored = await store.get(entryKey).catch(() => null)
+    vault.assertCurrent()
+    if (typeof stored === 'number' && Number.isSafeInteger(stored) && stored >= 0) {
+      knownGenerations.set(generationMemoryKey(entryKey), stored)
+      return stored
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
 async function command(input: WriteCommand, signal?: AbortSignal, keepalive = false) {
   const { data } = await apiFetch<WriteReply>('/api/drive/upload', {
     method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(input), signal, keepalive,
@@ -48,6 +98,7 @@ export async function getEntryFileIdHint(date: string, signal?: AbortSignal): Pr
     const entryKey = await vault.entryKey(date)
     vault.assertCurrent()
     const result = await command({ action: 'hint', entryKey }, signal)
+    if (result.status === 'ok') recordDeletionGenerationForKey(entryKey, result.deletionGeneration)
     return result.status === 'ok' && result.hint ? await vault.open<string>('hint:' + entryKey, result.hint) : null
   } catch (error) {
     if (error instanceof TokenExpiredError || signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
@@ -135,6 +186,7 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
     check()
     const { lease, pending, hint, deletionGeneration = 0, keptDeletion } = await request(vault, { action: 'acquire', entryKey }, signal)
     if (!lease) throw new DriveHttpError(503, 'No write lease')
+    recordDeletionGenerationForKey(entryKey, deletionGeneration)
     const owner = { entryKey, lease }
     let finished = false
     const lock = {
@@ -151,9 +203,17 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
         const payload = event && await vault.seal('event', event)
         const next = result === 'removed' ? null : await vault.seal('hint:' + entryKey, record.fileId)
         check()
-        await request(vault, {
+        const reply = await request(vault, {
           ...owner, action: 'finish', hint: next, event: payload, ...(kept ? { keep: true } : {}),
         }, signal, true)
+        if (kept) {
+          recordDeletionGenerationForKey(
+            entryKey,
+            reply.status === 'ok' && typeof reply.deletionGeneration === 'number'
+              ? reply.deletionGeneration
+              : deletionGeneration + 1,
+          )
+        }
         finished = true
       },
       async release() {
@@ -225,7 +285,12 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
 
 export async function recoverDiaryWrites(signal?: AbortSignal) {
   const vault = diaryCrypto()
-  const { entries = [], active } = await request(vault, { action: 'inspect' }, signal)
+  const { entries = [], active, generations } = await request(vault, { action: 'inspect' }, signal)
+  if (generations) {
+    for (const [entryKey, gen] of Object.entries(generations)) {
+      recordDeletionGenerationForKey(entryKey, gen)
+    }
+  }
   let recovered = false
   const reviews: DeletionReview[] = []
   for (const entryKey of entries) {
@@ -367,7 +432,7 @@ export async function deleteEntry(
     if (!response.ok && response.status !== 404) {
       // A definitive rejection cannot commit later. An interrupted response
       // remains staged until another device confirms the trash operation.
-      if (!lock.staged) await lock.finish(record, null)
+      if (!lock.staged || response.status !== 401) await lock.finish(record, null)
       if (response.status === 401) throw new TokenExpiredError()
       throw new DriveHttpError(response.status, 'Drive refused deletion')
     }

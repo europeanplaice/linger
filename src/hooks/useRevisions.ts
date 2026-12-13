@@ -61,7 +61,7 @@ interface Params {
   isDirty: boolean
   autoSave: boolean
   showUnsavedInAutoSave?: boolean
-  onSave: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: { baseFileId: string }) => Promise<LoadedDiaryEntry>
+  onSave: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: { baseFileId: string; skipDraftCheckpoint?: boolean }) => Promise<LoadedDiaryEntry>
   onRestored: (result: LoadedDiaryEntry) => void
   onExpired: () => void
   messages?: {
@@ -219,7 +219,7 @@ export function useRevisions({ fileId, date, baseVersion, text, savedText, isDir
     setRestoring(true)
     setRestoreError(null)
     try {
-      const result = await onSave(date, previewContent, baseVersion, undefined, savedText, { baseFileId: fileId })
+      const result = await onSave(date, previewContent, baseVersion, undefined, savedText, { baseFileId: fileId, skipDraftCheckpoint: true })
       onRestored(result)
     } catch (e) {
       if (e instanceof TokenExpiredError) { onExpiredRef.current(); return }

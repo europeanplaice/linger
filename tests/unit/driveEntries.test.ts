@@ -1,5 +1,5 @@
 import { sealVaultValue } from '../../functions/_shared/vaultCrypto'
-import { keepUpdatedEntry, recoverDiaryWrites } from '../../src/api/diaryWrites'
+import { getKnownDeletionGeneration, keepUpdatedEntry, recoverDiaryWrites } from '../../src/api/diaryWrites'
 import { diaryCrypto } from '../../src/lib/diaryCrypto'
 import { deletionReceipt, WRITE_LEASE_MS } from '../../src/lib/diaryProtocol'
 import { clearVaultKey, unlockVaultWithKey, vaultKeyHeader } from '../../src/lib/passkeyVault'
@@ -475,6 +475,37 @@ test.describe('driveEntries direct & coordinator API', () => {
     fetchMock.mock(afterKeep(), ...folder(), jsonResponse(current), ok(), jsonResponse({ id, trashed: true }), ok())
     await deleteEntry(day, undefined, update, { generation: 3 })
     expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(true)
+  })
+
+  test('recoverDiaryWrites caches deletion generations from inspect for subsequent offline deletes', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    fetchMock.mock(jsonResponse({ status: 'ok', entries: [], active: false, generations: { [key]: 4 } }))
+
+    expect(await recoverDiaryWrites()).toMatchObject({ recovered: false, reviews: [] })
+    expect(await getKnownDeletionGeneration(day)).toBe(4)
+  })
+
+  test('retried deleteEntry clears staged trash on definitive Drive refusal (403) but keeps it on 401', async () => {
+    const vault = diaryCrypto()
+    const key = await vault.entryKey(day)
+    const pending = await vault.seal('pending:' + key, { date: day, ...update })
+    const stagedAcquire = () => jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID(), deletionGeneration: 1 })
+
+    fetchMock.mock(
+      stagedAcquire(), jsonResponse({ folderId: FOLDER_ID }), jsonResponse(current), ...folder(), jsonResponse(current), ok(),
+      textResponse('forbidden', 403), ok(),
+    )
+    await expect(deleteEntry(day, undefined, update)).rejects.toMatchObject({ status: 403 })
+    expect(fetchMock.calls.map(c => c.init?.method === 'POST' ? JSON.parse(String(c.init?.body)).action : c.init?.method))
+      .toContain('finish')
+
+    fetchMock.mock(
+      stagedAcquire(), jsonResponse(current), ...folder(), jsonResponse(current), ok(),
+      textResponse('expired', 401), ok(),
+    )
+    await expect(deleteEntry(day, undefined, update)).rejects.toBeInstanceOf(TokenExpiredError)
+    expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
   })
 
   test('keeps a changed entry only after review and never sends a trash request', async () => {

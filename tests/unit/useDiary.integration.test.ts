@@ -919,4 +919,26 @@ describe('useDiary HTTP and storage integration', () => {
     })
     expect(await getAllDrafts(email)).toMatchObject([{ content: 'overwrite text', conflicted: true }])
   })
+
+  it('preserves an existing local draft untouched when a save with skipDraftCheckpoint hits a conflict', async () => {
+    const { result } = await start([meta()])
+    await putDraft({
+      owner: email,
+      date,
+      content: 'user local draft',
+      baseFileId: meta().id,
+      baseVersion: '1',
+      baseContent: 'v1',
+      savedAt: 500,
+      recoveryOnly: true,
+    })
+    const newer = entry(date, '2', 'newer remote')
+    write.mockResolvedValueOnce(json({ conflict: newer }, 409))
+    await act(async () => {
+      await expect(result.current.save(date, 'old revision', '1', false, 'v1', {
+        baseFileId: meta().id, skipDraftCheckpoint: true,
+      })).rejects.toMatchObject({ remote: newer })
+    })
+    expect(await getAllDrafts(email)).toMatchObject([{ content: 'user local draft', recoveryOnly: true }])
+  })
 })

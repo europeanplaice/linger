@@ -232,7 +232,7 @@ describe('useRevisions', () => {
       null,    // baseVersion
       undefined,
       'saved text', // savedText passed as baseContent
-      { baseFileId: 'file-1' },
+      { baseFileId: 'file-1', skipDraftCheckpoint: true },
     )
     expect(onRestored).toHaveBeenCalledOnce()
     expect(result.current.restoreError).toBeNull()

@@ -405,15 +405,32 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           return { status: 'legacy', entryKey: key.slice(PENDING_UPLOAD_PREFIX.length), pending }
         }
         if (command.action === 'inspect') {
-          const locks = await this.liveLocks()
+          const [locks, kept] = await Promise.all([
+            this.liveLocks(),
+            storage.list<KeptDeletion>({ prefix: DELETION_GENERATION }),
+          ])
           const entries = [...locks].filter(([, lock]) => lock.until <= Date.now()).map(([key]) => key.slice(LOCK.length))
-          return { status: 'ok', entries, active: entries.length < locks.size }
+          const generations: Record<string, number> = {}
+          for (const [k, value] of kept) {
+            if (value && Number.isSafeInteger(value.generation) && value.generation > 0) {
+              generations[k.slice(DELETION_GENERATION.length)] = value.generation
+            }
+          }
+          return {
+            status: 'ok',
+            entries,
+            active: entries.length < locks.size,
+            ...(Object.keys(generations).length > 0 ? { generations } : {}),
+          }
         }
       }
       const key = LOCK + command.entryKey
       const hintKey = HINT + command.entryKey
       const generationKey = DELETION_GENERATION + command.entryKey
-      if (command.action === 'hint') return { status: 'ok', hint: await storage.get<string>(hintKey) }
+      if (command.action === 'hint') {
+        const [hint, keep] = await Promise.all([storage.get<string>(hintKey), storage.get<KeptDeletion>(generationKey)])
+        return { status: 'ok', hint, ...(keep?.generation ? { deletionGeneration: keep.generation } : {}) }
+      }
       const lock = await storage.get<Lock>(key)
       if (command.action === 'acquire') {
         if (lock && lock.until > Date.now()) return { status: 'busy' }
@@ -448,6 +465,10 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         await storage.put(key, { ...lock, until: 0 })
       } else {
         await storage.delete(key)
+      }
+      if (command.action === 'finish') {
+        const keep = command.keep ? await storage.get<KeptDeletion>(generationKey) : undefined
+        return { status: 'ok', ...(keep?.generation ? { deletionGeneration: keep.generation } : {}) }
       }
       return { status: 'ok' }
     })
@@ -548,7 +569,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           console.warn('S3 sync index vault reset pending marker failed')
         }
       }
-      await this.clearPrefixes(['file:', 'create:', UPLOAD_RECEIPT_PREFIX, PENDING_UPLOAD_PREFIX, LOCK, HINT])
+      await this.clearPrefixes(['file:', 'create:', UPLOAD_RECEIPT_PREFIX, PENDING_UPLOAD_PREFIX, LOCK, HINT, DELETION_GENERATION])
       await this.ctx.storage.delete(['folder', PREFERENCE_WRITE_KEY, FILE_ID_POOL_KEY])
     })
   }
