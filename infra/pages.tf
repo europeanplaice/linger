@@ -1,7 +1,6 @@
 # __generated__ by Terraform
 # Please review these resources and move them into your main configuration files.
 
-# __generated__ by Terraform from "02f7b8fd5c6823c05eca881e78cd298c/linger"
 resource "cloudflare_pages_project" "linger" {
   account_id        = var.cloudflare_account_id
   name              = "linger"
@@ -66,7 +65,6 @@ resource "cloudflare_pages_project" "linger" {
   }
 }
 
-# __generated__ by Terraform from "02f7b8fd5c6823c05eca881e78cd298c/linger/linger.europeanplaice.com"
 resource "cloudflare_pages_domain" "linger" {
   account_id   = var.cloudflare_account_id
   name         = "linger.europeanplaice.com"
