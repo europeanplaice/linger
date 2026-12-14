@@ -170,7 +170,34 @@ theorem reordered_bigram_has_original_offsets :
 
 end Highlight
 
+namespace Related
+
+/-- Dates are ordered day numbers. With no index, known accepts every date. -/
+def eligible (today selected : Nat) (known : Nat → Bool) (day : Nat) : Bool :=
+  decide (day < today ∧ day ≠ selected) && known day
+
+/-- Prefer ranked matches, falling back to at most three anniversaries. -/
+def suggestions (keep : Nat → Bool) (ranked anniversaries : List Nat) : List Nat :=
+  let hits := ranked.filter keep
+  if hits = [] then (anniversaries.filter keep).take 3 else hits
+
+/-- Both sources exclude the selected day, today, future days and removed entries. -/
+theorem displayed_valid {today selected day : Nat} {known : Nat → Bool}
+    {ranked anniversaries : List Nat}
+    (h : day ∈ suggestions (eligible today selected known) ranked anniversaries) :
+    day < today ∧ day ≠ selected ∧ known day = true := by
+  unfold suggestions at h
+  dsimp only at h
+  split at h
+  · have kept := (List.mem_filter.mp (List.mem_of_mem_take h)).2
+    simpa [eligible, and_assoc] using kept
+  · simpa [eligible, and_assoc] using (List.mem_filter.mp h).2
+
+end Related
+
 end DiarySafety
+
+#print axioms DiarySafety.Related.displayed_valid
 
 #print axioms DiarySafety.Deletion.pre_keep_queue_cannot_dispatch
 #print axioms DiarySafety.Deletion.new_queue_may_dispatch
