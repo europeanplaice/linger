@@ -100,12 +100,11 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
     if (!el) return
 
     let active = false
-    let pendingStart = false
     let scrollPositions: Array<[Element, number]> = []
     // A small initial wobble can scroll a few pixels and immediately return.
     // Require the original position at release, even for that transient motion.
     const scrolled = (atRelease = false) => scrollPositions.some(([node, top]) =>
-      Math.abs(node.scrollTop - top) >= (pendingStart && !atRelease ? DIRECTION_LOCK_PX : 0.01),
+      Math.abs(node.scrollTop - top) >= (!atRelease ? DIRECTION_LOCK_PX : 0.01),
     )
     let axis: 'x' | 'y' | null = null
     let startX = 0
@@ -139,13 +138,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       // A touch starting while text is selected is most likely a selection
       // handle being dragged — large horizontal movement, but not a swipe.
       if (hasTextSelection(e.target)) return
-      pendingStart = false
       scrollPositions = []
-      if (preventNativeScrollOnSwipe) {
-        for (let node: Element | null = e.target instanceof Element ? e.target : el; node; node = node.parentElement) {
-          scrollPositions.push([node, node.scrollTop])
-        }
-      }
       active = true
       axis = null
       startX = t.clientX
@@ -164,7 +157,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       }
       // Chromium can stop sending cancelable moves after an undecided start
       // even if no scroll occurred. Never recover an already claimed first move.
-      if (scrolled() || (preventNativeScrollOnSwipe && !e.cancelable && !pendingStart)) {
+      if (scrolled() || (preventNativeScrollOnSwipe && !e.cancelable && scrollPositions.length === 0)) {
         cancelDrag()
         return
       }
@@ -180,19 +173,23 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       const absDy = Math.abs(rawDy)
 
       if (axis === null) {
-        if (e.cancelable && Math.max(absDx, absDy) <= DIAGONAL_LIMIT_PX) pendingStart = true
-        if (Math.max(absDx, absDy) < DIRECTION_LOCK_PX) return
-        if (e.timeStamp - startTime >= LONG_PRESS_MS) {
-          active = false
-          return
+        const distance = Math.max(absDx, absDy)
+        if (distance >= DIRECTION_LOCK_PX) {
+          if (e.timeStamp - startTime >= LONG_PRESS_MS) {
+            active = false
+            return
+          }
+          if (distance >= DIAGONAL_LIMIT_PX && absDx > absDy) axis = 'x'
+          else if (absDx > absDy * EARLY_LOCK_RATIO) axis = 'x'
+          else if (preventNativeScrollOnSwipe ? distance > DIAGONAL_LIMIT_PX :
+            distance >= DIAGONAL_LIMIT_PX || absDy > absDx * EARLY_LOCK_RATIO) axis = 'y'
         }
-        if (preventNativeScrollOnSwipe && absDy <= DIAGONAL_LIMIT_PX && absDy >= absDx) return
-        if (Math.max(absDx, absDy) >= DIAGONAL_LIMIT_PX) {
-          axis = absDx > absDy ? 'x' : 'y'
-        } else if (absDx > absDy * EARLY_LOCK_RATIO) {
-          axis = 'x'
-        } else if (absDy > absDx * EARLY_LOCK_RATIO) {
-          axis = 'y'
+        // Inertia can settle between touchstart and the first move. Only
+        // track native scrolling when we defer a decision on that move.
+        if (axis === null && preventNativeScrollOnSwipe && scrollPositions.length === 0) {
+          for (let node: Element | null = e.target instanceof Element ? e.target : el; node; node = node.parentElement) {
+            scrollPositions.push([node, node.scrollTop])
+          }
         }
       }
       if (axis !== 'x') return
