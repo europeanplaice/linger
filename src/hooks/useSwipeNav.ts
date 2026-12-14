@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react'
 import type { RefObject } from 'react'
 
-// Movement below this is treated as a tap; beyond it the gesture locks to the
-// dominant axis, and a vertical lock hands the touch over to native scrolling.
+// Wait for a clear direction before claiming a touch.
 const DIRECTION_LOCK_PX = 10
-// Slightly-diagonal thumb scrolls should stay vertical rather than snapping to X.
+// Sustained diagonal movement belongs to native scrolling.
+const DIAGONAL_LIMIT_PX = 20
 const HORIZONTAL_LOCK_RATIO = 1.3
 const SWIPE_DEFAULT_DISTANCE_PX = 70
 const SWIPE_MIN_DISTANCE_PX = 48
@@ -148,6 +148,11 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
         cancelDrag()
         return
       }
+      if (preventNativeScrollOnSwipe && !e.cancelable) {
+        // Once native scrolling takes over, even a fast release must stay native.
+        cancelDrag()
+        return
+      }
       const t = e.touches[0]
       samples.push({ x: t.clientX, t: e.timeStamp })
       while (samples.length > 2 && e.timeStamp - samples[1].t > VELOCITY_WINDOW_MS) {
@@ -165,20 +170,12 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
           active = false
           return
         }
-        axis = absDx > absDy * HORIZONTAL_LOCK_RATIO ? 'x' : 'y'
-        if (axis === 'y') return
+        if (absDx > absDy * HORIZONTAL_LOCK_RATIO) axis = 'x'
+        else if (absDy > absDx * HORIZONTAL_LOCK_RATIO || Math.max(absDx, absDy) >= DIAGONAL_LIMIT_PX) axis = 'y'
       }
       if (axis !== 'x') return
 
-      if (preventNativeScrollOnSwipe) {
-        if (!e.cancelable) {
-          // A vertical scroll already claimed the touch. Committing a day
-          // swipe too can leave a browser fling that consumes the next tap.
-          cancelDrag()
-          return
-        }
-        e.preventDefault()
-      }
+      if (preventNativeScrollOnSwipe) e.preventDefault()
 
       minDx = Math.min(minDx, rawDx)
       maxDx = Math.max(maxDx, rawDx)
@@ -207,7 +204,9 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
     const onTouchEnd = (e: TouchEvent) => {
       if (!active) return
       active = false
-      if (axis !== 'x') return
+      if (axis === 'y') return
+      // A quick flick can end before a decisive touchmove arrives.
+      if (axis === null && (!e.cancelable || e.timeStamp - startTime > VELOCITY_WINDOW_MS)) return
       // Long-press during the gesture may have selected text (and dragging
       // extended the selection) — that movement is not a swipe either.
       if (handlersRef.current.disabled || hasTextSelection(e.target)) {
@@ -242,7 +241,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       const recentSpeed = sameDir ? Math.abs(recentDx) / recentDt : 0
       const overallSpeed = absDx / Math.max(1, e.timeStamp - startTime)
       const isFlick = absDx >= FLICK_DISTANCE_PX && (recentSpeed >= FLICK_VELOCITY_PX_MS || overallSpeed >= FLICK_VELOCITY_PX_MS)
-      const isSwipe = absDx >= threshold || isFlick
+      const isSwipe = (axis === 'x' && absDx >= threshold) || isFlick
       if (!isSwipe) {
         finishDrag(false, direction)
         return

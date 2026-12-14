@@ -1,3 +1,4 @@
+import fc from 'fast-check'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 import { renderHook } from '@testing-library/react'
@@ -150,7 +151,44 @@ describe('useSwipeNav', () => {
     expect(onSwipeRight).not.toHaveBeenCalled()
   })
 
-  it('locks slightly-diagonal thumb gestures to vertical instead of horizontal', () => {
+  it('recovers from a small diagonal start when movement becomes horizontal', () => {
+    render({ preventNativeScrollOnSwipe: true, withDrag: true })
+    fc.assert(fc.property(
+      fc.constantFrom(-1, 1), fc.integer({ min: 8, max: 14 }),
+      fc.integer({ min: -10, max: 10 }), fc.integer({ min: 80, max: 150 }),
+      (sign, x, y, distance) => {
+        vi.clearAllMocks()
+        dispatchTouch(el, { type: 'touchstart', x: 200, y: 100, timeStamp: 0 })
+        dispatchTouch(el, { type: 'touchmove', x: 200 + sign * x, y: 100 + y, timeStamp: 20 })
+        const move = dispatchTouch(el, { type: 'touchmove', x: 200 + sign * 50, y: 100, timeStamp: 90 })
+        expect(move.defaultPrevented).toBe(true)
+        expect(onDragMove).toHaveBeenCalled()
+        dispatchTouch(el, { type: 'touchend', x: 200 + sign * distance, y: 100, timeStamp: 180 })
+        expect(onSwipeLeft).toHaveBeenCalledTimes(sign < 0 ? 1 : 0)
+        expect(onSwipeRight).toHaveBeenCalledTimes(sign > 0 ? 1 : 0)
+      },
+    ), { numRuns: 500 })
+  })
+
+  it('accepts a quick horizontal release without a decisive move unless scrolling took over', () => {
+    render({ preventNativeScrollOnSwipe: true })
+    for (const cancelable of [false, true]) {
+      dispatchTouch(el, { type: 'touchstart', x: 200, y: 100, timeStamp: 0 })
+      dispatchTouch(el, { type: 'touchmove', x: 195, y: 100, timeStamp: 20, cancelable })
+      dispatchTouch(el, { type: 'touchend', x: 120, y: 100, timeStamp: 80 })
+      expect(onSwipeLeft).toHaveBeenCalledTimes(cancelable ? 1 : 0)
+    }
+  })
+
+  it('leaves sustained diagonal motion to native scrolling', () => {
+    render()
+    dispatchTouch(el, { type: 'touchstart', x: 200, y: 100, timeStamp: 0 })
+    dispatchTouch(el, { type: 'touchmove', x: 175, y: 122, timeStamp: 30 })
+    dispatchTouch(el, { type: 'touchend', x: 100, y: 110, timeStamp: 90 })
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+  })
+
+  it('ignores a slow release after an ambiguous start', () => {
     render()
     dispatchTouch(el, { type: 'touchstart', x: 300, y: 100, timeStamp: 1000 })
     dispatchTouch(el, { type: 'touchmove', x: 288, y: 111, timeStamp: 1060 })
