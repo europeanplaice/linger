@@ -123,6 +123,22 @@ describe('useSwipeNav', () => {
     expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [0, 0, 1], [7, 0, 1], [7, 7, 0], [45, 0, 0],
+  ])('checks nested scroll excursion %i and final offset %i before navigation', (peak, end, count) => {
+    render({ preventNativeScrollOnSwipe: true, withDrag: true })
+    const target = el.appendChild(document.createElement('textarea'))
+    dispatchTouch(target, { type: 'touchstart', x: 250, y: 250, timeStamp: 0 })
+    dispatchTouch(target, { type: 'touchmove', x: 240, y: 230, timeStamp: 20 })
+    target.scrollTop = peak
+    target.dispatchEvent(new Event('scroll'))
+    target.scrollTop = end
+    dispatchTouch(target, { type: 'touchmove', x: 215, y: 245, timeStamp: 60, cancelable: false })
+    dispatchTouch(target, { type: 'touchend', x: 150, y: 250, timeStamp: 160, cancelable: false })
+    expect(onSwipeLeft).toHaveBeenCalledTimes(count)
+    if (count) expect(onDragMove).toHaveBeenCalled()
+  })
+
   it('fires onSwipeRight for a long rightward swipe', () => {
     render()
     swipe(el, 200, 300)
