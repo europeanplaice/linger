@@ -3,9 +3,9 @@ import type { RefObject } from 'react'
 
 // Wait for a clear direction before claiming a touch.
 const DIRECTION_LOCK_PX = 10
-// Sustained diagonal movement belongs to native scrolling.
+// Require a clearer lead during initial jitter, then use the dominant axis.
 const DIAGONAL_LIMIT_PX = 20
-const HORIZONTAL_LOCK_RATIO = 1.3
+const EARLY_LOCK_RATIO = 1.3
 const SWIPE_DEFAULT_DISTANCE_PX = 70
 const SWIPE_MIN_DISTANCE_PX = 48
 const SWIPE_MAX_DISTANCE_PX = 72
@@ -170,8 +170,13 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
           active = false
           return
         }
-        if (absDx > absDy * HORIZONTAL_LOCK_RATIO) axis = 'x'
-        else if (absDy > absDx * HORIZONTAL_LOCK_RATIO || Math.max(absDx, absDy) >= DIAGONAL_LIMIT_PX) axis = 'y'
+        if (Math.max(absDx, absDy) >= DIAGONAL_LIMIT_PX) {
+          axis = absDx > absDy ? 'x' : 'y'
+        } else if (absDx > absDy * EARLY_LOCK_RATIO) {
+          axis = 'x'
+        } else if (absDy > absDx * EARLY_LOCK_RATIO) {
+          axis = 'y'
+        }
       }
       if (axis !== 'x') return
 
@@ -186,7 +191,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       const canDeep = direction === 'left'
         ? Boolean(handlersRef.current.onDeepSwipeLeft)
         : Boolean(handlersRef.current.onDeepSwipeRight)
-      const reached = absDx >= threshold && pullback < REVERSE_CANCEL_PX
+      const reached = absDx > absDy && absDx >= threshold && pullback < REVERSE_CANCEL_PX
       const elapsed = e.timeStamp - startTime
       const deepThreshold = deepSwipeDistanceThreshold(threshold)
       const deepReached = canDeep && reached && absDx >= deepThreshold && elapsed >= DEEP_SWIPE_MIN_DURATION_MS
@@ -221,7 +226,7 @@ export function useSwipeNav(ref: RefObject<HTMLElement | null>, handlers: SwipeN
       const dx = t.clientX - startX
       const dy = t.clientY - startY
       const absDx = Math.abs(dx)
-      if (dx === 0 || Math.abs(dy) > absDx / 2) {
+      if (absDx <= Math.abs(dy)) {
         finishDrag(false, lastDirection)
         return
       }

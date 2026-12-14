@@ -180,10 +180,20 @@ describe('useSwipeNav', () => {
     }
   })
 
-  it('leaves sustained diagonal motion to native scrolling', () => {
+  it.each([60, 70, 90, 99, 100, 101, 130])('routes a 100px diagonal with %ipx vertical travel', dy => {
+    render({ preventNativeScrollOnSwipe: true })
+    dispatchTouch(el, { type: 'touchstart', x: 200, y: 200, timeStamp: 0 })
+    const move = dispatchTouch(el, { type: 'touchmove', x: 180, y: 200 - dy / 5, timeStamp: 40 })
+    expect(move.defaultPrevented).toBe(dy < 100)
+    dispatchTouch(el, { type: 'touchend', x: 100, y: 200 - dy, timeStamp: 200 })
+    expect(onSwipeLeft).toHaveBeenCalledTimes(dy < 100 ? 1 : 0)
+    expect(onSwipeRight).not.toHaveBeenCalled()
+  })
+
+  it('leaves a vertical-dominant diagonal to native scrolling even after a turn', () => {
     render()
     dispatchTouch(el, { type: 'touchstart', x: 200, y: 100, timeStamp: 0 })
-    dispatchTouch(el, { type: 'touchmove', x: 175, y: 122, timeStamp: 30 })
+    dispatchTouch(el, { type: 'touchmove', x: 178, y: 125, timeStamp: 30 })
     dispatchTouch(el, { type: 'touchend', x: 100, y: 110, timeStamp: 90 })
     expect(onSwipeLeft).not.toHaveBeenCalled()
   })
