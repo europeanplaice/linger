@@ -42,6 +42,7 @@ const ISOLATED_NODE_TESTS = [
   'tests/unit/entryMutation.pbt.test.ts',
   'tests/unit/s3Backup.test.ts',
   'tests/unit/s3Settings.test.ts',
+  'tests/unit/secureDrafts.pbt.test.ts',
   'tests/unit/secureDrafts.test.ts',
 ]
 
@@ -54,6 +55,7 @@ const ISOLATED_JSDOM_TESTS = [
   'tests/unit/deviceUnlockNotice.test.tsx',
   'tests/unit/diaryConflict.jsdom.pbt.test.ts',
   'tests/unit/diaryFolderSettings.test.tsx',
+  'tests/unit/diaryWrites.jsdom.pbt.test.ts',
   'tests/unit/editorConflictModel.jsdom.pbt.test.ts',
   'tests/unit/entryEditorDraftCleanup.test.tsx',
   'tests/unit/entryEditorFontPreload.test.tsx',

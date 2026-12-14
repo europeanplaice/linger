@@ -7,6 +7,7 @@ import {
   reviewConflict,
   type ConflictChoice,
 } from '../../src/utils/conflictDiff'
+import { pbtParams } from './_helpers/pbt'
 
 const LINE_POOL = ['alpha', 'beta', 'gamma', 'delta', '今日は晴れ', 'コーヒー☕', '  indent', '', 'line\r']
 const multilineArb = fc
@@ -108,6 +109,248 @@ describe('conflictDiff property tests', () => {
           }
         },
       ),
+    )
+  })
+
+  it('auto-merges concurrent EOF line appends while deduplicating shared appended prefix', () => {
+    const appendLineArb = fc.constantFrom('朝の散歩', '昼のコーヒー☕', '夜の読書', '買い物メモ', 'extra line')
+    const baseArb = fc
+      .array(fc.constantFrom('base-1', 'base-2', '日記本文', '今日のできごと'), { minLength: 1, maxLength: 5 })
+      .chain(lines => fc.boolean().map(trailingNl => lines.join('\n') + (trailingNl ? '\n' : '')))
+
+    fc.assert(
+      fc.property(
+        baseArb,
+        fc.array(appendLineArb, { maxLength: 4 }),
+        fc.array(appendLineArb, { minLength: 1, maxLength: 4 }),
+        fc.array(appendLineArb, { minLength: 1, maxLength: 4 }),
+        (base, sharedExtra, localOnly, remoteOnly) => {
+          fc.pre(localOnly[0] !== remoteOnly[0])
+          const prefix = base.endsWith('\n') ? base : `${base}\n`
+          const local = prefix + [...sharedExtra, ...localOnly].join('\n')
+          const remote = prefix + [...sharedExtra, ...remoteOnly].join('\n')
+
+          const merged = mergeConflictTexts(local, remote, base)
+          expect(merged.kind).toBe('auto-append')
+          expect(merged.text.startsWith(prefix)).toBe(true)
+
+          const appendedLines = merged.text.slice(prefix.length).split('\n')
+          expect(appendedLines).toEqual([...sharedExtra, ...remoteOnly, ...localOnly])
+        },
+      ),
+      pbtParams(150),
+    )
+  })
+
+  it('cleanly three-way merges disjoint line edits and remains commutative on unique-line bases', () => {
+    const lineTagArb = fc.constantFrom('alpha', 'beta', '今日', '☕', 'line')
+    const uniqueBaseArb = fc
+      .integer({ min: 4, max: 10 })
+      .chain(len =>
+        fc.tuple(
+          fc.array(lineTagArb, { minLength: len, maxLength: len }),
+          fc.integer({ min: 0, max: len - 1 }),
+          fc.integer({ min: 0, max: len - 1 }),
+          fc.constantFrom<'insert' | 'delete' | 'replace'>('insert', 'delete', 'replace'),
+          fc.constantFrom<'insert' | 'delete' | 'replace'>('insert', 'delete', 'replace'),
+          fc.stringMatching(/^[a-zA-Z0-9]{1,8}$/),
+          fc.stringMatching(/^[a-zA-Z0-9]{1,8}$/),
+        ).filter(([, i, j]) => Math.abs(i - j) >= 2),
+      )
+
+    fc.assert(
+      fc.property(uniqueBaseArb, ([tags, i, j, opA, opB, payloadA, payloadB]) => {
+        const baseLines = tags.map((tag, idx) => `${idx}:${tag}`)
+        const applyEdit = (lines: string[], idx: number, op: 'insert' | 'delete' | 'replace', payload: string) => {
+          const out = [...lines]
+          if (op === 'insert') out.splice(idx, 0, `ins-${idx}:${payload}`)
+          else if (op === 'delete') out.splice(idx, 1)
+          else out[idx] = `rep-${idx}:${payload}`
+          return out
+        }
+
+        const base = baseLines.join('\n')
+        const local = applyEdit(baseLines, i, opA, payloadA).join('\n')
+        const remote = applyEdit(baseLines, j, opB, payloadB).join('\n')
+
+        const lr = mergeConflictTexts(local, remote, base)
+        const rl = mergeConflictTexts(remote, local, base)
+        expect(lr.kind).toBe('three-way')
+        expect(rl.kind).toBe('three-way')
+        expect(lr.text).toBe(rl.text)
+      }),
+      pbtParams(150),
+    )
+  })
+
+  it('never silently drops or restores a line moved on one side and deleted on the other', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 4, max: 9 }),
+        fc.integer({ min: 0, max: 8 }),
+        fc.integer({ min: 0, max: 8 }),
+        (len, rawFrom, rawTo) => {
+          const from = rawFrom % len
+          const to = rawTo % len
+          fc.pre(from !== to)
+
+          const baseLines = Array.from({ length: len }, (_, k) => `item-${k}`)
+          const moved = [...baseLines]
+          const [picked] = moved.splice(from, 1)
+          moved.splice(to, 0, picked)
+
+          const deleted = baseLines.filter((_, k) => k !== from)
+
+          const base = baseLines.join('\n')
+          const movedText = moved.join('\n')
+          const deletedText = deleted.join('\n')
+
+          expect(mergeConflictTexts(movedText, deletedText, base).kind).toBe('combined')
+          expect(mergeConflictTexts(deletedText, movedText, base).kind).toBe('combined')
+        },
+      ),
+      pbtParams(120),
+    )
+  })
+
+  it('flags competing moves of the same line to distinct positions for review', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 5, max: 10 }),
+        fc.integer({ min: 0, max: 9 }),
+        fc.integer({ min: 0, max: 9 }),
+        fc.integer({ min: 0, max: 9 }),
+        (len, rawFrom, rawTo1, rawTo2) => {
+          const from = rawFrom % len
+          const to1 = rawTo1 % len
+          const to2 = rawTo2 % len
+          fc.pre(from !== to1 && from !== to2 && to1 !== to2)
+
+          const baseLines = Array.from({ length: len }, (_, k) => `line-${k}`)
+          const moveLine = (target: number) => {
+            const copy = [...baseLines]
+            const [item] = copy.splice(from, 1)
+            copy.splice(target, 0, item)
+            return copy.join('\n')
+          }
+
+          const base = baseLines.join('\n')
+          expect(mergeConflictTexts(moveLine(to1), moveLine(to2), base).kind).toBe('combined')
+        },
+      ),
+      pbtParams(100),
+    )
+  })
+
+  it('merges disjoint grapheme edits within a single line and defers touching/overlapping edits', () => {
+    const graphemeTokenArb = fc.constantFrom('あ', 'い', 'う', '日', '記', '☕', '👩🏽‍💻', '👍🏽', 'A', 'B', 'C', '1', '2')
+    const replacementArb = fc.constantFrom('Ｘ', 'Ｙ', '絵', '🍵', 'Z')
+
+    fc.assert(
+      fc.property(
+        fc.array(graphemeTokenArb, { minLength: 5, maxLength: 9 }),
+        fc.integer({ min: 1, max: 3 }),
+        fc.integer({ min: 1, max: 3 }),
+        replacementArb,
+        replacementArb,
+        (rawTokens, gapBeforeMid, gapMid, repLeft, repRight) => {
+          // Prefix each token uniquely by position only via distinct surrounding anchors,
+          // so prefix/suffix matching in mergeLine resolves unambiguously.
+          const tokens = rawTokens.map((tok, idx) => `${tok}${String.fromCodePoint(0x2460 + idx)}`)
+          const leftIdx = gapBeforeMid % (tokens.length - 3)
+          const rightIdx = Math.min(tokens.length - 1, leftIdx + 1 + (gapMid % 2) + 1)
+          fc.pre(rightIdx - leftIdx >= 2)
+          fc.pre(repLeft !== tokens[leftIdx] && repRight !== tokens[rightIdx])
+
+          const base = tokens.join('')
+          const localTokens = [...tokens]
+          localTokens[leftIdx] = repLeft
+          const remoteTokens = [...tokens]
+          remoteTokens[rightIdx] = repRight
+
+          const expected = [...tokens]
+          expected[leftIdx] = repLeft
+          expected[rightIdx] = repRight
+
+          const merged = mergeConflictTexts(localTokens.join(''), remoteTokens.join(''), base)
+          expect(merged).toEqual({ text: expected.join(''), kind: 'three-way' })
+
+          // Touching edits (adjacent tokens, zero untouched gap) must defer to review.
+          const adjacentIdx = leftIdx + 1
+          fc.pre(repRight !== tokens[adjacentIdx])
+          const touchingRemote = [...tokens]
+          touchingRemote[adjacentIdx] = repRight
+          expect(mergeConflictTexts(localTokens.join(''), touchingRemote.join(''), base).kind).toBe('combined')
+        },
+      ),
+      pbtParams(120),
+    )
+  })
+
+  it('reviewConflict applies uniform local/remote choices consistently across all hunks', () => {
+    const choiceArb = fc.constantFrom<ConflictChoice>('local', 'remote', 'both')
+    fc.assert(
+      fc.property(
+        multilineArb,
+        multilineArb,
+        fc.option(multilineArb, { nil: null }),
+        fc.array(choiceArb, { maxLength: 8 }),
+        (local, remote, base, rawChoices) => {
+          const initial = reviewConflict(local, remote, base)
+          const allLocal = reviewConflict(local, remote, base, Array(initial.hunks.length).fill('local'))
+          const allRemote = reviewConflict(local, remote, base, Array(initial.hunks.length).fill('remote'))
+          const custom = reviewConflict(local, remote, base, rawChoices)
+
+          expect(allLocal.hunks).toEqual(initial.hunks)
+          expect(allRemote.hunks).toEqual(initial.hunks)
+          expect(custom.hunks).toEqual(initial.hunks)
+
+          if (initial.hunks.length === 0) {
+            expect(allLocal.text).toBe(initial.text)
+            expect(allRemote.text).toBe(initial.text)
+          }
+          if (base === null && local !== '' && remote !== '' && local !== remote) {
+            expect(initial.hunks).toEqual([])
+            expect(initial.kind).toBe('combined')
+          }
+        },
+      ),
+      pbtParams(120),
+    )
+
+    // Edit-derived multi-hunk conflicts: verify each hunk choice selects its exact side
+    // while keeping non-conflicting three-way edits intact.
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 6, max: 10 }),
+        fc.stringMatching(/^[a-zA-Z0-9]{1,8}$/),
+        fc.stringMatching(/^[a-zA-Z0-9]{1,8}$/),
+        fc.stringMatching(/^[a-zA-Z0-9]{1,8}$/),
+        fc.constantFrom<ConflictChoice>('local', 'remote'),
+        fc.constantFrom<ConflictChoice>('local', 'remote'),
+        (len, sufA, sufB, sufC, choice1, choice2) => {
+          const baseLines = Array.from({ length: len }, (_, idx) => `row-${idx}`)
+          const localLines = [...baseLines]
+          const remoteLines = [...baseLines]
+          // Clean local edit at 0, untouched anchor at 1, hunk 1 at 2, anchor at 3, hunk 2 at 4.
+          localLines[0] = `clean-${sufA}`
+          localLines[2] = `L2-${sufB}`
+          remoteLines[2] = `R2-${sufC}`
+          localLines[4] = `L4-${sufB}`
+          remoteLines[4] = `R4-${sufC}`
+
+          const res = reviewConflict(localLines.join('\n'), remoteLines.join('\n'), baseLines.join('\n'), [choice1, choice2])
+          expect(res.hunks).toEqual([
+            { local: `L2-${sufB}`, remote: `R2-${sufC}` },
+            { local: `L4-${sufB}`, remote: `R4-${sufC}` },
+          ])
+          const outLines = res.text.split('\n')
+          expect(outLines[0]).toBe(`clean-${sufA}`)
+          expect(outLines[2]).toBe(choice1 === 'local' ? `L2-${sufB}` : `R2-${sufC}`)
+          expect(outLines[4]).toBe(choice2 === 'local' ? `L4-${sufB}` : `R4-${sufC}`)
+        },
+      ),
+      pbtParams(120),
     )
   })
 })
