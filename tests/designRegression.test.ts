@@ -230,10 +230,26 @@ test.describe('Design regression — entry editor states', () => {
     )
     await page.waitForSelector('textarea.editor-textarea')
     await page.locator('textarea.editor-textarea').fill('modified')
-    await expect(page.locator('.editor-save-status')).toBeVisible()
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved on this device')
+    const saveStatus = page.locator('.editor-save-status')
+    await expect(saveStatus).toBeVisible()
+    await expect(saveStatus).toHaveText('Saved on device only')
+    await expect(saveStatus.locator('.editor-save-device')).toBeVisible()
+    const localPillStyle = await saveStatus.locator('.editor-save-status-inner').evaluate(el => {
+      const s = getComputedStyle(el)
+      return { borderStyle: s.borderStyle, backgroundColor: s.backgroundColor, color: s.color }
+    })
+    expect(localPillStyle.borderStyle).toBe('dashed')
+    expect(localPillStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+
     await expect(page.locator('.editor-drive-status')).toHaveCount(0)
     await page.locator('button.btn-save').click()
     await expect(page.locator('.editor-drive-status')).toHaveText('Saved to Drive')
+    const drivePillStyle = await page.locator('.editor-meta-drive-slot').evaluate(el => {
+      const s = getComputedStyle(el)
+      return { borderStyle: s.borderStyle, backgroundColor: s.backgroundColor, color: s.color }
+    })
+    expect(drivePillStyle.borderStyle).toBe('solid')
+    expect(drivePillStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
+    expect(drivePillStyle.color).not.toBe(localPillStyle.color)
   })
 })

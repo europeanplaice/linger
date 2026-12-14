@@ -18,7 +18,7 @@ test('warns when an encrypted recovery draft cannot be written', async ({ page }
   await expect(page.locator('textarea.editor-textarea')).toHaveValue('unsaved private text')
   await page.evaluate(() => sessionStorage.setItem('storage-restored', '1'))
   await page.getByRole('alert').getByRole('button', { name: 'Retry' }).click()
-  await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft saved · Drive save is manual')
+  await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only · Drive save is manual')
   await expect(page.getByRole('alert')).toHaveCount(0)
   expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
 })
@@ -984,7 +984,7 @@ test.describe('EntryEditor — auto-save', () => {
     const save = page.locator('.editor-save-status')
     await expect(save).toHaveAttribute('data-phase', 'saving')
     await expect(save).toBeVisible()
-    await expect(save).toHaveText('Saving…')
+    await expect(save).toHaveText('Saving to Drive…')
     await expect(save.locator('.editor-save-spinner')).toBeVisible()
     await expect(page.locator('.save-progress-bar')).toHaveCount(0)
     await expect(page.getByLabel('Saved to Google Drive')).toHaveCount(0)
@@ -1082,7 +1082,7 @@ test.describe('EntryEditor — offline', () => {
     const status = page.locator('.editor-save-status')
     await expect(status).toHaveText('Saving encrypted draft on device…')
     await expect(status).toHaveAttribute('data-phase', 'offline')
-    await expect(status).toHaveText('Encrypted draft saved · Drive sync pending')
+    await expect(status).toHaveText('Saved on device only · Drive sync pending')
     await expect.poll(() => getDrafts(page)).toMatchObject([
       { owner: 'test@example.com', date: '2026-05-01', content: 'current offline text' },
     ])
@@ -1093,7 +1093,7 @@ test.describe('EntryEditor — offline', () => {
       window.editorHarness.setDate('2026-05-02')
     })
     await expect(page.locator('textarea.editor-textarea').last()).toHaveValue('next date text')
-    await expect(page.locator('.editor-save-status').last()).not.toContainText('Encrypted draft saved')
+    await expect(page.locator('.editor-save-status').last()).not.toContainText('Saved on device only')
   })
 
   test('explains that a successfully saved offline draft still needs a manual Drive save', async ({ page }) => {
@@ -1106,7 +1106,7 @@ test.describe('EntryEditor — offline', () => {
     await expect.poll(() => getDrafts(page)).toMatchObject([
       { owner: 'test@example.com', date: '2026-05-01', content: 'manual offline text' },
     ])
-    await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft saved · Drive save is manual')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only · Drive save is manual')
     await expect(page.locator('button.btn-save')).toBeVisible()
     expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
     await page.evaluate(() => window.editorHarness.setOnline(true))
@@ -2361,7 +2361,7 @@ test.describe('EntryEditor — save progress', () => {
 
     await expect(page.locator('button.btn-save')).toHaveCount(0)
     await expect(page.locator('.editor-save-status')).toHaveAttribute('data-phase', 'saving')
-    await expect(page.locator('.editor-save-status')).toHaveText('Saving…')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saving to Drive…')
     await expect(page.locator('.editor-save-status .editor-save-spinner')).toBeVisible()
     await expect(page.locator('.save-progress-bar')).toHaveCount(1)
     await expect(page.locator('.saving-overlay')).toHaveCount(0)
@@ -2392,7 +2392,7 @@ test.describe('EntryEditor — save progress', () => {
 
     await expect(page.locator('button.btn-save')).toHaveCount(0)
     await expect(page.locator('.editor-save-status')).toHaveAttribute('data-phase', 'saving')
-    await expect(page.locator('.editor-save-status')).toHaveText('Saving…')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saving to Drive…')
     await expect(page.locator('.editor-save-status .editor-save-spinner')).toBeVisible()
     await expect(page.locator('.save-progress-bar')).toHaveCount(1)
     await expect(page.locator('.saving-overlay')).toHaveCount(0)
@@ -3678,7 +3678,7 @@ test.describe('EntryEditor — unsaved indicator', () => {
     await expect(page.getByRole('button', { name: 'Save now' })).toHaveCount(0)
   })
 
-  test('auto-save stays on Editing instead of flipping to Saved on this device while waiting to sync', async ({ page }) => {
+  test('auto-save stays on Editing instead of flipping to Saved on device only while waiting to sync', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await clearDraftDb(page)
@@ -3696,7 +3696,7 @@ test.describe('EntryEditor — unsaved indicator', () => {
     await expect(status).toHaveText('Editing')
   })
 
-  test('manual mode keeps Editing during brief pauses while still persisting the recovery draft, then settles to Saved on this device', async ({ page }) => {
+  test('manual mode keeps Editing during brief pauses while still persisting the recovery draft, then settles to Saved on device only', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     await clearDraftDb(page)
@@ -3717,7 +3717,7 @@ test.describe('EntryEditor — unsaved indicator', () => {
 
     await page.clock.fastForward(1000)
     await expect(status).toHaveAttribute('data-phase', 'local')
-    await expect(status).toHaveText('Saved on this device')
+    await expect(status).toHaveText('Saved on device only')
   })
 
   test('unsaved label disappears after saving', async ({ page }) => {
@@ -3771,12 +3771,12 @@ test.describe('EntryEditor — save button appearance', () => {
     }
 
     await page.locator('textarea.editor-textarea').fill('下書き')
-    await expect(status).toHaveText('この端末に保存済み')
-    await expect(status.locator('.editor-save-check')).toHaveCSS('width', '19px')
+    await expect(status).toHaveText('この端末のみに保存')
+    await expect(status.locator('.editor-save-device')).toHaveCSS('width', '19px')
     await checkSpace()
     await page.evaluate(() => window.editorHarness.blockSave())
     await page.locator('button.btn-save').click()
-    await expect(status).toHaveText('保存中...')
+    await expect(status).toHaveText('Driveに保存中…')
     await expect(status.locator('.editor-save-spinner')).toHaveCSS('width', '16px')
     await checkSpace()
     await page.evaluate(() => window.editorHarness.unblockSave())
@@ -3792,7 +3792,7 @@ test.describe('EntryEditor — save button appearance', () => {
     await renderEditor(page, { token: 'tok', autoSave: false })
     await page.locator('textarea.editor-textarea').fill('下書き')
     const status = page.locator('.editor-save-status')
-    await expect(status).toHaveText('この端末に保存済み')
+    await expect(status).toHaveText('この端末のみに保存')
 
     // Capture the outgoing label before its short fade finishes.
     const sizes = await status.locator('.editor-save-status-slot').evaluate(async slot => {
@@ -4349,8 +4349,8 @@ test.describe('EntryEditor — offline drafts', () => {
 
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('draft text written offline')
     await expect(page.locator('.editor-save-status')).toBeVisible()
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved on this device')
-    await expect(page.locator('.editor-status-line')).toHaveText('Restored unsaved changes from this device.')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only')
+    await expect(page.locator('.editor-status-line')).toHaveText('Restored edits saved only on this device (not yet in Google Drive).')
 
     await page.locator('button.btn-save').click()
     await expect.poll(() => page.evaluate(() => window.editorHarness.saveCallsWithBaseContent())).toMatchObject([
@@ -4374,7 +4374,7 @@ test.describe('EntryEditor — offline drafts', () => {
     })
 
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('restored draft to discard')
-    await expect(page.locator('.editor-status-line')).toHaveText('Restored unsaved changes from this device.')
+    await expect(page.locator('.editor-status-line')).toHaveText('Restored edits saved only on this device (not yet in Google Drive).')
 
     await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
     await page.locator('.unsaved-nav-banner').getByRole('button', { name: 'Discard' }).click()
@@ -4406,9 +4406,9 @@ test.describe('EntryEditor — offline drafts', () => {
     await renderEditor(page, { initialContent: 'saved text', version: '1', token: 'tok', autoSave: false })
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('typing that must survive reload')
     await page.evaluate(() => window.editorHarness.setOnline(false))
-    await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft saved · Drive save is manual')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only · Drive save is manual')
     await page.evaluate(() => window.editorHarness.setOnline(true))
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved on this device')
+    await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only')
     expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
   })
 

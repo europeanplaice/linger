@@ -2760,7 +2760,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     : 'idle'
 
   const saveStatusText = savePhase === 'conflict' ? t.entry.changedElsewhere
-    : savePhase === 'saving' ? t.common.savingEllipsis
+    : savePhase === 'saving' ? (demoMode ? t.common.savingEllipsis : t.entry.savingToDrive)
     : savePhase === 'offline' && currentDraftState === 'pending' ? t.entry.offlineDraftPending
     : savePhase === 'offline' && currentDraftState === 'saved' && (autoSave || pendingOfflineSave) ? t.entry.offlineDraftSaved
     : savePhase === 'offline' && currentDraftState === 'saved' ? t.entry.offlineDraftSavedManual
@@ -3258,7 +3258,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
             <span
               className={`editor-save-status${!saveStatusVisible ? ' sr-only' : ` editor-save-status--${savePhase}`}`}
               data-phase={savePhase}
-              title={savePhase === 'offline' ? saveStatusText : undefined}
+              title={savePhase === 'offline' ? saveStatusText : savePhase === 'local' ? t.entry.savedOnDeviceHint : undefined}
               role="status"
               aria-live="polite"
             >
@@ -3269,6 +3269,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                     savePhase={savePhase}
                     saveStatusText={saveStatusText}
                     saveAction={saveAction}
+                    offlineSaved={savePhase === 'offline' && currentDraftState === 'saved'}
                     reducedMotion={reducedMotion}
                     enterDelay={statusEnterDelay}
                   />
@@ -3284,6 +3285,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 autoSave={autoSave}
                 isMac={isMac}
                 label={saveAction === 'retry' ? t.entry.saveRetry : saveAction === 'save-now' ? t.entry.saveNow : t.entry.save}
+                saveTooltip={t.entry.saveToDriveAction}
                 onAction={autoSave ? handleManualAutoSave : handleExplicitSave}
                 reducedMotion={reducedMotion}
                 enterDelay={saveActionEnterDelay}

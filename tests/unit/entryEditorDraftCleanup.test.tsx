@@ -183,7 +183,7 @@ describe('EntryEditor draft cleanup', () => {
       await new Promise(resolve => setTimeout(resolve, 50))
     })
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('saved content')
-    expect(screen.queryByText('Restored unsaved changes from this device.')).toBeNull()
+    expect(screen.queryByText('Restored edits saved only on this device (not yet in Google Drive).')).toBeNull()
   })
 
   it('cleans up a newer draft written during an in-flight save if the user reverts before it finishes', async () => {
@@ -255,7 +255,7 @@ describe('EntryEditor draft cleanup', () => {
       await new Promise(resolve => setTimeout(resolve, 50))
     })
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('first')
-    expect(screen.queryByText('Restored unsaved changes from this device.')).toBeNull()
+    expect(screen.queryByText('Restored edits saved only on this device (not yet in Google Drive).')).toBeNull()
   })
 
   it('preserves a kept-local draft after reload when its content equals its baseContent', async () => {
@@ -278,7 +278,7 @@ describe('EntryEditor draft cleanup', () => {
 
     const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
     expect((textbox as HTMLTextAreaElement).value).toBe('local version')
-    expect(screen.getByText('Restored unsaved changes from this device.')).toBeTruthy()
+    expect(screen.getByText('Restored edits saved only on this device (not yet in Google Drive).')).toBeTruthy()
 
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 50))
@@ -654,7 +654,7 @@ describe('EntryEditor draft cleanup', () => {
 
     const textbox = await screen.findByRole('textbox', {}, { timeout: 5000 })
     expect((textbox as HTMLTextAreaElement).value).toBe('restored local draft')
-    expect(screen.getByText('Restored unsaved changes from this device.')).toBeTruthy()
+    expect(screen.getByText('Restored edits saved only on this device (not yet in Google Drive).')).toBeTruthy()
 
     rerender(
       <I18nProvider initialLanguage="en">
@@ -693,7 +693,7 @@ describe('EntryEditor draft cleanup', () => {
     await waitFor(() => {
       expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('saved content')
     }, { timeout: 5000 })
-    expect(screen.queryByText('Restored unsaved changes from this device.')).toBeNull()
+    expect(screen.queryByText('Restored edits saved only on this device (not yet in Google Drive).')).toBeNull()
   })
 
   it('keeps the user on the entry with an error if deleting the draft fails on navigation discard', async () => {
@@ -739,7 +739,7 @@ describe('EntryEditor draft cleanup', () => {
       </I18nProvider>,
     )
 
-    await screen.findByText('Restored unsaved changes from this device.', {}, { timeout: 5000 })
+    await screen.findByText('Restored edits saved only on this device (not yet in Google Drive).', {}, { timeout: 5000 })
 
     rerender(
       <I18nProvider initialLanguage="en">
@@ -884,7 +884,7 @@ describe('EntryEditor draft cleanup', () => {
       </I18nProvider>,
     )
 
-    await screen.findByText('Restored unsaved changes from this device.', {}, { timeout: 5000 })
+    await screen.findByText('Restored edits saved only on this device (not yet in Google Drive).', {}, { timeout: 5000 })
     rerender(
       <I18nProvider initialLanguage="en">
         <EntryEditor {...baseProps} pendingNavDate="2026-05-02" />

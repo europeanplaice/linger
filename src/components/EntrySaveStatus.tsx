@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { Check, TriangleAlert, CloudUpload } from 'lucide-react'
+import { Check, MonitorSmartphone, TriangleAlert, CloudUpload } from 'lucide-react'
 import type { S3EntrySyncStatus } from '../types'
 
 export const EASE_LINGER = [0.22, 0.72, 0.28, 1] as const
@@ -208,6 +208,7 @@ interface SaveActionSlotProps {
   autoSave: boolean
   isMac: boolean
   label: string
+  saveTooltip?: string
   onAction: () => void
   reducedMotion: boolean | null
   enterDelay: number
@@ -218,11 +219,13 @@ export function SaveActionSlot({
   autoSave,
   isMac,
   label,
+  saveTooltip,
   onAction,
   reducedMotion,
   enterDelay,
 }: SaveActionSlotProps) {
   const isPresent = useIsPresent()
+  const shortcut = isMac ? '⌘S' : 'Ctrl+S'
   return (
     <span
       className={`editor-save-action-slot${!isPresent ? ' editor-save-action-slot--exiting' : ''}`}
@@ -234,7 +237,7 @@ export function SaveActionSlot({
         type="button"
         onPointerDown={preventFocusSteal}
         onClick={onAction}
-        title={saveAction === 'retry' ? undefined : isMac ? '⌘S' : 'Ctrl+S'}
+        title={saveAction === 'retry' ? undefined : saveAction === 'save' && saveTooltip ? `${saveTooltip} (${shortcut})` : shortcut}
         initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.96 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={reducedMotion
@@ -254,6 +257,7 @@ interface SaveStatusSlotProps {
   savePhase: string
   saveStatusText: string
   saveAction: string | null
+  offlineSaved?: boolean
   reducedMotion: boolean | null
   enterDelay: number
 }
@@ -262,12 +266,14 @@ export function SaveStatusSlot({
   savePhase,
   saveStatusText,
   saveAction,
+  offlineSaved = false,
   reducedMotion,
   enterDelay,
 }: SaveStatusSlotProps) {
   const isPresent = useIsPresent()
   const slotRef = useRef<HTMLSpanElement>(null)
-  const canShowIconOnly = savePhase === 'waiting' || savePhase === 'local' || savePhase === 'saving' || savePhase === 'saved'
+  const isDeviceOnly = savePhase === 'local' || offlineSaved
+  const canShowIconOnly = savePhase === 'waiting' || isDeviceOnly || savePhase === 'saving' || savePhase === 'saved'
 
   // Measure our distance from the trailing edge of .editor-meta-end while in flow
   // (where insetInlineEnd has no effect) so exiting freezes at the exact subpixel
@@ -302,7 +308,9 @@ export function SaveStatusSlot({
       >
         {savePhase === 'saving' ? (
           <span className="editor-save-spinner" aria-hidden="true" />
-        ) : savePhase === 'local' || savePhase === 'saved' ? (
+        ) : isDeviceOnly ? (
+          <MonitorSmartphone className="editor-save-device" size={15} strokeWidth={2} aria-hidden="true" />
+        ) : savePhase === 'saved' ? (
           <Check className="editor-save-check" size={15} strokeWidth={2.4} aria-hidden="true" />
         ) : savePhase === 'error' || savePhase === 'draft-error' ? (
           <TriangleAlert size={15} aria-hidden="true" />
