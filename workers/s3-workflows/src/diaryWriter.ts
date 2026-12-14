@@ -1,9 +1,11 @@
 import { DurableObject } from 'cloudflare:workers'
 import type { PublicChange, WriteCommand, WriteReply } from '../../../src/lib/diaryProtocol'
-import { deletionReceipt, parseCommand, SEALED, WRITE_LEASE_MS } from '../../../src/lib/diaryProtocol'
+import {
+  BULK_ID_RE, deletionReceipt, parseCommand, parseSocketClientMessage, SEALED, WRITE_LEASE_MS,
+} from '../../../src/lib/diaryProtocol'
 import { DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_TICKET_TTL_SECONDS, DIARY_WS_URL } from '../../../functions/_shared/diaryWriter'
 import { activePasskeySessionHandles, durableSessionHandle } from '../../../functions/_shared/authStore'
-import type { BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent } from '../../../src/types'
+import type { BulkOperation, DiarySocketEvent } from '../../../src/types'
 import type { WorkflowEnv } from './types'
 const PREFERENCE_WRITE_KEY = 'preferences:writer'
 const LOCK = 'lock:v3:'
@@ -18,8 +20,6 @@ const UPLOAD_RECEIPT_PREFIX = 'upload:receipt:'
 const FILE_ID_POOL_KEY = 'file-id-pool:v1'
 const WS_TICKET_PREFIX = 'ws-ticket:'
 const WS_TICKET_TTL_MS = DIARY_WS_TICKET_TTL_SECONDS * 1_000
-const MAX_WS_CLIENT_MESSAGE_BYTES = 512
-const BULK_ID_RE = /^[0-9a-f-]{36}$/
 const MIGRATION_PREFIX = 'bulk:migration:'
 const MIGRATION_TTL_MS = 30 * 60_000
 
@@ -78,50 +78,6 @@ function serializePublicSyncEvent(event: PublicChange): string {
     case 'BULK_OPERATION_FINISHED':
       return JSON.stringify({ type: 'BULK_OPERATION_FINISHED', operationId: event.operationId, kind: event.kind, count: event.count })
   }
-}
-
-function isValidSharing(value: unknown): value is DiaryFolderSharing {
-  return value === 'private' || value === 'shared' || value === 'unknown'
-}
-
-function parseClientMessage(raw: string): DiarySocketClientMessage | null {
-  if (!raw || raw === 'ping' || raw.length > MAX_WS_CLIENT_MESSAGE_BYTES) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) return null
-  const msg = parsed as Record<string, unknown>
-  if (msg.type === 'EDITING_STATE') {
-    if (msg.date === null || (typeof msg.date === 'string' && SEALED.test(msg.date))) {
-      return { type: 'EDITING_STATE', date: msg.date }
-    }
-    return null
-  }
-  if (msg.type === 'BULK_STATE') {
-    if ((msg.kind === 'import' || msg.kind === 'migrate') && typeof msg.operationId === 'string' && BULK_ID_RE.test(msg.operationId)
-      && (msg.state === 'started' || msg.state === 'finished')) {
-      const count = typeof msg.count === 'number' && Number.isFinite(msg.count) ? Math.max(0, Math.floor(msg.count)) : undefined
-      return { type: 'BULK_STATE', operationId: msg.operationId, kind: msg.kind, state: msg.state, ...(count !== undefined ? { count } : {}) }
-    }
-    return null
-  }
-  if (msg.type === 'PREFERENCES_UPDATED') return { type: 'PREFERENCES_UPDATED' }
-  if (msg.type === 'SHARE_APPENDED') {
-    if (typeof msg.date === 'string' && SEALED.test(msg.date)) {
-      return { type: 'SHARE_APPENDED', date: msg.date }
-    }
-    return null
-  }
-  if (msg.type === 'FOLDER_SHARING_REPORT') {
-    if (isValidSharing(msg.sharing)) {
-      return { type: 'FOLDER_SHARING_REPORT', sharing: msg.sharing }
-    }
-    return null
-  }
-  return null
 }
 
 interface WsTicketRecord {
@@ -309,7 +265,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     // Heartbeat 'ping' is handled without waking the DO via setWebSocketAutoResponse.
     if (typeof message !== 'string') return
-    const parsed = parseClientMessage(message)
+    const parsed = parseSocketClientMessage(message)
     if (!parsed) return
     await this.serializeSocketEvent(async () => {
       const sockets = await this.authorizedSockets()

@@ -1,4 +1,4 @@
-import type { DiarySyncChange } from '../types'
+import type { DiaryFolderSharing, DiarySocketClientMessage, DiarySyncChange } from '../types'
 
 export type PublicChange = Exclude<DiarySyncChange, { type: 'DIARY_UPDATED' | 'DIARY_REMOVED' | 'S3_STATUS_UPDATED' | 'S3_BACKFILL_PROGRESS' }>
   | { type: 'SEALED_BACKUP'; payload: string }
@@ -7,6 +7,8 @@ export type PublicChange = Exclude<DiarySyncChange, { type: 'DIARY_UPDATED' | 'D
 export const SEALED = /^v1\.[\w-]{16}\.[\w-]{22,12288}$/
 export const ENTRY_KEY = /^[\w-]{43}$/
 export const WRITE_LEASE_MS = 60_000
+export const MAX_WS_CLIENT_MESSAGE_BYTES = 512
+export const BULK_ID_RE = /^[0-9a-f-]{36}$/
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/
 
 export async function deletionReceipt(pending: string): Promise<string> {
@@ -53,6 +55,50 @@ export function parseCommand(value: unknown): WriteCommand | null {
     && (event === null || (typeof event === 'string' && event.length <= 512 && SEALED.test(event)))) {
     if (size === 5 && keep === undefined) return { action, entryKey, lease, hint, event }
     if (size === 6 && keep === true && hint && event) return { action, entryKey, lease, hint, event, keep }
+  }
+  return null
+}
+
+function isValidSharing(value: unknown): value is DiaryFolderSharing {
+  return value === 'private' || value === 'shared' || value === 'unknown'
+}
+
+export function parseSocketClientMessage(raw: string): DiarySocketClientMessage | null {
+  if (!raw || raw === 'ping' || raw.length > MAX_WS_CLIENT_MESSAGE_BYTES) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) return null
+  const msg = parsed as Record<string, unknown>
+  if (msg.type === 'EDITING_STATE') {
+    if (msg.date === null || (typeof msg.date === 'string' && SEALED.test(msg.date))) {
+      return { type: 'EDITING_STATE', date: msg.date }
+    }
+    return null
+  }
+  if (msg.type === 'BULK_STATE') {
+    if ((msg.kind === 'import' || msg.kind === 'migrate') && typeof msg.operationId === 'string' && BULK_ID_RE.test(msg.operationId)
+      && (msg.state === 'started' || msg.state === 'finished')) {
+      const count = typeof msg.count === 'number' && Number.isFinite(msg.count) ? Math.max(0, Math.floor(msg.count)) : undefined
+      return { type: 'BULK_STATE', operationId: msg.operationId, kind: msg.kind, state: msg.state, ...(count !== undefined ? { count } : {}) }
+    }
+    return null
+  }
+  if (msg.type === 'PREFERENCES_UPDATED') return { type: 'PREFERENCES_UPDATED' }
+  if (msg.type === 'SHARE_APPENDED') {
+    if (typeof msg.date === 'string' && SEALED.test(msg.date)) {
+      return { type: 'SHARE_APPENDED', date: msg.date }
+    }
+    return null
+  }
+  if (msg.type === 'FOLDER_SHARING_REPORT') {
+    if (isValidSharing(msg.sharing)) {
+      return { type: 'FOLDER_SHARING_REPORT', sharing: msg.sharing }
+    }
+    return null
   }
   return null
 }
