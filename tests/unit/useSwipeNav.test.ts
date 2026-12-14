@@ -123,6 +123,42 @@ describe('useSwipeNav', () => {
     expect(onSwipeLeft).not.toHaveBeenCalled()
   })
 
+  it.each(['left', 'right'] as const)('ignores residual scroll before the first %s move', direction => {
+    render({ preventNativeScrollOnSwipe: true, withDrag: true })
+    const target = el.appendChild(document.createElement('textarea'))
+    const sign = direction === 'left' ? -1 : 1
+    target.scrollTop = 80
+    dispatchTouch(target, { type: 'touchstart', x: 200, y: 200, timeStamp: 0 })
+    // The previous vertical fling settles after touchstart but before the first move.
+    target.scrollTop = 105
+    target.dispatchEvent(new Event('scroll'))
+    const move = dispatchTouch(target, { type: 'touchmove', x: 200 + sign * 35, y: 194, timeStamp: 40 })
+    expect(move.defaultPrevented).toBe(true)
+    expect(onDragMove).toHaveBeenCalledTimes(1)
+    dispatchTouch(target, { type: 'touchend', x: 200 + sign * 100, y: 185, timeStamp: 160 })
+    expect(onDragEnd).toHaveBeenCalledWith({ committed: true, direction })
+    expect(onSwipeLeft).toHaveBeenCalledTimes(direction === 'left' ? 1 : 0)
+    expect(onSwipeRight).toHaveBeenCalledTimes(direction === 'right' ? 1 : 0)
+  })
+
+  it('measures wobble from the settled scroll position when the first move is ambiguous', () => {
+    render({ preventNativeScrollOnSwipe: true, withDrag: true })
+    const target = el.appendChild(document.createElement('textarea'))
+    target.scrollTop = 80
+    dispatchTouch(target, { type: 'touchstart', x: 250, y: 250, timeStamp: 0 })
+    target.scrollTop = 105
+    const first = dispatchTouch(target, { type: 'touchmove', x: 240, y: 237, timeStamp: 20 })
+    expect(first.defaultPrevented).toBe(false)
+    target.scrollTop = 108
+    target.dispatchEvent(new Event('scroll'))
+    target.scrollTop = 105
+    dispatchTouch(target, { type: 'touchmove', x: 215, y: 245, timeStamp: 60, cancelable: false })
+    expect(onDragMove).toHaveBeenCalledTimes(1)
+    dispatchTouch(target, { type: 'touchend', x: 150, y: 250, timeStamp: 160, cancelable: false })
+    expect(onSwipeLeft).toHaveBeenCalledTimes(1)
+    expect(onSwipeRight).not.toHaveBeenCalled()
+  })
+
   it.each([
     [0, 0, 1], [7, 0, 1], [7, 7, 0], [45, 0, 0],
   ])('checks nested scroll excursion %i and final offset %i before navigation', (peak, end, count) => {
