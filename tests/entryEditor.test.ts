@@ -5320,6 +5320,22 @@ test.describe('EntryEditor — related entries', () => {
     await expect(page.locator('.editor-mobile-memory')).toHaveCount(0)
   })
 
+  test('uses a past anniversary in the footer when all ranked dates are ineligible', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.clock.setFixedTime(new Date(2026, 4, 1, 12))
+    await loadHarness(page)
+    await renderEditor(page, {
+      date: '2026-04-29', initialContent: 'Diary', version: '1',
+      knownDates: ['2026-04-29', '2026-05-02', '2025-04-29'],
+      relatedDates: ['2026-04-29', '2026-05-02', '2026-04-30'],
+    })
+    await page.evaluate(() => window.editorHarness.setContentForDate('2025-04-29', 'Last year', '1'))
+    const items = page.locator('.editor-related .editor-related-item')
+    await expect(items).toHaveCount(1)
+    await items.click()
+    await expect(page.locator('.related-preview-content')).toHaveText('Last year')
+  })
+
   test('shows related entry pills and opens a preview', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 })
     await loadHarness(page)

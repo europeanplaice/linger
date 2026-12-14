@@ -170,7 +170,48 @@ theorem reordered_bigram_has_original_offsets :
 
 end Highlight
 
+namespace Related
+
+/-- Dates are ordered day numbers. With no index, known accepts every date. -/
+def eligible (today selected : Nat) (known : Nat → Bool) (day : Nat) : Bool :=
+  decide (day < today ∧ day ≠ selected) && known day
+
+/-- Prefer ranked matches, falling back to at most three anniversaries. -/
+def suggestions (keep : Nat → Bool) (ranked anniversaries : List Nat) : List Nat :=
+  let hits := ranked.filter keep
+  if hits = [] then (anniversaries.filter keep).take 3 else hits
+
+/-- Both sources exclude the selected day, today, future days and removed entries. -/
+theorem displayed_valid {today selected day : Nat} {known : Nat → Bool}
+    {ranked anniversaries : List Nat}
+    (h : day ∈ suggestions (eligible today selected known) ranked anniversaries) :
+    day < today ∧ day ≠ selected ∧ known day = true := by
+  unfold suggestions at h
+  dsimp only at h
+  split at h
+  · have kept := (List.mem_filter.mp (List.mem_of_mem_take h)).2
+    simpa [eligible, and_assoc] using kept
+  · simpa [eligible, and_assoc] using (List.mem_filter.mp h).2
+
+/-- Scaled MMR on exact rational similarities. -/
+def mmr (relevance overlap : Rat) : Rat := 4 * relevance - overlap
+
+/-- A winner can give up at most a quarter point of relevance to gain diversity. -/
+theorem relevance_bound {r s x y : Rat} (hx : 0 ≤ x) (hy : y ≤ 1)
+    (wins : mmr r x ≥ mmr s y) : s - r ≤ 1 / 4 := by
+  unfold mmr at wins
+  grind
+
+/-- A larger cached maximum overlap cannot improve a candidate's score. -/
+theorem overlap_penalty (r x y : Rat) (h : x ≤ y) : mmr r y ≤ mmr r x := by
+  unfold mmr
+  grind
+
+end Related
+
 end DiarySafety
+
+#print axioms DiarySafety.Related.displayed_valid
 
 #print axioms DiarySafety.Deletion.pre_keep_queue_cannot_dispatch
 #print axioms DiarySafety.Deletion.new_queue_may_dispatch

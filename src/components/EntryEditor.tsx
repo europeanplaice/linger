@@ -2656,19 +2656,20 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     }
   }
 
-  const mobileRelatedDates = useMemo(() => {
-    const matches = relatedDates?.filter(day => day < today && day !== date && (!knownDates || knownDates.has(day))) ?? []
+  const suggestedDates = useMemo(() => {
+    const eligible = (day: string) => day < today && day !== date && (!knownDates || knownDates.has(day))
+    const matches = relatedDates?.filter(eligible) ?? []
     if (matches.length || !knownDates) return matches
     // A new device may have the date list before its similarity index is ready.
-    return sameMonthDayInPastYears([...knownDates], date).filter(day => day < today).slice(0, 3)
+    return sameMonthDayInPastYears([...knownDates], date).filter(eligible).slice(0, 3)
   }, [relatedDates, knownDates, date, today])
   const hasText = text.trim().length > 0
   const showSuggestions = !loadFailed && !hasConflict && !isDirty
-  const firstRelatedDate = mobileRelatedDates[0]
+  const firstRelatedDate = suggestedDates[0]
   const memoryAction = !showSuggestions ? null : !hasText
     ? (showRecollection ? 'recollection' : null)
     : firstRelatedDate ? 'related' : null
-  const footerDates = showSuggestions && hasText ? relatedDates : undefined
+  const footerDates = showSuggestions && hasText ? suggestedDates : undefined
   const waitingForRelatedDates = relatedDatesPending && showSuggestions && hasText && memoryAction === null
   const memoryLoading = showLoading || waitingForRelatedDates
   // Keep the button available through both stages of loading. Resolve taps
@@ -3757,9 +3758,9 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
             aria-label={t.common.close}
           >×</button>
         </div>
-        {previewDate && mobileRelatedDates.length > 1 && (
+        {previewDate && suggestedDates.length > 1 && (
           <div className="related-preview-choices" role="group" aria-label={t.entry.relatedEntries}>
-            {mobileRelatedDates.map(day => (
+            {suggestedDates.map(day => (
               <button key={day} type="button" className="editor-related-item" aria-pressed={day === previewDate}
                 onClick={() => { if (day !== previewDate) openRelatedPreview(day) }}>
                 {diaryDateLabel(day, true, 'short', locale, true)}
