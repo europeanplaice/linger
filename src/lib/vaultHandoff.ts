@@ -20,7 +20,7 @@ type VaultHandoffMessage =
   | { type: 'HANDOFF_REQUEST'; requestId: string; publicKey: Bytes }
   | { type: 'HANDOFF_CHECKING'; requestId: string }
   | { type: 'HANDOFF_RESPONSE'; requestId: string; userId: string; publicKey: Bytes; iv: Bytes; ciphertext: Bytes }
-  | { type: 'VAULT_LOCKED' }
+  | { type: 'VAULT_LOCKED'; userId?: string }
   | { type: 'DEVICE_SESSION_CHANGED'; userId: string }
 
 export interface VaultHandoffHandlers {
@@ -38,11 +38,11 @@ function openChannel(): BroadcastChannel | null {
   }
 }
 
-export function broadcastVaultLock(): void {
+export function broadcastVaultLock(userId?: string): void {
   const channel = openChannel()
   if (!channel) return
   try {
-    channel.postMessage({ type: 'VAULT_LOCKED' } satisfies VaultHandoffMessage)
+    channel.postMessage({ type: 'VAULT_LOCKED', ...(userId ? { userId } : {}) } satisfies VaultHandoffMessage)
   } catch { /* Ignore closed or unavailable channel. */ } finally {
     channel.close()
   }
@@ -107,6 +107,7 @@ export function subscribeVaultHandoff(handlers: VaultHandoffHandlers): () => voi
     }
 
     if (data.type === 'VAULT_LOCKED') {
+      if (typeof data.userId === 'string' && getVaultUserId() !== data.userId) return
       handlers.onLocked?.()
       return
     }

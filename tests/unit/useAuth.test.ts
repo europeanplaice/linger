@@ -490,4 +490,93 @@ describe('useAuth', () => {
       expect(result.current.deviceUnlockExpired).toBeNull()
     })
   })
+
+  describe('cross-tab vault lock on signOut', () => {
+    class MockBroadcastChannel {
+      static channels = new Set<MockBroadcastChannel>()
+      listeners: Array<(e: { data: unknown }) => void> = []
+      constructor(public name: string) { MockBroadcastChannel.channels.add(this) }
+      postMessage(data: unknown) {
+        for (const ch of MockBroadcastChannel.channels) {
+          if (ch !== this && ch.name === this.name) {
+            queueMicrotask(() => ch.listeners.forEach(listener => listener({ data })))
+          }
+        }
+      }
+      addEventListener(type: string, listener: (e: { data: unknown }) => void) {
+        if (type === 'message') this.listeners.push(listener)
+      }
+      removeEventListener(type: string, listener: (e: { data: unknown }) => void) {
+        if (type === 'message') this.listeners = this.listeners.filter(l => l !== listener)
+      }
+      close() { MockBroadcastChannel.channels.delete(this) }
+    }
+
+    afterEach(() => {
+      MockBroadcastChannel.channels.clear()
+      vi.unstubAllGlobals()
+    })
+
+    it('broadcasts VAULT_LOCKED synchronously on signOut even when revokeSession fails', async () => {
+      vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+      mockCheckSession.mockResolvedValue({ signedIn: true, email: 'user@example.com', googleSub: 'google-sub-123', userId: 'vault-user' })
+      vi.mocked(loginWithPasskey).mockImplementationOnce(async () => {
+        await unlockVaultWithKey('vault-user', new Uint8Array(32).fill(7))
+        return { userId: 'vault-user' }
+      })
+      const { result } = renderHook(() => useAuth())
+      await waitFor(() => expect(result.current.status).toBe('initializing'))
+      await act(async () => { await result.current.unlockPasskey() })
+      expect(result.current.vaultStatus).toBe('unlocked')
+      expect(result.current.status).toBe('signedIn')
+
+      const sibling = new MockBroadcastChannel('linger_vault_handoff')
+      const seen: unknown[] = []
+      sibling.addEventListener('message', event => seen.push(event.data))
+
+      mockRevokeSession.mockRejectedValueOnce(new Error('offline'))
+      act(() => result.current.signOut())
+
+      await waitFor(() => {
+        expect(seen).toContainEqual({ type: 'VAULT_LOCKED', userId: 'vault-user' })
+      })
+      expect(result.current.status).toBe('signedOut')
+      expect(result.current.vaultStatus).toBe('locked')
+      sibling.close()
+    })
+
+    it('closes signed-in session and locks vault on matching VAULT_LOCKED broadcast, ignoring other accounts', async () => {
+      vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+      mockCheckSession.mockResolvedValue({ signedIn: true, email: 'user@example.com', googleSub: 'google-sub-123', userId: 'vault-user' })
+      vi.mocked(loginWithPasskey).mockImplementationOnce(async () => {
+        await unlockVaultWithKey('vault-user', new Uint8Array(32).fill(7))
+        return { userId: 'vault-user' }
+      })
+      const { result } = renderHook(() => useAuth())
+      await waitFor(() => expect(result.current.status).toBe('initializing'))
+      await act(async () => { await result.current.unlockPasskey() })
+      setOAuthCredentials({ accessToken: 'tok', idToken: 'id', expiresAt: Date.now() + 60_000 })
+      expect(result.current.status).toBe('signedIn')
+      expect(result.current.vaultStatus).toBe('unlocked')
+
+      const sibling = new MockBroadcastChannel('linger_vault_handoff')
+      await act(async () => {
+        sibling.postMessage({ type: 'VAULT_LOCKED', userId: 'other-vault-user' })
+        await Promise.resolve()
+      })
+      expect(result.current.status).toBe('signedIn')
+      expect(result.current.vaultStatus).toBe('unlocked')
+      expect(getVaultUserId()).toBe('vault-user')
+
+      await act(async () => {
+        sibling.postMessage({ type: 'VAULT_LOCKED', userId: 'vault-user' })
+        await Promise.resolve()
+      })
+      expect(result.current.status).toBe('signedOut')
+      expect(result.current.vaultStatus).toBe('locked')
+      expect(getVaultUserId()).toBeNull()
+      expect(getAccessToken()).toBeNull()
+      sibling.close()
+    })
+  })
 })

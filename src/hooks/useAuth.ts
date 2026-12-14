@@ -227,10 +227,9 @@ export function useAuth(startupDate?: string): AuthState {
   useEffect(() => subscribeVaultHandoff({
     respondToRequests: true,
     onLocked: () => {
-      lockVaultLocal()
-      void clearTabSession({ keepCookie: true })
+      invalidateAccount()
     },
-  }), [lockVaultLocal])
+  }), [])
 
   useEffect(() => {
     const clearOnPageExit = () => {
@@ -581,7 +580,7 @@ export function useAuth(startupDate?: string): AuthState {
     const userId = getVaultUserId()
     lockVaultLocal()
     if (userId) void clearTabSession({ userId })
-    broadcastVaultLock()
+    broadcastVaultLock(userId ?? undefined)
   }, [lockVaultLocal])
   const clearVaultError = useCallback(() => setVaultError(null), [])
 
@@ -595,7 +594,10 @@ export function useAuth(startupDate?: string): AuthState {
     needsGoogleCredential.current = true
     const account = getAccountSnapshot().account
     const userId = getVaultUserId()
-    if (userId) void clearTabSession({ userId })
+    if (userId) {
+      void clearTabSession({ userId })
+      broadcastVaultLock(userId)
+    }
     revokeSession().then(() => {
       // A delayed logout completion must not clear a newly signed-in account.
       const latest = readAuthEvent()

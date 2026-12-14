@@ -500,4 +500,21 @@ describe('split-key device unlock and cross-tab handoff', () => {
     spy.mockRestore()
     sibling.close()
   })
+
+  it('scopes VAULT_LOCKED by userId when provided', async () => {
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    await unlockVaultWithKey('vault-b', new Uint8Array(32).fill(4))
+    const onLocked = vi.fn()
+    const unsubscribe = subscribeVaultHandoff({ onLocked })
+
+    broadcastVaultLock('vault-a')
+    await Promise.resolve()
+    expect(onLocked).not.toHaveBeenCalled()
+
+    broadcastVaultLock('vault-b')
+    await Promise.resolve()
+    expect(onLocked).toHaveBeenCalledOnce()
+
+    unsubscribe()
+  })
 })
