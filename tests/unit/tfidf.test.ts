@@ -180,6 +180,20 @@ describe('findSimilar', () => {
     { date: '2024-01-04', content: '映画が面白かった。友達とまた映画を見たい。休日に友達と映画を見るのが楽しい。次の休日も映画と友達と過ごしたい。' },
   ]
 
+  it('keeps the strongest match, then prefers another relevant topic over a duplicate', () => {
+    const vectors = new Map([
+      ['source', new Map([['a', 0.8], ['b', 0.6]])],
+      ['first', new Map([['a', 1]])],
+      ['duplicate', new Map([['a', 1]])],
+      ['alternative', new Map([['b', 1]])],
+      ['unrelated', new Map([['c', 1]])],
+    ])
+    expect(findSimilar({ vectors }, 'source', 0)).toEqual([])
+    expect(findSimilar({ vectors }, 'source', 1)).toEqual(['first'])
+    expect(findSimilar({ vectors }, 'source', 2)).toEqual(['first', 'alternative'])
+    expect(findSimilar({ vectors }, 'source')).toEqual(['first', 'alternative', 'duplicate'])
+  })
+
   it('returns similar entries for a known date', () => {
     const idx = buildIndex(docs)
     const similar = findSimilar(idx, '2024-01-01', 3)

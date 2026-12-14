@@ -193,6 +193,20 @@ theorem displayed_valid {today selected day : Nat} {known : Nat → Bool}
     simpa [eligible, and_assoc] using kept
   · simpa [eligible, and_assoc] using (List.mem_filter.mp h).2
 
+/-- Scaled MMR on exact rational similarities. -/
+def mmr (relevance overlap : Rat) : Rat := 4 * relevance - overlap
+
+/-- A winner can give up at most a quarter point of relevance to gain diversity. -/
+theorem relevance_bound {r s x y : Rat} (hx : 0 ≤ x) (hy : y ≤ 1)
+    (wins : mmr r x ≥ mmr s y) : s - r ≤ 1 / 4 := by
+  unfold mmr at wins
+  grind
+
+/-- A larger cached maximum overlap cannot improve a candidate's score. -/
+theorem overlap_penalty (r x y : Rat) (h : x ≤ y) : mmr r y ≤ mmr r x := by
+  unfold mmr
+  grind
+
 end Related
 
 end DiarySafety

@@ -347,25 +347,50 @@ export function sharedTokens(index: TfIdfIndex, date1: string, date2: string, li
 // better to surface fewer (or no) entries than irrelevant ones.
 const SIMILARITY_THRESHOLD = 0.15
 
+// TF-IDF vectors are L2-normalized and nonnegative.
+function cosine(a: Map<string, number>, b: Map<string, number>): number {
+  if (a.size > b.size) return cosine(b, a)
+  let dot = 0
+  a.forEach((weight, token) => {
+    dot += weight * (b.get(token) ?? 0)
+  })
+  return Math.min(1, dot)
+}
+
 export function findSimilar(index: TfIdfIndex, date: string, limit = 5): string[] {
   const vec = index.vectors.get(date)
-  if (!vec || index.vectors.size <= 1) return []
+  if (!vec || limit <= 0) return []
 
-  const scores: { date: string; score: number }[] = []
-
-  index.vectors.forEach((otherVec, otherDate) => {
+  const candidates: { date: string; vector: Map<string, number>; relevance: number; overlap: number }[] = []
+  index.vectors.forEach((vector, otherDate) => {
     if (otherDate === date) return
-    // Dot product of L2-normalized vectors = cosine similarity
-    let dot = 0
-    vec.forEach((v, token) => {
-      const ov = otherVec.get(token)
-      if (ov) dot += v * ov
-    })
-    if (dot >= SIMILARITY_THRESHOLD) scores.push({ date: otherDate, score: dot })
+    const relevance = cosine(vec, vector)
+    if (relevance >= SIMILARITY_THRESHOLD) {
+      candidates.push({ date: otherDate, vector, relevance, overlap: 0 })
+    }
   })
 
-  scores.sort((a, b) => b.score - a.score)
-  return scores.slice(0, limit).map(s => s.date)
+  // MMR with λ = 0.8, scaled by five. Zero initial overlap preserves the top match.
+  // Cache the maximum overlap so each selected vector is compared only once per candidate.
+  const selected: string[] = []
+  while (candidates.length && selected.length < limit) {
+    let best = 0
+    let bestScore = -Infinity
+    for (const [i, candidate] of candidates.entries()) {
+      const score = 4 * candidate.relevance - candidate.overlap
+      if (score > bestScore || (score === bestScore && candidate.relevance > candidates[best].relevance)) {
+        best = i
+        bestScore = score
+      }
+    }
+    const [winner] = candidates.splice(best, 1)
+    selected.push(winner.date)
+    if (selected.length >= limit) break
+    for (const candidate of candidates) {
+      candidate.overlap = Math.max(candidate.overlap, cosine(candidate.vector, winner.vector))
+    }
+  }
+  return selected
 }
 
 export interface MatchRange {
