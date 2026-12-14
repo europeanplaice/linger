@@ -4,7 +4,7 @@ import { clearOAuthCredentials } from './oauthCredentials'
 
 export const ACCOUNT_HEADER = 'X-Linger-Account'
 export const AUTH_EVENT_KEY = 'linger_auth_event'
-const INVALIDATED_EVENT = 'linger-account-invalidated'
+export const ACCOUNT_INVALIDATED_EVENT = 'linger-account-invalidated'
 const SHA256_K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -93,7 +93,7 @@ export function setActiveAccount(account: string | null, clearSharedData = false
 export function invalidateAccount(): void {
   clearOAuthCredentials()
   setActiveAccount(null)
-  window.dispatchEvent(new Event(INVALIDATED_EVENT))
+  window.dispatchEvent(new Event(ACCOUNT_INVALIDATED_EVENT))
 }
 
 export function readAuthEvent(): AuthEvent | null {
@@ -115,10 +115,13 @@ export function announceAccount(account: string | null): void {
 export function subscribeAccountChanges(onChange: (event: AuthEvent) => void, onInvalidated: () => void): () => void {
   let lastId = readAuthEvent()?.id
   const receive = (event: AuthEvent | null) => {
-    // An older BroadcastChannel message can arrive after a newer storage event.
-    // Prefer the shared record so a delayed logout cannot hide a new sign-in.
+    // An older BroadcastChannel message can arrive after a newer storage event,
+    // or a BroadcastChannel message can arrive before localStorage syncs across tabs.
+    // Prefer the shared record only when it holds an unseen event.
     const latest = readAuthEvent()
-    if (latest && event && event.persisted !== false && latest.id !== event.id) event = latest
+    if (latest && event && event.persisted !== false && latest.id !== event.id && latest.id !== lastId && latest.id !== lastAnnouncedId) {
+      event = latest
+    }
     if (!event || event.id === lastId) return
     lastId = event.id
     // Focus can rediscover this tab's own logout while a new login is underway.
@@ -131,13 +134,13 @@ export function subscribeAccountChanges(onChange: (event: AuthEvent) => void, on
   window.addEventListener('storage', onStorage)
   window.addEventListener('focus', onFocus)
   document.addEventListener('visibilitychange', onFocus)
-  window.addEventListener(INVALIDATED_EVENT, onInvalidated)
+  window.addEventListener(ACCOUNT_INVALIDATED_EVENT, onInvalidated)
   return () => {
     unsubscribe()
     window.removeEventListener('storage', onStorage)
     window.removeEventListener('focus', onFocus)
     document.removeEventListener('visibilitychange', onFocus)
-    window.removeEventListener(INVALIDATED_EVENT, onInvalidated)
+    window.removeEventListener(ACCOUNT_INVALIDATED_EVENT, onInvalidated)
   }
 }
 

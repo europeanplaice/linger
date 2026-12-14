@@ -14,7 +14,7 @@ declare global {
 
 function Harness() {
   const auth = useAuth()
-  const diary = useDiary(auth.status, auth.email, auth.handleExpired)
+  const diary = useDiary(auth.status, auth.email, auth.handleExpired, undefined, undefined, auth.googleSub)
   const queue = useMemo(() => new SyncQueueManager(auth.email ?? undefined), [auth.email])
   window.multitabHarness = { auth, diary, queue, getAllCached, processQueue: () => queue.process(async item => {
     if (!item.fileId || !item.baseVersion) return false

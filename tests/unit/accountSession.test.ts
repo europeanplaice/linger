@@ -3,7 +3,14 @@ import { apiFetch, deleteEntry } from '../../src/api/driveEntries'
 import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { accountRequest, announceAccount, AUTH_EVENT_KEY, getAccountSnapshot, matchesAuthEventAccount, readAuthEvent, setActiveAccount, subscribeAccountChanges } from '../../src/lib/accountSession'
 
-vi.mock('../../src/utils/tabSync', () => ({ broadcastMessage: vi.fn(), subscribeTabSync: () => () => {} }))
+const tabSyncListeners = new Set<(event: { type: string; id: string; account: string | null; persisted?: boolean }) => void>()
+vi.mock('../../src/utils/tabSync', () => ({
+  broadcastMessage: vi.fn(),
+  subscribeTabSync: (handler: (event: { type: string; id: string; account: string | null; persisted?: boolean }) => void) => {
+    tabSyncListeners.add(handler)
+    return () => { tabSyncListeners.delete(handler) }
+  },
+}))
 
 beforeEach(() => { localStorage.clear(); setActiveAccount('sub:a'); setOAuthCredentials({ accessToken: 'tok', idToken: 'id', expiresAt: Date.now() + 60_000 }) })
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); clearOAuthCredentials() })
@@ -82,4 +89,19 @@ it('stores an opaque digest instead of raw Google sub in localStorage auth event
   expect(matchesAuthEventAccount(event!.account, 'sub:other-user')).toBe(false)
   announceAccount(null)
   expect(readAuthEvent()?.account).toBeNull()
+})
+
+it('does not let a stale localStorage event overwrite a newer BroadcastChannel logout', () => {
+  announceAccount('sub:a')
+  const prev = readAuthEvent()!
+  const changed = vi.fn()
+  const unsubscribe = subscribeAccountChanges(changed, vi.fn())
+  try {
+    for (const listener of tabSyncListeners) {
+      listener({ type: 'AUTH_CHANGED', id: 'logout-msg', account: null, persisted: true })
+    }
+    expect(changed).toHaveBeenCalledOnce()
+    expect(changed).toHaveBeenCalledWith({ type: 'AUTH_CHANGED', id: 'logout-msg', account: null, persisted: true })
+    expect(prev.id).not.toBe('logout-msg')
+  } finally { unsubscribe() }
 })

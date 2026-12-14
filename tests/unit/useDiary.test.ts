@@ -5,6 +5,7 @@ import { useDiary } from '../../src/hooks/useDiary'
 import * as driveEntries from '../../src/api/driveEntries'
 import * as diaryCache from '../../src/lib/secureCache'
 import * as draftStorage from '../../src/lib/draftStorage'
+import { announceAccount, AUTH_EVENT_KEY, invalidateAccount, setActiveAccount } from '../../src/lib/accountSession'
 import type { DiaryEntry, DriveFileMeta, LoadedDiaryEntry } from '../../src/types'
 
 vi.mock('../../src/api/driveEntries', () => ({
@@ -367,5 +368,60 @@ describe('useDiary search ranking', () => {
       onLineSpy.mockRestore()
       vi.useRealTimers()
     }
+  })
+
+  it('clears linger_session_user on signedOut when authEvent holds a matching hashed account token and clearSharedData is true', async () => {
+    localStorage.clear()
+    setActiveAccount('sub:account-a', false, 'user@example.com')
+    announceAccount('sub:account-a')
+    localStorage.setItem('linger_session_user', 'user@example.com')
+
+    const { rerender, unmount } = renderHook(
+      ({ status }: { status: 'signedIn' | 'signedOut' }) =>
+        useDiary(status, 'user@example.com', vi.fn(), undefined, undefined, 'account-a'),
+      { initialProps: { status: 'signedIn' } },
+    )
+
+    await waitFor(() => expect(localStorage.getItem('linger_session_user')).toMatch(/^sha256:[0-9a-f]{64}$/))
+
+    act(() => {
+      setActiveAccount(null, true)
+      rerender({ status: 'signedOut' })
+    })
+
+    await waitFor(() => expect(localStorage.getItem('linger_session_user')).toBeNull())
+    unmount()
+    setActiveAccount(null)
+  })
+
+  it('clears linger_session_user when account: null arrives after already transitioning to signedOut', async () => {
+    localStorage.clear()
+    setActiveAccount('sub:account-a', false, 'user@example.com')
+    announceAccount('sub:account-a')
+
+    const { rerender, unmount } = renderHook(
+      ({ status }: { status: 'signedIn' | 'signedOut' }) =>
+        useDiary(status, 'user@example.com', vi.fn(), undefined, undefined, 'account-a'),
+      { initialProps: { status: 'signedIn' } },
+    )
+
+    await waitFor(() => expect(localStorage.getItem('linger_session_user')).toMatch(/^sha256:[0-9a-f]{64}$/))
+
+    // Simulate VAULT_LOCKED invalidating the sibling tab before /auth/logout clears AUTH_EVENT_KEY.
+    act(() => {
+      invalidateAccount()
+      rerender({ status: 'signedOut' })
+    })
+    await act(async () => {})
+    expect(localStorage.getItem('linger_session_user')).toMatch(/^sha256:[0-9a-f]{64}$/)
+
+    act(() => {
+      localStorage.setItem(AUTH_EVENT_KEY, JSON.stringify({ id: 'logout-evt', account: null, persisted: true }))
+      invalidateAccount()
+    })
+
+    await waitFor(() => expect(localStorage.getItem('linger_session_user')).toBeNull())
+    unmount()
+    setActiveAccount(null)
   })
 })

@@ -15,7 +15,7 @@ import { useDiaryRetry } from './useDiaryRetry'
 import { preserveConflict } from '../lib/conflictBackup'
 import { mergeConflictTexts } from '../utils/conflictDiff'
 import { broadcastMessage } from '../utils/tabSync'
-import { accountIdentity, getAccountSnapshot, readAuthEvent } from '../lib/accountSession'
+import { ACCOUNT_INVALIDATED_EVENT, AUTH_EVENT_KEY, accountIdentity, getAccountSnapshot, matchesAuthEventAccount, readAuthEvent } from '../lib/accountSession'
 import { matchesLocalSessionOwner, readSessionOwner, updateLocalSessionOwner } from '../lib/localSessionOwner'
 import type { AuthStatus } from './useAuth'
 import { findAdjacentEntryDates, todayYmd } from '../utils/date'
@@ -201,6 +201,28 @@ export function useDiary(
   const storageAdapter = useMemo(() => new LocalStorageAdapter(), [])
   const syncQueue = useMemo(() => new SyncQueueManager(email ?? undefined), [email])
   const scopeRef = useRef<DiaryScope | null>(null)
+  const [signedOutSyncTick, setSignedOutSyncTick] = useState(0)
+
+  // A sibling tab can be locked and signed out via VAULT_LOCKED before the
+  // initiating tab finishes /auth/logout and announces account: null. Re-run
+  // signed-out cleanup once the cleared auth event arrives.
+  useEffect(() => {
+    if (authStatus !== 'signedOut') return
+    const refresh = () => {
+      if (readAuthEvent()?.account === null && readSessionOwner() !== null) {
+        setSignedOutSyncTick(tick => tick + 1)
+      }
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === AUTH_EVENT_KEY || event.key === null) refresh()
+    }
+    window.addEventListener(ACCOUNT_INVALIDATED_EVENT, refresh)
+    window.addEventListener('storage', onStorage)
+    return () => {
+      window.removeEventListener(ACCOUNT_INVALIDATED_EVENT, refresh)
+      window.removeEventListener('storage', onStorage)
+    }
+  }, [authStatus])
 
   // Each committed authentication state owns its asynchronous work. Keep the
   // captured scope invalid even if the same account later signs back in.
@@ -576,7 +598,7 @@ export function useDiary(
     const authEvent = readAuthEvent()
     // A stale tab must preserve the shared marker of a newer signed-in account.
     const clearSessionOwner = authStatus === 'signedOut' && (authEvent?.account === null ||
-      (account.clearSharedData && (!authEvent || authEvent.account === accountIdentity({ email, googleSub }))))
+      (account.clearSharedData && (!authEvent || matchesAuthEventAccount(authEvent.account, accountIdentity({ email, googleSub })))))
     const isCurrent = () => {
       if (!scope.active || getAccountSnapshot() !== account) return false
       const latest = readAuthEvent()
@@ -659,7 +681,7 @@ export function useDiary(
         if (scope.active) setLoading(false)
       }
     })()
-  }, [authStatus, isSignedIn, email, googleSub, loadEntryList, updateCache, getContent, clearLocalData, getScope])
+  }, [authStatus, isSignedIn, email, googleSub, signedOutSyncTick, loadEntryList, updateCache, getContent, clearLocalData, getScope])
 
   const refreshEntries = useCallback(async (): Promise<boolean> => {
     const scope = getScope()
