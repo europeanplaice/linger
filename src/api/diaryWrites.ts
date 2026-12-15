@@ -158,9 +158,9 @@ async function request(vault: Vault, input: WriteCommand, signal?: AbortSignal, 
   throw new DriveHttpError(503, 'Pending writes remain')
 }
 
-async function existing(fileId: string, date: string, signal?: AbortSignal) {
+async function existing(fileId: string, date: string, signal?: AbortSignal, verifiedFolder?: Promise<string>) {
   try {
-    const meta = await getDiaryFileMetaDirect(fileId, date, signal)
+    const meta = await getDiaryFileMetaDirect(fileId, date, signal, undefined, verifiedFolder)
     if (meta.id !== fileId) throw new DriveHttpError(409, 'Unexpected file identity')
     return meta
   } catch (error) {
@@ -314,14 +314,25 @@ export async function keepUpdatedEntry(review: DeletionReview, signal?: AbortSig
   await acquire(vault, key, signal, { drain: true, keep: review })
 }
 
-async function startWrite(vault: Vault, date: string, signal?: AbortSignal, trash?: Trash, deletionAttempt?: DeletionAttempt) {
+async function startWrite(
+  vault: Vault, date: string, signal: AbortSignal | undefined,
+  options: { trash?: Trash; deletionAttempt?: DeletionAttempt; saveFileId?: string },
+) {
+  const { trash, deletionAttempt, saveFileId } = options
   const key = await vault.entryKey(date)
   for (let attempt = 0; ; attempt++) {
     const lock = await acquire(vault, key, signal, { retryTrash: trash, deletionAttempt })
     try {
-      const folderId = await resolveCurrentFolderId(signal, true, true)
+      // Read the known file under the lease while verifying its parent.
+      // Only folder errors may trigger folder recovery below.
+      const folder = resolveCurrentFolderId(signal, true, true)
+      const id = lock.fileId || saveFileId
+      const lookup = !trash && id
+        ? Promise.allSettled([existing(id, date, signal, folder)])
+        : undefined
+      const folderId = await folder
       lock.check()
-      return { lock, folderId }
+      return { lock, folderId, lookup }
     } catch (error) {
       await lock.release()
       // Invalidating a trashed folder requires an empty writer queue.
@@ -366,13 +377,18 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   const bytes = new TextEncoder().encode(entry.content).byteLength
   if (entry.content.length > 500_000 || bytes > ENTRY_BYTES) throw new DriveHttpError(413, 'Entry is too large')
   const vault = diaryCrypto()
-  const { lock, folderId } = await startWrite(vault, date, signal)
+  const { lock, folderId, lookup } = await startWrite(vault, date, signal, { saveFileId: options.fileId })
   try {
-    const meta = await currentFile(date, lock.fileId, options.fileId, signal)
+    const first = lookup && (await lookup)[0]
+    if (first?.status === 'rejected') throw first.reason
+    const alternate = lock.fileId && lock.fileId !== options.fileId ? options.fileId : undefined
+    const meta = first?.value ?? await currentFile(date, alternate, undefined, signal)
     const mismatch = !!options.fileId && options.fileId !== meta?.id
     if (!meta && (mismatch || (!options.force && options.baseVersion != null))) throw new SaveConflictError(null)
     if (meta && (mismatch || (!options.force && (!meta.version || meta.version !== options.baseVersion)))) {
-      const remote = await readVerifiedEntry(meta, date, signal)
+      const remote = await readVerifiedEntry(meta, date, signal, undefined, {
+        baseContent: mismatch ? undefined : options.baseContent,
+      })
       lock.check()
       if (mismatch || !remote?.meta.version) throw new SaveConflictError(remote)
       if (remote.entry.content === entry.content) return remote.meta
@@ -409,7 +425,7 @@ export async function deleteEntry(
   if (!target?.fileId || !target.baseVersion || !ID.test(target.fileId)) throw new DriveHttpError(428, 'Reload the entry before deleting it')
   const vault = diaryCrypto()
   const record = { date, fileId: target.fileId, baseVersion: target.baseVersion }
-  const { lock } = await startWrite(vault, date, signal, record, attempt)
+  const { lock } = await startWrite(vault, date, signal, { trash: record, deletionAttempt: attempt })
   try {
     const meta = await currentFile(date, lock.fileId, target.fileId, signal)
     if (!meta) {

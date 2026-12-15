@@ -114,6 +114,20 @@ export async function resolveCurrentFolderId(
   }
 }
 
+async function verifyFolder(folderId: string, signal?: AbortSignal): Promise<boolean> {
+  const res = await driveFetch(
+    `${DRIVE_FILES_URL}/${encodeURIComponent(folderId)}?fields=${encodeURIComponent('id,name,mimeType,trashed')}`,
+    { method: 'GET' },
+    { signal, acceptStatuses: [404], errorMessage: 'Could not verify diary folder in Google Drive' },
+  )
+  if (res.status === 404) {
+    await res.body?.cancel()
+    return false
+  }
+  const meta = await res.json() as DriveFileMeta
+  return meta.id === folderId && meta.mimeType === 'application/vnd.google-apps.folder' && !meta.trashed
+}
+
 async function resolveCurrentFolderIdUncached(
   signal?: AbortSignal,
   refresh = false,
@@ -133,22 +147,19 @@ async function resolveCurrentFolderIdUncached(
   const account = accountRequest()
   account.assertCurrent()
 
-  const { data } = await apiFetch<{ folderId?: string | null }>(`${BASE}/folders?current=1`, { signal })
+  const selection = apiFetch<{ folderId?: string | null }>(`${BASE}/folders?current=1`, { signal })
+  // Only use the speculative check if the server confirms the same folder.
+  // A stale folder's error must not trigger recovery for the new selection.
+  const check = existingCached && (refresh || forceVerify)
+    ? Promise.allSettled([verifyFolder(existingCached, signal)])
+    : undefined
+  const { data } = await selection
   let folderId = typeof data?.folderId === 'string' && data.folderId ? data.folderId : null
 
   if (folderId && (refresh || forceVerify)) {
-    const checkRes = await driveFetch(
-      `${DRIVE_FILES_URL}/${encodeURIComponent(folderId)}?fields=${encodeURIComponent('id,name,mimeType,trashed')}`,
-      { method: 'GET' },
-      { signal, acceptStatuses: [404], errorMessage: 'Could not verify diary folder in Google Drive' },
-    )
-    let valid = false
-    if (checkRes.status !== 404) {
-      const meta = await checkRes.json() as DriveFileMeta
-      valid = meta.id === folderId && meta.mimeType === 'application/vnd.google-apps.folder' && !meta.trashed
-    } else {
-      await checkRes.body?.cancel()
-    }
+    const result = check && existingCached === folderId ? (await check)[0] : undefined
+    if (result?.status === 'rejected') throw result.reason
+    const valid = result?.value ?? await verifyFolder(folderId, signal)
     if (!valid) {
       await apiFetch(`${BASE}/folders`, {
         method: 'POST',
@@ -241,13 +252,14 @@ export async function getDiaryFileMetaDirect(
   date?: string,
   signal?: AbortSignal,
   priority?: RequestPriority,
+  verifiedFolder?: Promise<string>,
 ): Promise<DriveFileMeta> {
   if (!/^[a-zA-Z0-9_-]{10,200}$/.test(fileId)) {
     throw new DriveHttpError(404, 'not_found')
   }
-  const usedCachedFolder = Boolean(getCachedFolderId())
+  const usedCachedFolder = !verifiedFolder && Boolean(getCachedFolderId())
   const [folderId, res] = await Promise.all([
-    resolveCurrentFolderId(signal),
+    verifiedFolder ?? resolveCurrentFolderId(signal),
     driveFetch(
       `${DRIVE_FILES_URL}/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(DIARY_FILE_FIELDS)}`,
       { method: 'GET' },
@@ -306,9 +318,27 @@ export async function findEntryMetaDirect(
 // Conflict handling and ordinary loads must agree on the version of the text.
 export async function readVerifiedEntry(
   initial: DriveFileMeta, date: string, signal?: AbortSignal, priority?: RequestPriority,
-  speculative?: Promise<ArrayBuffer | null>,
+  source?: { speculative?: Promise<ArrayBuffer | null>; baseContent?: string | null },
 ): Promise<LoadedDiaryEntry | null> {
   const account = accountRequest({ signal })
+  const matches = async (bytes: ArrayBuffer, checksum: string) => {
+    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    account.assertCurrent()
+    signal?.throwIfAborted()
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') === checksum.toLowerCase()
+  }
+  const verified = (meta: DriveFileMeta, bytes: ArrayBuffer) => {
+    const copy = { ...meta }
+    delete copy.sha256Checksum
+    return { entry: parseDriveEntry(new TextDecoder().decode(bytes), date), meta: copy }
+  }
+  // A metadata-only version change can leave the original bytes intact.
+  // A local miss (including legacy frontmatter) still gets the full remote read.
+  const { speculative, baseContent } = source ?? {}
+  if (initial.sha256Checksum && baseContent != null) {
+    const bytes = new TextEncoder().encode(baseContent).buffer
+    if (await matches(bytes, initial.sha256Checksum)) return verified(initial, bytes)
+  }
   let meta = initial
   for (let attempt = 0; attempt < 2; attempt++) {
     const checksum = meta.sha256Checksum
@@ -316,17 +346,7 @@ export async function readVerifiedEntry(
       ? await speculative : await readDriveBytes(meta.id, {}, signal, undefined, priority)
     account.assertCurrent()
     if (!rawBody) return null
-    const parse = () => parseDriveEntry(new TextDecoder().decode(rawBody), date)
-    if (checksum) {
-      const digest = await crypto.subtle.digest('SHA-256', rawBody)
-      account.assertCurrent()
-      signal?.throwIfAborted()
-      if (Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') === checksum.toLowerCase()) {
-        const verified = { ...meta }
-        delete verified.sha256Checksum
-        return { entry: parse(), meta: verified }
-      }
-    }
+    if (checksum && await matches(rawBody, checksum)) return verified(meta, rawBody)
     // Without a checksum, bracket a non-speculative read with metadata
     // checks. A changed version always requires another body download.
     const after = await getDiaryFileMetaDirect(meta.id, date, signal, priority).catch(error => {
@@ -335,7 +355,7 @@ export async function readVerifiedEntry(
     })
     account.assertCurrent()
     if (!after) return null
-    if (!checksum && meta.version && after.id === meta.id && after.version === meta.version) return { entry: parse(), meta }
+    if (!checksum && meta.version && after.id === meta.id && after.version === meta.version) return verified(meta, rawBody)
     meta = after
   }
   throw new DriveHttpError(409, 'Diary changed while loading. Please retry.')

@@ -218,7 +218,7 @@ export async function getEntryByDate(date: string, cachedVersion?: string, fileI
 
     const parallel = speculative && meta.sha256Checksum && meta.id === fileId && initialToken === getAccessToken()
     if (!parallel) controller.abort()
-    return await readVerifiedEntry(meta, date, signal, priority, parallel ? speculative : undefined)
+    return await readVerifiedEntry(meta, date, signal, priority, parallel ? { speculative } : undefined)
   } finally {
     controller.abort()
   }

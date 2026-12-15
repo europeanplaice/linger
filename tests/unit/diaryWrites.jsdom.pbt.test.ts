@@ -18,7 +18,7 @@ import { deletionReceipt, WRITE_LEASE_MS, type WriteCommand } from '../../src/li
 import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
 import { driveChecksum } from '../helpers/driveChecksum'
-import { pbtParams } from './_helpers/pbt'
+import { diaryTextArb, pbtParams } from './_helpers/pbt'
 
 const OWNER = 'pbt-writes@example.com'
 const DATE = '2026-06-20'
@@ -271,6 +271,31 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
     setActiveAccount(null)
   })
 
+  it('skips only the body read for a byte-identical base and still checks the version before writing', async () => {
+    await fc.assert(fc.asyncProperty(diaryTextArb, fc.boolean(), async (text, changed) => {
+      const baseContent = '日記:' + text
+      clearCachedFolderId()
+      const backend = createFakeBackend()
+      const fetch = vi.fn(backend.fetchImpl)
+      vi.stubGlobal('fetch', fetch)
+      const content = baseContent + ' new'
+      backend.remoteEdit(baseContent)
+      const fileId = backend.getDrive()!.id
+      backend.remoteEdit(changed ? baseContent + ' remote' : baseContent)
+      const save = saveEntry(DATE, { date: DATE, content }, { fileId, baseVersion: '1', baseContent })
+      if (changed) {
+        await expect(save).rejects.toBeInstanceOf(SaveConflictError)
+        expect(backend.getDrive()?.content).toBe(baseContent + ' remote')
+      } else {
+        await save
+        expect(backend.getDrive()?.content).toBe(content)
+      }
+      const urls = fetch.mock.calls.map(([url]) => String(url))
+      expect(urls.filter(url => url.includes('alt=media'))).toHaveLength(changed ? 1 : 0)
+      expect(urls.filter(url => url.includes('/files/' + fileId + '?fields='))).toHaveLength(changed ? 1 : 2)
+    }), pbtParams())
+  })
+
   it('preserves Drive safety invariants across arbitrary save, interrupted delete, remote edit, recover, and keep sequences', async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 14 }), async (ops) => {
@@ -284,7 +309,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
         let clientView: { id: string; version: string; content: string } | null = null
         let pendingReviews: DeletionReview[] = []
         let pendingUnsettledUpload = false
-        let pendingUnsettledTrash = false
+        let pendingTrashId: string | undefined
 
         for (const op of ops) {
           if (op.kind === 'remoteEdit') {
@@ -306,7 +331,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
               })
               clientView = { id: meta.id, version: meta.version!, content: op.content }
               pendingUnsettledUpload = false
-              pendingUnsettledTrash = false
+              pendingTrashId = undefined
               pendingReviews = []
               expect(backend.getDrive()).toEqual({ id: meta.id, version: Number(meta.version), content: op.content })
             } catch (err) {
@@ -314,7 +339,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
                 expect(err.remote?.entry.content ?? null).toBe(driveBefore?.content ?? null)
               } else {
                 expect(err).toBeInstanceOf(Error)
-                if (op.fault === 'dropAfterPut' && !pendingUnsettledUpload && !pendingUnsettledTrash) {
+                if (op.fault === 'dropAfterPut' && !pendingUnsettledUpload && !pendingTrashId) {
                   if (backend.getCoord().lock?.pending) pendingUnsettledUpload = true
                 }
               }
@@ -326,12 +351,20 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
             if (!target) continue
             backend.setDeleteDropNetwork(true)
             const driveBefore = backend.getDrive()
-            const hadLockBefore = Boolean(backend.getCoord().lock?.pending)
+            const pendingBefore = backend.getCoord().lock?.pending
             try {
               await deleteEntry(DATE, undefined, { fileId: target.id, baseVersion: String(target.version) })
             } catch (err) {
-              expect(err).toBeInstanceOf(TypeError)
-              if (!hadLockBefore && backend.getCoord().lock?.pending) pendingUnsettledTrash = true
+              if (err instanceof DeletionReviewRequired) {
+                // An interrupted delete followed by an external edit stops before the network fault.
+                expect(pendingBefore).toBeTruthy()
+                expect(err.review).toMatchObject({ fileId: target.id, version: String(target.version), pending: pendingBefore })
+                expect(backend.getCoord().lock?.pending).toBe(pendingBefore)
+              } else {
+                expect(err).toBeInstanceOf(TypeError)
+                expect(backend.getCoord().lock?.pending).toBeTruthy()
+                pendingTrashId = target.id
+              }
             } finally {
               backend.setDeleteDropNetwork(false)
             }
@@ -349,7 +382,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
               expect(backend.getDrive()).toBeNull()
               expect(backend.getCoord().lock).toBeNull()
               clientView = null
-              pendingUnsettledTrash = false
+              pendingTrashId = undefined
               pendingReviews = []
             } catch (err) {
               // Must fail safely with 409/DeletionReviewRequired without deleting a newer/changed remote entry.
@@ -365,13 +398,15 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
               pendingUnsettledUpload = false
               expect(backend.getCoord().lock).toBeNull()
             }
-            if (pendingUnsettledTrash && driveBefore) {
+            if (pendingTrashId && driveBefore?.id === pendingTrashId) {
               // Unresolved trash with intact/newer Drive entry must surface a review, never clear silently.
               expect(res.reviews.length).toBe(1)
               expect(res.reviews[0].fileId).toBe(driveBefore.id)
               expect(res.reviews[0].version).toBe(String(driveBefore.version))
-            } else if (pendingUnsettledTrash && !driveBefore) {
-              pendingUnsettledTrash = false
+            } else if (pendingTrashId) {
+              // A replacement file for the same date is not the interrupted delete target.
+              expect(res.reviews).toHaveLength(0)
+              pendingTrashId = undefined
               expect(backend.getCoord().lock).toBeNull()
             }
             const coordGen = backend.getCoord().keep?.generation
@@ -390,7 +425,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
               expect(backend.getCoord().lock).toBeNull()
               expect(backend.getCoord().keep?.generation).toBe(genBefore + 1)
               expect(await getKnownDeletionGeneration(DATE)).toBeGreaterThanOrEqual(genBefore + 1)
-              pendingUnsettledTrash = false
+              pendingTrashId = undefined
               pendingReviews = []
             } catch (err) {
               expect(err instanceof DriveHttpError || err instanceof DeletionReviewRequired).toBe(true)
