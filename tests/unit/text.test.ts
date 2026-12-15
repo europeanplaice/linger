@@ -1,7 +1,18 @@
 import { describe, it, expect } from 'vitest'
 import { excerpt } from '../../src/utils/text'
+import fc from 'fast-check'
 
 describe('excerpt', () => {
+  it('does not split a surrogate pair at the truncation boundary', () => {
+    fc.assert(fc.property(
+      fc.integer({ min: 2, max: 200 }),
+      fc.constantFrom('😀', '🐈', '𠮷'),
+      (max, character) => {
+        const prefix = 'a'.repeat(max - 2)
+        expect(excerpt(`${prefix}${character}bb`, max)).toBe(`${prefix}…`)
+      },
+    ))
+  })
   it('returns short content unchanged', () => {
     expect(excerpt('Hello world')).toBe('Hello world')
   })
