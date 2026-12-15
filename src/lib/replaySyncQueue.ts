@@ -17,12 +17,14 @@ interface ReplayOptions {
   onReview?: (review: DeletionReview) => void
 }
 
+class LegacySaveConflict extends Error {}
+
 // Never acknowledge legacy text until it is safe in a draft for review.
 async function recoverLegacySave(item: QueueItem, owner: string | null, signal: AbortSignal) {
   if (typeof item.content !== 'string' || !owner) throw new Error('Legacy queued save cannot be recovered')
   const existing = await getDraft(item.date, owner)
   signal.throwIfAborted()
-  if (existing && existing.content !== item.content) throw new Error('Queued save conflicts with an existing draft')
+  if (existing && existing.content !== item.content) throw new LegacySaveConflict('Queued save conflicts with an existing draft')
   if (!existing) await putDraft({
     owner, date: item.date, content: item.content, baseVersion: item.baseVersion ?? null,
     baseContent: null, savedAt: item.timestamp, conflicted: true,
@@ -31,14 +33,20 @@ async function recoverLegacySave(item: QueueItem, owner: string | null, signal: 
 
 export async function replaySyncQueue(queue: SyncQueueManager, { owner, signal, onDeleted, onReview }: ReplayOptions) {
   const result = { storageFailed: false, s3Failed: false, expired: false, deletionCancelled: false, s3DeletionCancelled: false }
+  const blockedDates = new Set<string>()
   await queue.process(async item => {
     if (signal.aborted) return false
+    if (blockedDates.has(item.date)) return 'retry'
     if (item.type === 'SAVE') {
       try {
         await recoverLegacySave(item, owner, signal)
         return !signal.aborted
-      } catch {
+      } catch (error) {
         result.storageFailed = true
+        if (error instanceof LegacySaveConflict) {
+          blockedDates.add(item.date)
+          return 'retry'
+        }
         return false
       }
     }

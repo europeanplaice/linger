@@ -75,6 +75,31 @@ describe('SyncQueueManager & replaySyncQueue property tests', () => {
     await new SyncQueueManager(OWNER).clear()
   })
 
+  it('retains conflicting legacy saves and later operations for that date while replaying other dates', async () => {
+    const queue = new SyncQueueManager(OWNER)
+    const date = '2026-05-01'
+    await queue.enqueue({ id: 'a', type: 'SAVE', date, content: 'first', timestamp: 1 })
+    await queue.enqueue({ id: 'b', type: 'SAVE', date, content: 'second', timestamp: 2 })
+    await queue.enqueue({ id: 'c', type: 'REMOVE', date, fileId: 'file', baseVersion: '1', timestamp: 3 })
+    await queue.enqueue({ id: 'd', type: 'SAVE', date: '2026-05-02', content: 'unrelated', timestamp: 4 })
+    const options = { owner: OWNER, signal: new AbortController().signal, onDeleted: vi.fn() }
+
+    for (let i = 0; i < 2; i++) {
+      expect((await replaySyncQueue(queue, options)).storageFailed).toBe(true)
+      expect((await queue.getPending()).map(item => item.id)).toEqual(['b', 'c'])
+      expect((await getDraft(date, OWNER))?.content).toBe('first')
+      expect((await getDraft('2026-05-02', OWNER))?.content).toBe('unrelated')
+      expect(mockDeleteEntry).not.toHaveBeenCalled()
+    }
+
+    await deleteDraft(date, OWNER)
+    mockDeleteEntry.mockResolvedValue(undefined)
+    expect((await replaySyncQueue(queue, options)).storageFailed).toBe(false)
+    expect((await getDraft(date, OWNER))?.content).toBe('second')
+    expect(mockDeleteEntry).toHaveBeenCalledOnce()
+    expect(await queue.getPending()).toEqual([])
+  })
+
   it('maintains deterministic ordering and never loses paused or retried items across arbitrary sequences', async () => {
     const actionArb: fc.Arbitrary<QueueAction> = fc.oneof(
       queueItemArb.map(item => ({ kind: 'enqueue' as const, item })),
