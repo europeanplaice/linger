@@ -17,6 +17,24 @@ const docArb: fc.Arbitrary<TfIdfDoc> = fc.record({
 })
 
 describe('tfidf property tests', () => {
+  it('keeps the original offsets on both sides of a supplementary character', () => {
+    expect(findNormalizedMatchRanges('Ａ😀Z', ['😀', 'z'])).toEqual([
+      { start: 1, end: 3, termIdx: 0 },
+      { start: 3, end: 4, termIdx: 1 },
+    ])
+    expect(findNormalizedMatchRanges('A😀Z', ['\uDE00', 'z'])).toEqual([
+      { start: 1, end: 3, termIdx: 0 },
+      { start: 3, end: 4, termIdx: 1 },
+    ])
+  })
+
+  it('maps normalization changes even when the total UTF-16 length stays the same', () => {
+    expect(findNormalizedMatchRanges('か\u3099ﬀx', ['が', 'ff'])).toEqual([
+      { start: 0, end: 2, termIdx: 0 },
+      { start: 2, end: 3, termIdx: 1 },
+    ])
+  })
+
   it('maps matches after composed characters back to the original text', () => {
     fc.assert(fc.property(fc.constantFrom('x', 'y', 'z'), suffix => {
       const text = `か\u3099${suffix}`

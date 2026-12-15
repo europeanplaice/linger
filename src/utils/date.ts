@@ -1,10 +1,12 @@
 import type { MilestoneProximity } from '../types'
 
 export const DEFAULT_DATE_LOCALE = 'en-US'
+export const MIN_DIARY_YEAR = 1
+export const MAX_DIARY_YEAR = 9999
 
 export function todayYmd(): string {
   const d = new Date()
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return ymd(d.getFullYear(), d.getMonth() + 1, d.getDate())
 }
 
 export function dateFromHash(): string | null {
@@ -33,18 +35,20 @@ function civilDate(y: number, m: number, d: number): Date {
 }
 
 export function shiftDate(date: string, days: number): string {
-  const parts = parseYmd(date)
-  const fallback = parseYmd(todayYmd())!
-  const p = parts ?? fallback
+  const p = parseYmd(date) ?? parseYmd(todayYmd())!
   const d = civilDate(p.y, p.m, p.d)
   d.setUTCDate(d.getUTCDate() + days)
-  return ymd(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate())
+  const year = d.getUTCFullYear()
+  if (year < MIN_DIARY_YEAR) return ymd(MIN_DIARY_YEAR, 1, 1)
+  if (year > MAX_DIARY_YEAR) return ymd(MAX_DIARY_YEAR, 12, 31)
+  return ymd(year, d.getUTCMonth() + 1, d.getUTCDate())
 }
 
 export function parseYmd(s: string): { y: number; m: number; d: number } | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
   if (!match) return null
   const y = Number(match[1])
+  if (y < MIN_DIARY_YEAR) return null
   const m = Number(match[2])
   const d = Number(match[3])
   const date = civilDate(y, m, d)

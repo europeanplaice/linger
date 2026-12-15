@@ -1,8 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { todayYmd, yesterdayYmd, ymd, parseYmd, dateFromYmd, weekdayLabel, diaryDateLabel, diaryDateParts, daysInMonth, addMonths, formatRevisionTime, sameMonthDayInPastYears, nearestEntryWithin, nearestWithDistance, consecutiveWeekStreak, consecutiveMonthStreak, milestonesNearEntry, findAdjacentEntryDate, findAdjacentEntryDates } from '../../src/utils/date'
+import { todayYmd, yesterdayYmd, ymd, parseYmd, shiftDate, dateFromYmd, weekdayLabel, diaryDateLabel, diaryDateParts, daysInMonth, addMonths, formatRevisionTime, sameMonthDayInPastYears, nearestEntryWithin, nearestWithDistance, consecutiveWeekStreak, consecutiveMonthStreak, milestonesNearEntry, findAdjacentEntryDate, findAdjacentEntryDates } from '../../src/utils/date'
 
 describe('date utils', () => {
+  it('keeps date shifts within the supported four-digit calendar', () => {
+    expect(parseYmd('0000-12-31')).toBeNull()
+    expect(shiftDate('0001-01-01', -1)).toBe('0001-01-01')
+    expect(shiftDate('9999-12-31', 1)).toBe('9999-12-31')
+    expect(shiftDate('0099-12-31', 1)).toBe('0100-01-01')
+  })
+
   it('handles civil dates independently of the local timezone', () => {
     const moduleUrl = new URL('../../src/utils/date.ts', import.meta.url).href
     const script = `

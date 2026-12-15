@@ -39,7 +39,7 @@ import { SearchBar } from './SearchBar'
 import type { SearchBarHandle } from './SearchBar'
 import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal, loadRecollectionJourney } from './lazy'
 import { AppIcon } from './AppIcon'
-import { dateFromHash, initialDiaryDate, todayYmd, shiftDate, findAdjacentEntryDate } from '../utils/date'
+import { dateFromHash, initialDiaryDate, todayYmd, shiftDate, findAdjacentEntryDate, ymd } from '../utils/date'
 import { recollectionDatesToPrefetch, recollectionRandomCandidates } from '../utils/recollectionDates'
 import { recollectionHint } from '../utils/recollectionHint'
 import { weightedOrder } from '../utils/serendipityWeights'
@@ -690,7 +690,7 @@ export function AuthenticatedApp({
   const prefetchMonth = useCallback((year: number, month: number) => {
     displayedMonthRef.current = { year, month }
     if (monthPrefetchTimerRef.current) clearTimeout(monthPrefetchTimerRef.current)
-    const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`
+    const prefix = ymd(year, month + 1, 1).slice(0, 8)
     monthPrefetchTimerRef.current = setTimeout(() => {
       const monthDates = diaryDatesRef.current.filter(d => d.startsWith(prefix))
       if (monthDates.length > 0) diaryPrefetchRef.current(monthDates, 3).catch(() => {})

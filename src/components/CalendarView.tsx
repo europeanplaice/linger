@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useState, useRef, useMemo, type CSSProper
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ChevronDown } from 'lucide-react'
 
-import { todayYmd, ymd, daysInMonth as daysInMonthUtil, parseYmd } from '../utils/date'
+import { todayYmd, ymd, daysInMonth as daysInMonthUtil, parseYmd, dateFromYmd, MIN_DIARY_YEAR, MAX_DIARY_YEAR } from '../utils/date'
 import { useI18n } from '../i18n'
 import { useHolidays } from '../hooks/useHolidays'
 import { useLatestRef } from '../hooks/useEvent'
@@ -175,7 +175,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
                   transition={{ duration: 0.13, ease: 'easeOut' }}
                 >
                   {pageYears.map(y => {
-                    const hasEntry = entryYears.has(String(y))
+                    const hasEntry = entryYears.has(ymd(y, 1, 1).slice(0, 4))
                     return (
                       <button
                         key={y}
@@ -201,8 +201,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
                   transition={{ duration: 0.13, ease: 'easeOut' }}
                 >
                   {months.map((name, i) => {
-                    const mm = String(i + 1).padStart(2, '0')
-                    const hasEntry = entryMonths.has(`${pickerYear}-${mm}`)
+                    const hasEntry = entryMonths.has(ymd(pickerYear, i + 1, 1).slice(0, 7))
                     return (
                       <button
                         key={name}
@@ -266,7 +265,7 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
 
   const todayParsed = parseYmd(todayStr)
   const selectedParsed = parseYmd(selectedDate)
-  const todayYear = todayParsed?.y ?? 0
+  const todayYear = todayParsed?.y ?? MIN_DIARY_YEAR
   const [year, setYear] = useState(selectedParsed?.y ?? todayYear)
   const [month, setMonth] = useState((selectedParsed?.m ?? todayParsed?.m ?? 1) - 1)
   const yearMonthRef = useLatestRef({ year, month })
@@ -314,8 +313,10 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
     return map
   }, [milestones, month, year])
 
-  const firstDay = new Date(year, month, 1).getDay()
+  const firstDay = dateFromYmd(ymd(year, month + 1, 1))!.getUTCDay()
   const daysInMonth = daysInMonthUtil(year, month + 1)
+  const atFirstMonth = year === MIN_DIARY_YEAR && month === 0
+  const atLastMonth = year === MAX_DIARY_YEAR && month === 11
   const entryDates = [...dates]
     .filter(date => parseYmd(date))
     .sort((a, b) => a.localeCompare(b))
@@ -323,8 +324,8 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
     const entryYears = entryDates
       .map(date => parseYmd(date)?.y)
       .filter((entryYear): entryYear is number => entryYear !== undefined)
-    const minYear = Math.min(todayYear - 100, selectedParsed?.y ?? todayYear, ...entryYears)
-    const maxYear = Math.max(todayYear + 10, selectedParsed?.y ?? todayYear, ...entryYears)
+    const minYear = Math.max(MIN_DIARY_YEAR, Math.min(todayYear - 100, selectedParsed?.y ?? todayYear, ...entryYears))
+    const maxYear = Math.min(MAX_DIARY_YEAR, Math.max(todayYear + 10, selectedParsed?.y ?? todayYear, ...entryYears))
 
     return Array.from({ length: maxYear - minYear + 1 }, (_, index) => minYear + index)
   })()
@@ -336,13 +337,15 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
   }, [dates])
 
   const prev = useCallback(() => {
-    const { month: curM } = yearMonthRef.current
+    const { year: curY, month: curM } = yearMonthRef.current
+    if (curY === MIN_DIARY_YEAR && curM === 0) return
     directionRef.current = -1
     if (curM === 0) { setYear(y => y - 1); setMonth(11) }
     else setMonth(m => m - 1)
   }, [])
   const next = useCallback(() => {
-    const { month: curM } = yearMonthRef.current
+    const { year: curY, month: curM } = yearMonthRef.current
+    if (curY === MAX_DIARY_YEAR && curM === 11) return
     directionRef.current = 1
     if (curM === 11) { setYear(y => y + 1); setMonth(0) }
     else setMonth(m => m + 1)
@@ -441,7 +444,7 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
   return (
     <div className="calendar" onKeyDown={handleCalendarKeyDown}>
       <div className="calendar-nav" ref={navRef}>
-        <button type="button" onClick={() => { haptics.tap(); prev() }} aria-label={t.calendar.previousMonth}>‹</button>
+        <button type="button" disabled={atFirstMonth} onClick={() => { haptics.tap(); prev() }} aria-label={t.calendar.previousMonth}>‹</button>
         <div className="calendar-title">
           <MonthYearPicker
             year={year}
@@ -458,7 +461,7 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
             }}
           />
         </div>
-        <button type="button" onClick={() => { haptics.tap(); next() }} aria-label={t.calendar.nextMonth}>›</button>
+        <button type="button" disabled={atLastMonth} onClick={() => { haptics.tap(); next() }} aria-label={t.calendar.nextMonth}>›</button>
       </div>
       <div className="calendar-today-row">
         <button type="button" className="today-btn" onClick={goToToday}>{t.common.today}</button>
@@ -534,13 +537,14 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
       </div>
       {swipePeek && (() => {
         const isPrev = swipePeek.direction === 'right'
+        if (isPrev ? atFirstMonth : atLastMonth) return null
         const targetYear = isPrev ? (month === 0 ? year - 1 : year) : (month === 11 ? year + 1 : year)
         const targetMonth = isPrev ? (month === 0 ? 11 : month - 1) : (month === 11 ? 0 : month + 1)
         const shortMonth = (t.calendar.months.at(targetMonth) ?? '').slice(0, 3)
         const targetLabel = targetYear !== year
           ? (language === 'ja' ? `${targetYear}年${shortMonth}` : `${shortMonth} ${targetYear}`)
           : shortMonth
-        const targetYm = `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}`
+        const targetYm = ymd(targetYear, targetMonth + 1, 1).slice(0, 7)
         const hasEntry = entryMonths.has(targetYm)
         return (
           <div

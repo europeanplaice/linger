@@ -401,6 +401,30 @@ export interface MatchRange {
   termIdx: number
 }
 
+function splitsSurrogatePair(text: string, index: number): boolean {
+  return /[\uD800-\uDBFF]/.test(text[index - 1]) && /[\uDC00-\uDFFF]/.test(text[index])
+}
+
+function originalOffsetMaps(text: string, nfkc: string) {
+  const chars = [...text]
+  const offsets = [0]
+  for (const char of chars) offsets.push(offsets[offsets.length - 1] + char.length)
+  const sourceSpans = nfkc === text
+    ? chars.map((_, i): [number, number] => [i, i + 1])
+    : normalizationSpans(chars, nfkc)
+  const starts: number[] = []
+  const ends: number[] = []
+  let index = 0
+  for (const char of nfkc) {
+    const [start, end] = sourceSpans[index++]
+    for (let j = 0; j < char.toLowerCase().length; j++) {
+      starts.push(offsets[start])
+      ends.push(offsets[end])
+    }
+  }
+  return { starts, ends }
+}
+
 /**
  * Finds all NFKC-normalized, case-insensitive occurrences of `terms` in `text`,
  * returning non-overlapping ranges mapped back to `text`'s original UTF-16 indices.
@@ -413,33 +437,25 @@ export function findNormalizedMatchRanges(text: string, terms: string[]): MatchR
 
   const nfkc = text.normalize('NFKC')
   const normText = nfkc.toLowerCase()
-  const chars = [...text]
-  const offsets = [0]
-  for (const char of chars) offsets.push(offsets[offsets.length - 1] + char.length)
-  const sourceSpans = nfkc === text
-    ? chars.map((_, i): [number, number] => [i, i + 1])
-    : normalizationSpans(chars, nfkc)
-  const origStartMap: number[] = []
-  const origEndMap: number[] = []
-  let index = 0
-  for (const char of nfkc) {
-    const [start, end] = sourceSpans[index++]
-    for (let j = 0; j < char.toLowerCase().length; j++) {
-      origStartMap.push(offsets[start])
-      origEndMap.push(offsets[end])
-    }
-  }
+  // Default lowercasing can expand a code point but never shortens its UTF-16 width.
+  const offsets = nfkc === text && normText.length === text.length
+    ? null
+    : originalOffsetMaps(text, nfkc)
 
   const rawRanges: MatchRange[] = []
   for (const { norm, termIdx } of normTerms) {
     let pos = 0
     while ((pos = normText.indexOf(norm, pos)) !== -1) {
       const endPos = pos + norm.length
-      let start = text.length
-      let end = 0
-      for (let i = pos; i < endPos; i++) {
-        start = Math.min(start, origStartMap[i])
-        end = Math.max(end, origEndMap[i])
+      let start = splitsSurrogatePair(normText, pos) ? pos - 1 : pos
+      let end = splitsSurrogatePair(normText, endPos) ? endPos + 1 : endPos
+      if (offsets) {
+        start = offsets.starts[pos]
+        end = offsets.ends[pos]
+        for (let i = pos + 1; i < endPos; i++) {
+          start = Math.min(start, offsets.starts[i])
+          end = Math.max(end, offsets.ends[i])
+        }
       }
       rawRanges.push({ start, end, termIdx })
       pos = endPos
@@ -472,8 +488,8 @@ export function findNormalizedMatchRanges(text: string, terms: string[]): MatchR
 export function extractBestSnippet(content: string, queryTerms: string[], maxLen = 120): string {
   const sliceSnippet = (start: number) => {
     let end = Math.min(content.length, start + maxLen)
-    if (start > 0 && /[\uDC00-\uDFFF]/.test(content[start]) && /[\uD800-\uDBFF]/.test(content[start - 1])) start++
-    if (end > 0 && end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1]) && /[\uDC00-\uDFFF]/.test(content[end])) end--
+    if (splitsSurrogatePair(content, start)) start++
+    if (splitsSurrogatePair(content, end)) end--
     return content.slice(start, Math.max(start, end)).replace(/\n/g, ' ')
   }
   const ranges = findNormalizedMatchRanges(content, queryTerms)
