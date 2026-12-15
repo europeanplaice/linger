@@ -1,7 +1,31 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import { todayYmd, yesterdayYmd, ymd, parseYmd, dateFromYmd, weekdayLabel, diaryDateLabel, diaryDateParts, daysInMonth, addMonths, formatRevisionTime, sameMonthDayInPastYears, nearestEntryWithin, nearestWithDistance, consecutiveWeekStreak, consecutiveMonthStreak, milestonesNearEntry, findAdjacentEntryDate, findAdjacentEntryDates } from '../../src/utils/date'
 
 describe('date utils', () => {
+  it('handles civil dates independently of the local timezone', () => {
+    const moduleUrl = new URL('../../src/utils/date.ts', import.meta.url).href
+    const script = `
+      import { parseYmd, shiftDate, nearestWithDistance, diaryDateLabel } from ${JSON.stringify(moduleUrl)}
+      console.log(JSON.stringify({
+        parsed: parseYmd('2011-12-30'),
+        next: shiftDate('2011-12-29', 1),
+        nearest: nearestWithDistance(['2011-12-31'], '2011-12-29', 3),
+        label: diaryDateLabel('2011-12-30', true, 'long', 'en-US'),
+      }))
+    `
+    const run = (tz: string) => execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8', env: { ...process.env, TZ: tz },
+    })
+    const utc = JSON.parse(run('UTC'))
+    expect(JSON.parse(run('Pacific/Apia'))).toEqual(utc)
+    expect(utc).toEqual({
+      parsed: { y: 2011, m: 12, d: 30 },
+      next: '2011-12-30',
+      nearest: { date: '2011-12-31', distance: 2 },
+      label: 'December 30, 2011',
+    })
+  })
   describe('todayYmd', () => {
     it('returns date string in YYYY-MM-DD format', () => {
       const result = todayYmd()
@@ -99,9 +123,9 @@ describe('date utils', () => {
     it('creates Date object for valid date', () => {
       const d = dateFromYmd('2026-05-15')
       expect(d).toBeInstanceOf(Date)
-      expect(d?.getFullYear()).toBe(2026)
-      expect(d?.getMonth()).toBe(4) // 0-indexed
-      expect(d?.getDate()).toBe(15)
+      expect(d?.getUTCFullYear()).toBe(2026)
+      expect(d?.getUTCMonth()).toBe(4) // 0-indexed
+      expect(d?.getUTCDate()).toBe(15)
     })
 
     it('returns null for invalid date string', () => {

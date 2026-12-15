@@ -5,12 +5,14 @@ import {
   consecutiveMonthStreak,
   consecutiveWeekStreak,
   daysInMonth,
+  diaryDateLabel,
   findAdjacentEntryDate,
   findAdjacentEntryDates,
   nearestWithDistance,
   parseYmd,
   shiftDate,
   ymd,
+  weekdayLabel,
 } from '../../src/utils/date'
 
 const validDatePartsArb = fc.integer({ min: 1970, max: 2100 }).chain(year =>
@@ -22,6 +24,15 @@ const validDatePartsArb = fc.integer({ min: 1970, max: 2100 }).chain(year =>
 const validYmdArb = validDatePartsArb.map(({ year, month, day }) => ymd(year, month, day))
 
 describe('date utils property tests', () => {
+  it('handles the skipped local date at the 2011 Samoa date-line change as a civil date', () => {
+    expect(parseYmd('2011-12-30')).toEqual({ y: 2011, m: 12, d: 30 })
+    expect(shiftDate('2011-12-29', 1)).toBe('2011-12-30')
+    expect(shiftDate('2011-12-31', -1)).toBe('2011-12-30')
+    expect(nearestWithDistance(['2011-12-31'], '2011-12-29', 3)).toEqual({ date: '2011-12-31', distance: 2 })
+    expect(weekdayLabel('2011-12-30', 'en-US')).toBe('Fri')
+    expect(diaryDateLabel('2011-12-30', true, 'long', 'en-US')).toContain('December 30')
+    expect(consecutiveWeekStreak(['2011-12-23', '2011-12-30'])).toBe(2)
+  })
   it('parseYmd(ymd(y, m, d)) round-trips for all valid dates', () => {
     fc.assert(
       fc.property(validDatePartsArb, ({ year, month, day }) => {

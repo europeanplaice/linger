@@ -6,6 +6,7 @@ import {
   daysInMonth,
   sameMonthDayInPastYears,
   nearestEntryWithin,
+  shiftDate,
 } from './date'
 
 export type PeriodicKind = 'week' | 'month1' | 'month6' | 'year1' | 'year5' | 'year10' | 'year20'
@@ -79,11 +80,7 @@ export function buildPeriodicSpecs(dates: string[], today = todayYmd()): Periodi
   const ref = parseYmd(today)
   if (!ref) return []
 
-  const shiftDays = (days: number) => {
-    const d = new Date(ref.y, ref.m - 1, ref.d)
-    d.setDate(d.getDate() - days)
-    return ymd(d.getFullYear(), d.getMonth() + 1, d.getDate())
-  }
+  const shiftDays = (days: number) => shiftDate(today, -days)
   const shiftMonths = (months: number) => {
     const { year, month } = addMonths(ref.y, ref.m, -months)
     const day = Math.min(ref.d, daysInMonth(year, month))

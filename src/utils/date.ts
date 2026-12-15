@@ -18,20 +18,27 @@ export function initialDiaryDate(): string {
 }
 
 export function yesterdayYmd(): string {
-  const d = new Date()
-  d.setDate(d.getDate() - 1)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  return shiftDate(todayYmd(), -1)
 }
 
 export function ymd(year: number, month1to12: number, day: number): string {
-  return `${year}-${String(month1to12).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  return `${String(year).padStart(4, '0')}-${String(month1to12).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+function civilDate(y: number, m: number, d: number): Date {
+  const date = new Date(0)
+  date.setUTCHours(0, 0, 0, 0)
+  date.setUTCFullYear(y, m - 1, d)
+  return date
 }
 
 export function shiftDate(date: string, days: number): string {
   const parts = parseYmd(date)
-  const d = parts ? new Date(parts.y, parts.m - 1, parts.d) : new Date()
-  d.setDate(d.getDate() + days)
-  return ymd(d.getFullYear(), d.getMonth() + 1, d.getDate())
+  const fallback = parseYmd(todayYmd())!
+  const p = parts ?? fallback
+  const d = civilDate(p.y, p.m, p.d)
+  d.setUTCDate(d.getUTCDate() + days)
+  return ymd(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate())
 }
 
 export function parseYmd(s: string): { y: number; m: number; d: number } | null {
@@ -40,22 +47,22 @@ export function parseYmd(s: string): { y: number; m: number; d: number } | null 
   const y = Number(match[1])
   const m = Number(match[2])
   const d = Number(match[3])
-  // Validate: create local date and verify components match (rejects 2026-02-30 etc.)
-  const date = new Date(y, m - 1, d)
-  if (date.getFullYear() !== y || date.getMonth() !== m - 1 || date.getDate() !== d) return null
+  const date = civilDate(y, m, d)
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) return null
   return { y, m, d }
 }
 
+/** Represent a civil date at midnight UTC; use UTC getters when inspecting it. */
 export function dateFromYmd(s: string): Date | null {
   const parts = parseYmd(s)
-  return parts ? new Date(parts.y, parts.m - 1, parts.d) : null
+  return parts ? civilDate(parts.y, parts.m, parts.d) : null
 }
 
 export function weekdayLabel(date: string, locale = DEFAULT_DATE_LOCALE): string {
   const d = dateFromYmd(date)
   if (!d) return ''
 
-  return d.toLocaleDateString(locale, { weekday: 'short' })
+  return d.toLocaleDateString(locale, { weekday: 'short', timeZone: 'UTC' })
 }
 
 function isSameYear(a: Date, b: Date): boolean {
@@ -77,12 +84,12 @@ export function diaryDateParts(date: string, locale = DEFAULT_DATE_LOCALE, omitC
   const d = dateFromYmd(date)
   if (!d) return { year: null, monthDay: date, yearFirst: false }
 
-  const monthDay = new Intl.DateTimeFormat(locale, { month: 'long', day: 'numeric' }).format(d)
-  const showYear = !(omitCurrentYear && isSameYear(d, new Date()))
+  const monthDay = new Intl.DateTimeFormat(locale, { month: 'long', day: 'numeric', timeZone: 'UTC' }).format(d)
+  const showYear = !(omitCurrentYear && d.getUTCFullYear() === new Date().getFullYear())
   if (!showYear) return { year: null, monthDay, yearFirst: false }
 
-  const year = new Intl.DateTimeFormat(locale, { year: 'numeric' }).format(d)
-  const parts = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', day: 'numeric' }).formatToParts(d)
+  const year = new Intl.DateTimeFormat(locale, { year: 'numeric', timeZone: 'UTC' }).format(d)
+  const parts = new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }).formatToParts(d)
   const yi = parts.findIndex(p => p.type === 'year')
   const mi = parts.findIndex(p => p.type === 'month')
   return { year, monthDay, yearFirst: yi < mi }
@@ -92,10 +99,11 @@ export function diaryDateLabel(date: string, includeYear = true, month: 'long' |
   const d = dateFromYmd(date)
   if (!d) return date
 
-  const showYear = includeYear && !(omitCurrentYear && isSameYear(d, new Date()))
+  const showYear = includeYear && !(omitCurrentYear && d.getUTCFullYear() === new Date().getFullYear())
   return d.toLocaleDateString(locale, {
     month,
     day: 'numeric',
+    timeZone: 'UTC',
     ...(showYear ? { year: 'numeric' as const } : {}),
     ...(includeWeekday ? { weekday: 'short' as const } : {}),
   })
@@ -155,8 +163,8 @@ export function milestoneProximity(
   const milestone = parseYmd(milestoneDate)
   if (!entry || !milestone) return null
 
-  const entryDay = Date.UTC(entry.y, entry.m - 1, entry.d)
-  const milestoneDay = Date.UTC(milestone.y, milestone.m - 1, milestone.d)
+  const entryDay = civilDate(entry.y, entry.m, entry.d).getTime()
+  const milestoneDay = civilDate(milestone.y, milestone.m, milestone.d).getTime()
   const distance = Math.round((milestoneDay - entryDay) / 86_400_000)
 
   let nthYear: number | undefined
@@ -187,9 +195,9 @@ export function milestonesNearEntry(
 }
 
 function mondayStart(date: Date): Date {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate())
-  const offset = (d.getDay() + 6) % 7 // Monday = 0
-  d.setDate(d.getDate() - offset)
+  const d = new Date(date)
+  const offset = (d.getUTCDay() + 6) % 7 // Monday = 0
+  d.setUTCDate(d.getUTCDate() - offset)
   return d
 }
 
@@ -215,16 +223,16 @@ export function consecutiveWeekStreak(dates: string[]): number {
     const dd = dateFromYmd(d)
     if (!dd) continue
     const m = mondayStart(dd)
-    weekKeys.add(ymd(m.getFullYear(), m.getMonth() + 1, m.getDate()))
+    weekKeys.add(ymd(m.getUTCFullYear(), m.getUTCMonth() + 1, m.getUTCDate()))
   }
 
   const cursor = mondayStart(dateFromYmd(latest)!)
   let streak = 0
   for (;;) {
-    const key = ymd(cursor.getFullYear(), cursor.getMonth() + 1, cursor.getDate())
+    const key = ymd(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, cursor.getUTCDate())
     if (!weekKeys.has(key)) break
     streak += 1
-    cursor.setDate(cursor.getDate() - 7)
+    cursor.setUTCDate(cursor.getUTCDate() - 7)
   }
   return streak
 }
@@ -255,7 +263,7 @@ export function consecutiveMonthStreak(dates: string[]): number {
 }
 
 export function daysInMonth(year: number, month1to12: number): number {
-  return new Date(year, month1to12, 0).getDate()
+  return civilDate(year, month1to12 + 1, 0).getUTCDate()
 }
 
 export function addMonths(year: number, month1to12: number, delta: number): { year: number; month: number } {

@@ -1,4 +1,4 @@
-import { parseYmd } from './date'
+import { dateFromYmd, parseYmd } from './date'
 import type { SeenEntry } from './serendipitySeen'
 
 /**
@@ -22,12 +22,10 @@ export const WEIGHTS = {
 
 /** Whole-day difference between two YYYY-MM-DD dates (a − b), or 0 if unparsable. */
 function dayDiff(a: string, b: string): number {
-  const pa = parseYmd(a)
-  const pb = parseYmd(b)
+  const pa = dateFromYmd(a)
+  const pb = dateFromYmd(b)
   if (!pa || !pb) return 0
-  const ta = Date.UTC(pa.y, pa.m - 1, pa.d)
-  const tb = Date.UTC(pb.y, pb.m - 1, pb.d)
-  return Math.round((ta - tb) / 86_400_000)
+  return (pa.getTime() - pb.getTime()) / 86_400_000
 }
 
 /** Circular day-of-year distance (0–183) on a leap-year calendar, ignoring year. */
