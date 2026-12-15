@@ -392,11 +392,22 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         if (lock && lock.until > Date.now()) return { status: 'busy' }
         if (!lock && (await this.liveLocks()).size >= 32) return { status: 'busy' }
         const lease = crypto.randomUUID()
-        const [hint, keep] = await Promise.all([
-          storage.get<string>(hintKey), storage.get<KeptDeletion>(generationKey),
+        const [hint, keep, folder] = await Promise.all([
+          storage.get<string>(hintKey),
+          storage.get<KeptDeletion>(generationKey),
+          storage.get<string>('folder'),
         ])
         await storage.put(key, { lease, handle, until: Date.now() + WRITE_LEASE_MS, pending: lock?.pending } satisfies Lock)
-        return { status: 'ok', lease, pending: lock?.pending, hint, deletionGeneration: keep?.generation, keptDeletion: keep?.receipt }
+        return {
+          status: 'ok',
+          lease,
+          pending: lock?.pending,
+          hint,
+          folder: folder ?? null,
+          directFinish: true,
+          deletionGeneration: keep?.generation,
+          keptDeletion: keep?.receipt,
+        }
       }
       if (!lock || lock.lease !== command.lease || lock.handle !== handle) return { status: 'stale' }
       if (command.action === 'stage') {

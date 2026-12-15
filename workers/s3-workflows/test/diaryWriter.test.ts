@@ -123,21 +123,28 @@ describe('opaque diary locks', () => {
   })
 
   it('allows direct finish on an active lease without staging, unless expired or keep is set', async () => {
-    const { writer, handle } = await account()
-    const direct = await writer.coordinate(acquire, handle) as { lease: string }
-    expect(await writer.coordinate({ action: 'finish', entryKey, lease: direct.lease, hint: pending, event: pending, keep: true }, handle))
+    const { writer, handle, auth, service } = await account()
+    const beforeClaim = await writer.coordinate(acquire, handle) as { lease: string; folder?: string | null; directFinish?: boolean }
+    expect(beforeClaim.folder).toBeNull()
+    expect(beforeClaim.directFinish).toBe(true)
+    expect(await writer.coordinate({ action: 'finish', entryKey, lease: beforeClaim.lease, hint: pending, event: pending, keep: true }, handle))
       .toEqual({ status: 'stale' })
-    expect(await writer.coordinate({ action: 'finish', entryKey, lease: direct.lease, hint: pending, event: null }, handle))
+    expect(await writer.coordinate({ action: 'finish', entryKey, lease: beforeClaim.lease, hint: pending, event: null }, handle))
       .toEqual({ status: 'ok' })
     expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toEqual({ status: 'ok', hint: pending })
 
-    const expired = await writer.coordinate(acquire, handle) as { lease: string }
+    await service.claimDiaryFolder({ ...auth, folderId: 'folder-abc' })
+    const afterClaim = await writer.coordinate(acquire, handle) as { lease: string; folder?: string | null; directFinish?: boolean }
+    expect(afterClaim.folder).toMatch(/^v1\./)
+    expect(afterClaim.folder).not.toContain('folder-abc')
+    expect(afterClaim.directFinish).toBe(true)
+
     await runInDurableObject(writer, async (_instance: DiaryWriter, state) => {
       const key = 'lock:v3:' + entryKey
       const value = await state.storage.get<object>(key)
       await state.storage.put(key, { ...value, until: 0 })
     })
-    expect(await writer.coordinate({ action: 'finish', entryKey, lease: expired.lease, hint: pending, event: null }, handle))
+    expect(await writer.coordinate({ action: 'finish', entryKey, lease: afterClaim.lease, hint: pending, event: null }, handle))
       .toEqual({ status: 'stale' })
   })
 })

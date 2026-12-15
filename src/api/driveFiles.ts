@@ -33,6 +33,13 @@ function setCachedFolderId(folderId: string | null | undefined): void {
   }
 }
 
+export function syncCachedFolderId(folderId: string): void {
+  const key = folderCacheKey()
+  if (cachedFolder && cachedFolder.key === key && cachedFolder.folderId === folderId) return
+  folderCacheGeneration++
+  cachedFolder = { key, folderId }
+}
+
 export async function getStoredFolderId(signal?: AbortSignal): Promise<string | null> {
   const cached = getCachedFolderId()
   if (cached) return cached
@@ -55,7 +62,7 @@ const pendingFolderResolutions = new Map<string, PendingFolderResolution>()
 // waiters. The underlying work is cancelled only once every waiter has
 // aborted (reference-counted controller), so a lone caller's abort still
 // stops its retries from being resent under a changed session.
-function rejectOnCallerAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+export function rejectOnCallerAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise
   signal.throwIfAborted()
   return new Promise<T>((resolve, reject) => {
@@ -114,7 +121,7 @@ export async function resolveCurrentFolderId(
   }
 }
 
-async function verifyFolder(folderId: string, signal?: AbortSignal): Promise<boolean> {
+export async function verifyFolder(folderId: string, signal?: AbortSignal): Promise<boolean> {
   const res = await driveFetch(
     `${DRIVE_FILES_URL}/${encodeURIComponent(folderId)}?fields=${encodeURIComponent('id,name,mimeType,trashed')}`,
     { method: 'GET' },
@@ -285,15 +292,16 @@ export async function findEntryMetaDirect(
   date: string,
   signal?: AbortSignal,
   priority?: RequestPriority,
+  verifiedFolderId?: string,
 ): Promise<DriveFileMeta | null> {
   const run = async (refresh: boolean): Promise<DriveFileMeta | null> => {
-    const folderId = await resolveCurrentFolderId(signal, refresh, refresh)
+    const folderId = verifiedFolderId ?? await resolveCurrentFolderId(signal, refresh, refresh)
     const q = encodeURIComponent(`'${escapeDriveQueryValue(folderId)}' in parents and trashed=false and (name='diary-${date}.md' or name='diary-${date}.txt')`)
     const fields = encodeURIComponent(`nextPageToken,files(${DIARY_FILE_FIELDS})`)
     const res = await driveFetch(
       `${DRIVE_FILES_URL}?q=${q}&fields=${fields}&pageSize=2`,
       { method: 'GET' },
-      { signal, priority, acceptStatuses: refresh ? [] : [404], errorMessage: 'Could not find diary entry in Google Drive' },
+      { signal, priority, acceptStatuses: (refresh || verifiedFolderId) ? [] : [404], errorMessage: 'Could not find diary entry in Google Drive' },
     )
     if (res.status === 404) {
       await res.body?.cancel()

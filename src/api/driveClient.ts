@@ -26,6 +26,7 @@ export interface DriveFetchOptions {
   signal?: AbortSignal
   priority?: RequestPriority
   retry?: boolean
+  timeoutMs?: number
   acceptStatuses?: number[]
   errorMessage?: string
 }
@@ -46,7 +47,7 @@ export async function driveFetch(url: string, init: RequestInit = {}, options: D
     if (!token) throw new TokenExpiredError()
     const headers = new Headers(init.headers)
     headers.set('Authorization', `Bearer ${token}`)
-    const timeout = AbortSignal.timeout(20_000)
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? 20_000)
     const res = await fetch(target.href, {
       ...init,
       headers,

@@ -254,10 +254,21 @@ test.describe('driveEntries direct & coordinator API', () => {
   const day = '2026-04-29'
   const id = 'entry-12345'
   const current = validMeta(id, day, '3')
-  const lease = () => jsonResponse({ status: 'ok', lease: crypto.randomUUID() })
-  const folder = () => [jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ id: FOLDER_ID, mimeType: 'application/vnd.google-apps.folder' })]
-  const updateChecks = (file: ReturnType<typeof jsonResponse>) => {
-    return [jsonResponse({ folderId: FOLDER_ID }), lease(), file]
+  const sealedFolder = (folderId = FOLDER_ID) => sealVaultValue(vaultKeyHeader()!, 'test-vault', 'diary-writer:folder', folderId)
+  const lease = async (extra: Record<string, unknown> = {}) => jsonResponse({
+    status: 'ok',
+    lease: crypto.randomUUID(),
+    folder: await sealedFolder(),
+    directFinish: true,
+    ...extra,
+  })
+  const legacyLease = () => jsonResponse({ status: 'ok', lease: crypto.randomUUID() })
+  const folderMeta = (folderId = FOLDER_ID, trashed = false) => jsonResponse({
+    id: folderId, mimeType: 'application/vnd.google-apps.folder', trashed,
+  })
+  const folder = () => [jsonResponse({ folderId: FOLDER_ID }), folderMeta()]
+  const updateChecks = async (file: ReturnType<typeof jsonResponse>) => {
+    return [await lease(), file]
   }
   const ok = () => jsonResponse({ status: 'ok' })
   const prepare = (url = uploadUrl) => jsonResponse({}, 200, { Location: url })
@@ -265,7 +276,7 @@ test.describe('driveEntries direct & coordinator API', () => {
   const entry = { date: day, content: '日記' }
 
   test('creates with a pre-generated ID and stages ciphertext before sending text directly', async () => {
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), lease(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
+    fetchMock.mock(await lease(), jsonResponse({ files: [] }), folderMeta(), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
     expect(await saveEntry(day, entry)).toEqual(current)
     const calls = fetchMock.calls
     expect(JSON.parse(String(calls[4].init?.body))).toMatchObject({ id, parents: [FOLDER_ID], name: current.name })
@@ -279,10 +290,11 @@ test.describe('driveEntries direct & coordinator API', () => {
     }
   })
 
-  test('reads metadata during folder lookup and uploads directly via media PATCH', async () => {
+  test('reads metadata during legacy folder lookup and falls back to resumable upload when DO lacks directFinish', async () => {
     const selected = deferred<{ folderId: string }>()
-    fetchMock.mock({ ...jsonResponse({}), json: () => selected.promise }, lease(),
-      jsonResponse(current), jsonResponse(current), ok())
+    const [, verification] = folder()
+    fetchMock.mock(legacyLease(), { ...jsonResponse({}), json: () => selected.promise },
+      jsonResponse(current), verification, prepare(), ok(), jsonResponse(current), ok())
     const saving = saveEntry(day, entry, update)
     try {
       await vi.waitFor(() => expect(fetchMock.calls[2]?.url).toContain('/files/' + id))
@@ -291,41 +303,96 @@ test.describe('driveEntries direct & coordinator API', () => {
       selected.resolve({ folderId: FOLDER_ID })
       await saving
     }
-    expect(fetchMock.calls[2].url).toContain('/files/' + id)
-    expect(fetchMock.calls[3].url).toContain('uploadType=media')
-    expect(fetchMock.calls[3].init?.method).toBe('PATCH')
+    expect(fetchMock.calls[3].url).toContain('/files/' + FOLDER_ID)
+    expect(fetchMock.calls[4].url).toContain('uploadType=resumable')
+    expect(fetchMock.calls[5].init?.body).toContain('"stage"')
   })
 
-  test('runs acquire and metadata check cleanly when folder is cached', async () => {
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }))
-    await resolveCurrentFolderId()
-    fetchMock.mock(lease(), jsonResponse(current), jsonResponse(current), ok())
+  test('uses authoritative folder from acquire and uploads directly via media PATCH in 4 RTTs', async () => {
+    fetchMock.mock(await lease(), jsonResponse(current), jsonResponse(current), ok())
     await expect(saveEntry(day, entry, update)).resolves.toEqual(current)
+    expect(fetchMock.calls).toHaveLength(4)
     expect(fetchMock.calls[0].url).toBe('/api/drive/upload')
     expect(fetchMock.calls[1].url).toContain('/files/' + id)
     expect(fetchMock.calls[2].url).toContain('uploadType=media')
     expect(fetchMock.calls[2].init?.method).toBe('PATCH')
+    expect(fetchMock.calls[3].init?.body).toContain('"finish"')
   })
 
-  test('recovers from a stale cached folder on 404 during media PATCH', async () => {
+  test('supersedes a stale cached folder immediately from acquire without WS notification', async () => {
     fetchMock.mock(jsonResponse({ folderId: 'old-folder' }))
     await resolveCurrentFolderId()
-    const [selection, verification] = folder()
-    const oldMeta = { ...current, parents: ['old-folder'] }
+    fetchMock.mock(await lease(), jsonResponse(current), jsonResponse(current), ok())
+    await expect(saveEntry(day, entry, update)).resolves.toEqual(current)
+    // Authoritative folder from acquire matches current.parents (FOLDER_ID) with zero /api/drive/folders calls.
+    expect(fetchMock.calls.some(c => c.url.includes('/api/drive/folders'))).toBe(false)
+    expect(fetchMock.calls[2].url).toContain('uploadType=media')
+  })
+
+  test('recovers from a trashed folder on create instead of creating inside Trash', async () => {
+    const trashedFolder = 'trashed-folder-1'
     fetchMock.mock(
-      lease(), jsonResponse(oldMeta), jsonResponse({}, 404), ok(),
-      selection, lease(), verification, jsonResponse(current), jsonResponse(current), ok(),
+      await lease({ folder: await sealedFolder(trashedFolder) }),
+      jsonResponse({ files: [] }),
+      folderMeta(trashedFolder, true),
+      ok(), // release before folder recovery
+      jsonResponse({ folderId: trashedFolder }),
+      folderMeta(trashedFolder, true),
+      jsonResponse({ folderId: null }), // invalidate
+      jsonResponse({ files: [] }), // search for existing live folder
+      jsonResponse({ id: FOLDER_ID }), // create new folder
+      jsonResponse({ folderId: FOLDER_ID }), // claim new folder
+      await lease({ folder: await sealedFolder(FOLDER_ID) }),
+      folderMeta(FOLDER_ID, false),
+      jsonResponse({ files: [] }),
+      jsonResponse({ ids: [id] }),
+      prepare(),
+      ok(),
+      jsonResponse(current),
+      ok(),
+    )
+    await expect(saveEntry(day, entry)).resolves.toEqual(current)
+    const createCall = fetchMock.calls.find(c => c.url.includes('uploadType=resumable') && c.init?.method === 'POST')
+    expect(JSON.parse(String(createCall?.init?.body))).toMatchObject({ id, parents: [FOLDER_ID] })
+  })
+
+  test('recovers from a 404 during media PATCH by re-verifying the folder under a fresh lease', async () => {
+    fetchMock.mock(
+      await lease(), jsonResponse(current), jsonResponse({}, 404), ok(),
+      jsonResponse({ folderId: FOLDER_ID }), folderMeta(),
+      await lease(), jsonResponse(current), folderMeta(), jsonResponse(current), ok(),
     )
     await expect(saveEntry(day, entry, update)).resolves.toEqual(current)
     expect(fetchMock.calls[4].url).toBe('/api/drive/folders?current=1')
-    expect(fetchMock.calls[6].url).toContain('/files/' + FOLDER_ID)
-    expect(fetchMock.calls[8].url).toContain('uploadType=media')
+    expect(fetchMock.calls[9].url).toContain('uploadType=media')
+  })
+
+  test('falls back to staged resumable upload and fences stale updates when the lease is near expiry', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const slowMeta = {
+      ...jsonResponse(current),
+      json: async () => {
+        clock.mockReturnValue(now + WRITE_LEASE_MS)
+        return current
+      },
+    }
+    try {
+      fetchMock.mock(await lease(), slowMeta, prepare(), jsonResponse({ status: 'stale' }, 409), ok())
+      setOAuthCredentials({ accessToken: 'test-access-token', idToken: 'test-id', expiresAt: now + 300_000 })
+      await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 409 })
+      expect(fetchMock.calls.some(c => c.url.includes('uploadType=media'))).toBe(false)
+      expect(fetchMock.calls.some(c => c.init?.method === 'PUT')).toBe(false)
+      expect(fetchMock.calls.some(c => String(c.init?.body).includes('"stage"'))).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   test('releases without attempting folder recovery on a metadata conflict', async () => {
-    fetchMock.mock(...updateChecks(jsonResponse({}, 409)), ok())
+    fetchMock.mock(...await updateChecks(jsonResponse({}, 409)), ok())
     await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 409 })
-    expect(fetchMock.calls).toHaveLength(4)
+    expect(fetchMock.calls).toHaveLength(3)
     expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
   })
 
@@ -333,61 +400,67 @@ test.describe('driveEntries direct & coordinator API', () => {
     const vault = diaryCrypto()
     const hint = await vault.seal('hint:' + await vault.entryKey(day), 'old-entry-123')
     fetchMock.mock(
-      jsonResponse({ folderId: FOLDER_ID }),
-      jsonResponse({ status: 'ok', lease: crypto.randomUUID(), hint }),
-      jsonResponse({}, 404), jsonResponse(current), jsonResponse(current), ok(),
+      await lease({ hint }),
+      jsonResponse({}, 404),
+      jsonResponse(current),
+      folderMeta(),
+      jsonResponse(current),
+      ok(),
     )
     await expect(saveEntry(day, entry, update)).resolves.toEqual(current)
-    expect(fetchMock.calls[2].url).toContain('/files/old-entry-123')
-    expect(fetchMock.calls[3].url).toContain('/files/' + id)
+    expect(fetchMock.calls[1].url).toContain('/files/old-entry-123')
+    expect(fetchMock.calls[2].url).toContain('/files/' + id)
     expect(fetchMock.calls[4].url).toContain('uploadType=media')
   })
 
   test('rejects metadata from a different parent even when the file ID matches', async () => {
-    const [selection, verification] = folder()
-    fetchMock.mock(...updateChecks(jsonResponse({ ...current, parents: ['other'] })),
-      selection, verification, jsonResponse({ files: [] }), ok())
+    fetchMock.mock(
+      ...await updateChecks(jsonResponse({ ...current, parents: ['other'] })),
+      jsonResponse({ files: [] }),
+      folderMeta(),
+      ok(),
+    )
     await expect(saveEntry(day, entry, update)).rejects.toBeInstanceOf(SaveConflictError)
     expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(false)
     expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
   })
 
   test('rejects an unexpected session origin and relinquishes the lease', async () => {
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), lease(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare('https://example.org/upload/drive/v3/files?upload_id=x'), ok())
+    fetchMock.mock(await lease(), jsonResponse({ files: [] }), folderMeta(), jsonResponse({ ids: [id] }), prepare('https://example.org/upload/drive/v3/files?upload_id=x'), ok())
     await expect(saveEntry(day, entry)).rejects.toMatchObject({ status: 502 })
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT')).toBe(false)
     expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
   })
 
   test('confirms ambiguous upload results directly with Drive', async () => {
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), lease(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), ok(), textResponse('lost', 503), jsonResponse(current), ok())
+    fetchMock.mock(await lease(), jsonResponse({ files: [] }), folderMeta(), jsonResponse({ ids: [id] }), prepare(), ok(), textResponse('lost', 503), jsonResponse(current), ok())
     await expect(saveEntry(day, entry)).resolves.toEqual(current)
     expect(new Headers(fetchMock.calls[7].init?.headers).get('Content-Range')).toBe('bytes */6')
   })
 
   test.each([true, false])('keeps only small PUTs alive (%s)', async small => {
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), lease(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
+    fetchMock.mock(await lease(), jsonResponse({ files: [] }), folderMeta(), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
     await saveEntry(day, { date: day, content: small ? 'small' : 'x'.repeat(65_000) })
     expect(fetchMock.calls[6].init?.keepalive).toBe(false)
     fetchMock.reset()
     clearFileIdPool()
-    fetchMock.mock(lease(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
+    fetchMock.mock(await lease(), jsonResponse({ files: [] }), folderMeta(), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
     await saveEntry(day, { date: day, content: small ? 'small' : 'x'.repeat(65_000) }, { keepalive: true })
-    expect(fetchMock.calls[5].init?.keepalive).toBe(small)
+    expect(fetchMock.calls[6].init?.keepalive).toBe(small)
   })
 
   test('reports a conflict without sending either text through Pages', async () => {
-    fetchMock.mock(...updateChecks(jsonResponse(current)), textResponse('remote', 200), jsonResponse(current), ok())
+    fetchMock.mock(...await updateChecks(jsonResponse(current)), textResponse('remote', 200), jsonResponse(current), ok())
     await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: 'base text' }))
       .rejects.toMatchObject({ remote: { entry: { date: day, content: 'remote' }, meta: current } })
-    expect(fetchMock.calls[3].url).toContain('?alt=media')
+    expect(fetchMock.calls[2].url).toContain('?alt=media')
     expect(JSON.stringify(fetchMock.calls)).not.toContain('base text')
   })
 
   test('returns the verified version when the body changed between conflict reads', async () => {
     const older = { ...current, sha256Checksum: await driveChecksum('old') }
     const newer = { ...current, version: '4', sha256Checksum: await driveChecksum(entry.content) }
-    fetchMock.mock(...updateChecks(jsonResponse(older)), textResponse(entry.content, 200),
+    fetchMock.mock(...await updateChecks(jsonResponse(older)), textResponse(entry.content, 200),
       jsonResponse(newer), textResponse(entry.content, 200), ok())
     await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2' })).resolves.toMatchObject({ version: '4' })
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT' || c.init?.method === 'PATCH')).toBe(false)
@@ -396,7 +469,7 @@ test.describe('driveEntries direct & coordinator API', () => {
   test('checks the latest version even after a local checksum hit', async () => {
     const base = { ...current, sha256Checksum: await driveChecksum('') }
     const changed = { ...current, version: '4', sha256Checksum: await driveChecksum('remote') }
-    fetchMock.mock(...updateChecks(jsonResponse(base)), jsonResponse(changed), textResponse('remote', 200), ok())
+    fetchMock.mock(...await updateChecks(jsonResponse(base)), jsonResponse(changed), textResponse('remote', 200), ok())
     await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: '' }))
       .rejects.toMatchObject({ remote: { entry: { content: 'remote' }, meta: { version: '4' } } })
     expect(fetchMock.calls.filter(c => c.url.includes('alt=media'))).toHaveLength(1)
@@ -406,25 +479,25 @@ test.describe('driveEntries direct & coordinator API', () => {
   test('downloads and parses legacy bytes when the local text lacks frontmatter', async () => {
     const raw = '---\ndate: ' + day + '\n---\nbase'
     const legacy = { ...current, sha256Checksum: await driveChecksum(raw) }
-    fetchMock.mock(...updateChecks(jsonResponse(legacy)), textResponse(raw, 200),
+    fetchMock.mock(...await updateChecks(jsonResponse(legacy)), textResponse(raw, 200),
       jsonResponse(legacy), jsonResponse({ ...current, version: '4' }), ok())
     await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: 'base' }))
       .resolves.toMatchObject({ version: '4' })
-    expect(fetchMock.calls[3].url).toContain('alt=media')
+    expect(fetchMock.calls[2].url).toContain('alt=media')
   })
 
   test('rebases when the text still matches the base', async () => {
-    fetchMock.mock(...updateChecks(jsonResponse(current)), textResponse('base', 200), jsonResponse(current), jsonResponse(current), jsonResponse({ ...current, version: '4' }), ok())
+    fetchMock.mock(...await updateChecks(jsonResponse(current)), textResponse('base', 200), jsonResponse(current), jsonResponse(current), jsonResponse({ ...current, version: '4' }), ok())
     await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: 'base' })).resolves.toMatchObject({ version: '4' })
   })
 
   test('does not recreate an entry that disappeared', async () => {
-    fetchMock.mock(...updateChecks(jsonResponse({}, 404)), jsonResponse({ files: [] }), ok())
+    fetchMock.mock(...await updateChecks(jsonResponse({}, 404)), jsonResponse({ files: [] }), folderMeta(), ok())
     await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ name: 'SaveConflictError', remote: null })
   })
 
   test('trashes the reviewed ID directly after staging', async () => {
-    fetchMock.mock(lease(), ...folder(), jsonResponse(current), ok(), jsonResponse({ id, trashed: true }), ok())
+    fetchMock.mock(legacyLease(), ...folder(), jsonResponse(current), ok(), jsonResponse({ id, trashed: true }), ok())
     await deleteEntry(day, undefined, update)
     expect(fetchMock.calls[5]).toMatchObject({ url: expect.stringContaining('/files/' + id), init: { method: 'PATCH', body: '{"trashed":true}' } })
   })
@@ -440,7 +513,7 @@ test.describe('driveEntries direct & coordinator API', () => {
       },
     }
     try {
-      fetchMock.mock(lease(), ...folder(), jsonResponse(current), stage, ok())
+      fetchMock.mock(legacyLease(), ...folder(), jsonResponse(current), stage, ok())
       await expect(deleteEntry(day, undefined, update)).rejects.toMatchObject({ status: 503 })
       expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(false)
       expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
@@ -450,7 +523,7 @@ test.describe('driveEntries direct & coordinator API', () => {
   })
 
   test('does not delete a replacement with the same version', async () => {
-    fetchMock.mock(lease(), ...folder(), jsonResponse({}, 404), jsonResponse({ files: [current] }), textResponse('updated', 200), jsonResponse(current), ok())
+    fetchMock.mock(legacyLease(), ...folder(), jsonResponse({}, 404), jsonResponse({ files: [current] }), textResponse('updated', 200), jsonResponse(current), ok())
     await expect(deleteEntry(day, undefined, { ...update, fileId: 'old-file-123' })).rejects.toBeInstanceOf(SaveConflictError)
     expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(false)
   })
@@ -460,17 +533,17 @@ test.describe('driveEntries direct & coordinator API', () => {
     const key = await vault.entryKey(day)
     const pending = await vault.seal('pending:' + key, { date: day, fileId: id, bytes: 6, url: uploadUrl })
     const interrupted = () => jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() })
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), interrupted(), jsonResponse({}, 308), ok(), jsonResponse({}, 308), ok())
+    fetchMock.mock(interrupted(), jsonResponse({}, 308), ok(), jsonResponse({}, 308), ok())
     await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 503 })
-    expect(fetchMock.calls.map(c => c.init?.method ?? 'GET')).toEqual(['GET', 'POST', 'PUT', 'DELETE', 'PUT', 'POST'])
+    expect(fetchMock.calls.map(c => c.init?.method ?? 'GET')).toEqual(['POST', 'PUT', 'DELETE', 'PUT', 'POST'])
     expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
-    fetchMock.mock(interrupted(), jsonResponse({}, 308), ok(), jsonResponse({}, 404), ok(), lease(), jsonResponse(current), jsonResponse(current), ok())
+    fetchMock.mock(interrupted(), jsonResponse({}, 308), ok(), jsonResponse({}, 404), ok(), await lease(), jsonResponse(current), jsonResponse(current), ok())
     await expect(saveEntry(day, entry, update)).resolves.toEqual(current)
     expect(fetchMock.calls[4].init?.body).toContain('finish')
   })
 
   test('does not send text when staging is fenced by another writer', async () => {
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), lease(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), jsonResponse({ status: 'stale' }, 409), ok())
+    fetchMock.mock(await lease(), jsonResponse({ files: [] }), folderMeta(), jsonResponse({ ids: [id] }), prepare(), jsonResponse({ status: 'stale' }, 409), ok())
     await expect(saveEntry(day, entry)).rejects.toMatchObject({ status: 409 })
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT')).toBe(false)
   })
@@ -508,8 +581,8 @@ test.describe('driveEntries direct & coordinator API', () => {
     const vault = diaryCrypto()
     const key = await vault.entryKey(day)
     const pending = await vault.seal('pending:' + key, { date: day, ...update })
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() }),
-      jsonResponse(current), ok())
+    fetchMock.mock(jsonResponse({ status: 'ok', pending, lease: crypto.randomUUID() }),
+      jsonResponse({ folderId: FOLDER_ID }), jsonResponse(current), ok())
     await expect(saveEntry(day, entry, update)).rejects.toMatchObject({ status: 409 })
     expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT' || c.init?.method === 'PATCH')).toBe(false)
@@ -671,14 +744,14 @@ test.describe('driveEntries direct & coordinator API', () => {
     const legacyKey = 'L'.repeat(43)
     const pending = await sealVaultValue(vaultKeyHeader()!, 'test-vault', 'diary-writer:upload:pending:' + legacyKey,
       { date: day, fileId: id, bytes: 6, url: uploadUrl })
-    fetchMock.mock(jsonResponse({ folderId: FOLDER_ID }), jsonResponse({ status: 'legacy', entryKey: legacyKey, pending }),
-      jsonResponse(current), ok(), lease(), jsonResponse(current), jsonResponse(current), ok())
+    fetchMock.mock(jsonResponse({ status: 'legacy', entryKey: legacyKey, pending }),
+      jsonResponse(current), ok(), await lease(), jsonResponse(current), jsonResponse(current), ok())
     await saveEntry(day, entry, update)
-    expect(fetchMock.calls[2].url).toBe(uploadUrl)
-    expect(JSON.parse(String(fetchMock.calls[3].init?.body))).toMatchObject({
+    expect(fetchMock.calls[1].url).toBe(uploadUrl)
+    expect(JSON.parse(String(fetchMock.calls[2].init?.body))).toMatchObject({
       action: 'retire', entryKey: legacyKey, pending, newKey: await diaryCrypto().entryKey(day),
     })
-    expect(fetchMock.calls[4].init?.body).toContain('acquire')
+    expect(fetchMock.calls[3].init?.body).toContain('acquire')
   })
 
   test('getChanges initializes startPageToken directly from Drive when no pageToken is given', async () => {

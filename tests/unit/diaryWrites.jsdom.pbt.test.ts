@@ -7,18 +7,20 @@ import {
   deleteEntry,
   getKnownDeletionGeneration,
   keepUpdatedEntry,
+  prefetchFileIds,
   prepareEntryWrite,
   recoverDiaryWrites,
   saveEntry,
   type DeletionReview,
 } from '../../src/api/diaryWrites'
+import { sealVaultValue } from '../../functions/_shared/vaultCrypto'
 import { clearCachedFolderId } from '../../src/api/driveEntries'
 import { DriveHttpError, SaveConflictError } from '../../src/api/driveClient'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { diaryCrypto } from '../../src/lib/diaryCrypto'
 import { deletionReceipt, WRITE_LEASE_MS, type WriteCommand } from '../../src/lib/diaryProtocol'
 import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
-import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
+import { clearVaultKey, getVaultInternalUserId, unlockVaultWithKey, vaultKeyHeader } from '../../src/lib/passkeyVault'
 import { driveChecksum } from '../helpers/driveChecksum'
 import { diaryTextArb, pbtParams } from './_helpers/pbt'
 
@@ -30,26 +32,35 @@ interface RemoteDriveFile {
   id: string
   version: number
   content: string
+  folderId: string
 }
 
 interface FakeCoordState {
   lock: { lease: string; until: number; pending?: string } | null
   hint: string | undefined
   keep: { generation: number; receipt: string } | undefined
+  folderId: string | null
 }
 
 interface UploadSession {
   fileId: string
+  folderId: string
   committed: boolean
 }
 
-function createFakeBackend() {
+function createFakeBackend(options: { directFinish?: boolean; includeFolderInAcquire?: boolean } = {}) {
+  const { directFinish = true, includeFolderInAcquire = true } = options
   let drive: RemoteDriveFile | null = null
-  const coord: FakeCoordState = { lock: null, hint: undefined, keep: undefined }
+  const folders = new Map<string, { name: string; trashed: boolean }>([
+    [FOLDER_ID, { name: 'linger_diary', trashed: false }],
+  ])
+  const coord: FakeCoordState = { lock: null, hint: undefined, keep: undefined, folderId: FOLDER_ID }
   const uploads = new Map<string, UploadSession>()
   let nextId = 1
   let nextUpload = 1
-  const now = 1_000_000
+  let nextFolder = 2
+  let now = 1_000_000
+  let onMetadataRead: (() => void) | null = null
 
   let saveFault: 'none' | 'dropAfterPut' | 'failBeforePut' = 'none'
   let deleteDropNetwork = false
@@ -58,11 +69,19 @@ function createFakeBackend() {
     id: file.id,
     name: `diary-${DATE}.txt`,
     mimeType: 'text/plain',
-    parents: [FOLDER_ID],
-    trashed: false,
+    parents: [file.folderId],
+    trashed: folders.get(file.folderId)?.trashed ?? false,
     version: String(file.version),
     sha256Checksum: await driveChecksum(file.content),
   })
+
+  const sealFolder = async (folderId: string | null) => {
+    if (!folderId) return null
+    const userId = getVaultInternalUserId()
+    const key = vaultKeyHeader(userId ?? undefined)
+    if (!userId || !key) return null
+    return sealVaultValue(key, userId, 'diary-writer:folder', folderId)
+  }
 
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -72,7 +91,25 @@ function createFakeBackend() {
     const method = init?.method ?? 'GET'
 
     if (url === '/api/drive/folders?current=1') {
-      return json({ folderId: FOLDER_ID })
+      return json({ folderId: coord.folderId })
+    }
+    if (url === '/api/drive/folders' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { action?: string; folderId?: string }
+      if (coord.lock && (coord.lock.until > now || coord.lock.pending)) {
+        return json({ error: 'Diary activity is in progress', code: 'busy' }, 409)
+      }
+      if (body.action === 'invalidate') {
+        if (!body.folderId || coord.folderId === body.folderId) {
+          coord.folderId = null
+          coord.hint = undefined
+        }
+        return json({ folderId: coord.folderId })
+      }
+      if (body.action === 'claim' && body.folderId) {
+        coord.folderId ??= body.folderId
+        return json({ folderId: coord.folderId })
+      }
+      return json({ error: 'Invalid action' }, 400)
     }
     if (url === '/api/drive/upload' && method === 'POST') {
       const cmd = JSON.parse(String(init?.body)) as WriteCommand
@@ -95,22 +132,25 @@ function createFakeBackend() {
           lease,
           pending: coord.lock.pending,
           hint: coord.hint,
+          ...(includeFolderInAcquire ? { folder: await sealFolder(coord.folderId) } : {}),
+          ...(directFinish ? { directFinish: true } : {}),
           deletionGeneration: coord.keep?.generation,
           keptDeletion: coord.keep?.receipt,
         })
       }
-      if (cmd.action === 'retire') return json({ status: 'stale' })
-      if (!coord.lock || coord.lock.lease !== cmd.lease) return json({ status: 'stale' })
+      if (cmd.action === 'retire') return json({ status: 'stale' }, 409)
+      if (!coord.lock || coord.lock.lease !== cmd.lease) return json({ status: 'stale' }, 409)
       if (cmd.action === 'stage') {
         if (coord.lock.until <= now || (coord.lock.pending && coord.lock.pending !== cmd.pending)) {
-          return json({ status: 'stale' })
+          return json({ status: 'stale' }, 409)
         }
         coord.lock = { ...coord.lock, pending: cmd.pending, until: now + WRITE_LEASE_MS }
         return json({ status: 'ok' })
       }
       if (cmd.action === 'finish') {
-        if (cmd.keep && !coord.lock.pending) return json({ status: 'stale' })
-        if (!coord.lock.pending && coord.lock.until <= now) return json({ status: 'stale' })
+        if (!directFinish && !coord.lock.pending) return json({ status: 'stale' }, 409)
+        if (cmd.keep && !coord.lock.pending) return json({ status: 'stale' }, 409)
+        if (!coord.lock.pending && coord.lock.until <= now) return json({ status: 'stale' }, 409)
         if (cmd.keep && coord.lock.pending) {
           const receipt = await deletionReceipt(coord.lock.pending)
           coord.keep = { generation: (coord.keep?.generation ?? 0) + 1, receipt }
@@ -127,8 +167,11 @@ function createFakeBackend() {
       return json({ status: 'stale' })
     }
 
-    if (url.startsWith(`https://www.googleapis.com/drive/v3/files/${FOLDER_ID}?`)) {
-      return json({ id: FOLDER_ID, name: 'linger_diary', mimeType: 'application/vnd.google-apps.folder', trashed: false })
+    if (url === 'https://www.googleapis.com/drive/v3/files' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string }
+      const createdId = `folder-${String(nextFolder++).padStart(6, '0')}`
+      folders.set(createdId, { name: body.name ?? 'linger_diary', trashed: false })
+      return json({ id: createdId })
     }
     if (url.startsWith('https://www.googleapis.com/drive/v3/files/generateIds')) {
       const parsed = new URL(url)
@@ -144,7 +187,7 @@ function createFakeBackend() {
       }
       if (!drive || drive.id !== targetId) return new Response(null, { status: 404 })
       const bodyText = String(init?.body ?? '')
-      drive = { id: drive.id, version: drive.version + 1, content: bodyText }
+      drive = { ...drive, version: drive.version + 1, content: bodyText }
       if (saveFault === 'dropAfterPut') {
         saveFault = 'none'
         throw new TypeError('network drop after media PATCH')
@@ -173,9 +216,9 @@ function createFakeBackend() {
         if (!session) return new Response(null, { status: 404 })
         const bodyText = String(init?.body ?? '')
         if (drive && drive.id === session.fileId) {
-          drive = { id: drive.id, version: drive.version + 1, content: bodyText }
+          drive = { ...drive, version: drive.version + 1, content: bodyText }
         } else {
-          drive = { id: session.fileId, version: 1, content: bodyText }
+          drive = { id: session.fileId, version: 1, content: bodyText, folderId: session.folderId }
         }
         session.committed = true
         if (saveFault === 'dropAfterPut') {
@@ -187,20 +230,42 @@ function createFakeBackend() {
       const path = new URL(url).pathname
       const parts = path.split('/')
       const maybeId = parts[parts.length - 1] !== 'files' ? parts[parts.length - 1] : undefined
-      const bodyObj = JSON.parse(String(init?.body ?? '{}')) as { id?: string }
+      const bodyObj = JSON.parse(String(init?.body ?? '{}')) as { id?: string; parents?: string[] }
       const fileId = maybeId ?? bodyObj.id!
+      // Faithfully model Google Drive allowing POST into a trashed folder (200 OK).
+      const folderId = bodyObj.parents?.[0] ?? drive?.folderId ?? coord.folderId ?? FOLDER_ID
       const sessionUrl = `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=up-${nextUpload++}`
-      uploads.set(sessionUrl, { fileId, committed: false })
+      uploads.set(sessionUrl, { fileId, folderId, committed: false })
       return new Response(null, { status: 200, headers: { Location: sessionUrl } })
     }
 
     if (url.startsWith('https://www.googleapis.com/drive/v3/files?q=')) {
-      return json({ files: drive ? [await makeMeta(drive)] : [] })
+      const q = decodeURIComponent(new URL(url).searchParams.get('q') ?? '')
+      if (q.includes("mimeType='application/vnd.google-apps.folder'")) {
+        const nameMatch = /name='([^']+)'/.exec(q)
+        const targetName = nameMatch?.[1]
+        const live = [...folders.entries()]
+          .filter(([, state]) => !state.trashed && (!targetName || state.name === targetName))
+          .map(([id, state]) => ({ id, name: state.name }))
+        return json({ files: live })
+      }
+      const parentMatch = /'([^']+)' in parents/.exec(q)
+      const parentId = parentMatch?.[1]
+      const visible = drive && (!parentId || drive.folderId === parentId) && !(folders.get(drive.folderId)?.trashed)
+      return json({ files: drive && visible ? [await makeMeta(drive)] : [] })
     }
 
     const parsedUrl = new URL(url, 'https://localhost')
     if (parsedUrl.origin === 'https://www.googleapis.com' && parsedUrl.pathname.startsWith('/drive/v3/files/')) {
       const targetId = decodeURIComponent(parsedUrl.pathname.slice('/drive/v3/files/'.length))
+      if (folders.has(targetId)) {
+        const folderState = folders.get(targetId)!
+        if (method === 'PATCH') {
+          folderState.trashed = true
+          return json({ id: targetId, trashed: true })
+        }
+        return json({ id: targetId, name: folderState.name, mimeType: 'application/vnd.google-apps.folder', trashed: folderState.trashed })
+      }
       if (method === 'PATCH') {
         if (deleteDropNetwork) {
           deleteDropNetwork = false
@@ -215,7 +280,9 @@ function createFakeBackend() {
       if (url.includes('alt=media')) {
         return new Response(drive.content, { status: 200 })
       }
-      return json(await makeMeta(drive))
+      const meta = await makeMeta(drive)
+      onMetadataRead?.()
+      return json(meta)
     }
 
     throw new Error(`Unexpected fetch URL: ${method} ${url}`)
@@ -224,20 +291,45 @@ function createFakeBackend() {
   return {
     fetchImpl,
     getDrive: () => (drive ? { ...drive } : null),
+    getFolderId: () => coord.folderId,
+    isFolderTrashed: (folderId: string) => folders.get(folderId)?.trashed ?? true,
     getCoord: () => ({
       lock: coord.lock ? { ...coord.lock } : null,
       hint: coord.hint,
       keep: coord.keep ? { ...coord.keep } : undefined,
+      folderId: coord.folderId,
     }),
     remoteEdit: (content: string) => {
-      if (drive) {
+      const folderId = coord.folderId ?? FOLDER_ID
+      if (drive && drive.folderId === folderId) {
         drive = { ...drive, version: drive.version + 1, content }
       } else {
-        drive = { id: `file-id-${String(nextId++).padStart(8, '0')}`, version: 1, content }
+        drive = { id: `file-id-${String(nextId++).padStart(8, '0')}`, version: 1, content, folderId }
       }
     },
     remoteDelete: () => {
       drive = null
+    },
+    switchFolder: () => {
+      if (coord.lock && (coord.lock.until > now || coord.lock.pending)) return false
+      const n = nextFolder++
+      const newFolderId = `folder-${String(n).padStart(6, '0')}`
+      folders.set(newFolderId, { name: `linger_diary_alt_${n}`, trashed: false })
+      coord.folderId = newFolderId
+      coord.hint = undefined
+      return true
+    },
+    trashCurrentFolder: () => {
+      if (!coord.folderId) return
+      const state = folders.get(coord.folderId)
+      if (state) state.trashed = true
+    },
+    advanceTime: (ms: number) => {
+      now += ms
+    },
+    getNow: () => now,
+    setOnMetadataRead: (cb: (() => void) | null) => {
+      onMetadataRead = cb
     },
     setSaveFault: (fault: 'none' | 'dropAfterPut' | 'failBeforePut') => {
       saveFault = fault
@@ -550,7 +642,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
           return backend.fetchImpl(input, init)
         }))
 
-        await prepareEntryWrite(DATE)
+        await prepareEntryWrite()
         expect(generateIdsCalls).toBe(1)
 
         const seenIds = new Set<string>()
@@ -566,13 +658,13 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
         // Rotating the vault revision must not reuse IDs from the previous session's pool.
         await unlockVaultWithKey('pbt-writes-vault-2', new Uint8Array(32).fill(99))
         const callsBefore = generateIdsCalls
-        await prepareEntryWrite(DATE)
+        await prepareEntryWrite()
         expect(generateIdsCalls).toBe(callsBefore + 1)
 
         // Switching accounts must also isolate the pool.
         setActiveAccount(`email:other-${OWNER}`, false, `other-${OWNER}`)
         const callsBeforeAccountSwitch = generateIdsCalls
-        await prepareEntryWrite(DATE)
+        await prepareEntryWrite()
         expect(generateIdsCalls).toBe(callsBeforeAccountSwitch + 1)
         setActiveAccount(`email:${OWNER}`, false, OWNER)
       }),
@@ -606,4 +698,169 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
       pbtParams(6),
     )
   }, 20_000)
+
+  it('enforces direct-PATCH lease budget fencing and falls back to staged resumable upload on near-expiry or legacy DO', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.integer({ min: 0, max: WRITE_LEASE_MS + 10_000 }),
+        fc.boolean(),
+        diaryTextArb,
+        diaryTextArb,
+        async (elapsedMs, directFinish, staleText, competingText) => {
+          fc.pre(staleText !== competingText)
+          clearCachedFolderId()
+          clearFileIdPool()
+          const backend = createFakeBackend({ directFinish })
+          const clock = vi.spyOn(Date, 'now').mockImplementation(() => backend.getNow())
+          const calls: Array<{ url: string; method: string; body: string }> = []
+          vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            calls.push({ url: String(input), method: init?.method ?? 'GET', body: String(init?.body ?? '') })
+            return backend.fetchImpl(input, init)
+          }))
+          try {
+            const initial = await saveEntry(DATE, { date: DATE, content: 'seed' }, { baseVersion: null })
+            calls.length = 0
+
+            // Simulate elapsed time (e.g. slow read / tab sleep) between acquire and PATCH dispatch.
+            let simulated = false
+            backend.setOnMetadataRead(() => {
+              if (simulated) return
+              simulated = true
+              backend.advanceTime(elapsedMs)
+              if (elapsedMs >= WRITE_LEASE_MS) {
+                // Once the lease has expired on the server, another device commits a newer edit.
+                backend.remoteEdit(competingText)
+              }
+            })
+
+            const expectsDirect = directFinish && elapsedMs + 10_000 + 5_000 <= WRITE_LEASE_MS
+            if (elapsedMs >= WRITE_LEASE_MS) {
+              // Stale writer MUST be fenced at stage (409) and MUST NEVER overwrite competingText.
+              await expect(
+                saveEntry(DATE, { date: DATE, content: staleText }, {
+                  fileId: initial.id,
+                  baseVersion: initial.version!,
+                  baseContent: 'seed',
+                }),
+              ).rejects.toMatchObject({ status: 409 })
+              expect(backend.getDrive()?.content).toBe(competingText)
+              expect(calls.some(c => c.url.includes('uploadType=media'))).toBe(false)
+              expect(calls.some(c => c.url === '/api/drive/upload' && c.body.includes('"stage"'))).toBe(true)
+            } else {
+              const saved = await saveEntry(DATE, { date: DATE, content: staleText }, {
+                fileId: initial.id,
+                baseVersion: initial.version!,
+                baseContent: 'seed',
+              })
+              expect(saved.id).toBe(initial.id)
+              expect(backend.getDrive()?.content).toBe(staleText)
+              expect(calls.some(c => c.url.includes('uploadType=media'))).toBe(expectsDirect)
+              expect(calls.some(c => c.url === '/api/drive/upload' && c.body.includes('"stage"'))).toBe(!expectsDirect)
+            }
+          } finally {
+            clock.mockRestore()
+          }
+        },
+      ),
+      pbtParams(30),
+    )
+  }, 30_000)
+
+  it('never writes to an abandoned or trashed folder across arbitrary folder switches and trashes even without WS invalidation', async () => {
+    type FolderOp =
+      | { kind: 'save'; content: string }
+      | { kind: 'switchFolder' }
+      | { kind: 'trashFolder' }
+    const folderOpArb: fc.Arbitrary<FolderOp> = fc.oneof(
+      fc.record({ kind: fc.constant('save' as const), content: fc.stringMatching(/^[a-z0-9 ]{1,16}$/) }),
+      fc.constant<FolderOp>({ kind: 'switchFolder' }),
+      fc.constant<FolderOp>({ kind: 'trashFolder' }),
+    )
+    await fc.assert(
+      fc.asyncProperty(fc.array(folderOpArb, { minLength: 2, maxLength: 10 }), async ops => {
+        clearCachedFolderId()
+        clearFileIdPool()
+        const backend = createFakeBackend()
+        let invalidate409Count = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const res = await backend.fetchImpl(input, init)
+          if (String(input) === '/api/drive/folders' && res.status === 409) invalidate409Count++
+          return res
+        }))
+
+        let knownFileId: string | undefined
+        let knownVersion: string | null = null
+        let knownContent: string | null = null
+
+        for (const op of ops) {
+          if (op.kind === 'switchFolder') {
+            // Deliberately do NOT call clearCachedFolderId() to simulate missed FOLDER_CHANGED WS.
+            backend.switchFolder()
+          } else if (op.kind === 'trashFolder') {
+            backend.trashCurrentFolder()
+          } else {
+            try {
+              const meta = await saveEntry(DATE, { date: DATE, content: op.content }, {
+                fileId: knownFileId,
+                baseVersion: knownVersion,
+                baseContent: knownContent,
+              })
+              knownFileId = meta.id
+              knownVersion = meta.version ?? null
+              knownContent = op.content
+              const currentFolder = backend.getFolderId()!
+              expect(backend.isFolderTrashed(currentFolder)).toBe(false)
+              expect(backend.getDrive()?.folderId).toBe(currentFolder)
+              expect(backend.getDrive()?.content).toBe(op.content)
+            } catch (err) {
+              // When the previously known file lived in a switched or trashed folder,
+              // saveEntry refuses to silently recreate it and surfaces SaveConflictError(null).
+              expect(err).toBeInstanceOf(SaveConflictError)
+              knownFileId = undefined
+              knownVersion = null
+              knownContent = null
+            }
+          }
+        }
+        // Invalidate must never race an active write lease.
+        expect(invalidate409Count).toBe(0)
+      }),
+      pbtParams(25),
+    )
+  }, 30_000)
+
+  it('aborts waiting on an in-flight prefetch without cancelling another waiter', async () => {
+    clearCachedFolderId()
+    clearFileIdPool()
+    const backend = createFakeBackend()
+    let releaseIds!: () => void
+    const idsGate = new Promise<void>(resolve => { releaseIds = resolve })
+    let generateIdsCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/files/generateIds')) {
+        generateIdsCalls++
+        await idsGate
+      }
+      return backend.fetchImpl(input, init)
+    }))
+
+    const backgroundPrefetch = prefetchFileIds()
+    const callerAbort = new AbortController()
+    const abortedSave = saveEntry(DATE, { date: DATE, content: 'aborted' }, {
+      baseVersion: null,
+      signal: callerAbort.signal,
+    })
+
+    // Wait until saveEntry reaches the shared generateIds request, then abort only saveEntry.
+    await vi.waitFor(() => expect(generateIdsCalls).toBe(1))
+    callerAbort.abort()
+    await expect(abortedSave).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Releasing the shared fetch still populates the pool for the background prefetch.
+    releaseIds()
+    await backgroundPrefetch
+    const created = await saveEntry(DATE, { date: DATE, content: 'after-abort' }, { baseVersion: null })
+    expect(created.id).toMatch(/^file-id-/)
+    expect(generateIdsCalls).toBe(1)
+  })
 })

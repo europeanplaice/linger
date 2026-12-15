@@ -209,6 +209,141 @@ theorem overlap_penalty (r x y : Rat) (h : x ≤ y) : mmr r y ≤ mmr r x := by
 
 end Related
 
+namespace DirectWrite
+
+/-- Client-side lease timing guard deciding whether an update may use 1-RTT direct PATCH. -/
+def canDirectPatch (acquireSent dispatch leaseDuration safetyMargin minTimeout : Nat)
+    (directFinish : Bool) : Bool :=
+  directFinish && decide (dispatch - acquireSent + safetyMargin + minTimeout ≤ leaseDuration)
+
+/-- Bounded timeout applied to a direct media PATCH request. -/
+def directPatchBudget (acquireSent dispatch leaseDuration safetyMargin maxTimeout : Nat) : Nat :=
+  min maxTimeout (leaseDuration - safetyMargin - (dispatch - acquireSent))
+
+/--
+When `acquire` was sent at `acquireSent`, granted at `serverGranted ≥ acquireSent`, and the
+direct-PATCH guard passes at `dispatch`, any request completing or aborting within
+`directPatchBudget` finishes with at least `safetyMargin` left in the server lease.
+-/
+theorem direct_patch_finishes_within_lease
+    (acquireSent serverGranted dispatch endTime leaseDuration safetyMargin minTimeout
+      maxTimeout : Nat)
+    (hCausal : acquireSent ≤ serverGranted)
+    (hDispatch : acquireSent ≤ dispatch)
+    (hGuard : canDirectPatch acquireSent dispatch leaseDuration safetyMargin minTimeout true = true)
+    (hBounded : endTime ≤
+      dispatch + directPatchBudget acquireSent dispatch leaseDuration safetyMargin maxTimeout) :
+    endTime + safetyMargin ≤ serverGranted + leaseDuration := by
+  simp only [canDirectPatch, Bool.true_and, decide_eq_true_eq] at hGuard
+  simp only [directPatchBudget] at hBounded
+  omega
+
+/--
+If a competing writer cannot acquire until the server lease expires
+(`serverGranted + leaseDuration ≤ otherAcquire`), any direct PATCH bounded by
+`directPatchBudget` finishes strictly before `otherAcquire` when `safetyMargin > 0`.
+-/
+theorem direct_patch_precedes_next_writer
+    (acquireSent serverGranted dispatch endTime otherAcquire leaseDuration safetyMargin minTimeout
+      maxTimeout : Nat)
+    (hCausal : acquireSent ≤ serverGranted)
+    (hDispatch : acquireSent ≤ dispatch)
+    (hMargin : 0 < safetyMargin)
+    (hNext : serverGranted + leaseDuration ≤ otherAcquire)
+    (hGuard : canDirectPatch acquireSent dispatch leaseDuration safetyMargin minTimeout true = true)
+    (hBounded : endTime ≤
+      dispatch + directPatchBudget acquireSent dispatch leaseDuration safetyMargin maxTimeout) :
+    endTime < otherAcquire := by
+  have h := direct_patch_finishes_within_lease acquireSent serverGranted dispatch endTime
+    leaseDuration safetyMargin minTimeout maxTimeout hCausal hDispatch hGuard hBounded
+  omega
+
+/--
+Once the server lease may have expired (`serverGranted + leaseDuration ≤ dispatch`),
+`canDirectPatch` must reject (for positive `safetyMargin + minTimeout`), forcing fallback
+to the fenced `stage` + resumable upload path.
+-/
+theorem expired_lease_forces_staged_fallback
+    (acquireSent serverGranted dispatch leaseDuration safetyMargin minTimeout : Nat)
+    (directFinish : Bool)
+    (hCausal : acquireSent ≤ serverGranted)
+    (hExpired : serverGranted + leaseDuration ≤ dispatch)
+    (hMargin : 0 < safetyMargin + minTimeout) :
+    canDirectPatch acquireSent dispatch leaseDuration safetyMargin minTimeout directFinish =
+      false := by
+  cases directFinish
+  · rfl
+  · simp only [canDirectPatch, Bool.true_and, decide_eq_false_iff_not]
+    omega
+
+/--
+Against an older Durable Object (`directFinish = false`), the client never chooses
+unstaged direct PATCH, preserving backward-compatible rolling deploys.
+-/
+theorem legacy_do_never_uses_direct_patch
+    (acquireSent dispatch leaseDuration safetyMargin minTimeout : Nat) :
+    canDirectPatch acquireSent dispatch leaseDuration safetyMargin minTimeout false = false := rfl
+
+/-- Coordinator state modeling atomic folder pointers and active write leases. -/
+structure CoordState where
+  folderId : Nat
+  activeLeases : List Nat
+  nextLease : Nat
+  deriving DecidableEq, Repr
+
+/-- Transitions serialized by `DiaryWriter.serialize`. -/
+inductive CoordStep : CoordState → CoordState → Prop where
+  | acquire (s : CoordState) :
+      CoordStep s
+        { s with activeLeases := s.nextLease :: s.activeLeases, nextLease := s.nextLease + 1 }
+  | release (s : CoordState) (l : Nat) :
+      CoordStep s { s with activeLeases := s.activeLeases.filter (· ≠ l) }
+  | swapPointer (s : CoordState) (newFolder : Nat) (hEmpty : s.activeLeases = []) :
+      CoordStep s { s with folderId := newFolder }
+
+/-- Reflexive-transitive transitions while `lease` remains active. -/
+inductive WhileLocked (lease : Nat) : CoordState → CoordState → Prop where
+  | refl (s : CoordState) (hIn : lease ∈ s.activeLeases) : WhileLocked lease s s
+  | step {s₁ s₂ s₃ : CoordState} :
+      CoordStep s₁ s₂ →
+      lease ∈ s₁.activeLeases →
+      lease ∈ s₂.activeLeases →
+      WhileLocked lease s₂ s₃ →
+      WhileLocked lease s₁ s₃
+
+/--
+Because `acquire` returns `folderId` atomically while inserting `lease` into `activeLeases`,
+and `swapPointer` requires `activeLeases = []`, the coordinator's `folderId` cannot change
+while `lease` remains active.
+-/
+theorem acquired_folder_stable_while_locked {lease : Nat} {s t : CoordState}
+    (h : WhileLocked lease s t) :
+    t.folderId = s.folderId := by
+  induction h with
+  | refl => rfl
+  | step hStep hIn₁ _ _ ih =>
+    cases hStep with
+    | acquire => exact ih
+    | release => exact ih
+    | swapPointer _ hEmpty =>
+      simp [hEmpty] at hIn₁
+
+/--
+A create operation checks `folderValid` (not trashed in Drive) before `begin`.
+Combined with `acquired_folder_stable_while_locked`, creates always target the live current folder.
+-/
+def mayCreate (acquiredFolder currentFolder : Nat) (folderValid : Bool) : Prop :=
+  acquiredFolder = currentFolder ∧ folderValid = true
+
+theorem verified_create_targets_live_current_folder
+    {lease : Nat} {s t : CoordState} {folderValid : Bool}
+    (hLocked : WhileLocked lease s t)
+    (hValid : folderValid = true) :
+    mayCreate s.folderId t.folderId folderValid := by
+  exact ⟨(acquired_folder_stable_while_locked hLocked).symm, hValid⟩
+
+end DirectWrite
+
 end DiarySafety
 
 #print axioms DiarySafety.Related.displayed_valid
@@ -222,3 +357,9 @@ end DiarySafety
 #print axioms DiarySafety.Highlight.fold_is_smallest
 #print axioms DiarySafety.Highlight.span_in_bounds
 #print axioms DiarySafety.Highlight.reordered_bigram_has_original_offsets
+#print axioms DiarySafety.DirectWrite.direct_patch_finishes_within_lease
+#print axioms DiarySafety.DirectWrite.direct_patch_precedes_next_writer
+#print axioms DiarySafety.DirectWrite.expired_lease_forces_staged_fallback
+#print axioms DiarySafety.DirectWrite.legacy_do_never_uses_direct_patch
+#print axioms DiarySafety.DirectWrite.acquired_folder_stable_while_locked
+#print axioms DiarySafety.DirectWrite.verified_create_targets_live_current_folder

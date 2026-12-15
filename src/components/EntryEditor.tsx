@@ -2384,7 +2384,9 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     text,
     save,
     onPrepare: useEvent(() => {
-      if (!demoMode && isSignedIn) void prepareEntryWrite(date, fileIdRef.current ?? undefined)
+      if (!demoMode && isSignedIn && !loadingRef.current && !hasConflictRef.current) {
+        void prepareEntryWrite(fileIdRef.current ?? undefined).catch(() => {})
+      }
     }),
     canSave: canAutoSave,
   })
