@@ -5,6 +5,7 @@ import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/
 import { EntryConflictError, QueuedDeletionError, type DiarySaveOptions } from '../hooks/useDiary'
 import { ResponseTooLargeError } from '../api/limitedResponse'
 import { TokenExpiredError } from '../api/driveEntries'
+import { prepareEntryWrite } from '../api/diaryWrites'
 import { isTransientDriveError } from '../lib/replaySyncQueue'
 import { DRAFT_STORAGE_ERROR_EVENT, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime } from '../lib/draftStorage'
 import { DraftKeyMismatchError } from '../lib/encryptedLocalStore'
@@ -2382,6 +2383,9 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     savedText,
     text,
     save,
+    onPrepare: useEvent(() => {
+      if (!demoMode && isSignedIn) void prepareEntryWrite(date, fileIdRef.current ?? undefined)
+    }),
     canSave: canAutoSave,
   })
 

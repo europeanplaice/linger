@@ -403,8 +403,9 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         if (lock.until <= Date.now() || (lock.pending && lock.pending !== command.pending)) return { status: 'stale' }
         await storage.put(key, { ...lock, pending: command.pending, until: Date.now() + WRITE_LEASE_MS })
       } else if (command.action === 'finish') {
-        if (!lock.pending) return { status: 'stale' }
-        const receipt = command.keep && await deletionReceipt(lock.pending)
+        if (command.keep && !lock.pending) return { status: 'stale' }
+        if (!lock.pending && lock.until <= Date.now()) return { status: 'stale' }
+        const receipt = command.keep && lock.pending ? await deletionReceipt(lock.pending) : undefined
         await storage.transaction(async txn => {
           if (receipt) {
             // Fence queued deletes in the same transaction that clears the pending request.

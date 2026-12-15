@@ -2,10 +2,12 @@ import 'fake-indexeddb/auto'
 import fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  clearFileIdPool,
   DeletionReviewRequired,
   deleteEntry,
   getKnownDeletionGeneration,
   keepUpdatedEntry,
+  prepareEntryWrite,
   recoverDiaryWrites,
   saveEntry,
   type DeletionReview,
@@ -107,8 +109,9 @@ function createFakeBackend() {
         return json({ status: 'ok' })
       }
       if (cmd.action === 'finish') {
-        if (!coord.lock.pending) return json({ status: 'stale' })
-        if (cmd.keep) {
+        if (cmd.keep && !coord.lock.pending) return json({ status: 'stale' })
+        if (!coord.lock.pending && coord.lock.until <= now) return json({ status: 'stale' })
+        if (cmd.keep && coord.lock.pending) {
           const receipt = await deletionReceipt(coord.lock.pending)
           coord.keep = { generation: (coord.keep?.generation ?? 0) + 1, receipt }
         }
@@ -128,7 +131,25 @@ function createFakeBackend() {
       return json({ id: FOLDER_ID, name: 'linger_diary', mimeType: 'application/vnd.google-apps.folder', trashed: false })
     }
     if (url.startsWith('https://www.googleapis.com/drive/v3/files/generateIds')) {
-      return json({ ids: [`file-id-${String(nextId++).padStart(8, '0')}`] })
+      const parsed = new URL(url)
+      const count = Math.max(1, Number(parsed.searchParams.get('count') ?? '1'))
+      const ids = Array.from({ length: count }, () => `file-id-${String(nextId++).padStart(8, '0')}`)
+      return json({ ids })
+    }
+    if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files') && url.includes('uploadType=media')) {
+      const targetId = decodeURIComponent(new URL(url).pathname.slice('/upload/drive/v3/files/'.length))
+      if (saveFault === 'failBeforePut') {
+        saveFault = 'none'
+        return new Response('unavailable', { status: 503 })
+      }
+      if (!drive || drive.id !== targetId) return new Response(null, { status: 404 })
+      const bodyText = String(init?.body ?? '')
+      drive = { id: drive.id, version: drive.version + 1, content: bodyText }
+      if (saveFault === 'dropAfterPut') {
+        saveFault = 'none'
+        throw new TypeError('network drop after media PATCH')
+      }
+      return json(await makeMeta(drive))
     }
     if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files') && url.includes('uploadType=resumable')) {
       if (url.includes('upload_id=')) {
@@ -266,6 +287,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     clearCachedFolderId()
+    clearFileIdPool()
     clearOAuthCredentials()
     clearVaultKey()
     setActiveAccount(null)
@@ -451,4 +473,137 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
       pbtParams(40),
     )
   }, 45_000)
+
+  it('uses 1-RTT direct media PATCH without stage for updates, while keeping resumable+stage for creates and idempotent retry on drop', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(diaryTextArb, { minLength: 2, maxLength: 6 }),
+        fc.constantFrom<'none' | 'failBeforePut' | 'dropAfterPut'>('none', 'failBeforePut', 'dropAfterPut'),
+        async (contents, updateFault) => {
+          clearCachedFolderId()
+          clearFileIdPool()
+          const backend = createFakeBackend()
+          const recordedCalls: Array<{ url: string; method: string; body: string }> = []
+          vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            recordedCalls.push({ url: String(input), method: init?.method ?? 'GET', body: String(init?.body ?? '') })
+            return backend.fetchImpl(input, init)
+          }))
+
+          // First save creates the file via resumable + stage.
+          const firstMeta = await saveEntry(DATE, { date: DATE, content: contents[0] }, { baseVersion: null })
+          expect(backend.getDrive()?.content).toBe(contents[0])
+          expect(recordedCalls.some(c => c.url.includes('uploadType=resumable'))).toBe(true)
+          expect(recordedCalls.some(c => c.url === '/api/drive/upload' && c.body.includes('"stage"'))).toBe(true)
+
+          let baseVersion = firstMeta.version!
+          let baseContent = contents[0]
+          for (let i = 1; i < contents.length; i++) {
+            recordedCalls.length = 0
+            const nextContent = contents[i]
+            if (i === 1 && updateFault !== 'none') backend.setSaveFault(updateFault)
+
+            if (i === 1 && updateFault !== 'none') {
+              await expect(
+                saveEntry(DATE, { date: DATE, content: nextContent }, { fileId: firstMeta.id, baseVersion, baseContent }),
+              ).rejects.toThrow()
+              // Even after dropAfterPut or failBeforePut, the lock must be released and retry must succeed idempotently.
+              expect(backend.getCoord().lock).toBeNull()
+              const retried = await saveEntry(
+                DATE,
+                { date: DATE, content: nextContent },
+                { fileId: firstMeta.id, baseVersion, baseContent },
+              )
+              expect(retried.id).toBe(firstMeta.id)
+              expect(backend.getDrive()?.content).toBe(nextContent)
+              baseVersion = retried.version!
+              baseContent = nextContent
+            } else {
+              const updated = await saveEntry(
+                DATE,
+                { date: DATE, content: nextContent },
+                { fileId: firstMeta.id, baseVersion, baseContent },
+              )
+              expect(updated.id).toBe(firstMeta.id)
+              expect(backend.getDrive()?.content).toBe(nextContent)
+              expect(recordedCalls.some(c => c.url.includes('uploadType=media') && c.method === 'PATCH')).toBe(true)
+              expect(recordedCalls.some(c => c.url.includes('uploadType=resumable'))).toBe(false)
+              expect(recordedCalls.some(c => c.url === '/api/drive/upload' && c.body.includes('"stage"'))).toBe(false)
+              baseVersion = updated.version!
+              baseContent = nextContent
+            }
+          }
+        },
+      ),
+      pbtParams(25),
+    )
+  }, 30_000)
+
+  it('batches generateIds via write-ahead pool and isolates pools across vault revisions', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.integer({ min: 1, max: 7 }), async createCount => {
+        clearCachedFolderId()
+        clearFileIdPool()
+        const backend = createFakeBackend()
+        let generateIdsCalls = 0
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (String(input).includes('/files/generateIds')) generateIdsCalls++
+          return backend.fetchImpl(input, init)
+        }))
+
+        await prepareEntryWrite(DATE)
+        expect(generateIdsCalls).toBe(1)
+
+        const seenIds = new Set<string>()
+        for (let i = 0; i < createCount; i++) {
+          backend.remoteDelete()
+          const meta = await saveEntry(DATE, { date: DATE, content: `entry-${i}` }, { baseVersion: null })
+          expect(seenIds.has(meta.id)).toBe(false)
+          seenIds.add(meta.id)
+        }
+        // Pool size is 5, so 1..5 creates need only 1 generateIds call; 6..7 need 2.
+        expect(generateIdsCalls).toBe(Math.ceil(createCount / 5))
+
+        // Rotating the vault revision must not reuse IDs from the previous session's pool.
+        await unlockVaultWithKey('pbt-writes-vault-2', new Uint8Array(32).fill(99))
+        const callsBefore = generateIdsCalls
+        await prepareEntryWrite(DATE)
+        expect(generateIdsCalls).toBe(callsBefore + 1)
+
+        // Switching accounts must also isolate the pool.
+        setActiveAccount(`email:other-${OWNER}`, false, `other-${OWNER}`)
+        const callsBeforeAccountSwitch = generateIdsCalls
+        await prepareEntryWrite(DATE)
+        expect(generateIdsCalls).toBe(callsBeforeAccountSwitch + 1)
+        setActiveAccount(`email:${OWNER}`, false, OWNER)
+      }),
+      pbtParams(15),
+    )
+  }, 30_000)
+
+  it('keeps only small direct media PATCHes alive when keepalive is requested', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.boolean(), async small => {
+        clearCachedFolderId()
+        clearFileIdPool()
+        const backend = createFakeBackend()
+        const patchCalls: Array<{ keepalive: boolean | undefined }> = []
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (String(input).includes('uploadType=media') && init?.method === 'PATCH') {
+            patchCalls.push({ keepalive: init.keepalive })
+          }
+          return backend.fetchImpl(input, init)
+        }))
+        const created = await saveEntry(DATE, { date: DATE, content: 'initial' }, { baseVersion: null })
+        const body = small ? 'small update' : 'x'.repeat(65_000)
+        await saveEntry(DATE, { date: DATE, content: body }, {
+          fileId: created.id,
+          baseVersion: created.version!,
+          baseContent: 'initial',
+          keepalive: true,
+        })
+        expect(patchCalls).toEqual([{ keepalive: small }])
+      }),
+      pbtParams(6),
+    )
+  }, 20_000)
 })

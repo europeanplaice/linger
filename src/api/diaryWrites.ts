@@ -9,7 +9,7 @@ import {
   apiFetch, checkedUploadUrl, DIARY_SUMMARY_FIELDS, DRIVE_FILES_URL as FILES, DriveHttpError, driveFetch,
   SaveConflictError, TokenExpiredError, type SaveEntryOptions,
 } from './driveClient'
-import { findEntryMetaDirect, getDiaryFileMetaDirect, readVerifiedEntry, resolveCurrentFolderId } from './driveFiles'
+import { clearCachedFolderId, findEntryMetaDirect, getDiaryFileMetaDirect, readVerifiedEntry, resolveCurrentFolderId } from './driveFiles'
 
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
 const FIELDS = DIARY_SUMMARY_FIELDS + ',sha256Checksum'
@@ -245,7 +245,7 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
       if (!pending) {
         const fileId = hint && await vault.open<string>('hint:' + entryKey, hint)
         if (drain) await lock.release()
-        return { ...lock, fileId, staged: undefined }
+        return { ...lock, fileId, staged: undefined, settled: i > 0 }
       }
       const record = await vault.open<Pending>('pending:' + entryKey, pending)
       if (await vault.entryKey(record.date) !== entryKey) throw new Error('Invalid recovery key')
@@ -261,7 +261,7 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
           await lock.finish(record, 'removed')
           if (keep) throw new DriveHttpError(404, 'Entry no longer available')
         } else if (retryTrash?.fileId === record.fileId && retryTrash.baseVersion === record.baseVersion && target.version === record.baseVersion) {
-          return { ...lock, fileId: record.fileId, staged: pending }
+          return { ...lock, fileId: record.fileId, staged: pending, settled: false }
         } else if (target.version && ((/^\d+$/.test(target.version) && /^\d+$/.test(record.baseVersion)
           && BigInt(target.version) >= BigInt(record.baseVersion)) || target.version === record.baseVersion)) {
           // Never replay the old trash request or silently discard it. Only
@@ -274,7 +274,7 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
           throw new DriveHttpError(409, 'Previous trash request is unresolved. Check Drive before retrying deletion.')
         }
       }
-      if (drain) return { ...lock, fileId: undefined, staged: undefined }
+      if (drain) return { ...lock, fileId: undefined, staged: undefined, settled: true }
     } catch (error) {
       await lock.release()
       throw error
@@ -314,25 +314,119 @@ export async function keepUpdatedEntry(review: DeletionReview, signal?: AbortSig
   await acquire(vault, key, signal, { drain: true, keep: review })
 }
 
+const FILE_ID_POOL_SIZE = 5
+const fileIdPools = new Map<string, string[]>()
+const pendingPoolFetches = new Map<string, Promise<void>>()
+let poolGeneration = 0
+
+function fileIdPoolKey(): string {
+  const account = getAccountSnapshot()
+  return `${account.account ?? ''}:${getVaultUserId() ?? ''}:${getVaultRevision()}`
+}
+
+/** Clears the in-memory pre-generated Drive file ID pool (primarily for tests). */
+export function clearFileIdPool(): void {
+  poolGeneration++
+  fileIdPools.clear()
+  pendingPoolFetches.clear()
+}
+
+async function requestGeneratedIds(signal?: AbortSignal): Promise<string[]> {
+  const res = await driveFetch(
+    `${FILES}/generateIds?count=${FILE_ID_POOL_SIZE}&space=drive&type=files`,
+    {},
+    { signal },
+  )
+  const data = await res.json() as { ids?: unknown }
+  return Array.isArray(data?.ids)
+    ? data.ids.filter((id): id is string => typeof id === 'string' && ID.test(id))
+    : []
+}
+
+function storePooledIds(key: string, generation: number, ids: string[]): void {
+  if (ids.length === 0 || poolGeneration !== generation || fileIdPoolKey() !== key) return
+  const current = fileIdPools.get(key) ?? []
+  fileIdPools.set(key, [...current, ...ids])
+}
+
+async function takePooledFileId(signal?: AbortSignal): Promise<string> {
+  const key = fileIdPoolKey()
+  const inFlight = pendingPoolFetches.get(key)
+  if (inFlight) await inFlight.catch(() => {})
+  const pool = fileIdPools.get(key)
+  if (pool && pool.length > 0) {
+    const next = pool.shift()!
+    if (pool.length === 0) fileIdPools.delete(key)
+    return next
+  }
+  const generation = poolGeneration
+  const ids = await requestGeneratedIds(signal)
+  if (ids.length === 0) throw new DriveHttpError(502, 'Invalid Drive file ID')
+  storePooledIds(key, generation, ids.slice(1))
+  return ids[0]
+}
+
+/** Pre-fetches a small batch of Drive file IDs into the session-scoped pool. */
+export async function prefetchFileIds(signal?: AbortSignal): Promise<void> {
+  const key = fileIdPoolKey()
+  const pool = fileIdPools.get(key)
+  if (pool && pool.length > 0) return
+  const inFlight = pendingPoolFetches.get(key)
+  if (inFlight) return inFlight
+  const generation = poolGeneration
+  const task = (async () => {
+    try {
+      const ids = await requestGeneratedIds(signal)
+      storePooledIds(key, generation, ids)
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+    } finally {
+      if (pendingPoolFetches.get(key) === task) pendingPoolFetches.delete(key)
+    }
+  })()
+  pendingPoolFetches.set(key, task)
+  return task
+}
+
+/**
+ * Write-ahead warm-up: ensures the diary folder ID is cached and, for new
+ * entries, pre-populates the Drive file ID pool before saveEntry runs.
+ */
+export async function prepareEntryWrite(_date: string, fileId?: string, signal?: AbortSignal): Promise<void> {
+  try {
+    const tasks: Promise<unknown>[] = [resolveCurrentFolderId(signal, false, false)]
+    if (!fileId) tasks.push(prefetchFileIds(signal))
+    await Promise.all(tasks)
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error
+  }
+}
+
 async function startWrite(
   vault: Vault, date: string, signal: AbortSignal | undefined,
-  options: { trash?: Trash; deletionAttempt?: DeletionAttempt; saveFileId?: string },
+  options: { trash?: Trash; deletionAttempt?: DeletionAttempt; saveFileId?: string; verifyFolder?: boolean },
 ) {
-  const { trash, deletionAttempt, saveFileId } = options
+  const { trash, deletionAttempt, saveFileId, verifyFolder = Boolean(trash) } = options
   const key = await vault.entryKey(date)
   for (let attempt = 0; ; attempt++) {
+    const shouldVerify = verifyFolder || attempt > 0
+    // Start folder resolution in parallel with acquiring the DO write lease;
+    // attach a no-op catch so an acquire failure never leaks an unhandled rejection.
+    const folder = !trash ? resolveCurrentFolderId(signal, shouldVerify, shouldVerify) : undefined
+    folder?.catch(() => {})
     const lock = await acquire(vault, key, signal, { retryTrash: trash, deletionAttempt })
     try {
-      // Read the known file under the lease while verifying its parent.
-      // Only folder errors may trigger folder recovery below.
-      const folder = resolveCurrentFolderId(signal, true, true)
+      // Read the known file only after holding the lease to preserve linearizability
+      // with concurrent writers, and only pass verifiedFolder when shouldVerify is true
+      // so stale-cache fallback remains active on unverified lookups.
+      const resolvedFolder = folder ?? resolveCurrentFolderId(signal, true, true)
       const id = lock.fileId || saveFileId
       const lookup = !trash && id
-        ? Promise.allSettled([existing(id, date, signal, folder)])
+        ? Promise.allSettled([existing(id, date, signal, shouldVerify ? resolvedFolder : undefined)])
         : undefined
-      const folderId = await folder
+      const folderId = await resolvedFolder
       lock.check()
-      return { lock, folderId, lookup }
+      return { lock, folderId, lookup, verifiedFolder: shouldVerify }
     } catch (error) {
       await lock.release()
       // Invalidating a trashed folder requires an empty writer queue.
@@ -340,6 +434,7 @@ async function startWrite(
       // verify the selected folder again under a fresh lease.
       if (attempt || lock.staged || !(error instanceof DriveHttpError && error.status === 409)) throw error
       lock.check()
+      clearCachedFolderId()
       await resolveCurrentFolderId(signal, true, true)
     }
   }
@@ -355,11 +450,7 @@ async function currentFile(date: string, hint?: string, fileId?: string, signal?
 }
 
 async function begin(date: string, folderId: string, meta: DriveFileMeta | null, bytes: number, signal?: AbortSignal): Promise<Upload> {
-  let fileId = meta?.id
-  if (!fileId) {
-    const ids = await driveFetch(FILES + '/generateIds?count=1&space=drive&type=files', {}, { signal })
-    fileId = (await ids.json() as { ids: string[] }).ids?.[0]
-  }
+  const fileId = meta?.id ?? await takePooledFileId(signal)
   if (!fileId || !ID.test(fileId)) throw new DriveHttpError(502, 'Invalid Drive file ID')
   const response = await driveFetch(UPLOAD + (meta ? '/' + fileId : '') + '?uploadType=resumable&fields=' + FIELDS, {
     method: meta ? 'PATCH' : 'POST',
@@ -377,46 +468,80 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   const bytes = new TextEncoder().encode(entry.content).byteLength
   if (entry.content.length > 500_000 || bytes > ENTRY_BYTES) throw new DriveHttpError(413, 'Entry is too large')
   const vault = diaryCrypto()
-  const { lock, folderId, lookup } = await startWrite(vault, date, signal, { saveFileId: options.fileId })
-  try {
-    const first = lookup && (await lookup)[0]
-    if (first?.status === 'rejected') throw first.reason
-    const alternate = lock.fileId && lock.fileId !== options.fileId ? options.fileId : undefined
-    const meta = first?.value ?? await currentFile(date, alternate, undefined, signal)
-    const mismatch = !!options.fileId && options.fileId !== meta?.id
-    if (!meta && (mismatch || (!options.force && options.baseVersion != null))) throw new SaveConflictError(null)
-    if (meta && (mismatch || (!options.force && (!meta.version || meta.version !== options.baseVersion)))) {
-      const remote = await readVerifiedEntry(meta, date, signal, undefined, {
-        baseContent: mismatch ? undefined : options.baseContent,
-      })
-      lock.check()
-      if (mismatch || !remote?.meta.version) throw new SaveConflictError(remote)
-      if (remote.entry.content === entry.content) return remote.meta
-      if (remote.meta.version !== meta.version || remote.entry.content !== options.baseContent) throw new SaveConflictError(remote)
-      const latest = await existing(meta.id, date, signal)
-      if (latest?.version !== meta.version) {
-        throw new SaveConflictError(latest && await readVerifiedEntry(latest, date, signal))
-      }
-    }
-    lock.check()
-    const upload = await begin(date, folderId, meta, bytes, signal)
-    await lock.stage(upload, keepalive)
-    let result: DriveFileMeta | null
+  for (let folderAttempt = 0; ; folderAttempt++) {
+    const { lock, folderId, lookup, verifiedFolder } = await startWrite(vault, date, signal, {
+      saveFileId: options.fileId,
+      verifyFolder: folderAttempt > 0,
+    })
+    let shouldRetryFolder = false
     try {
-      const response = await sessionRequest(upload, {
-        method: 'PUT', body: entry.content, headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
-        keepalive: Boolean(keepalive && bytes <= 60_000),
-      }, signal)
-      if (!response.ok) throw new DriveHttpError(response.status, 'Drive upload failed')
-      result = receipt(upload, await response.json())
-    } catch {
+      const first = lookup && (await lookup)[0]
+      if (first?.status === 'rejected') throw first.reason
+      const alternate = lock.fileId && lock.fileId !== options.fileId ? options.fileId : undefined
+      const meta = first?.value ?? await currentFile(date, alternate, undefined, signal)
+      const mismatch = !!options.fileId && options.fileId !== meta?.id
+      if (!meta && (mismatch || (!options.force && options.baseVersion != null))) throw new SaveConflictError(null)
+      if (meta && (mismatch || (!options.force && (!meta.version || meta.version !== options.baseVersion)))) {
+        const remote = await readVerifiedEntry(meta, date, signal, undefined, {
+          baseContent: mismatch ? undefined : options.baseContent,
+        })
+        lock.check()
+        if (mismatch || !remote?.meta.version) throw new SaveConflictError(remote)
+        if (remote.entry.content === entry.content) return remote.meta
+        if (remote.meta.version !== meta.version || remote.entry.content !== options.baseContent) throw new SaveConflictError(remote)
+        const latest = await existing(meta.id, date, signal)
+        if (latest?.version !== meta.version) {
+          throw new SaveConflictError(latest && await readVerifiedEntry(latest, date, signal))
+        }
+      }
       lock.check()
-      result = await settle(upload, signal)
+      if (meta) {
+        // Existing entry: direct 1-RTT media PATCH skips begin (resumable session) + lock.stage.
+        const url = `${UPLOAD}/${encodeURIComponent(meta.id)}?uploadType=media&fields=${FIELDS}`
+        const response = await driveFetch(url, {
+          method: 'PATCH',
+          body: entry.content,
+          headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
+          keepalive: Boolean(keepalive && bytes <= 60_000),
+        }, { signal, retry: false, acceptStatuses: [404], errorMessage: 'Drive upload failed' })
+        if (response.status === 404) {
+          await response.body?.cancel()
+          throw new DriveHttpError(404, 'Drive file or folder not found')
+        }
+        const result = receipt({ date, fileId: meta.id, url, bytes }, await response.json())
+        await lock.finish({ date, fileId: meta.id, url, bytes }, result)
+        return result
+      }
+      const upload = await begin(date, folderId, null, bytes, signal)
+      await lock.stage(upload, keepalive)
+      let result: DriveFileMeta | null
+      try {
+        const response = await sessionRequest(upload, {
+          method: 'PUT', body: entry.content, headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
+          keepalive: Boolean(keepalive && bytes <= 60_000),
+        }, signal)
+        if (!response.ok) throw new DriveHttpError(response.status, 'Drive upload failed')
+        result = receipt(upload, await response.json())
+      } catch {
+        lock.check()
+        result = await settle(upload, signal)
+      }
+      await lock.finish(upload, result)
+      if (!result) throw new DriveHttpError(503, 'Upload expired without confirmation')
+      return result
+    } catch (error) {
+      if (!verifiedFolder && folderAttempt === 0 && !lock.staged && error instanceof DriveHttpError && error.status === 404) {
+        shouldRetryFolder = true
+      } else {
+        throw error
+      }
+    } finally {
+      await lock.release()
     }
-    await lock.finish(upload, result)
-    if (!result) throw new DriveHttpError(503, 'Upload expired without confirmation')
-    return result
-  } finally { await lock.release() }
+    if (shouldRetryFolder) {
+      clearCachedFolderId()
+    }
+  }
 }
 
 export async function deleteEntry(

@@ -43,6 +43,8 @@ interface AutoSaveOptions {
   text: string
   // Persist the current edits silently; the boolean marks this as a non-explicit save.
   save: (explicit: boolean, options?: AutoSaveSaveOptions) => Promise<boolean>
+  // Optional write-ahead warm-up triggered once when an unsaved streak begins.
+  onPrepare?: () => void
   // Whether a silent save may run right now — not already saving, no conflict,
   // not paused, not loading/failed, not composing, and there are unsaved edits.
   // Must read fresh state.
@@ -65,10 +67,12 @@ export function useAutoSave({
   savedText,
   text,
   save,
+  onPrepare,
   canSave,
 }: AutoSaveOptions) {
   const enabledRef = useLatestRef(enabled)
   const saveRef = useLatestRef(save)
+  const onPrepareRef = useLatestRef(onPrepare)
   const canSaveRef = useLatestRef(canSave)
   const isOnlineRef = useLatestRef(isOnline)
   const isComposingRef = useLatestRef(isComposing)
@@ -108,7 +112,10 @@ export function useAutoSave({
     }
     if (isComposing) return
 
-    if (dirtyStreakStartRef.current === null) dirtyStreakStartRef.current = Date.now()
+    if (dirtyStreakStartRef.current === null) {
+      dirtyStreakStartRef.current = Date.now()
+      onPrepareRef.current?.()
+    }
     const elapsed = Date.now() - dirtyStreakStartRef.current
     const wait = Math.max(0, Math.min(AUTO_SAVE_MS, AUTO_SAVE_MAX_WAIT_MS - elapsed))
     let cancelled = false
@@ -143,7 +150,7 @@ export function useAutoSave({
     }
     id = window.setTimeout(attempt, wait)
     return () => { cancelled = true; window.clearTimeout(id) }
-  }, [enabled, isDirty, isOnline, isComposing, savedText, text, saveRef, canSaveRef, isOnlineRef, isComposingRef, latestTextRef])
+  }, [enabled, isDirty, isOnline, isComposing, savedText, text, saveRef, onPrepareRef, canSaveRef, isOnlineRef, isComposingRef, latestTextRef])
 
   // Flush when the tab is hidden or torn down. On mobile visibilitychange/pagehide
   // are the only reliable "leaving" signals (beforeunload often doesn't fire), so
