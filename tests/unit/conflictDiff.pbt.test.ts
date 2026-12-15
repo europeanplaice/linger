@@ -17,6 +17,32 @@ const multilineArb = fc
 const inlineTextArb = fc.string({ maxLength: 120 })
 
 describe('conflictDiff property tests', () => {
+  it('preserves ordered matching and marks changes in large texts with duplicate lines', () => {
+    fc.assert(fc.property(
+      fc.integer({ min: 1, max: 499 }),
+      (count) => {
+        const local = ['start', ...Array(count).fill('a'), ...Array(500 - count).fill('b'), 'end']
+        const remote = ['start', ...Array(500 - count).fill('a'), ...Array(count).fill('b'), 'end']
+        fc.pre(count !== 250)
+        const diff = diffConflictLines(local.join('\n'), remote.join('\n'))
+        expect(diff.localLines.some(line => line.changed)).toBe(true)
+        expect(diff.remoteLines.some(line => line.changed)).toBe(true)
+        expect(diff.localLines.filter(line => !line.changed).map(line => line.text))
+          .toEqual(diff.remoteLines.filter(line => !line.changed).map(line => line.text))
+      },
+    ))
+  })
+
+  it('marks reordered lines in the large-text fallback', () => {
+    const local = Array.from({ length: 501 }, (_, i) => `line ${i}`)
+    const remote = [...local]
+    ;[remote[100], remote[400]] = [remote[400], remote[100]]
+    const diff = diffConflictDetailed(local.join('\n'), remote.join('\n'))
+    expect(diff.localLines[100].changed).toBe(true)
+    expect(diff.remoteLines[400].changed).toBe(true)
+    expect(diff.localLines[0].changed).toBe(false)
+    expect(diff.localLines[500].changed).toBe(false)
+  })
   it('diffConflictLines preserves both inputs and matches unchanged lines 1-to-1', () => {
     fc.assert(
       fc.property(multilineArb, multilineArb, (local, remote) => {

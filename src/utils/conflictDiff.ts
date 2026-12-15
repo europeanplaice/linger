@@ -33,8 +33,8 @@ function splitLines(text: string): string[] {
 
 /**
  * Computes a side-by-side line diff marking lines that differ between
- * `local` and `remote`. Falls back to a simple set/index comparison for
- * very large texts to keep UI rendering instantaneous.
+ * `local` and `remote`. For very large texts, preserves a common prefix and
+ * suffix and marks the remaining lines as changed without computing an LCS.
  */
 export function diffConflictLines(local: string, remote: string): SideBySideDiff {
   const a = splitLines(local)
@@ -50,11 +50,13 @@ export function diffConflictLines(local: string, remote: string): SideBySideDiff
   }
 
   if (m * n > MAX_LCS_CELLS) {
-    const bSet = new Set(b)
-    const aSet = new Set(a)
+    let prefix = 0
+    while (prefix < m && prefix < n && a[prefix] === b[prefix]) prefix++
+    let suffix = 0
+    while (suffix < m - prefix && suffix < n - prefix && a[m - 1 - suffix] === b[n - 1 - suffix]) suffix++
     return {
-      localLines: a.map(text => ({ text, changed: !bSet.has(text) })),
-      remoteLines: b.map(text => ({ text, changed: !aSet.has(text) })),
+      localLines: a.map((text, i) => ({ text, changed: i >= prefix && i < m - suffix })),
+      remoteLines: b.map((text, i) => ({ text, changed: i >= prefix && i < n - suffix })),
     }
   }
 
