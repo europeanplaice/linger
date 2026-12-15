@@ -30,15 +30,15 @@ function dayDiff(a: string, b: string): number {
   return Math.round((ta - tb) / 86_400_000)
 }
 
-/** Circular day-of-year distance (0–182) between two dates, ignoring year. */
+/** Circular day-of-year distance (0–183) on a leap-year calendar, ignoring year. */
 function seasonDistance(a: string, b: string): number {
   const pa = parseYmd(a)
   const pb = parseYmd(b)
   if (!pa || !pb) return 182
   const doy = (p: { y: number; m: number; d: number }) =>
-    Math.round((Date.UTC(2001, p.m - 1, p.d) - Date.UTC(2001, 0, 1)) / 86_400_000)
+    Math.round((Date.UTC(2000, p.m - 1, p.d) - Date.UTC(2000, 0, 1)) / 86_400_000)
   const diff = Math.abs(doy(pa) - doy(pb))
-  return Math.min(diff, 365 - diff)
+  return Math.min(diff, 366 - diff)
 }
 
 export interface WeightOpts {

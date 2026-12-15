@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { serendipityWeight, weightedOrder } from '../../src/utils/serendipityWeights'
+import { serendipityWeight, weightedOrder, WEIGHTS } from '../../src/utils/serendipityWeights'
 import type { SeenEntry } from '../../src/utils/serendipitySeen'
 
 const TODAY = '2026-05-22'
@@ -33,6 +33,16 @@ describe('serendipityWeight', () => {
     const offSeason = serendipityWeight('2022-11-22', { today: TODAY })
     // Both are equally old (within days), so the season boost dominates.
     expect(sameSeason).toBeGreaterThan(offSeason)
+  })
+
+  it.each([
+    ['2024-02-29', '2025-03-01', 366],
+    ['2024-02-29', '2025-02-28', 365],
+    ['2024-12-31', '2025-01-01', 1],
+  ])('treats %s and %s as one seasonal day apart', (date, today, ageDays) => {
+    const ageFactor = WEIGHTS.AGE_BASE + Math.sqrt(ageDays / WEIGHTS.AGE_SCALE)
+    const seasonFactor = 1 + (WEIGHTS.SEASON_MAX - 1) * (1 - 1 / WEIGHTS.SEASON_WINDOW)
+    expect(serendipityWeight(date, { today })).toBeCloseTo(ageFactor * seasonFactor, 10)
   })
 
   it('nudges down dates known to be empty', () => {
