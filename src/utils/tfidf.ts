@@ -1,3 +1,5 @@
+import { normalizationSpans } from './highlight'
+
 // Punctuation characters to skip when forming bigrams.
 // Hoisted to module level so it's compiled once, not per-character.
 const PUNCT = /[.,!?;:"'()[\]{}\-_/\\|@#$%^&*+=~`<>。、！？；：「」『』【】（）]/
@@ -409,23 +411,22 @@ export function findNormalizedMatchRanges(text: string, terms: string[]): MatchR
     .filter(t => t.norm.length > 0)
   if (normTerms.length === 0 || !text) return []
 
-  const normText = text.normalize('NFKC').toLowerCase()
-  const sameLength = normText.length === text.length
-
-  let origStartMap: number[] | null = null
-  let origEndMap: number[] | null = null
-  if (!sameLength) {
-    origStartMap = []
-    origEndMap = []
-    for (let i = 0; i < text.length; ) {
-      const cp = text.codePointAt(i)!
-      const chLen = cp > 0xffff ? 2 : 1
-      const piece = text.slice(i, i + chLen).normalize('NFKC').toLowerCase()
-      for (let j = 0; j < piece.length; j++) {
-        origStartMap.push(i)
-        origEndMap.push(i + chLen)
-      }
-      i += chLen
+  const nfkc = text.normalize('NFKC')
+  const normText = nfkc.toLowerCase()
+  const chars = [...text]
+  const offsets = [0]
+  for (const char of chars) offsets.push(offsets[offsets.length - 1] + char.length)
+  const sourceSpans = nfkc === text
+    ? chars.map((_, i): [number, number] => [i, i + 1])
+    : normalizationSpans(chars, nfkc)
+  const origStartMap: number[] = []
+  const origEndMap: number[] = []
+  let index = 0
+  for (const char of nfkc) {
+    const [start, end] = sourceSpans[index++]
+    for (let j = 0; j < char.toLowerCase().length; j++) {
+      origStartMap.push(offsets[start])
+      origEndMap.push(offsets[end])
     }
   }
 
@@ -434,8 +435,12 @@ export function findNormalizedMatchRanges(text: string, terms: string[]): MatchR
     let pos = 0
     while ((pos = normText.indexOf(norm, pos)) !== -1) {
       const endPos = pos + norm.length
-      const start = sameLength ? pos : (origStartMap![pos] ?? 0)
-      const end = sameLength ? endPos : (origEndMap![endPos - 1] ?? text.length)
+      let start = text.length
+      let end = 0
+      for (let i = pos; i < endPos; i++) {
+        start = Math.min(start, origStartMap[i])
+        end = Math.max(end, origEndMap[i])
+      }
       rawRanges.push({ start, end, termIdx })
       pos = endPos
     }
@@ -465,9 +470,15 @@ export function findNormalizedMatchRanges(text: string, terms: string[]): MatchR
  * containing the highest density of distinct matched query terms.
  */
 export function extractBestSnippet(content: string, queryTerms: string[], maxLen = 120): string {
+  const sliceSnippet = (start: number) => {
+    let end = Math.min(content.length, start + maxLen)
+    if (start > 0 && /[\uDC00-\uDFFF]/.test(content[start]) && /[\uD800-\uDBFF]/.test(content[start - 1])) start++
+    if (end > 0 && end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1]) && /[\uDC00-\uDFFF]/.test(content[end])) end--
+    return content.slice(start, Math.max(start, end)).replace(/\n/g, ' ')
+  }
   const ranges = findNormalizedMatchRanges(content, queryTerms)
   if (ranges.length === 0) {
-    return content.slice(0, maxLen).replace(/\n/g, ' ')
+    return sliceSnippet(0)
   }
 
   let bestStart = Math.max(0, ranges[0].start - 35)
@@ -509,5 +520,5 @@ export function extractBestSnippet(content: string, queryTerms: string[], maxLen
     }
   }
 
-  return content.slice(bestStart, bestStart + maxLen).replace(/\n/g, ' ')
+  return sliceSnippet(bestStart)
 }

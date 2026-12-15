@@ -3,7 +3,7 @@ type Span = [start: number, end: number]
 
 // Canonical reordering preserves the relative order of equal codepoints.
 // Match each decomposed output occurrence to the same occurrence in the source.
-function normalizationSpans(chars: string[], normalized: string): Span[] {
+export function normalizationSpans(chars: string[], normalized: string): Span[] {
   const occurrences = new Map<string, { positions: number[]; used: number }>()
   for (const [index, char] of chars.entries()) {
     for (const part of char.normalize('NFKD')) {

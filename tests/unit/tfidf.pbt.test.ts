@@ -17,6 +17,22 @@ const docArb: fc.Arbitrary<TfIdfDoc> = fc.record({
 })
 
 describe('tfidf property tests', () => {
+  it('maps matches after composed characters back to the original text', () => {
+    fc.assert(fc.property(fc.constantFrom('x', 'y', 'z'), suffix => {
+      const text = `か\u3099${suffix}`
+      const ranges = findNormalizedMatchRanges(text, [suffix])
+      expect(ranges).toEqual([{ start: 2, end: 3, termIdx: 0 }])
+    }))
+  })
+
+  it('does not split supplementary characters at either snippet boundary', () => {
+    fc.assert(fc.property(fc.constantFrom('😀', '🐈', '𠮷'), character => {
+      expect(extractBestSnippet(`x${'a'.repeat(118)}${character}b`, ['x']))
+        .toBe(`x${'a'.repeat(118)}`)
+      expect(extractBestSnippet(`${'a'.repeat(34)}${character}${'a'.repeat(34)}x`, ['x']))
+        .toBe(`${'a'.repeat(34)}x`)
+    }))
+  })
   it('tokenize never throws and emits only non-empty tokens', () => {
     fc.assert(
       fc.property(diaryTextArb, (text) => {
