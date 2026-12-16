@@ -66,7 +66,16 @@ describe('PasskeyGate local folder entry point', () => {
     )
     const btn = screen.getByRole('button', { name: /Use a local folder \(offline\)/i })
     fireEvent.click(btn)
+    // Clicking the welcome button opens the 3-step guide before triggering the OS picker
+    expect(onOpenLocalFolder).not.toHaveBeenCalled()
+    expect(screen.getByText(/Prepare a dedicated folder/i)).toBeTruthy()
+    expect(screen.getByText(/Select the folder and allow access/i)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose a folder to open/i }))
     expect(onOpenLocalFolder).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /Back/i }))
+    expect(screen.getByRole('button', { name: /Use a local folder \(offline\)/i })).toBeTruthy()
   })
 
   test('renders remembered folder reopen button with choose-another and forget actions', () => {

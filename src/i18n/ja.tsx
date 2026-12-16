@@ -290,6 +290,30 @@ export const ja: Dictionary = {
     badge: 'ローカル',
     openAction: 'ローカルフォルダで使う（完全オフライン）',
     reopenAction: (name: string) => `「${name}」を開く（オフライン）`,
+    howToUse: '使い方',
+    guideTitle: 'ローカルフォルダで使う（完全オフライン）',
+    guideDescription: 'パソコン内の好きなフォルダに日記を直接保存します。Google アカウントは不要で、クラウドへの送信や同期は一切行いません。',
+    guideSteps: [
+      {
+        title: '日記用のフォルダを用意する',
+        body: '新しい空フォルダ（例：linger_diary）を作るか、以前使っていたフォルダを決めておきます。デスクトップ直下などのシステムフォルダはブラウザに制限されるため、専用の子フォルダを選んでください。',
+      },
+      {
+        title: 'フォルダを選んでアクセスを許可する',
+        body: '下のボタンからフォルダを選択し、ブラウザの確認ダイアログで「ファイルの編集」を許可します。',
+      },
+      {
+        title: 'そのままオフラインで書く',
+        body: '選んだフォルダに diary-YYYY-MM-DD.txt・milestones.json・settings.json だけが保存されます。他のファイルには触れません。',
+      },
+    ],
+    chooseFolderPrimary: 'フォルダを選択して開く',
+    guideDetailsTitle: '保存されるファイルと注意点',
+    guideDetailsItems: [
+      'Google Drive 版とは完全に別の保存体系で、同期はしません（ZIP エクスポート／インポートで手動移行できます）。',
+      '選んだフォルダはブラウザが記憶しますが、セキュリティのためブラウザ再起動後は1クリックで権限の再確認が必要です。',
+      'Chrome・Edge・Brave などのデスクトップ Chromium 系ブラウザ専用機能です。',
+    ],
     chooseAnother: '別のフォルダを選ぶ',
     forgetShort: '記憶を消す',
     forgetFolder: '閉じて記憶を消す',

@@ -302,6 +302,30 @@ export const en = {
     badge: 'Local',
     openAction: 'Use a local folder (offline)',
     reopenAction: (name: string) => `Open “${name}” (offline)`,
+    howToUse: 'How it works',
+    guideTitle: 'Use a local folder (offline)',
+    guideDescription: 'Save your diary directly to a folder on this computer. No Google account required, and nothing is uploaded or synced.',
+    guideSteps: [
+      {
+        title: 'Prepare a dedicated folder',
+        body: 'Create a new empty folder (e.g. linger_diary) or pick an existing folder that already holds your Linger files. Avoid top-level system folders such as Desktop or Documents directly, as browsers restrict them.',
+      },
+      {
+        title: 'Select the folder and allow access',
+        body: 'Click the button below, select your folder, and click “Edit files” when the browser asks for permission.',
+      },
+      {
+        title: 'Write offline',
+        body: 'Linger only reads and writes diary-YYYY-MM-DD.txt, milestones.json, and settings.json inside that folder. Other files are never touched.',
+      },
+    ],
+    chooseFolderPrimary: 'Choose a folder to open',
+    guideDetailsTitle: 'Files & things to know',
+    guideDetailsItems: [
+      'Completely separate from Google Drive — entries are never synced with Google. You can move entries manually via ZIP export/import.',
+      'Your browser remembers which folder you chose, but for security it will ask for permission again after restarting the browser (one click to reopen).',
+      'Supported on desktop Chromium browsers (Chrome, Edge, Brave, etc.).',
+    ],
     chooseAnother: 'Choose another folder',
     forgetShort: 'Forget',
     forgetFolder: 'Close & forget folder',

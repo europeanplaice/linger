@@ -648,8 +648,12 @@ html.session-restoring .landing {
 .passkey-secondary:disabled { opacity: 0.65; cursor: default; }
 .passkey-local-folder { display: flex; flex-direction: column; gap: 0.25rem; }
 .passkey-local-action { gap: 0.5rem; width: 100%; }
+.passkey-local-primary { gap: 0.5rem; }
 .passkey-local-subactions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 0.45rem; color: var(--text-muted); font-size: var(--font-size-ui-sm); }
 .passkey-local-subactions .btn-use-another-account { min-height: 32px; padding: 0.2rem 0.35rem; font-size: var(--font-size-ui-sm); }
+.passkey-steps li > strong { display: block; color: var(--text); font-weight: 600; margin-bottom: 0.15rem; }
+.passkey-steps li > span { display: block; line-height: 1.55; }
+.passkey-local-notes { margin: 0.5rem 0 0; padding-inline-start: 1.25rem; display: grid; gap: 0.4rem; color: var(--text-muted); font-size: 0.85rem; line-height: 1.55; text-align: start; }
 .passkey-gate-logo { width: 2.5rem; height: 2.5rem; margin-bottom: 1rem; }
 .landing-scroll-cue {
   display: inline-flex;
