@@ -164,15 +164,14 @@ export function Landing({ passkeyGate, onLockVault, onSignIn, onUseAnotherAccoun
       <div className="landing-footer-container">
         <footer className="landing-footer">
           <DeploymentVerification />
-          <a href="/blog/">{t.login.blog}</a>
-          {' · '}
-          <a href="/privacy">{t.login.privacyPolicy}</a>
-          {' · '}
-          <a href="/terms-of-service">{t.login.termsOfService}</a>
-          {' · '}
-          <a href="https://github.com/europeanplaice/linger" target="_blank" rel="noopener noreferrer">
-            GitHub
-          </a>
+          <div className="landing-footer-links">
+            <a href="/blog/">{t.login.blog}</a>
+            <a href="/privacy">{t.login.privacyPolicy}</a>
+            <a href="/terms-of-service">{t.login.termsOfService}</a>
+            <a href="https://github.com/europeanplaice/linger" target="_blank" rel="noopener noreferrer">
+              GitHub
+            </a>
+          </div>
         </footer>
       </div>
     </div>

@@ -47,6 +47,9 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
     }
   }, [initialView])
   const [hasPasskeyHistory, setHasPasskeyHistory] = useState(hasAnyRegisteredPasskey)
+  const [storageTab, setStorageTab] = useState<'drive' | 'local'>(() =>
+    rememberedLocalFolderName && !hasAnyRegisteredPasskey() && !deviceUnlockExpired ? 'local' : 'drive'
+  )
   useEffect(() => {
     if (staticPreview || typeof window === 'undefined') return
     const onStorage = (event: StorageEvent) => {
@@ -129,21 +132,46 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   const progress = phase === 'google' ? t.login.googleConnecting : phase === 'create' ? t.login.passkeyCreating : phase === 'verify' ? t.login.passkeyVerifying : phase === 'restore' ? t.login.googleRestoring : t.login.passkeyWorking
   const currentStep = !setupEmail ? 0 : phase === 'verify' ? 2 : 1
   const showLocalFolderOption = !restoringSession && !staticPreview && localFolderSupported && !setup && !localGuide && Boolean(onOpenLocalFolder)
+  const showStorageTabs = showLocalFolderOption && !options
+  const activeStorage: 'drive' | 'local' = !showStorageTabs
+    ? (localGuide ? 'local' : 'drive')
+    : (error || deviceUnlockExpired)
+      ? 'drive'
+      : localFolderError
+        ? 'local'
+        : storageTab
+  const selectStorageTab = (next: 'drive' | 'local') => {
+    if (next !== activeStorage) onClearError?.()
+    setStorageTab(next)
+  }
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, current: 'drive' | 'local') => {
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault()
+      const next = current === 'drive' ? 'local' : 'drive'
+      selectStorageTab(next)
+      const targetId = next === 'drive' ? 'storage-tab-drive' : 'storage-tab-local'
+      document.getElementById(targetId)?.focus()
+    }
+  }
   const localFolderAction = showLocalFolderOption ? (
-    <section className="passkey-local-folder" aria-labelledby="local-storage-title">
-      <h2 id="local-storage-title" className="storage-title">
-        <Folder size={19} aria-hidden="true" />{t.localFolder.localTitle}
-      </h2>
+    <div
+      id="storage-panel-local"
+      role={showStorageTabs ? 'tabpanel' : undefined}
+      aria-labelledby={showStorageTabs ? 'storage-tab-local' : undefined}
+      hidden={showStorageTabs && activeStorage !== 'local'}
+      className="storage-panel passkey-local-folder"
+    >
       <p className="storage-description">{t.localFolder.localDescription}</p>
       {rememberedLocalFolderName && onReopenLocalFolder ? (
         <>
           <button
-            className="passkey-secondary passkey-local-action"
+            className="btn-signin-google passkey-primary passkey-local-action"
             type="button"
             disabled={busy || localFolderBusy}
             aria-busy={localFolderBusy || undefined}
             onClick={onReopenLocalFolder}
           >
+            <Folder size={16} strokeWidth={2} aria-hidden="true" />
             <span>{t.localFolder.reopenAction(rememberedLocalFolderName)}</span>
           </button>
           <div className="passkey-local-subactions">
@@ -179,19 +207,20 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
         </>
       ) : (
         <button
-          className="passkey-secondary passkey-local-action"
+          className="btn-signin-google passkey-primary passkey-local-action"
           type="button"
           disabled={busy || localFolderBusy}
           aria-busy={localFolderBusy || undefined}
           onClick={() => changeView('local')}
         >
+          <Folder size={16} strokeWidth={2} aria-hidden="true" />
           <span>{t.localFolder.openAction}</span>
         </button>
       )}
       {localFolderError && (
         <p className="session-expired-msg notice notice-error" role="alert">{localFolderError}</p>
       )}
-    </section>
+    </div>
   ) : null
 
   return (
@@ -275,19 +304,52 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
           {error && !(options && error === 'cancelled') && <p className={`session-expired-msg notice${error === 'cancelled' ? '' : ' notice-error'}`} role={error === 'cancelled' ? 'status' : 'alert'}>{authFeedback(error, t.login)}</p>}
           <p className="passkey-progress" role="status">{busy ? progress : ''}</p>
           {!staticPreview && (!setup || setupEmail) && (
-            <div className="passkey-gate-turnstile">
+            <div className="passkey-gate-turnstile" hidden={showStorageTabs && activeStorage === 'local'}>
               <Turnstile key={setup ? 'register' : 'login'} action={setup ? 'register' : 'login'} onToken={receiveToken} onFailure={verificationError} resetKey={resetKey} language={language} paused={busy} />
             </div>
           )}
-          <div role={showLocalFolderOption ? 'group' : undefined}
-            aria-labelledby={showLocalFolderOption ? 'drive-storage-title' : undefined}
-            className={showLocalFolderOption ? 'passkey-drive-folder' : undefined}>
-            {showLocalFolderOption && <>
-              <h2 id="drive-storage-title" className="storage-title">
-                <Cloud size={19} aria-hidden="true" />Google Drive
-              </h2>
+          {showStorageTabs && (
+            <div className="storage-tabs" role="tablist" aria-label={t.localFolder.storageHeading}>
+              <button
+                id="storage-tab-drive"
+                className="storage-tab"
+                type="button"
+                role="tab"
+                aria-selected={activeStorage === 'drive'}
+                aria-controls="storage-panel-drive"
+                tabIndex={activeStorage === 'drive' ? 0 : -1}
+                onClick={() => selectStorageTab('drive')}
+                onKeyDown={event => onTabKeyDown(event, 'drive')}
+              >
+                <Cloud size={15} aria-hidden="true" />
+                <span>Google Drive</span>
+              </button>
+              <button
+                id="storage-tab-local"
+                className="storage-tab"
+                type="button"
+                role="tab"
+                aria-selected={activeStorage === 'local'}
+                aria-controls="storage-panel-local"
+                tabIndex={activeStorage === 'local' ? 0 : -1}
+                onClick={() => selectStorageTab('local')}
+                onKeyDown={event => onTabKeyDown(event, 'local')}
+              >
+                <Folder size={15} aria-hidden="true" />
+                <span>{t.localFolder.localTitle}</span>
+              </button>
+            </div>
+          )}
+          <div
+            id={showStorageTabs ? 'storage-panel-drive' : undefined}
+            role={showStorageTabs ? 'tabpanel' : undefined}
+            aria-labelledby={showStorageTabs ? 'storage-tab-drive' : undefined}
+            hidden={showStorageTabs && activeStorage !== 'drive'}
+            className={showLocalFolderOption ? 'storage-panel passkey-drive-folder' : undefined}
+          >
+            {showStorageTabs && (
               <p id={options ? undefined : 'passkey-gate-description'} className="storage-description">{t.localFolder.driveDescription}</p>
-            </>}
+            )}
             <div className="passkey-gate-actions passkey-gate-navigation">
               {setup ? <>
                 <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || (!!setupEmail && verificationFailed) || (!!setupEmail && !token) || (recovery && !!setupEmail && !recoveryConfirmed)}
@@ -370,11 +432,8 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
         </>}
         <p className="login-footer">
           <a href="#about">{t.login.aboutLinger}</a>
-          {' · '}
           <a href="/blog/" target="_blank" rel="noopener noreferrer">{t.login.blog}</a>
-          {' · '}
           <a href="/privacy" target="_blank" rel="noopener noreferrer">{t.login.privacyPolicy}</a>
-          {' · '}
           <a href="/terms-of-service" target="_blank" rel="noopener noreferrer">{t.login.termsOfService}</a>
         </p>
         <LoginLanguageSwitcher disabled={staticPreview} />

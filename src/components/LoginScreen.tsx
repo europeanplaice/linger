@@ -68,15 +68,12 @@ export function LoginScreen({ onLockVault, onSignIn, onUseAnotherAccount, onRetr
           <a href="/home" target="_blank" rel="noopener noreferrer">
             {t.login.aboutLinger}
           </a>
-          {' · '}
           <a href="/blog/" target="_blank" rel="noopener noreferrer">
             {t.login.blog}
           </a>
-          {' · '}
           <a href="/privacy" target="_blank" rel="noopener noreferrer">
             {t.login.privacyPolicy}
           </a>
-          {' · '}
           <a href="/terms-of-service" target="_blank" rel="noopener noreferrer">
             {t.login.termsOfService}
           </a>

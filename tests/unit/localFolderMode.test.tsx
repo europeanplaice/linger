@@ -64,6 +64,11 @@ describe('PasskeyGate local folder entry point', () => {
         <PasskeyGate {...baseProps} localFolderSupported onOpenLocalFolder={onOpenLocalFolder} />
       </I18nProvider>,
     )
+    const localTab = screen.getByRole('tab', { name: /Local folder/i })
+    expect(localTab.getAttribute('aria-selected')).toBe('false')
+    fireEvent.click(localTab)
+    expect(localTab.getAttribute('aria-selected')).toBe('true')
+
     const btn = screen.getByRole('button', { name: /Use a local folder/i })
     fireEvent.click(btn)
     // Clicking the welcome button opens the 3-step guide before triggering the OS picker
