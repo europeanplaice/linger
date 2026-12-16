@@ -1,6 +1,6 @@
 import { useI18n } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Folder } from 'lucide-react'
+import { ChevronDown, Cloud, Folder } from 'lucide-react'
 import { AppIcon } from './AppIcon'
 import { LoginLanguageSwitcher } from './LoginLanguageSwitcher'
 import { authFeedback } from '../lib/authFeedback'
@@ -128,9 +128,13 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   }
   const progress = phase === 'google' ? t.login.googleConnecting : phase === 'create' ? t.login.passkeyCreating : phase === 'verify' ? t.login.passkeyVerifying : phase === 'restore' ? t.login.googleRestoring : t.login.passkeyWorking
   const currentStep = !setupEmail ? 0 : phase === 'verify' ? 2 : 1
-  const showLocalFolderOption = !staticPreview && localFolderSupported && !setup && !localGuide && Boolean(onOpenLocalFolder)
+  const showLocalFolderOption = !restoringSession && !staticPreview && localFolderSupported && !setup && !localGuide && Boolean(onOpenLocalFolder)
   const localFolderAction = showLocalFolderOption ? (
-    <div className="passkey-local-folder">
+    <section className="passkey-local-folder" aria-labelledby="local-storage-title">
+      <h2 id="local-storage-title" className="storage-title">
+        <Folder size={19} aria-hidden="true" />{t.localFolder.localTitle}
+      </h2>
+      <p className="storage-description">{t.localFolder.localDescription}</p>
       {rememberedLocalFolderName && onReopenLocalFolder ? (
         <>
           <button
@@ -140,7 +144,6 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
             aria-busy={localFolderBusy || undefined}
             onClick={onReopenLocalFolder}
           >
-            <Folder size={16} strokeWidth={2} aria-hidden="true" />
             <span>{t.localFolder.reopenAction(rememberedLocalFolderName)}</span>
           </button>
           <div className="passkey-local-subactions">
@@ -152,7 +155,6 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
             >
               {t.localFolder.howToUse}
             </button>
-            <span aria-hidden="true">·</span>
             <button
               className="btn-use-another-account"
               type="button"
@@ -162,19 +164,18 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
               {t.localFolder.chooseAnother}
             </button>
             {onForgetLocalFolder && (
-              <>
-                <span aria-hidden="true">·</span>
-                <button
-                  className="btn-use-another-account"
-                  type="button"
-                  disabled={busy || localFolderBusy}
-                  onClick={onForgetLocalFolder}
-                >
-                  {t.localFolder.forgetShort}
-                </button>
-              </>
+              <button
+                className="btn-use-another-account"
+                type="button"
+                disabled={busy || localFolderBusy}
+                aria-describedby="local-unlink-note"
+                onClick={onForgetLocalFolder}
+              >
+                {t.localFolder.forgetShort}
+              </button>
             )}
           </div>
+          {onForgetLocalFolder && <p className="storage-unlink-note" id="local-unlink-note">{t.localFolder.unlinkNote}</p>}
         </>
       ) : (
         <button
@@ -184,28 +185,32 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
           aria-busy={localFolderBusy || undefined}
           onClick={() => changeView('local')}
         >
-          <Folder size={16} strokeWidth={2} aria-hidden="true" />
           <span>{t.localFolder.openAction}</span>
         </button>
       )}
       {localFolderError && (
         <p className="session-expired-msg notice notice-error" role="alert">{localFolderError}</p>
       )}
-    </div>
+    </section>
   ) : null
 
   return (
     <section id="top" className="login-screen passkey-gate" aria-labelledby="passkey-gate-title">
-      <div className="login-card passkey-gate-card">
-        {!restoringSession && <AppIcon className="login-logo passkey-gate-logo" fetchPriority="high" />}
-        {!restoringSession && !recovery && !setup && !options && !localGuide && <p className="login-brand">{t.documentTitle}</p>}
+      <div className={`login-card passkey-gate-card${showLocalFolderOption ? ' storage-choice' : ''}`}>
+        {showLocalFolderOption && !options ? (
+          <div className="storage-brand">
+            <AppIcon className="login-logo passkey-gate-logo" fetchPriority="high" />
+            <span>{t.documentTitle}</span>
+          </div>
+        ) : !restoringSession && <AppIcon className="login-logo passkey-gate-logo" fetchPriority="high" />}
+        {!showLocalFolderOption && !restoringSession && !recovery && !setup && !options && !localGuide && <p className="login-brand">{t.documentTitle}</p>}
         <h1 ref={title} tabIndex={-1} id="passkey-gate-title">
           {restoringSession ? t.login.savedSessionTitle
             : localGuide ? t.localFolder.guideTitle
             : recovery ? t.login.passkeyRecoverySetupTitle
             : setup ? t.login.passkeySetupTitle
             : options ? t.login.passkeyOptionsTitle
-            : t.login.landingHeading}
+            : showLocalFolderOption ? t.localFolder.storageHeading : t.login.landingHeading}
         </h1>
         {restoringSession ? <>
           <p role="status">{savedSessionConnection === 'restoring' ? t.login.savedSessionRestoring : t.login.savedSessionUnavailable}</p>
@@ -251,7 +256,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
             </ul>
           </details>
         </> : <>
-          <p id="passkey-gate-description">{recovery ? t.login.passkeyRecoveryAccountHelp : setup ? t.login.passkeyDescription : options ? t.login.passkeyOptionsDescription : t.login.passkeySignInDescription}</p>
+          {(!showLocalFolderOption || options) && <p id="passkey-gate-description">{recovery ? t.login.passkeyRecoveryAccountHelp : setup ? t.login.passkeyDescription : options ? t.login.passkeyOptionsDescription : t.login.passkeySignInDescription}</p>}
           {!setup && deviceUnlockExpired && <p className="passkey-remember-expired notice notice-warning" role="status">{t.login.passkeyRememberExpired(deviceUnlockExpired.days)}</p>}
           {setup && <>
             <ol className="passkey-steps" aria-label={recovery ? t.login.passkeyRecoverySetupTitle : t.login.passkeySetupTitle}>
@@ -274,78 +279,94 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
               <Turnstile key={setup ? 'register' : 'login'} action={setup ? 'register' : 'login'} onToken={receiveToken} onFailure={verificationError} resetKey={resetKey} language={language} paused={busy} />
             </div>
           )}
-          <div className="passkey-gate-actions passkey-gate-navigation">
-            {setup ? <>
-              <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || (!!setupEmail && verificationFailed) || (!!setupEmail && !token) || (recovery && !!setupEmail && !recoveryConfirmed)}
-                aria-describedby={setupEmail ? 'passkey-verify-help' : 'passkey-gate-description'}
-                aria-busy={busy}
-                onClick={() => setupEmail ? (onSetup(0, recovery, token), setToken(''), pendingReset.current = true) : connectGoogle()}>
-                {setupEmail ? (recovery ? t.login.passkeyRecoveryCreate : t.login.passkeySetup) : t.login.passkeyConnectGoogle}
-              </button>
-              {setupEmail && <button className="btn-use-another-account" type="button" disabled={busy} onClick={connectGoogle}>{t.login.passkeyChooseGoogle}</button>}
-              <button className="btn-use-another-account" type="button" disabled={staticPreview || busy} onClick={() => changeView('welcome')}>
-                {t.login.passkeyBackToSignIn}
-              </button>
-            </> : preferPasskey ? <>
-              <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || verificationFailed}
-                aria-describedby="passkey-gate-description"
-                aria-busy={busy}
-                onClick={() => unlock(!options)}>
-                {t.login.passkeyUnlock}
-              </button>
-              <button className="passkey-secondary" type="button" disabled={staticPreview || busy} onClick={() => changeView('setup')}>
-                {t.login.passkeyFirstTime}
-              </button>
-              {localFolderAction}
-              <RememberDeviceChoice value={rememberDays} onChange={setRememberChoice} disabled={staticPreview || busy} />
-              {onTryDemo && (
-                <button className="btn-use-another-account passkey-demo-link" type="button" disabled={staticPreview || busy} onClick={onTryDemo}>
-                  {t.login.tryDemo}
-                </button>
-              )}
-            </> : <>
-              <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy}
-                aria-describedby="passkey-gate-description"
-                onClick={() => changeView('setup')}>
-                {t.login.passkeyFirstTime}
-              </button>
-              {localFolderAction}
-              {onTryDemo && (
-                <button className="passkey-secondary passkey-demo-action" type="button" disabled={staticPreview || busy} onClick={onTryDemo}>
-                  {t.login.tryDemo}
-                </button>
-              )}
-              <div className="passkey-returning-row">
-                <span className="passkey-returning-hint">{t.login.passkeyReturningHint}</span>
-                <button className="btn-use-another-account passkey-returning-action" type="button" disabled={staticPreview || busy || verificationFailed}
+          <div role={showLocalFolderOption ? 'group' : undefined}
+            aria-labelledby={showLocalFolderOption ? 'drive-storage-title' : undefined}
+            className={showLocalFolderOption ? 'passkey-drive-folder' : undefined}>
+            {showLocalFolderOption && <>
+              <h2 id="drive-storage-title" className="storage-title">
+                <Cloud size={19} aria-hidden="true" />Google Drive
+              </h2>
+              <p id={options ? undefined : 'passkey-gate-description'} className="storage-description">{t.localFolder.driveDescription}</p>
+            </>}
+            <div className="passkey-gate-actions passkey-gate-navigation">
+              {setup ? <>
+                <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || (!!setupEmail && verificationFailed) || (!!setupEmail && !token) || (recovery && !!setupEmail && !recoveryConfirmed)}
+                  aria-describedby={setupEmail ? 'passkey-verify-help' : 'passkey-gate-description'}
                   aria-busy={busy}
-                  onClick={() => unlock(false)}>
+                  onClick={() => setupEmail ? (onSetup(0, recovery, token), setToken(''), pendingReset.current = true) : connectGoogle()}>
+                  {setupEmail ? (recovery ? t.login.passkeyRecoveryCreate : t.login.passkeySetup) : t.login.passkeyConnectGoogle}
+                </button>
+                {setupEmail && <button className="btn-use-another-account" type="button" disabled={busy} onClick={connectGoogle}>{t.login.passkeyChooseGoogle}</button>}
+                <button className="btn-use-another-account" type="button" disabled={staticPreview || busy} onClick={() => changeView('welcome')}>
+                  {t.login.passkeyBackToSignIn}
+                </button>
+              </> : preferPasskey ? <>
+                <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || verificationFailed}
+                  aria-describedby="passkey-gate-description"
+                  aria-busy={busy}
+                  onClick={() => unlock(!options)}>
                   {t.login.passkeyUnlock}
                 </button>
-              </div>
-            </>}
+                <button className="passkey-secondary" type="button" disabled={staticPreview || busy} onClick={() => changeView('setup')}>
+                  {t.login.passkeyFirstTime}
+                </button>
+                <RememberDeviceChoice value={rememberDays} onChange={setRememberChoice} disabled={staticPreview || busy} />
+                {!showLocalFolderOption && onTryDemo && (
+                  <button className="btn-use-another-account passkey-demo-link" type="button" disabled={staticPreview || busy} onClick={onTryDemo}>
+                    {t.login.tryDemo}
+                  </button>
+                )}
+              </> : <>
+                <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy}
+                  aria-describedby="passkey-gate-description"
+                  onClick={() => changeView('setup')}>
+                  {t.login.passkeyFirstTime}
+                </button>
+                {!showLocalFolderOption && onTryDemo && (
+                  <button className="passkey-secondary passkey-demo-action" type="button" disabled={staticPreview || busy} onClick={onTryDemo}>
+                    {t.login.tryDemo}
+                  </button>
+                )}
+                <div className="passkey-returning-row">
+                  <span className="passkey-returning-hint">{t.login.passkeyReturningHint}</span>
+                  <button className="btn-use-another-account passkey-returning-action" type="button" disabled={staticPreview || busy || verificationFailed}
+                    aria-busy={busy}
+                    onClick={() => unlock(false)}>
+                    {t.login.passkeyUnlock}
+                  </button>
+                </div>
+              </>}
+            </div>
+            {setup && !recovery && (
+              <details className="passkey-recovery-help passkey-about-help">
+                <summary>{t.login.passkeyAboutTitle}</summary>
+                <h2>{t.login.passkeyAboutWhatTitle}</h2>
+                <p>{t.login.passkeyAboutWhatBody}</p>
+                <h2>{t.login.passkeyAboutWhyTitle}</h2>
+                <p>{t.login.passkeyAboutWhyBody}</p>
+              </details>
+            )}
+            {!setup && (
+              <details className="passkey-recovery-help">
+                <summary>{t.login.passkeyRecoveryTitle}</summary>
+                <h2>{t.login.passkeyOtherDeviceTitle}</h2>
+                <p>{t.login.passkeyOtherDeviceHelp}</p>
+                <button type="button" className="btn-use-another-account" disabled={staticPreview || busy || verificationFailed} onClick={() => unlock(false)}>{t.login.passkeyOtherDeviceAction}</button>
+                <h2>{t.login.passkeyLostTitle}</h2>
+                <p>{t.login.passkeyRecoveryAccountHelp}</p>
+                <button type="button" className="btn-use-another-account" disabled={staticPreview || busy} onClick={() => changeView('recovery')}>{t.login.passkeyRecoveryStart}</button>
+              </details>
+            )}
+            {error && !(options && error === 'cancelled') && onClearError && <button className="passkey-error-dismiss" type="button" onClick={() => { if (options) setView('options'); onClearError() }}>{t.common.close}</button>}
           </div>
-          {setup && !recovery && (
-            <details className="passkey-recovery-help passkey-about-help">
-              <summary>{t.login.passkeyAboutTitle}</summary>
-              <h2>{t.login.passkeyAboutWhatTitle}</h2>
-              <p>{t.login.passkeyAboutWhatBody}</p>
-              <h2>{t.login.passkeyAboutWhyTitle}</h2>
-              <p>{t.login.passkeyAboutWhyBody}</p>
-            </details>
+          {localFolderAction}
+          {showLocalFolderOption && onTryDemo && (
+            <div className="storage-demo">
+              <button className="btn-use-another-account" type="button" disabled={busy || localFolderBusy} onClick={onTryDemo}>
+                {t.localFolder.demoAction}
+              </button>
+            </div>
           )}
-          {!setup && (
-            <details className="passkey-recovery-help">
-              <summary>{t.login.passkeyRecoveryTitle}</summary>
-              <h2>{t.login.passkeyOtherDeviceTitle}</h2>
-              <p>{t.login.passkeyOtherDeviceHelp}</p>
-              <button type="button" className="btn-use-another-account" disabled={staticPreview || busy || verificationFailed} onClick={() => unlock(false)}>{t.login.passkeyOtherDeviceAction}</button>
-              <h2>{t.login.passkeyLostTitle}</h2>
-              <p>{t.login.passkeyRecoveryAccountHelp}</p>
-              <button type="button" className="btn-use-another-account" disabled={staticPreview || busy} onClick={() => changeView('recovery')}>{t.login.passkeyRecoveryStart}</button>
-            </details>
-          )}
-          {error && !(options && error === 'cancelled') && onClearError && <button className="passkey-error-dismiss" type="button" onClick={() => { if (options) setView('options'); onClearError() }}>{t.common.close}</button>}
         </>}
         <p className="login-footer">
           <a href="#about">{t.login.aboutLinger}</a>

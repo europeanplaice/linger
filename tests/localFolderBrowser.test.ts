@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { installMockTurnstile } from './helpers/mockTurnstile'
 import type { LocalDirectoryHandle } from '../src/lib/localFolderStorage'
 
 declare global {
@@ -75,4 +76,33 @@ test('Markdown cannot be opened, replaced or removed by local storage', async ({
     names: ['diary-2026-12-16.md'],
     content: 'untouched',
   })
+})
+
+test('the Japanese landing page separates storage choices and unlinking keeps files', async ({ page }) => {
+  await installMockTurnstile(page)
+  await page.route('/auth/session', route => route.fulfill({ json: { signedIn: false } }))
+  await page.goto('/tests/localFolderHarness.html')
+  await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('私の日記', { create: true })
+    await window.storage.saveLocalEntry(folder, '2026-12-16', '大切な日記', null)
+    await window.storage.saveLocalFolderHandle(folder)
+  })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.goto('/ja/')
+  const drive = page.getByRole('group', { name: 'Google Drive', exact: true })
+  const local = page.getByRole('region', { name: 'ローカルフォルダ', exact: true })
+  await expect(drive.getByRole('button', { name: 'パスキーでログイン' })).toBeVisible()
+  await expect(local.getByRole('button', { name: '「私の日記」を開く' })).toBeVisible()
+  const unlink = local.getByRole('button', { name: 'フォルダの登録を解除' })
+  await expect(unlink).toHaveAccessibleDescription(/日記ファイルは端末に残ります/)
+  await unlink.click()
+  await expect(local.getByRole('button', { name: 'ローカルフォルダで始める' })).toBeVisible()
+  await page.goto('/tests/localFolderHarness.html')
+  expect(await page.evaluate(async () => {
+    const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('私の日記')
+    return [
+      await window.storage.getSavedLocalFolderHandle(),
+      (await window.storage.readLocalEntry(folder, '2026-12-16'))?.entry.content,
+    ]
+  })).toEqual([null, '大切な日記'])
 })

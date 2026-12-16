@@ -646,11 +646,72 @@ html.session-restoring .landing {
 .passkey-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; white-space: normal; transition: background 0.15s, border-color 0.15s; }
 .passkey-secondary:hover:not(:disabled) { background: var(--sidebar-bg); border-color: var(--text-muted); }
 .passkey-secondary:disabled { opacity: 0.65; cursor: default; }
-.passkey-local-folder { display: flex; flex-direction: column; gap: 0.25rem; }
-.passkey-local-action { gap: 0.5rem; width: 100%; }
+.passkey-gate-card.storage-choice {
+  padding: 1rem 0;
+  margin: 0;
+}
+.storage-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  color: var(--accent);
+  font: 500 1.25rem var(--font-display);
+  margin-bottom: 1rem;
+}
+.storage-brand .login-logo { width: 2rem; height: 2rem; margin: 0; }
+.storage-choice h1 {
+  font-size: clamp(1.6rem, 7.5vw, 2.15rem);
+  text-wrap: balance;
+  margin-bottom: 1.65rem;
+}
+.storage-choice .passkey-gate-turnstile:not(:has(iframe, .notice)) {
+  min-height: 0;
+  margin: 0;
+}
+.storage-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  margin: 0;
+}
+.storage-title svg { color: var(--accent); }
+.storage-description, .storage-unlink-note {
+  color: var(--text-muted);
+  font-size: var(--font-size-ui-sm);
+  margin: 0.3rem 0 0.8rem;
+  text-wrap: pretty;
+}
+.passkey-drive-folder .passkey-returning-row { margin: 0; padding: 0; border: none; }
+.passkey-drive-folder .passkey-gate-navigation { gap: 0.35rem; }
+.passkey-drive-folder .passkey-recovery-help { margin-top: 0; }
+.passkey-local-folder {
+  margin-top: 0.8rem;
+  padding-top: 1.35rem;
+  border-top: 1px solid var(--border);
+}
+.passkey-local-action { width: 100%; overflow-wrap: anywhere; }
 .passkey-local-primary { gap: 0.5rem; }
-.passkey-local-subactions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 0.45rem; color: var(--text-muted); font-size: var(--font-size-ui-sm); }
-.passkey-local-subactions .btn-use-another-account { min-height: 32px; padding: 0.2rem 0.35rem; font-size: var(--font-size-ui-sm); }
+.passkey-local-subactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1rem;
+  margin-top: 0.3rem;
+}
+.passkey-local-subactions .btn-use-another-account {
+  min-height: 40px;
+  padding: 0;
+  margin: 0;
+  font-size: var(--font-size-ui-sm);
+}
+.storage-unlink-note { font-size: 0.8rem; margin: 0; }
+.storage-demo { border-top: 1px solid var(--border); margin-top: 1.35rem; padding-top: 0.35rem; }
+.storage-demo .btn-use-another-account { min-height: 44px; margin: 0; }
+.storage-choice:has(.storage-demo) .login-footer { margin-top: 0 !important; border: 0; padding-top: 0.5rem; }
 .passkey-steps li > strong { display: block; color: var(--text); font-weight: 600; margin-bottom: 0.15rem; }
 .passkey-steps li > span { display: block; line-height: 1.55; }
 .passkey-local-notes { margin: 0.5rem 0 0; padding-inline-start: 1.25rem; display: grid; gap: 0.4rem; color: var(--text-muted); font-size: 0.85rem; line-height: 1.55; text-align: start; }

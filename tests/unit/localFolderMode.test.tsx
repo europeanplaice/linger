@@ -64,7 +64,7 @@ describe('PasskeyGate local folder entry point', () => {
         <PasskeyGate {...baseProps} localFolderSupported onOpenLocalFolder={onOpenLocalFolder} />
       </I18nProvider>,
     )
-    const btn = screen.getByRole('button', { name: /Use a local folder \(offline\)/i })
+    const btn = screen.getByRole('button', { name: /Use a local folder/i })
     fireEvent.click(btn)
     // Clicking the welcome button opens the 3-step guide before triggering the OS picker
     expect(onOpenLocalFolder).not.toHaveBeenCalled()
@@ -75,7 +75,7 @@ describe('PasskeyGate local folder entry point', () => {
     expect(onOpenLocalFolder).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: /Back/i }))
-    expect(screen.getByRole('button', { name: /Use a local folder \(offline\)/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Use a local folder/i })).toBeTruthy()
   })
 
   test('renders remembered folder reopen button with choose-another and forget actions', () => {
@@ -96,13 +96,13 @@ describe('PasskeyGate local folder entry point', () => {
       </I18nProvider>,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: /Open “MyOfflineDiary” \(offline\)/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Open “MyOfflineDiary”/i }))
     expect(onReopenLocalFolder).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('button', { name: /Choose another folder/i }))
     expect(onOpenLocalFolder).toHaveBeenCalledTimes(1)
 
-    fireEvent.click(screen.getByRole('button', { name: /^Forget$/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^Unlink folder$/i }))
     expect(onForgetLocalFolder).toHaveBeenCalledTimes(1)
   })
 })
@@ -146,7 +146,7 @@ describe('LocalApp offline workspace', () => {
     fireEvent.click(view.container.querySelector('.btn-settings')!)
     fireEvent.click(await screen.findByText('Account', { selector: '.settings-nav-label' }, { timeout: 3000 }))
     const switchFolder = await screen.findByText('Choose another folder', {}, { timeout: 3000 })
-    for (const action of [switchFolder, screen.getByText('Close folder'), screen.getByText('Close & forget folder')]) {
+    for (const action of [switchFolder, screen.getByText('Close folder'), screen.getByText('Close and unlink folder')]) {
       expect(action.closest('button')?.disabled).toBe(true)
       fireEvent.click(action)
     }

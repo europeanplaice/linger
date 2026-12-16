@@ -669,6 +669,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                 </div>
               </div>
               <p className="settings-item-description">{t.localFolder.accountDesc}</p>
+              {onForgetLocalFolder && <p className="settings-item-description">{t.localFolder.unlinkNote}</p>}
               {folderRecoveryDisabled && <p role="status">{t.localFolder.saveBeforeLeaving}</p>}
               <div className="demo-settings-actions local-settings-actions">
                 {onChangeLocalFolder && (

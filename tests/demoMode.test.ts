@@ -151,7 +151,7 @@ test.describe('demo mode', () => {
     await expect(page.locator('textarea')).toHaveValue(/Poured a cup of coffee by the window/)
 
     await page.goto(`${baseUrl}/ja/`)
-    await page.getByRole('button', { name: 'ログインせずに試す' }).click()
+    await page.getByRole('button', { name: '保存せずにデモを試す' }).click()
     await expect(page.getByRole('region', { name: 'デモモード' })).toBeVisible()
     await expect(page.locator('textarea')).toHaveValue(/朝のコーヒーを淹れた/)
   })
