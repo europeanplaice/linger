@@ -22,6 +22,7 @@
     "build:workflows": "tsc -p tsconfig.workflows.json --noEmit",
     "ci:local": "bash scripts/ci-local.sh",
     "test": "playwright test",
+    "test:offline": "vite build && playwright test -c playwright.offline.config.ts",
     "test:unit": "vitest run",
     "test:pbt": "vitest run tests/unit/*.pbt.test.ts",
     "test:build": "vitest run --config vitest.build.config.ts",
