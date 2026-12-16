@@ -65,4 +65,102 @@ describe('useLocalDiary', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
     fetchSpy.mockRestore()
   })
+
+  test('generation fence drops stale in-flight saves after switching folders', async () => {
+    const folderA = createMockDirectoryHandle('FolderA', {
+      'diary-2026-12-01.txt': 'Entry in A',
+    })
+    const folderB = createMockDirectoryHandle('FolderB', {
+      'diary-2026-12-02.txt': 'Entry in B',
+    })
+
+    // Hold FolderA's write open until we switch to FolderB.
+    let releaseFolderAWrite!: () => void
+    const origGetFileHandle = folderA.handle.getFileHandle.bind(folderA.handle)
+    folderA.handle.getFileHandle = async (name, options) => {
+      const fh = await origGetFileHandle(name, options)
+      if (!options?.create) return fh
+      const origCreateWritable = fh.createWritable.bind(fh)
+      return {
+        ...fh,
+        createWritable: async () => {
+          const writable = await origCreateWritable()
+          return {
+            ...writable,
+            close: async () => {
+              await new Promise<void>(resolve => { releaseFolderAWrite = resolve })
+              await writable.close()
+            },
+          }
+        },
+      } as unknown as FileSystemFileHandle
+    }
+
+    const { result, rerender } = renderHook(
+      ({ handle }) => useLocalDiary({ handle }),
+      { initialProps: { handle: folderA.handle } },
+    )
+    await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+    expect(result.current.dates).toEqual(['2026-12-01'])
+
+    // Start saving into FolderA, then switch to FolderB before FolderA's write finishes.
+    const savePromise = result.current.save('2026-12-10', 'Late save to A', null)
+    await waitFor(() => expect(releaseFolderAWrite).toBeTypeOf('function'))
+
+    rerender({ handle: folderB.handle })
+    await waitFor(() => expect(result.current.dates).toEqual(['2026-12-02']))
+
+    releaseFolderAWrite()
+    await savePromise
+
+    // FolderA received the write on disk, but FolderB's in-memory state must stay unpolluted.
+    expect(folderA.files.get('diary-2026-12-10.txt')?.content).toBe('Late save to A')
+    expect(folderB.files.has('diary-2026-12-10.txt')).toBe(false)
+    expect(result.current.dates).toEqual(['2026-12-02'])
+  })
+
+  test('serializes rapid settings.json writes in FIFO order so older writes cannot revert newer settings', async () => {
+    const mock = createMockDirectoryHandle('OrderedSettings')
+    const writeStarts: string[] = []
+    const origGetFileHandle = mock.handle.getFileHandle.bind(mock.handle)
+    let firstWrite = true
+    mock.handle.getFileHandle = async (name, options) => {
+      const fh = await origGetFileHandle(name, options)
+      if (name !== 'settings.json' || !options?.create) return fh
+      const origCreateWritable = fh.createWritable.bind(fh)
+      const delayMs = firstWrite ? 40 : 5
+      firstWrite = false
+      return {
+        ...fh,
+        createWritable: async () => {
+          const writable = await origCreateWritable()
+          let writtenText = ''
+          return {
+            ...writable,
+            write: async (data: string) => {
+              writtenText = String(data)
+              writeStarts.push(JSON.parse(writtenText).theme)
+              await new Promise(resolve => setTimeout(resolve, delayMs))
+              await writable.write(data)
+            },
+            close: async () => writable.close(),
+          }
+        },
+      } as unknown as FileSystemFileHandle
+    }
+
+    const { result } = renderHook(() => useLocalDiary({ handle: mock.handle }))
+    await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+
+    act(() => {
+      result.current.updatePreferences({ theme: 'dark' })
+      result.current.updatePreferences({ theme: 'light' })
+    })
+
+    await waitFor(() => {
+      expect(writeStarts).toEqual(['dark', 'light'])
+      const raw = mock.files.get('settings.json')?.content
+      expect(raw && JSON.parse(raw).theme).toBe('light')
+    })
+  })
 })

@@ -128,6 +128,8 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
   const generationRef = useRef(0)
   const channelRef = useRef<BroadcastChannel | null>(null)
   const scanPromiseRef = useRef<Promise<void> | null>(null)
+  const milestonesWriteQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const preferencesWriteQueueRef = useRef<Promise<void>>(Promise.resolve())
 
   const classifyFolderError = useCallback((err: unknown): boolean => {
     if (isPermissionError(err)) {
@@ -259,12 +261,15 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
     channelRef.current = channel
     const onMessage = (event: MessageEvent<LocalTabSyncEvent>) => {
       const data = event.data
-      if (!data || typeof data !== 'object' || data.folderName !== handleRef.current.name) return
+      const activeHandle = handleRef.current
+      const gen = generationRef.current
+      const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
+      if (!data || typeof data !== 'object' || data.folderName !== activeHandle.name) return
       if (data.type === 'LOCAL_DIARY_UPDATED') {
         void (async () => {
           try {
-            const loaded = await readLocalEntry(handleRef.current, data.date)
-            if (!loaded) return
+            const loaded = await readLocalEntry(activeHandle, data.date)
+            if (!loaded || !isCurrent()) return
             contentMapRef.current.set(data.date, loaded.entry.content)
             setDates(prev => prev.includes(data.date) ? prev : [...prev, data.date].sort().reverse())
             setEntryLengths(prev => {
@@ -287,16 +292,17 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
           next.delete(data.date)
           return next
         })
-        void rebuildTfidf(generationRef.current)
+        void rebuildTfidf(gen)
         onExternalEntryChangeRef.current?.([data.date])
       } else if (data.type === 'LOCAL_MILESTONES_UPDATED') {
-        void readLocalMilestones(handleRef.current).then(next => {
+        void readLocalMilestones(activeHandle).then(next => {
+          if (!isCurrent()) return
           setMilestones(next)
           milestonesRef.current = next
         }).catch(() => {})
       } else if (data.type === 'LOCAL_PREFERENCES_UPDATED') {
-        void readLocalPreferences(handleRef.current).then(next => {
-          if (!next) return
+        void readLocalPreferences(activeHandle).then(next => {
+          if (!next || !isCurrent()) return
           setPreferences(next)
           preferencesRef.current = next
           onPreferencesLoadedRef.current?.(next)
@@ -312,9 +318,12 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
   }, [rebuildTfidf])
 
   const getContent = useCallback(async (date: string): Promise<LoadedDiaryEntry | null> => {
+    const activeHandle = handleRef.current
+    const gen = generationRef.current
+    const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
     try {
-      const loaded = await readLocalEntry(handleRef.current, date)
-      if (loaded) {
+      const loaded = await readLocalEntry(activeHandle, date)
+      if (loaded && isCurrent()) {
         contentMapRef.current.set(date, loaded.entry.content)
         setEntryLengths(prev => {
           if (prev.get(date) === loaded.entry.content.length) return prev
@@ -325,18 +334,22 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
       }
       return loaded
     } catch (err) {
-      classifyFolderError(err)
+      if (isCurrent()) classifyFolderError(err)
       throw err
     }
   }, [classifyFolderError])
 
   const checkEntryFreshness = useCallback(async (date: string, knownVersion: string | null): Promise<boolean> => {
+    const activeHandle = handleRef.current
+    const gen = generationRef.current
+    const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
     try {
-      const loaded = await readLocalEntry(handleRef.current, date)
+      const loaded = await readLocalEntry(activeHandle, date)
+      if (!isCurrent()) return false
       const currentVersion = loaded?.meta.version ?? null
       return currentVersion !== knownVersion
     } catch (err) {
-      classifyFolderError(err)
+      if (isCurrent()) classifyFolderError(err)
       throw err
     }
   }, [classifyFolderError])
@@ -349,22 +362,27 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
     _baseContent?: string | null,
     _options?: DiarySaveOptions,
   ): Promise<LoadedDiaryEntry> => {
+    const activeHandle = handleRef.current
+    const gen = generationRef.current
+    const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
     try {
-      const saved = await saveLocalEntry(handleRef.current, date, content, baseVersion, force)
-      contentMapRef.current.set(date, content)
-      setDates(prev => prev.includes(date) ? prev : [...prev, date].sort().reverse())
-      setEntryLengths(prev => {
-        const next = new Map(prev)
-        next.set(date, content.length)
-        return next
-      })
-      tfidfIndexRef.current = updateIndex(tfidfIndexRef.current ?? buildIndex([]), date, content)
-      setTfidfVersion(v => v + 1)
-      setFolderIssue(null)
-      postLocalSync({ type: 'LOCAL_DIARY_UPDATED', folderName: handleRef.current.name, date })
+      const saved = await saveLocalEntry(activeHandle, date, content, baseVersion, force)
+      if (isCurrent()) {
+        contentMapRef.current.set(date, content)
+        setDates(prev => prev.includes(date) ? prev : [...prev, date].sort().reverse())
+        setEntryLengths(prev => {
+          const next = new Map(prev)
+          next.set(date, content.length)
+          return next
+        })
+        tfidfIndexRef.current = updateIndex(tfidfIndexRef.current ?? buildIndex([]), date, content)
+        setTfidfVersion(v => v + 1)
+        setFolderIssue(null)
+        postLocalSync({ type: 'LOCAL_DIARY_UPDATED', folderName: activeHandle.name, date })
+      }
       return saved
     } catch (err) {
-      if (!(err instanceof EntryConflictError)) {
+      if (!(err instanceof EntryConflictError) && isCurrent()) {
         classifyFolderError(err)
       }
       throw err
@@ -372,20 +390,27 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
   }, [classifyFolderError, postLocalSync])
 
   const remove = useCallback(async (date: string, target?: { fileId: string; baseVersion: string }): Promise<void> => {
+    const activeHandle = handleRef.current
+    const gen = generationRef.current
+    const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
     try {
-      await deleteLocalEntry(handleRef.current, date, target?.baseVersion)
-      contentMapRef.current.delete(date)
-      setDates(prev => prev.filter(d => d !== date))
-      setEntryLengths(prev => {
-        const next = new Map(prev)
-        next.delete(date)
-        return next
-      })
-      await rebuildTfidf(generationRef.current)
-      setFolderIssue(null)
-      postLocalSync({ type: 'LOCAL_DIARY_REMOVED', folderName: handleRef.current.name, date })
+      await deleteLocalEntry(activeHandle, date, target?.baseVersion)
+      if (isCurrent()) {
+        contentMapRef.current.delete(date)
+        setDates(prev => prev.filter(d => d !== date))
+        setEntryLengths(prev => {
+          const next = new Map(prev)
+          next.delete(date)
+          return next
+        })
+        await rebuildTfidf(gen)
+        if (isCurrent()) {
+          setFolderIssue(null)
+          postLocalSync({ type: 'LOCAL_DIARY_REMOVED', folderName: activeHandle.name, date })
+        }
+      }
     } catch (err) {
-      if (!(err instanceof EntryConflictError)) {
+      if (!(err instanceof EntryConflictError) && isCurrent()) {
         classifyFolderError(err)
       }
       throw err
@@ -446,30 +471,35 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
     imported: { date: string; content: string }[],
     onProgress?: (done: number, total: number) => void,
   ): Promise<ImportResult> => {
+    const activeHandle = handleRef.current
+    const gen = generationRef.current
+    const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
     const importedDates: string[] = []
     const skippedDates: string[] = []
     const failed: string[] = []
     let done = 0
 
     for (const { date, content } of imported) {
+      if (!isCurrent()) break
       try {
-        const existing = await readLocalEntry(handleRef.current, date)
+        const existing = await readLocalEntry(activeHandle, date)
+        if (!isCurrent()) break
         if (existing && existing.entry.content === content) {
           skippedDates.push(date)
         } else {
-          await saveLocalEntry(handleRef.current, date, content, existing?.meta.version ?? null, true)
-          contentMapRef.current.set(date, content)
+          await saveLocalEntry(activeHandle, date, content, existing?.meta.version ?? null, true)
+          if (isCurrent()) contentMapRef.current.set(date, content)
           importedDates.push(date)
         }
       } catch (err) {
-        classifyFolderError(err)
+        if (isCurrent()) classifyFolderError(err)
         failed.push(date)
       }
       done += 1
       onProgress?.(done, imported.length)
     }
 
-    if (importedDates.length > 0) {
+    if (importedDates.length > 0 && isCurrent()) {
       const nextDates = Array.from(new Set([...datesRef.current, ...importedDates])).sort().reverse()
       datesRef.current = nextDates
       setDates(nextDates)
@@ -481,10 +511,12 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
         }
         return next
       })
-      await rebuildTfidf(generationRef.current)
-      onExternalEntryChangeRef.current?.(importedDates)
-      for (const date of importedDates) {
-        postLocalSync({ type: 'LOCAL_DIARY_UPDATED', folderName: handleRef.current.name, date })
+      await rebuildTfidf(gen)
+      if (isCurrent()) {
+        onExternalEntryChangeRef.current?.(importedDates)
+        for (const date of importedDates) {
+          postLocalSync({ type: 'LOCAL_DIARY_UPDATED', folderName: activeHandle.name, date })
+        }
       }
     }
 
@@ -492,15 +524,25 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
   }, [classifyFolderError, postLocalSync, rebuildTfidf])
 
   const persistMilestones = useCallback((updater: (current: Milestone[]) => Milestone[]) => {
+    const activeHandle = handleRef.current
+    const gen = generationRef.current
+    const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
     const next = updater(milestonesRef.current)
     milestonesRef.current = next
     setMilestones(next)
-    void writeLocalMilestones(handleRef.current, next)
-      .then(() => {
-        postLocalSync({ type: 'LOCAL_MILESTONES_UPDATED', folderName: handleRef.current.name })
-      })
-      .catch(err => {
-        classifyFolderError(err)
+    // Serialize writes in FIFO order so rapid edits cannot revert milestones.json to an older snapshot.
+    milestonesWriteQueueRef.current = milestonesWriteQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        if (!isCurrent()) return
+        try {
+          await writeLocalMilestones(activeHandle, next)
+          if (isCurrent()) {
+            postLocalSync({ type: 'LOCAL_MILESTONES_UPDATED', folderName: activeHandle.name })
+          }
+        } catch (err) {
+          if (isCurrent()) classifyFolderError(err)
+        }
       })
   }, [classifyFolderError, postLocalSync])
 
@@ -547,19 +589,31 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
   }, [persistMilestones])
 
   const updatePreferences = useCallback((edits: LocalPreferences, baseline: LocalPreferences = {}) => {
+    const activeHandle = handleRef.current
+    const gen = generationRef.current
+    const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
     const merged: LocalPreferences = { ...baseline, ...preferencesRef.current, ...edits }
     preferencesRef.current = merged
     setPreferences(merged)
-    void writeLocalPreferences(handleRef.current, merged)
-      .then(saved => {
-        preferencesRef.current = saved
-        setPreferences(saved)
-        setPreferencesFailed(false)
-        postLocalSync({ type: 'LOCAL_PREFERENCES_UPDATED', folderName: handleRef.current.name })
-      })
-      .catch(err => {
-        classifyFolderError(err)
-        setPreferencesFailed(true)
+    // Serialize writes in FIFO order so rapid preference toggles cannot revert settings.json.
+    preferencesWriteQueueRef.current = preferencesWriteQueueRef.current
+      .catch(() => {})
+      .then(async () => {
+        if (!isCurrent()) return
+        try {
+          const saved = await writeLocalPreferences(activeHandle, merged)
+          if (isCurrent()) {
+            preferencesRef.current = saved
+            setPreferences(saved)
+            setPreferencesFailed(false)
+            postLocalSync({ type: 'LOCAL_PREFERENCES_UPDATED', folderName: activeHandle.name })
+          }
+        } catch (err) {
+          if (isCurrent()) {
+            classifyFolderError(err)
+            setPreferencesFailed(true)
+          }
+        }
       })
   }, [classifyFolderError, postLocalSync])
 
