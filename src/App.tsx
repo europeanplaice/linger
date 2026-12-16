@@ -345,7 +345,7 @@ function AppContent({
 
   return (
     <>
-      <EntryFontStyles enabled={!showLanding && font.mode !== 'system'} />
+      <EntryFontStyles localFont={activeLocalHandle ? font.mode : undefined} enabled={!showLanding && font.mode !== 'system'} />
       <DatabaseNotice />
       {content}
     </>

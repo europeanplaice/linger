@@ -15,7 +15,7 @@ type RequestLike = {
   body?: ReadableStream<Uint8Array> | null;
 };
 
-function createHarness() {
+function createHarness(fonts: string[] = []) {
   const listeners = new Map<string, Array<(event: any) => void>>();
   const cachesByKey = new Map<string, Map<string, Response>>();
   let fetchImpl: (input: string) => Promise<Response> = async () => {
@@ -87,7 +87,7 @@ function createHarness() {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(SW_SOURCE, sandbox, { filename: 'public/sw.js' });
+  vm.runInContext(SW_SOURCE.replace('[] // __JAPANESE_FONTS__', JSON.stringify(fonts)), sandbox, { filename: 'public/sw.js' });
 
   function dispatchFetch(request: RequestLike) {
     let respondWith: Promise<Response | undefined> | undefined;
@@ -118,6 +118,13 @@ function createHarness() {
       return cachesByKey.get(cacheName)?.get(url);
     },
     dispatchFetch,
+    async prepareFonts() {
+      const pending: Promise<void>[] = [];
+      for (const fn of listeners.get('message') ?? []) {
+        fn({ data: { type: 'linger-cache-japanese', mode: 'sans' }, waitUntil: (p: Promise<void>) => pending.push(p) });
+      }
+      await Promise.all(pending);
+    },
     async activate() {
       const pending: Promise<unknown>[] = [];
       for (const fn of listeners.get('activate') ?? []) {
@@ -162,6 +169,23 @@ describe('service worker (public/sw.js) fetch handling', () => {
 
   beforeEach(() => {
     h = createHarness();
+  });
+
+  it('warms only selected Japanese subsets and retries missing fonts for offline use', async () => {
+    const css = 'assets/fonts/entry-fonts-ja-a.css';
+    const font = 'assets/fonts/noto-sans-jp-a.woff2';
+    h = createHarness([css, font, 'assets/fonts/noto-serif-jp-a.woff2']);
+    const fetch = vi.fn(async (url: string) => url.endsWith('.css')
+      ? new Response('css', { headers: { 'Content-Type': 'text/css' } }) : htmlResponse());
+    h.setFetch(fetch);
+    await h.prepareFonts();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    fetch.mockClear().mockResolvedValue(new Response('glyphs', { headers: { 'Content-Type': 'font/woff2' } }));
+    await h.prepareFonts();
+    expect(fetch.mock.calls).toEqual([[APP_URL + font]]);
+    h.setFetch(async () => { throw new Error('offline'); });
+    const response = await h.dispatchFetch({ url: APP_URL + font, method: 'GET', destination: 'font' });
+    expect(await response?.text()).toBe('glyphs');
   });
 
   it('caches a JavaScript asset response and serves it from cache later', async () => {

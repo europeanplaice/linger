@@ -65,7 +65,39 @@ self.addEventListener('install', event => {
   // Do NOT call skipWaiting() here — the page controls when to activate via postMessage.
 })
 
+const JAPANESE_FONTS = [] // __JAPANESE_FONTS__
+const fontJobs = new Map()
+
+async function cacheJapaneseFonts(mode) {
+  const cache = await caches.open(FONT_CACHE_NAME)
+  const queue = JAPANESE_FONTS.filter(path => path.endsWith('.css') || path.includes('/noto-' + mode + '-jp-'))
+  async function download() {
+    while (queue.length) {
+      const url = scopedUrl(queue.shift())
+      const request = { destination: url.endsWith('.css') ? 'style' : 'font' }
+      try {
+        const existing = await cache.match(url)
+        if (existing && contentTypeMatches(request, existing)) continue
+        const response = await fetch(url)
+        if (response.ok && contentTypeMatches(request, response)) await cache.put(url, response)
+      } catch {
+        // Keep completed subsets and retry missing ones on reconnect.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 4 }, download))
+}
+
 self.addEventListener('message', event => {
+  if (event.data?.type === 'linger-cache-japanese') {
+    const mode = event.data.mode
+    if (mode !== 'sans' && mode !== 'serif') return
+    if (!fontJobs.has(mode)) {
+      fontJobs.set(mode, cacheJapaneseFonts(mode).catch(() => {}).finally(() => fontJobs.delete(mode)))
+    }
+    event.waitUntil(fontJobs.get(mode))
+    return
+  }
   if (event.data === 'SKIP_WAITING') self.skipWaiting()
   if (event.data?.type === 'linger-get-version' && event.ports[0]) {
     event.ports[0].postMessage({ deployVersion: DEPLOY_VERSION, cacheName: CACHE_NAME })

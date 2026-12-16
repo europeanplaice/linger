@@ -37,6 +37,7 @@ export async function preloadEntryFonts(
   text: string,
   writingLanguage: string,
   timeoutMs = DEFAULT_PRELOAD_TIMEOUT_MS,
+  onRegionalReady?: (ready: boolean) => void,
 ): Promise<void> {
   if (!text) return
   if (typeof document === 'undefined' || typeof document.fonts?.load !== 'function') return
@@ -48,7 +49,8 @@ export async function preloadEntryFonts(
 
   const loads = (async () => {
     if (region) await ensureEntryFontStylesheet(region.stylesheet)
-    await Promise.allSettled(families.map(family => document.fonts.load(`400 16px "${family}"`, text)))
+    const results = await Promise.allSettled(families.map(family => document.fonts.load(`400 16px "${family}"`, text)))
+    if (region) onRegionalReady?.(results[1].status === 'fulfilled')
   })()
 
   if (timeoutMs <= 0) {
@@ -58,7 +60,10 @@ export async function preloadEntryFonts(
 
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<void>(resolve => {
-    timer = setTimeout(resolve, timeoutMs)
+    timer = setTimeout(() => {
+      if (region) onRegionalReady?.(false)
+      resolve()
+    }, timeoutMs)
   })
 
   try {

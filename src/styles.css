@@ -284,6 +284,12 @@ html[lang="ja"]:not([data-font="serif"]) :is(
   font-family: var(--entry-native-sans);
 }
 
+/* Keep the whole entry in one regional face while subsets are missing. */
+.entry-typography[data-native-font] {
+  --entry-region-sans: var(--entry-native-sans);
+  --entry-region-serif: var(--entry-native-serif);
+}
+
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
 /* Reset browser <dialog> defaults so each dialog variant controls its own styles */

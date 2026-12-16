@@ -285,6 +285,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const [savedBaseContent, setSavedBaseContent] = useState<string | null>('')
   const savedText = savedBaseContent ?? ''
   const [baseVersion, setBaseVersion] = useState<string | null>(null)
+  const [useNativeFont, setUseNativeFont] = useState(false)
   const [loading, setLoading] = useState(true)
   const [syncedDate, setSyncedDate] = useState(date)
   const [skeletonDelayReady, setSkeletonDelayReady] = useState(true)
@@ -709,6 +710,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     // effect on mount, so the second, real invocation saw it already "loaded" and
     // returned immediately, permanently stranding the editor on its skeleton.)
     let cancelled = false
+    setUseNativeFont(false)
     const fromStartupPreview = startupCachedContentRef.current !== undefined
     if (expiredEntryLoadRef.current?.date !== date) expiredEntryLoadRef.current = null
     const forceNetworkFromLock = forceNetworkOnReloadRef.current
@@ -895,13 +897,17 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         // fonts are in flight; don't hold the preview (and startup) any longer.
         void preloadEntryFonts(textRef.current, writingLanguageRef.current)
       } else {
-        await preloadEntryFonts(textRef.current, writingLanguageRef.current)
+        await preloadEntryFonts(textRef.current, writingLanguageRef.current, undefined,
+          localMode ? ready => {
+            if (!cancelled) setUseNativeFont(!ready)
+          } : undefined,
+        )
         if (cancelled) return
       }
       finishLoading()
     })()
     return () => { cancelled = true }
-  }, [date, loadAttempt, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, resetBackup, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setKeptLocalValue, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
+  }, [date, loadAttempt, localMode, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, resetBackup, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setKeptLocalValue, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
     if (loading || loadFailed || editorLockUnavailable || !pendingSharedText) return
@@ -3648,6 +3654,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 key="textarea"
                 ref={textareaRef}
                 className="editor-textarea entry-typography"
+                data-native-font={useNativeFont || undefined}
                 aria-label={t.entry.editorLabel(date)}
                 lang={writing.language}
                 dir="auto"

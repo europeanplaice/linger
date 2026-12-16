@@ -272,13 +272,31 @@ describe('preloadEntryFonts', () => {
     expect(settled).toBe(true)
   })
 
+  it('uses native glyphs until delayed Japanese subsets finish', async () => {
+    vi.useFakeTimers()
+    let finish!: () => void
+    const load = vi.fn().mockReturnValue(new Promise<void>(resolve => { finish = resolve }))
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
+    const ready = vi.fn()
+    const promise = preloadEntryFonts('お楽しみ会 幼稚園', 'ja', 150, ready)
+    entryFontLinks()[0].dispatchEvent(new Event('load'))
+    await vi.advanceTimersByTimeAsync(150)
+    await promise
+    expect(ready.mock.calls).toEqual([[false]])
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ready.mock.calls).toEqual([[false], [true]])
+  })
+
   it('resolves cleanly when document.fonts.load rejects', async () => {
     const load = vi.fn().mockRejectedValue(new Error('network error'))
     Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
 
-    const promise = preloadEntryFonts('漢字', 'ja', 0)
+    const ready = vi.fn()
+    const promise = preloadEntryFonts('漢字', 'ja', 0, ready)
     entryFontLinks()[0].dispatchEvent(new Event('load'))
     await expect(promise).resolves.toBeUndefined()
+    expect(ready).toHaveBeenCalledWith(false)
     expect(load).toHaveBeenCalledTimes(2)
   })
 })
