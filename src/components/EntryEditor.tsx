@@ -2,7 +2,8 @@ import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
-import { EntryConflictError, QueuedDeletionError, type DiarySaveOptions } from '../hooks/useDiary'
+import { EntryConflictError } from '../lib/diaryErrors'
+import { QueuedDeletionError, type DiarySaveOptions } from '../hooks/useDiary'
 import { ResponseTooLargeError } from '../api/limitedResponse'
 import { TokenExpiredError } from '../api/driveEntries'
 import { prepareEntryWrite } from '../api/diaryWrites'
@@ -139,6 +140,7 @@ interface Props {
   onBackgroundSavingChange?: (saving: boolean) => void
   onBackgroundSaveError?: (info: { date: string; kind: 'conflict' | 'error' }) => void
   demoMode?: boolean
+  localMode?: boolean
 }
 
 function renderDiffLines(lines: DetailedDiffLine[]) {
@@ -274,7 +276,7 @@ function TodayIcon() {
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false }: Props) {
+export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false, localMode = false }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -2040,12 +2042,12 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   })
 
   useEffect(() => {
-    if (!hasConflict || !isSignedIn || !isOnline) return
+    if (!hasConflict || (!isSignedIn && !localMode) || !isOnline) return
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible' && !savingRef.current) void checkComparison(true)
     }, FRESHNESS_POLL_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [hasConflict, isSignedIn, isOnline, checkComparison])
+  }, [hasConflict, isSignedIn, localMode, isOnline, checkComparison])
 
   const loadFreshEntryRef = useLatestRef(loadFreshEntry)
   useEffect(() => {
@@ -2231,18 +2233,18 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     const wasDirty = prevDirtyForFreshnessRef.current
     prevDirtyForFreshnessRef.current = isDirty
     if (wasDirty || !isDirty) return
-    if (!onCheckRemoteFreshnessRef.current || !isSignedIn || !isOnline) return
+    if (!onCheckRemoteFreshnessRef.current || (!isSignedIn && !localMode) || !isOnline) return
     if (loadingRef.current || savingRef.current || hasConflictRef.current || remoteUpdateAvailable) return
     const now = Date.now()
     const last = lastFreshnessCheckRef.current
     if (last && last.date === date && now - last.at < FIRST_EDIT_CHECK_COOLDOWN_MS) return
     lastFreshnessCheckRef.current = { date, at: now }
     void checkRemoteFreshness()
-  }, [date, isDirty, isSignedIn, isOnline, remoteUpdateAvailable, onCheckRemoteFreshnessRef, hasConflictRef, checkRemoteFreshness])
+  }, [date, isDirty, isSignedIn, localMode, isOnline, remoteUpdateAvailable, onCheckRemoteFreshnessRef, hasConflictRef, checkRemoteFreshness])
 
   // Periodic lightweight metadata-only check while the entry remains open in the foreground.
   useEffect(() => {
-    if (!onCheckRemoteFreshness || !isSignedIn || !isOnline || loading || loadFailed || hasConflict || remoteUpdateAvailable) return
+    if (!onCheckRemoteFreshness || (!isSignedIn && !localMode) || !isOnline || loading || loadFailed || hasConflict || remoteUpdateAvailable) return
     const capturedDate = date
     const id = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return
@@ -2252,7 +2254,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       void checkRemoteFreshness()
     }, FRESHNESS_POLL_INTERVAL_MS)
     return () => window.clearInterval(id)
-  }, [date, onCheckRemoteFreshness, isSignedIn, isOnline, loading, loadFailed, hasConflict, remoteUpdateAvailable, hasConflictRef, checkRemoteFreshness])
+  }, [date, onCheckRemoteFreshness, isSignedIn, localMode, isOnline, loading, loadFailed, hasConflict, remoteUpdateAvailable, hasConflictRef, checkRemoteFreshness])
 
   useEffect(() => {
     if (isSignedIn && expiredEntryLoadRef.current?.date === date) {
@@ -2767,7 +2769,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     : 'idle'
 
   const saveStatusText = savePhase === 'conflict' ? t.entry.changedElsewhere
-    : savePhase === 'saving' ? (demoMode ? t.common.savingEllipsis : t.entry.savingToDrive)
+    : savePhase === 'saving' ? (localMode ? t.localFolder.savingToFolder : demoMode ? t.common.savingEllipsis : t.entry.savingToDrive)
     : savePhase === 'offline' && currentDraftState === 'pending' ? t.entry.offlineDraftPending
     : savePhase === 'offline' && currentDraftState === 'saved' && (autoSave || pendingOfflineSave) ? t.entry.offlineDraftSaved
     : savePhase === 'offline' && currentDraftState === 'saved' ? t.entry.offlineDraftSavedManual
@@ -2777,7 +2779,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     : savePhase === 'paused' ? t.entry.autoSavePaused
     : savePhase === 'local' ? t.entry.savedOnDevice
     : savePhase === 'waiting' ? t.entry.editing
-    : savePhase === 'saved' ? (demoMode ? t.demo.saved : t.entry.driveStatus)
+    : savePhase === 'saved' ? (localMode ? t.localFolder.savedToFolder : demoMode ? t.demo.saved : t.entry.driveStatus)
     : ''
 
   const saveStatusVisible = saveStatusText !== '' && (savePhase !== 'saved' || (demoMode && status === savedStatus))
@@ -2798,9 +2800,10 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // save action, visible status (saving/error/offline/paused/conflict), or
   // offline indicator needs attention.
   const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline || status === savedStatus
-  const showDriveBadge = !demoMode && !hasPendingLocal && !loading && !loadFailed && baseVersion !== null
+  const showDriveBadge = !demoMode && !localMode && !hasPendingLocal && !loading && !loadFailed && baseVersion !== null
+  const showLocalBadge = localMode && !hasPendingLocal && !loading && !loadFailed && baseVersion !== null
   const showS3Badge = !hasPendingLocal && !loading && !loadFailed && baseVersion !== null && Boolean(s3Status)
-  const hasSyncBadges = showDriveBadge || showS3Badge
+  const hasSyncBadges = showDriveBadge || showLocalBadge || showS3Badge
   const statusEnterDelay = reducedMotion
     ? 0
     : savePhase === 'saving'
@@ -3292,7 +3295,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 autoSave={autoSave}
                 isMac={isMac}
                 label={saveAction === 'retry' ? t.entry.saveRetry : saveAction === 'save-now' ? t.entry.saveNow : t.entry.save}
-                saveTooltip={t.entry.saveToDriveAction}
+                saveTooltip={localMode ? t.localFolder.saveToFolderAction : t.entry.saveToDriveAction}
                 onAction={autoSave ? handleManualAutoSave : handleExplicitSave}
                 reducedMotion={reducedMotion}
                 enterDelay={saveActionEnterDelay}
@@ -3304,9 +3307,12 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               <SyncBadgesSlot
                 key="sync"
                 showDriveBadge={showDriveBadge}
+                showLocalBadge={showLocalBadge}
                 showS3Badge={showS3Badge}
                 driveBadgeLabel={t.entry.driveBadge}
                 driveStatus={t.entry.driveStatus}
+                localBadgeLabel={t.localFolder.savedBadge}
+                localStatus={t.localFolder.savedToFolder}
                 justSaved={justSaved}
                 s3Status={s3Status}
                 s3BadgeLabel={s3BadgeLabel}

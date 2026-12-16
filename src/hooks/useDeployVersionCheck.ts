@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 
-export function useDeployVersionCheck(onMismatch: () => void): void {
+export function useDeployVersionCheck(onMismatch: () => void, enabled = true): void {
   const onMismatchRef = useRef(onMismatch)
   const notifiedRef = useRef(false)
 
@@ -9,7 +9,7 @@ export function useDeployVersionCheck(onMismatch: () => void): void {
   }, [onMismatch])
 
   useEffect(() => {
-    if (import.meta.env.DEV) return
+    if (import.meta.env.DEV || !enabled) return
 
     const original = window.fetch
     window.fetch = async (...args) => {
@@ -26,5 +26,5 @@ export function useDeployVersionCheck(onMismatch: () => void): void {
     return () => {
       window.fetch = original
     }
-  }, [])
+  }, [enabled])
 }

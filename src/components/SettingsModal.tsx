@@ -3,7 +3,7 @@ import { S3Maintenance } from './S3Maintenance'
 import { isS3Failure } from '../../functions/_shared/s3'
 import { s3Failure } from '../api/s3Errors'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AlertCircle, BookOpen, Check, ChevronLeft, ChevronRight, HardDrive, Info, LogOut, Monitor, Moon, PartyPopper, Sun, UserRound, X, type LucideIcon } from 'lucide-react'
+import { AlertCircle, BookOpen, Check, ChevronLeft, ChevronRight, Folder, HardDrive, Info, LogOut, Monitor, Moon, PartyPopper, Sun, UserRound, X, type LucideIcon } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { ExportButton } from './ExportButton'
 import { ImportButton } from './ImportButton'
@@ -123,9 +123,13 @@ interface SettingsModalProps {
   onEntryRestored?: () => void
   demoMode?: boolean
   onStartSignUp?: () => void
+  localMode?: boolean
+  localFolderName?: string
+  onChangeLocalFolder?: () => void
+  onForgetLocalFolder?: () => void
 }
 
-export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, onLanguageChange, onWritingLanguageChange, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, beforeS3Restore, onEntryRestored, demoMode = false, onStartSignUp }: SettingsModalProps) {
+export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, onLanguageChange, onWritingLanguageChange, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, beforeS3Restore, onEntryRestored, demoMode = false, onStartSignUp, localMode = false, localFolderName, onChangeLocalFolder, onForgetLocalFolder }: SettingsModalProps) {
   const { t, locale, language, setLanguage, writing } = useI18n()
   const writingLanguageId = useId()
   const fontSwitchGenRef = useRef(0)
@@ -274,7 +278,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   }, [])
 
   useEffect(() => {
-    if (demoMode) return
+    if (demoMode || localMode) return
     if (s3SaveState === 'saving' || (s3LoadState !== 'loading' && loadedS3Revision === s3SettingsRevision)) return
     let cancelled = false
     loadS3Settings().then(settings => {
@@ -299,7 +303,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
       setS3LoadState('error')
     })
     return () => { cancelled = true }
-  }, [applyS3Config, demoMode, loadedS3Revision, s3LoadState, s3SaveState, s3SettingsRevision, s3Target, s3ConfigBaseline])
+  }, [applyS3Config, demoMode, localMode, loadedS3Revision, s3LoadState, s3SaveState, s3SettingsRevision, s3Target, s3ConfigBaseline])
 
   useEffect(() => {
     const dialog = s3OverwriteDialogRef.current
@@ -315,8 +319,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   const categorySummary: Record<SettingsCategoryId, string | null> = {
     writing: t.settings.writingDisplaySummary,
     milestones: t.settings.milestoneCountSummary(milestones.length),
-    account: demoMode ? t.demo.badge : (email || t.settings.account),
-    data: demoMode ? null : (s3LoadState === 'ready' ? `S3 ${s3Status}` : null),
+    account: localMode ? (localFolderName || t.localFolder.badge) : demoMode ? t.demo.badge : (email || t.settings.account),
+    data: localMode ? t.localFolder.badge : demoMode ? null : (s3LoadState === 'ready' ? `S3 ${s3Status}` : null),
     about: 'Linger',
   }
 
@@ -653,7 +657,48 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
 
         {/* Account */}
         {activeCategory === 'account' && (
-          demoMode ? (
+          localMode ? (
+            <div className="settings-section local-settings-account" id="settings-account">
+              <div className="settings-account-row">
+                <span className="settings-account-avatar local-folder-avatar" aria-hidden="true">
+                  <Folder size={18} strokeWidth={2} />
+                </span>
+                <div className="settings-account-info">
+                  <span className="settings-item-label">{t.localFolder.accountTitle}</span>
+                  {localFolderName && <span className="settings-account-email" title={localFolderName}>{localFolderName}</span>}
+                </div>
+              </div>
+              <p className="settings-item-description">{t.localFolder.accountDesc}</p>
+              <div className="demo-settings-actions local-settings-actions">
+                {onChangeLocalFolder && (
+                  <button
+                    type="button"
+                    className="settings-action-btn"
+                    onClick={() => { onClose(); onChangeLocalFolder() }}
+                  >
+                    {t.localFolder.chooseAnother}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="settings-signout-btn"
+                  onClick={() => { onClose(); onSignOut() }}
+                >
+                  <LogOut size={14} strokeWidth={2} aria-hidden="true" />
+                  {t.localFolder.closeFolder}
+                </button>
+                {onForgetLocalFolder && (
+                  <button
+                    type="button"
+                    className="settings-action-btn local-settings-forget-btn"
+                    onClick={() => { onClose(); onForgetLocalFolder() }}
+                  >
+                    {t.localFolder.forgetFolder}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : demoMode ? (
             <div className="settings-section demo-settings-account" id="settings-account">
               <h4 className="settings-section-title">{t.demo.accountTitle}</h4>
               <p className="settings-item-description">{t.demo.accountDesc}</p>
@@ -713,7 +758,9 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
 
             {!demoMode && (
               <p className="settings-item-description" role="status">
-                {preferencesFailed ? t.settings.preferencesFailed : t.settings.preferencesSync}
+                {localMode
+                  ? (preferencesFailed ? t.localFolder.preferencesFailed : t.localFolder.preferencesNote)
+                  : (preferencesFailed ? t.settings.preferencesFailed : t.settings.preferencesSync)}
               </p>
             )}
             <div className="settings-section" id="settings-writing">
@@ -914,7 +961,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               </div>
             </div>
 
-            {!demoMode && (
+            {!demoMode && !localMode && (
               <div className="settings-section" id="settings-calendar">
                 <h4 className="settings-section-title">{t.settings.sectionCalendar}</h4>
                 <div className="settings-item">
@@ -978,7 +1025,17 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               </div>
             </div>
 
-            {demoMode ? (
+            {localMode ? (
+              <div className="settings-section local-settings-storage" id="settings-storage">
+                <h4 className="settings-section-title">{t.localFolder.storageTitle}</h4>
+                <div className="settings-about settings-about-body">
+                  <p className="settings-about-text">{t.localFolder.storageIntro}</p>
+                  <ul className="settings-about-list">
+                    {t.localFolder.storageItems.map((item, i) => <li key={i}>{item}</li>)}
+                  </ul>
+                </div>
+              </div>
+            ) : demoMode ? (
               <div className="settings-section demo-settings-note">
                 <p className="settings-item-description">{t.demo.dataCloudNote}</p>
               </div>
@@ -1395,7 +1452,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
 
         {activeCategory === 'about' && (
         <footer className="settings-footer">
-          <DeploymentVerification />
+          {!localMode && <DeploymentVerification />}
           {(canInstall || isIosInstallable) && (
             <div className="settings-item">
               <span className="settings-item-copytext">

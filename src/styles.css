@@ -646,6 +646,10 @@ html.session-restoring .landing {
 .passkey-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; white-space: normal; transition: background 0.15s, border-color 0.15s; }
 .passkey-secondary:hover:not(:disabled) { background: var(--sidebar-bg); border-color: var(--text-muted); }
 .passkey-secondary:disabled { opacity: 0.65; cursor: default; }
+.passkey-local-folder { display: flex; flex-direction: column; gap: 0.25rem; }
+.passkey-local-action { gap: 0.5rem; width: 100%; }
+.passkey-local-subactions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.25rem 0.45rem; color: var(--text-muted); font-size: var(--font-size-ui-sm); }
+.passkey-local-subactions .btn-use-another-account { min-height: 32px; padding: 0.2rem 0.35rem; font-size: var(--font-size-ui-sm); }
 .passkey-gate-logo { width: 2.5rem; height: 2.5rem; margin-bottom: 1rem; }
 .landing-scroll-cue {
   display: inline-flex;
@@ -7283,15 +7287,22 @@ dialog:not([open]) {
   border-color: var(--accent-hover);
 }
 .demo-settings-account .settings-item-description,
-.demo-settings-note .settings-item-description {
+.demo-settings-note .settings-item-description,
+.local-settings-account .settings-item-description {
   padding-inline: var(--settings-pad, 1.5rem);
 }
-.demo-settings-account .demo-settings-actions {
+.demo-settings-account .demo-settings-actions,
+.local-settings-account .local-settings-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.75rem;
   padding-inline: var(--settings-pad, 1.5rem);
+}
+.local-folder-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .demo-settings-note p {
   margin: 0;

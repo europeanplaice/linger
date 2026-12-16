@@ -77,7 +77,8 @@ function rememberSession(signedIn: boolean): void {
   try { localStorage.setItem('linger_had_session', String(signedIn)) } catch { /* Tracking must not prevent authentication changes. */ }
 }
 
-export function useAuth(startupDate?: string): AuthState {
+export function useAuth(startupDate?: string, options?: { skipInitialCheck?: boolean }): AuthState {
+  const skipInitialCheck = options?.skipInitialCheck === true
   const [status, setStatus] = useState<AuthStatus>('initializing')
   const [tokenExpired, setTokenExpired] = useState(false)
   // A 401 often only means the access token lapsed while the PWA was suspended
@@ -281,6 +282,11 @@ export function useAuth(startupDate?: string): AuthState {
       setEmail('preview@example.com')
       return
     }
+    if (skipInitialCheck) {
+      restoring.current = false
+      setStatus('signedOut')
+      return
+    }
     let cancelled = false
     let connectionUnavailable = false
     const revision = authRevision.current
@@ -362,7 +368,7 @@ export function useAuth(startupDate?: string): AuthState {
       setGoogleClientId(info.googleClientId)
     })
     return () => { cancelled = true }
-  }, [hadSession, restoreAttempt, startupDate])
+  }, [hadSession, restoreAttempt, skipInitialCheck, startupDate])
 
   useEffect(() => {
     if (status !== 'signedIn' || !vaultUserId || !googleSub || !email) return

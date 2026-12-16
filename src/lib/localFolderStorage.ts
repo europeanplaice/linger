@@ -1,0 +1,460 @@
+import { EntryConflictError } from './diaryErrors'
+import { parseLocalPreferences, type LocalPreferences } from './preferencesSchema'
+import { normalizeMilestones, type LoadedDiaryEntry, type Milestone } from '../types'
+
+const DB_NAME = 'linger_local_folder'
+const DB_VERSION = 1
+const STORE_NAME = 'handles'
+const LAST_HANDLE_KEY = 'last'
+const FOLDER_NAME_HINT_KEY = 'linger_local_folder_name'
+
+const ENTRY_FILENAME_RE = /^diary-(\d{4}-\d{2}-\d{2})\.(txt|md)$/
+const MAX_ENTRY_BYTES = 5 * 1024 * 1024
+const MAX_MILESTONES_BYTES = 256 * 1024
+const MAX_SETTINGS_BYTES = 64 * 1024
+
+export const MILESTONES_FILENAME = 'milestones.json'
+const LEGACY_MILESTONES_FILENAME = 'anniversaries.json'
+export const SETTINGS_FILENAME = 'settings.json'
+
+export type FolderPermissionState = 'granted' | 'denied' | 'prompt'
+
+export interface LocalDirectoryHandle {
+  readonly kind: 'directory'
+  readonly name: string
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<FileSystemFileHandle>
+  removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>
+  values(): AsyncIterableIterator<FileSystemHandle>
+  queryPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<FolderPermissionState>
+  requestPermission?: (descriptor?: { mode?: 'read' | 'readwrite' }) => Promise<FolderPermissionState>
+  isSameEntry?: (other: FileSystemHandle) => Promise<boolean>
+}
+
+interface DirectoryPickerWindow extends Window {
+  showDirectoryPicker?: (options?: {
+    id?: string
+    mode?: 'read' | 'readwrite'
+    startIn?: 'desktop' | 'documents' | 'downloads' | 'music' | 'pictures' | 'videos' | FileSystemHandle
+  }) => Promise<LocalDirectoryHandle>
+}
+
+export class LocalFolderPermissionError extends Error {
+  constructor(message = 'Local folder permission is required', options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'LocalFolderPermissionError'
+  }
+}
+
+export class LocalFolderNotFoundError extends Error {
+  constructor(message = 'Local folder is no longer available', options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'LocalFolderNotFoundError'
+  }
+}
+
+export class LocalFileTooLargeError extends Error {
+  constructor(message = 'File exceeds maximum supported size', options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'LocalFileTooLargeError'
+  }
+}
+
+export function isFileSystemAccessSupported(): boolean {
+  if (typeof window === 'undefined') return false
+  return typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function'
+}
+
+export function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
+
+export function isPermissionError(error: unknown): boolean {
+  if (error instanceof LocalFolderPermissionError) return true
+  if (error instanceof DOMException) {
+    return error.name === 'NotAllowedError' || error.name === 'SecurityError'
+  }
+  return false
+}
+
+export function isNotFoundError(error: unknown): boolean {
+  if (error instanceof LocalFolderNotFoundError) return true
+  return error instanceof DOMException && error.name === 'NotFoundError'
+}
+
+export function readRememberedFolderNameHint(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const value = localStorage.getItem(FOLDER_NAME_HINT_KEY)
+    return value && value.trim() ? value : null
+  } catch {
+    return null
+  }
+}
+
+function writeRememberedFolderNameHint(name: string | null): void {
+  if (typeof window === 'undefined') return
+  try {
+    if (name) localStorage.setItem(FOLDER_NAME_HINT_KEY, name)
+    else localStorage.removeItem(FOLDER_NAME_HINT_KEY)
+  } catch {
+    // Ignore storage failures (e.g. restricted private contexts).
+  }
+}
+
+function openHandleDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'))
+      return
+    }
+    const request = indexedDB.open(DB_NAME, DB_VERSION)
+    request.onupgradeneeded = () => {
+      const db = request.result
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME)
+      }
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('Failed to open local folder database'))
+  })
+}
+
+export async function saveLocalFolderHandle(handle: LocalDirectoryHandle): Promise<void> {
+  writeRememberedFolderNameHint(handle.name)
+  try {
+    const db = await openHandleDb()
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite')
+        tx.objectStore(STORE_NAME).put(handle, LAST_HANDLE_KEY)
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error ?? new Error('Failed to persist folder handle'))
+      })
+    } finally {
+      db.close()
+    }
+  } catch {
+    // Handle persistence is best-effort; the active session still works in memory.
+  }
+}
+
+export async function getSavedLocalFolderHandle(): Promise<LocalDirectoryHandle | null> {
+  try {
+    const db = await openHandleDb()
+    try {
+      const handle = await new Promise<unknown>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly')
+        const req = tx.objectStore(STORE_NAME).get(LAST_HANDLE_KEY)
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => reject(req.error ?? new Error('Failed to read folder handle'))
+      })
+      if (handle && typeof handle === 'object' && (handle as LocalDirectoryHandle).kind === 'directory') {
+        const dir = handle as LocalDirectoryHandle
+        writeRememberedFolderNameHint(dir.name)
+        return dir
+      }
+      writeRememberedFolderNameHint(null)
+      return null
+    } finally {
+      db.close()
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function clearSavedLocalFolderHandle(): Promise<void> {
+  writeRememberedFolderNameHint(null)
+  try {
+    const db = await openHandleDb()
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite')
+        tx.objectStore(STORE_NAME).delete(LAST_HANDLE_KEY)
+        tx.oncomplete = () => resolve()
+        tx.onerror = () => reject(tx.error ?? new Error('Failed to clear folder handle'))
+      })
+    } finally {
+      db.close()
+    }
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
+export async function queryLocalFolderPermission(handle: LocalDirectoryHandle): Promise<FolderPermissionState> {
+  if (!handle.queryPermission) return 'granted'
+  try {
+    return await handle.queryPermission({ mode: 'readwrite' })
+  } catch {
+    return 'denied'
+  }
+}
+
+export async function requestLocalFolderPermission(handle: LocalDirectoryHandle): Promise<boolean> {
+  const current = await queryLocalFolderPermission(handle)
+  if (current === 'granted') return true
+  if (!handle.requestPermission) return false
+  try {
+    return (await handle.requestPermission({ mode: 'readwrite' })) === 'granted'
+  } catch (error) {
+    if (isAbortError(error)) return false
+    throw error
+  }
+}
+
+export async function pickLocalFolder(): Promise<LocalDirectoryHandle | null> {
+  const picker = (window as DirectoryPickerWindow).showDirectoryPicker
+  if (typeof picker !== 'function') {
+    throw new Error('File System Access API is not supported in this browser')
+  }
+  try {
+    const handle = await picker({ id: 'linger-diary', mode: 'readwrite' })
+    await saveLocalFolderHandle(handle)
+    return handle
+  } catch (error) {
+    if (isAbortError(error)) return null
+    throw error
+  }
+}
+
+export function isValidYmd(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false
+  const [year, month, day] = date.split('-').map(Number)
+  const parsed = new Date(year, month - 1, day)
+  return parsed.getFullYear() === year
+    && parsed.getMonth() === month - 1
+    && parsed.getDate() === day
+}
+
+export function parseEntryFilename(name: string): { date: string; ext: 'txt' | 'md' } | null {
+  const match = ENTRY_FILENAME_RE.exec(name)
+  if (!match) return null
+  const date = match[1]
+  if (!isValidYmd(date)) return null
+  return { date, ext: match[2] as 'txt' | 'md' }
+}
+
+export function entryFilenameForDate(date: string, ext: 'txt' | 'md' = 'txt'): string {
+  if (!isValidYmd(date)) throw new Error(`Invalid diary date: ${date}`)
+  return `diary-${date}.${ext}`
+}
+
+async function computeContentDigest(content: string): Promise<string> {
+  const bytes = new TextEncoder().encode(content)
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const hash = await crypto.subtle.digest('SHA-256', bytes)
+    const view = new Uint8Array(hash)
+    let hex = ''
+    for (let i = 0; i < 8; i++) {
+      hex += view[i].toString(16).padStart(2, '0')
+    }
+    return hex
+  }
+  // Fallback FNV-1a 64-bit-ish hex when Web Crypto is unavailable in test stubs.
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  for (let i = 0; i < bytes.length; i++) {
+    h1 = Math.imul(h1 ^ bytes[i], 0x01000193)
+    h2 = Math.imul(h2 ^ bytes[i], 0x85ebca6b)
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`
+}
+
+async function makeVersion(lastModified: number, content: string): Promise<string> {
+  const digest = await computeContentDigest(content)
+  return `${lastModified}:${content.length}:${digest}`
+}
+
+async function readTextFile(fileHandle: FileSystemFileHandle, maxBytes: number): Promise<{ content: string; file: File }> {
+  const file = await fileHandle.getFile()
+  if (file.size > maxBytes) {
+    throw new LocalFileTooLargeError(`File "${file.name}" exceeds ${maxBytes} bytes`)
+  }
+  const content = await file.text()
+  return { content, file }
+}
+
+async function writeTextFile(dir: LocalDirectoryHandle, filename: string, content: string): Promise<FileSystemFileHandle> {
+  try {
+    const fileHandle = await dir.getFileHandle(filename, { create: true })
+    const writable = await fileHandle.createWritable()
+    try {
+      await writable.write(content)
+      await writable.close()
+    } catch (writeError) {
+      await writable.abort?.().catch(() => {})
+      throw writeError
+    }
+    return fileHandle
+  } catch (error) {
+    if (isPermissionError(error)) throw new LocalFolderPermissionError(undefined, { cause: error })
+    if (isNotFoundError(error)) throw new LocalFolderNotFoundError(undefined, { cause: error })
+    throw error
+  }
+}
+
+async function tryGetFileHandle(dir: LocalDirectoryHandle, filename: string): Promise<FileSystemFileHandle | null> {
+  try {
+    return await dir.getFileHandle(filename)
+  } catch (error) {
+    if (isNotFoundError(error)) return null
+    if (isPermissionError(error)) throw new LocalFolderPermissionError(undefined, { cause: error })
+    throw error
+  }
+}
+
+async function toLoadedEntry(date: string, filename: string, fileHandle: FileSystemFileHandle): Promise<LoadedDiaryEntry> {
+  const { content, file } = await readTextFile(fileHandle, MAX_ENTRY_BYTES)
+  const version = await makeVersion(file.lastModified, content)
+  return {
+    entry: { date, content },
+    meta: {
+      id: filename,
+      name: filename,
+      version,
+      modifiedTime: new Date(file.lastModified).toISOString(),
+      mimeType: 'text/plain',
+    },
+  }
+}
+
+export interface LocalEntryListing {
+  dates: string[]
+  filesByDate: Map<string, string>
+}
+
+export async function listLocalEntries(dir: LocalDirectoryHandle): Promise<LocalEntryListing> {
+  const filesByDate = new Map<string, string>()
+  try {
+    for await (const handle of dir.values()) {
+      if (handle.kind !== 'file') continue
+      const parsed = parseEntryFilename(handle.name)
+      if (!parsed) continue
+      const existing = filesByDate.get(parsed.date)
+      // Prefer canonical .txt over legacy .md if both exist.
+      if (!existing || (existing.endsWith('.md') && parsed.ext === 'txt')) {
+        filesByDate.set(parsed.date, handle.name)
+      }
+    }
+  } catch (error) {
+    if (isPermissionError(error)) throw new LocalFolderPermissionError(undefined, { cause: error })
+    if (isNotFoundError(error)) throw new LocalFolderNotFoundError(undefined, { cause: error })
+    throw error
+  }
+  const dates = Array.from(filesByDate.keys()).sort().reverse()
+  return { dates, filesByDate }
+}
+
+export async function readLocalEntry(dir: LocalDirectoryHandle, date: string): Promise<LoadedDiaryEntry | null> {
+  const txtName = entryFilenameForDate(date, 'txt')
+  const txtHandle = await tryGetFileHandle(dir, txtName)
+  if (txtHandle) {
+    return toLoadedEntry(date, txtName, txtHandle)
+  }
+  const mdName = entryFilenameForDate(date, 'md')
+  const mdHandle = await tryGetFileHandle(dir, mdName)
+  if (mdHandle) {
+    return toLoadedEntry(date, mdName, mdHandle)
+  }
+  return null
+}
+
+export async function saveLocalEntry(
+  dir: LocalDirectoryHandle,
+  date: string,
+  content: string,
+  baseVersion: string | null,
+  force = false,
+): Promise<LoadedDiaryEntry> {
+  const existing = await readLocalEntry(dir, date)
+  if (!force && existing) {
+    const versionMismatch = baseVersion === null || existing.meta.version !== baseVersion
+    if (versionMismatch && existing.entry.content !== content) {
+      throw new EntryConflictError(existing)
+    }
+  }
+
+  const txtName = entryFilenameForDate(date, 'txt')
+  const fileHandle = await writeTextFile(dir, txtName, content)
+
+  // Clean up legacy .md file once canonical .txt has been saved.
+  const mdName = entryFilenameForDate(date, 'md')
+  if (existing?.meta.name === mdName) {
+    try {
+      await dir.removeEntry(mdName)
+    } catch {
+      // Non-fatal: canonical .txt takes precedence on future reads.
+    }
+  }
+
+  const file = await fileHandle.getFile()
+  const version = await makeVersion(file.lastModified, content)
+  return {
+    entry: { date, content },
+    meta: {
+      id: txtName,
+      name: txtName,
+      version,
+      modifiedTime: new Date(file.lastModified).toISOString(),
+      mimeType: 'text/plain',
+    },
+  }
+}
+
+export async function deleteLocalEntry(
+  dir: LocalDirectoryHandle,
+  date: string,
+  expectedVersion?: string,
+): Promise<void> {
+  if (expectedVersion) {
+    const existing = await readLocalEntry(dir, date)
+    if (existing && existing.meta.version !== expectedVersion) {
+      throw new EntryConflictError(existing)
+    }
+  }
+  const candidates = [entryFilenameForDate(date, 'txt'), entryFilenameForDate(date, 'md')]
+  for (const filename of candidates) {
+    try {
+      await dir.removeEntry(filename)
+    } catch (error) {
+      if (isNotFoundError(error)) continue
+      if (isPermissionError(error)) throw new LocalFolderPermissionError(undefined, { cause: error })
+      throw error
+    }
+  }
+}
+
+export async function readLocalMilestones(dir: LocalDirectoryHandle): Promise<Milestone[]> {
+  const primary = await tryGetFileHandle(dir, MILESTONES_FILENAME)
+  const fileHandle = primary ?? await tryGetFileHandle(dir, LEGACY_MILESTONES_FILENAME)
+  if (!fileHandle) return []
+  const { content } = await readTextFile(fileHandle, MAX_MILESTONES_BYTES)
+  try {
+    return normalizeMilestones(JSON.parse(content))
+  } catch {
+    return []
+  }
+}
+
+export async function writeLocalMilestones(dir: LocalDirectoryHandle, milestones: Milestone[]): Promise<void> {
+  const normalized = normalizeMilestones(milestones)
+  await writeTextFile(dir, MILESTONES_FILENAME, JSON.stringify(normalized, null, 2))
+}
+
+export async function readLocalPreferences(dir: LocalDirectoryHandle): Promise<LocalPreferences | null> {
+  const fileHandle = await tryGetFileHandle(dir, SETTINGS_FILENAME)
+  if (!fileHandle) return null
+  const { content } = await readTextFile(fileHandle, MAX_SETTINGS_BYTES)
+  try {
+    return parseLocalPreferences(JSON.parse(content))
+  } catch {
+    return null
+  }
+}
+
+export async function writeLocalPreferences(dir: LocalDirectoryHandle, prefs: LocalPreferences): Promise<LocalPreferences> {
+  const sanitized = parseLocalPreferences(prefs)
+  await writeTextFile(dir, SETTINGS_FILENAME, JSON.stringify(sanitized, null, 2))
+  return sanitized
+}

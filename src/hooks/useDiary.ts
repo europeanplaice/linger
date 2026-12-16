@@ -109,15 +109,8 @@ export class QueuedDeletionError extends Error {
   }
 }
 
-export class EntryConflictError extends Error {
-  remote: LoadedDiaryEntry | null
-
-  constructor(remote: LoadedDiaryEntry | null, options?: ErrorOptions) {
-    super('Entry was changed on another device', options)
-    this.name = 'EntryConflictError'
-    this.remote = remote
-  }
-}
+import { EntryConflictError } from '../lib/diaryErrors'
+export { EntryConflictError }
 
 type PendingSave = { date: string; content: string; baseFileId: string | null; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number; preserveConflict?: boolean }
 

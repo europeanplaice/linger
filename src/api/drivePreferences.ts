@@ -1,38 +1,10 @@
 import { PREFERENCE_BYTES, readLimitedText } from './limitedResponse'
-import type { AccentColor } from '../hooks/useAccentColor'
-import type { FontMode } from '../hooks/useFont'
-import type { FontSize } from '../hooks/useFontSize'
-import type { ThemeMode } from '../hooks/useTheme'
-import { isWritingLanguagePreference, type WritingLanguagePreference } from '../hooks/useWritingLanguage'
-import { isLanguage, type Language } from '../i18n'
+import { parsePreferences, type Preferences } from '../lib/preferencesSchema'
 import { accountRequest } from '../lib/accountSession'
-import { isHolidayCountry, type HolidayCountry } from '../utils/holidays'
 import { apiFetch, clearCachedFolderId, driveFetch, escapeDriveQueryValue, resolveCurrentFolderId } from './driveEntries'
 import { createJsonFile, updateJsonFile } from './driveJsonFile'
 
-export interface Preferences {
-  theme?: ThemeMode
-  accent?: AccentColor
-  font?: FontMode
-  fontSize?: FontSize
-  writingLanguage?: WritingLanguagePreference
-  language?: Language
-  holidayCountry?: HolidayCountry
-}
-
-export function parsePreferences(raw: unknown): Preferences {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid settings file')
-  const { theme, accent, font, fontSize, writingLanguage, language, holidayCountry } = raw as Record<string, unknown>
-  const prefs: Preferences = {}
-  if (theme === 'system' || theme === 'dark' || theme === 'light') prefs.theme = theme
-  if (accent === 'indigo' || accent === 'sage' || accent === 'terracotta') prefs.accent = accent
-  if (font === 'system' || font === 'sans' || font === 'serif') prefs.font = font
-  if (fontSize === 'sm' || fontSize === 'md' || fontSize === 'lg' || fontSize === 'xl') prefs.fontSize = fontSize
-  if (typeof writingLanguage === 'string' && isWritingLanguagePreference(writingLanguage)) prefs.writingLanguage = writingLanguage
-  if (typeof language === 'string' && isLanguage(language)) prefs.language = language
-  if (typeof holidayCountry === 'string' && isHolidayCountry(holidayCountry)) prefs.holidayCountry = holidayCountry
-  return prefs
-}
+export { parsePreferences, type Preferences }
 
 const FILES = 'https://www.googleapis.com/drive/v3/files'
 const NAME = 'settings.json'

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { Check, MonitorSmartphone, TriangleAlert, CloudUpload } from 'lucide-react'
+import { Check, Folder, MonitorSmartphone, TriangleAlert, CloudUpload } from 'lucide-react'
 import type { S3EntrySyncStatus } from '../types'
 
 export const EASE_LINGER = [0.22, 0.72, 0.28, 1] as const
@@ -114,9 +114,12 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 interface SyncBadgesSlotProps {
   showDriveBadge: boolean
+  showLocalBadge?: boolean
   showS3Badge: boolean
   driveBadgeLabel: string
   driveStatus: string
+  localBadgeLabel?: string
+  localStatus?: string
   justSaved: boolean
   s3Status: Exclude<S3EntrySyncStatus, 'disabled'> | null
   s3BadgeLabel: string
@@ -130,9 +133,12 @@ interface SyncBadgesSlotProps {
 
 export function SyncBadgesSlot({
   showDriveBadge,
+  showLocalBadge = false,
   showS3Badge,
   driveBadgeLabel,
   driveStatus,
+  localBadgeLabel = '',
+  localStatus = '',
   justSaved,
   s3Status,
   s3BadgeLabel,
@@ -179,6 +185,23 @@ export function SyncBadgesSlot({
             <DriveBadgeIcon />
           </SyncBadge>
           <span className="editor-drive-status" aria-hidden="true">{driveStatus}</span>
+        </motion.span>
+      )}
+      {showLocalBadge && (
+        <motion.span
+          key="local"
+          className="editor-meta-drive-slot"
+          {...fade}
+        >
+          <SyncBadge
+            status="synced"
+            title={localBadgeLabel}
+            label={localBadgeLabel}
+            justSaved={justSaved}
+          >
+            <Folder size={17} strokeWidth={1.9} aria-hidden="true" />
+          </SyncBadge>
+          <span className="editor-drive-status" aria-hidden="true">{localStatus}</span>
         </motion.span>
       )}
       {showS3Badge && s3Status && (

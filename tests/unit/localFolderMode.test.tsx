@@ -1,0 +1,147 @@
+import type { ReactNode } from 'react'
+import { describe, expect, test, vi, beforeEach } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { I18nProvider } from '../../src/i18n'
+import { PasskeyGate } from '../../src/components/PasskeyGate'
+import { LocalApp } from '../../src/components/LocalApp'
+import { createMockDirectoryHandle } from './_helpers/mockDirectoryHandle'
+
+vi.mock('motion/react', async importOriginal => ({
+  ...await importOriginal<typeof import('motion/react')>(),
+  AnimatePresence: ({ children }: { children: ReactNode }) => children,
+}))
+
+vi.mock('../../src/fonts/preloadEntryFonts', () => ({
+  preloadEntryFonts: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock('../../src/components/Turnstile', () => ({
+  Turnstile: () => null,
+}))
+
+class StubResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = StubResizeObserver as unknown as typeof ResizeObserver
+}
+
+describe('PasskeyGate local folder entry point', () => {
+  const baseProps = {
+    busy: false,
+    error: null,
+    onSetup: vi.fn(),
+    setupEmail: null,
+    onBeginSetup: vi.fn(),
+    onCancelSetup: vi.fn(),
+    onUnlock: vi.fn(),
+  }
+
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  test('renders local folder button alongside Google login only when supported and not staticPreview', () => {
+    const onOpenLocalFolder = vi.fn()
+    const { rerender } = render(
+      <I18nProvider>
+        <PasskeyGate {...baseProps} localFolderSupported={false} onOpenLocalFolder={onOpenLocalFolder} />
+      </I18nProvider>,
+    )
+    expect(screen.queryByRole('button', { name: /local folder/i })).toBeNull()
+
+    rerender(
+      <I18nProvider>
+        <PasskeyGate {...baseProps} staticPreview localFolderSupported onOpenLocalFolder={onOpenLocalFolder} />
+      </I18nProvider>,
+    )
+    expect(screen.queryByRole('button', { name: /local folder/i })).toBeNull()
+
+    rerender(
+      <I18nProvider>
+        <PasskeyGate {...baseProps} localFolderSupported onOpenLocalFolder={onOpenLocalFolder} />
+      </I18nProvider>,
+    )
+    const btn = screen.getByRole('button', { name: /Use a local folder \(offline\)/i })
+    fireEvent.click(btn)
+    expect(onOpenLocalFolder).toHaveBeenCalledTimes(1)
+  })
+
+  test('renders remembered folder reopen button with choose-another and forget actions', () => {
+    const onOpenLocalFolder = vi.fn()
+    const onReopenLocalFolder = vi.fn()
+    const onForgetLocalFolder = vi.fn()
+
+    render(
+      <I18nProvider>
+        <PasskeyGate
+          {...baseProps}
+          localFolderSupported
+          rememberedLocalFolderName="MyOfflineDiary"
+          onOpenLocalFolder={onOpenLocalFolder}
+          onReopenLocalFolder={onReopenLocalFolder}
+          onForgetLocalFolder={onForgetLocalFolder}
+        />
+      </I18nProvider>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Open “MyOfflineDiary” \(offline\)/i }))
+    expect(onReopenLocalFolder).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /Choose another folder/i }))
+    expect(onOpenLocalFolder).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Forget$/i }))
+    expect(onForgetLocalFolder).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('LocalApp offline workspace', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    window.location.hash = ''
+  })
+
+  test('loads folder entries and applies folder settings without making any fetch calls', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const mock = createMockDirectoryHandle('OfflineJournal', {
+      'diary-2026-12-16.txt': 'Hello from local disk!',
+      'settings.json': JSON.stringify({ theme: 'dark', accent: 'sage' }),
+    })
+
+    const setThemeMode = vi.fn()
+    const setAccent = vi.fn()
+    const setFontMode = vi.fn()
+    const setFontSize = vi.fn()
+
+    window.location.hash = '#2026-12-16'
+    render(
+      <I18nProvider>
+        <LocalApp
+          handle={mock.handle}
+          theme={{ mode: 'light', effectiveTheme: 'light', setMode: setThemeMode, toggleTheme: vi.fn() }}
+          accent={{ accent: 'indigo', setAccent }}
+          font={{ mode: 'sans', setMode: setFontMode, toggleFont: vi.fn() }}
+          fontSizeControl={{ fontSize: 'md', setFontSize }}
+          editorDirty={false}
+          onEditorDirtyChange={vi.fn()}
+          onChangeFolder={vi.fn(async () => {})}
+          onReconnectFolder={vi.fn(async () => true)}
+          onCloseFolder={vi.fn(async () => {})}
+        />
+      </I18nProvider>,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByDisplayValue('Hello from local disk!')).toBeTruthy()
+    }, { timeout: 3000 })
+    expect(screen.getByText('OfflineJournal')).toBeTruthy()
+    expect(setThemeMode).toHaveBeenCalledWith('dark')
+    expect(setAccent).toHaveBeenCalledWith('sage')
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    fetchSpy.mockRestore()
+  })
+})

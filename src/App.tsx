@@ -9,7 +9,18 @@ import { useDeployVersionCheck } from './hooks/useDeployVersionCheck'
 import { Landing } from './components/Landing'
 import { PasskeyGate } from './components/PasskeyGate'
 import { RememberDevicePrompt } from './components/RememberDevicePrompt'
-import { AuthenticatedApp, DemoApp, loadAuthenticatedApp, loadDemoApp } from './components/lazy'
+import { AuthenticatedApp, DemoApp, LocalApp, loadAuthenticatedApp, loadDemoApp, loadLocalApp } from './components/lazy'
+import {
+  clearSavedLocalFolderHandle,
+  getSavedLocalFolderHandle,
+  isFileSystemAccessSupported,
+  isNotFoundError,
+  pickLocalFolder,
+  queryLocalFolderPermission,
+  readRememberedFolderNameHint,
+  requestLocalFolderPermission,
+  type LocalDirectoryHandle,
+} from './lib/localFolderStorage'
 import { AppIcon } from './components/AppIcon'
 import { StartupEntryPreview } from './components/StartupEntryPreview'
 import { DatabaseNotice } from './components/DatabaseNotice'
@@ -21,9 +32,41 @@ import { getActiveEntryFontStylesheets, prepareUiFontStylesheets, prepareWriting
 import { areEntryFontStylesheetsLoaded, ensureEntryFontStylesheets, FONT_STYLESHEET_WAIT_MS } from './fonts/entryFontStylesheets'
 import { clearSeen } from './utils/serendipitySeen'
 
+const LOCAL_SESSION_ACTIVE_KEY = 'linger_local_session_active'
+
+type LocalFolderErrorCode = 'permission' | 'not-found' | 'open-failed'
+
 function hasInitialDemoParam(): boolean {
   if (typeof window === 'undefined') return false
   return new URLSearchParams(window.location.search).get('demo') === '1'
+}
+
+function readHadSessionHint(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return localStorage.getItem('linger_had_session') === 'true'
+  } catch {
+    return false
+  }
+}
+
+function readLocalSessionActive(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return sessionStorage.getItem(LOCAL_SESSION_ACTIVE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeLocalSessionActive(active: boolean): void {
+  if (typeof window === 'undefined') return
+  try {
+    if (active) sessionStorage.setItem(LOCAL_SESSION_ACTIVE_KEY, '1')
+    else sessionStorage.removeItem(LOCAL_SESSION_ACTIVE_KEY)
+  } catch {
+    // Session storage is optional.
+  }
 }
 
 function RestoringScreen({ selectedDate, cachedContent }: { selectedDate: string; cachedContent?: string }) {
@@ -135,12 +178,22 @@ interface AppContentProps {
   onEditorDirtyChange: (dirty: boolean) => void
   restoringDate: string
   inDemo: boolean
+  activeLocalHandle: LocalDirectoryHandle | null
+  localFolderSupported: boolean
+  rememberedLocalFolderName: string | null
+  localFolderBusy: boolean
+  localFolderError: LocalFolderErrorCode | null
   showLanding: boolean
   waitingForAuthFonts: boolean
   passkeyInitialView: 'welcome' | 'setup'
   landingLanguage: Language
   onEnterDemo: () => void
   onExitDemo: (options?: { startSetup?: boolean }) => void
+  onOpenLocalFolder: () => Promise<void>
+  onReopenLocalFolder: () => Promise<void>
+  onReconnectLocalFolder: () => Promise<boolean>
+  onCloseLocalFolder: (options?: { forget?: boolean }) => Promise<void>
+  onForgetLocalFolder: () => Promise<void>
 }
 
 function AppContent({
@@ -153,13 +206,24 @@ function AppContent({
   onEditorDirtyChange,
   restoringDate,
   inDemo,
+  activeLocalHandle,
+  localFolderSupported,
+  rememberedLocalFolderName,
+  localFolderBusy,
+  localFolderError,
   showLanding,
   waitingForAuthFonts,
   passkeyInitialView,
   landingLanguage,
   onEnterDemo,
   onExitDemo,
+  onOpenLocalFolder,
+  onReopenLocalFolder,
+  onReconnectLocalFolder,
+  onCloseLocalFolder,
+  onForgetLocalFolder,
 }: AppContentProps) {
+  const { t, setLanguage } = useI18n()
   const {
     status,
     tokenExpired,
@@ -181,17 +245,54 @@ function AppContent({
     onEnterDemo()
   }, [applyDemoLanguage, onEnterDemo])
 
+  const handleCloseLocal = useCallback(async (options?: { forget?: boolean }) => {
+    setLanguage(readStoredLanguage(), { persist: false })
+    await onCloseLocalFolder(options)
+  }, [onCloseLocalFolder, setLanguage])
+
+  const localErrorMessage = localFolderError === 'permission'
+    ? t.localFolder.permissionDenied
+    : localFolderError === 'not-found'
+      ? t.localFolder.folderNotFound
+      : localFolderError === 'open-failed'
+        ? t.localFolder.openFailed
+        : null
+
   const passkeyGate = vaultStatus !== 'unlocked' ? (
     <PasskeyGate phase={vaultPhase} busy={vaultBusy} error={vaultError} setupEmail={setupEmail} onBeginSetup={beginSetup} onCancelSetup={cancelSetup}
       onSetup={(remember, recovery, token) => { void setupPasskey(remember, recovery, token) }} onUnlock={(remember, preferImmediate, token) => { void unlockPasskey(remember, preferImmediate, token) }}
       onClearError={clearVaultError} savedSessionConnection={savedSessionConnection} onRetrySavedSession={retrySavedSession}
-      onTryDemo={handleEnterDemo} initialView={passkeyInitialView} deviceUnlockExpired={deviceUnlockExpired} />
+      onTryDemo={handleEnterDemo} initialView={passkeyInitialView} deviceUnlockExpired={deviceUnlockExpired}
+      localFolderSupported={localFolderSupported}
+      rememberedLocalFolderName={rememberedLocalFolderName}
+      localFolderBusy={localFolderBusy}
+      localFolderError={localErrorMessage}
+      onOpenLocalFolder={() => { void onOpenLocalFolder() }}
+      onReopenLocalFolder={() => { void onReopenLocalFolder() }}
+      onForgetLocalFolder={() => { void onForgetLocalFolder() }} />
   ) : undefined
   const restoringScreen = <RestoringScreen selectedDate={restoringDate} cachedContent={startupPreview?.date === restoringDate ? startupPreview.content : undefined} />
   const authResolved = status === 'signedOut'
 
   let content: ReactNode
-  if (inDemo) {
+  if (activeLocalHandle) {
+    content = (
+      <Suspense fallback={restoringScreen}>
+        <LocalApp
+          handle={activeLocalHandle}
+          theme={theme}
+          accent={accent}
+          font={font}
+          fontSizeControl={fontSizeControl}
+          editorDirty={editorDirty}
+          onEditorDirtyChange={onEditorDirtyChange}
+          onChangeFolder={onOpenLocalFolder}
+          onReconnectFolder={onReconnectLocalFolder}
+          onCloseFolder={handleCloseLocal}
+        />
+      </Suspense>
+    )
+  } else if (inDemo) {
     content = (
       <Suspense fallback={restoringScreen}>
         <DemoApp
@@ -253,7 +354,9 @@ function AppContent({
 
 export default function App({ landingLanguage }: { landingLanguage: Language }) {
   const [initialDate] = useState(initialDiaryDate)
-  const auth = useAuth(initialDate)
+  const [rememberedLocalFolderName, setRememberedLocalFolderName] = useState<string | null>(readRememberedFolderNameHint)
+  const [skipInitialAuth] = useState<boolean>(() => Boolean(readRememberedFolderNameHint()) && !readHadSessionHint())
+  const auth = useAuth(initialDate, { skipInitialCheck: skipInitialAuth })
   const {
     status,
     tokenExpired,
@@ -269,13 +372,42 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   const [restoringDate, setRestoringDate] = useState(initialDate)
   const [demoMode, setDemoMode] = useState(() => !hadSession && hasInitialDemoParam())
   const [passkeyInitialView, setPasskeyInitialView] = useState<'welcome' | 'setup'>('welcome')
-  const inDemo = demoMode && status !== 'signedIn' && !tokenExpired && !(status === 'initializing' && hadSession)
+  const [localFolderSupported, setLocalFolderSupported] = useState(false)
+  const [savedLocalHandle, setSavedLocalHandle] = useState<LocalDirectoryHandle | null>(null)
+  const [activeLocalHandle, setActiveLocalHandle] = useState<LocalDirectoryHandle | null>(null)
+  const [localFolderBusy, setLocalFolderBusy] = useState(false)
+  const [localFolderError, setLocalFolderError] = useState<LocalFolderErrorCode | null>(null)
+  const inLocalMode = activeLocalHandle !== null
+  const inDemo = !inLocalMode && demoMode && status !== 'signedIn' && !tokenExpired && !(status === 'initializing' && hadSession)
 
   const { triggerUpdateCheck } = useServiceWorkerUpdate(
     editorDirty,
-    inDemo || status !== 'signedOut' || vaultStatus === 'unlocked' || vaultBusy || signingIn || setupEmail !== null,
+    inLocalMode || inDemo || status !== 'signedOut' || vaultStatus === 'unlocked' || vaultBusy || signingIn || setupEmail !== null,
   )
-  useDeployVersionCheck(triggerUpdateCheck)
+  useDeployVersionCheck(triggerUpdateCheck, !inLocalMode)
+
+  useEffect(() => {
+    if (!isFileSystemAccessSupported()) return
+    setLocalFolderSupported(true)
+    let cancelled = false
+    void getSavedLocalFolderHandle().then(async handle => {
+      if (cancelled) return
+      setSavedLocalHandle(handle)
+      setRememberedLocalFolderName(handle?.name ?? null)
+      if (!handle || !readLocalSessionActive() || readHadSessionHint() || hasInitialDemoParam()) return
+      const perm = await queryLocalFolderPermission(handle)
+      if (!cancelled && perm === 'granted') {
+        void loadLocalApp()
+        setActiveLocalHandle(handle)
+      }
+    }).catch(() => {
+      if (!cancelled) {
+        setSavedLocalHandle(null)
+        setRememberedLocalFolderName(null)
+      }
+    })
+    return () => { cancelled = true }
+  }, [])
 
   // The `session-restoring` class (set by an inline script in index.html when a
   // prior session exists) hides the prerendered landing before React mounts. Once
@@ -305,6 +437,104 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
     }
   }, [inDemo])
 
+  useEffect(() => {
+    if (inLocalMode) {
+      void loadLocalApp()
+    }
+  }, [inLocalMode])
+
+  const handleOpenLocalFolder = useCallback(async () => {
+    setLocalFolderError(null)
+    setLocalFolderBusy(true)
+    try {
+      const picked = await pickLocalFolder()
+      if (!picked) return
+      void loadLocalApp()
+      writeLocalSessionActive(true)
+      setSavedLocalHandle(picked)
+      setRememberedLocalFolderName(picked.name)
+      setDemoMode(false)
+      setEditorDirty(false)
+      setActiveLocalHandle(picked)
+    } catch {
+      setLocalFolderError('open-failed')
+    } finally {
+      setLocalFolderBusy(false)
+    }
+  }, [])
+
+  const handleReopenLocalFolder = useCallback(async () => {
+    setLocalFolderError(null)
+    setLocalFolderBusy(true)
+    try {
+      const handle = savedLocalHandle ?? await getSavedLocalFolderHandle()
+      if (!handle) {
+        await clearSavedLocalFolderHandle()
+        setSavedLocalHandle(null)
+        setRememberedLocalFolderName(null)
+        setLocalFolderError('not-found')
+        return
+      }
+      const granted = await requestLocalFolderPermission(handle)
+      if (!granted) {
+        setLocalFolderError('permission')
+        return
+      }
+      void loadLocalApp()
+      writeLocalSessionActive(true)
+      setSavedLocalHandle(handle)
+      setRememberedLocalFolderName(handle.name)
+      setDemoMode(false)
+      setEditorDirty(false)
+      setActiveLocalHandle(handle)
+    } catch (error) {
+      if (isNotFoundError(error)) {
+        await clearSavedLocalFolderHandle()
+        setSavedLocalHandle(null)
+        setRememberedLocalFolderName(null)
+        setLocalFolderError('not-found')
+      } else {
+        setLocalFolderError('open-failed')
+      }
+    } finally {
+      setLocalFolderBusy(false)
+    }
+  }, [savedLocalHandle])
+
+  const handleReconnectLocalFolder = useCallback(async (): Promise<boolean> => {
+    const target = activeLocalHandle ?? savedLocalHandle
+    if (!target) return false
+    return requestLocalFolderPermission(target)
+  }, [activeLocalHandle, savedLocalHandle])
+
+  const handleForgetLocalFolder = useCallback(async () => {
+    setLocalFolderError(null)
+    await clearSavedLocalFolderHandle()
+    setSavedLocalHandle(null)
+    setRememberedLocalFolderName(null)
+  }, [])
+
+  const handleCloseLocalFolder = useCallback(async (options?: { forget?: boolean }) => {
+    writeLocalSessionActive(false)
+    clearSeen()
+    setEditorDirty(false)
+    setLocalFolderError(null)
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      const hadDateHash = dateFromHash() !== null
+      if (hadDateHash || history.state) {
+        const nextUrl = url.pathname + url.search + (hadDateHash ? '' : url.hash)
+        history.replaceState(null, '', nextUrl)
+      }
+    }
+    setActiveLocalHandle(null)
+    if (options?.forget) {
+      await clearSavedLocalFolderHandle()
+      setSavedLocalHandle(null)
+      setRememberedLocalFolderName(null)
+    }
+  }, [])
+
   const enterDemo = useCallback(() => {
     void loadDemoApp()
     setPasskeyInitialView('welcome')
@@ -329,14 +559,14 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   }, [])
 
   const authResolved = status === 'signedOut'
-  const rawShowLanding = !inDemo && ((status === 'initializing' && !hadSession) || (authResolved && !tokenExpired))
+  const rawShowLanding = !inDemo && !inLocalMode && ((status === 'initializing' && !hadSession) || (authResolved && !tokenExpired))
   const [settledAuthFontKey, setSettledAuthFontKey] = useState('')
-  const authFontStylesheets = !rawShowLanding && (inDemo || status !== 'initializing')
+  const authFontStylesheets = !rawShowLanding && (inDemo || inLocalMode || status !== 'initializing')
     ? getActiveEntryFontStylesheets(inDemo ? landingLanguage : readStoredLanguage(), resolveWritingLanguage(), font.mode !== 'system')
     : []
   const authFontKey = authFontStylesheets.join('\n')
-  const waitingForAuthFonts = !inDemo && !hadSession && authFontKey !== '' && authFontKey !== settledAuthFontKey && !areEntryFontStylesheetsLoaded(authFontStylesheets)
-  const showLanding = !inDemo && (rawShowLanding || waitingForAuthFonts)
+  const waitingForAuthFonts = !inDemo && !inLocalMode && !hadSession && authFontKey !== '' && authFontKey !== settledAuthFontKey && !areEntryFontStylesheetsLoaded(authFontStylesheets)
+  const showLanding = !inDemo && !inLocalMode && (rawShowLanding || waitingForAuthFonts)
 
   useEffect(() => {
     if (!waitingForAuthFonts || !authFontKey) return
@@ -363,12 +593,22 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
         onEditorDirtyChange={setEditorDirty}
         restoringDate={restoringDate}
         inDemo={inDemo}
+        activeLocalHandle={activeLocalHandle}
+        localFolderSupported={localFolderSupported}
+        rememberedLocalFolderName={rememberedLocalFolderName}
+        localFolderBusy={localFolderBusy}
+        localFolderError={localFolderError}
         showLanding={showLanding}
         waitingForAuthFonts={waitingForAuthFonts}
         passkeyInitialView={passkeyInitialView}
         landingLanguage={landingLanguage}
         onEnterDemo={enterDemo}
         onExitDemo={exitDemo}
+        onOpenLocalFolder={handleOpenLocalFolder}
+        onReopenLocalFolder={handleReopenLocalFolder}
+        onReconnectLocalFolder={handleReconnectLocalFolder}
+        onCloseLocalFolder={handleCloseLocalFolder}
+        onForgetLocalFolder={handleForgetLocalFolder}
       />
     </I18nProvider>
   )

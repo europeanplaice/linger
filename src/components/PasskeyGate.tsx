@@ -1,6 +1,6 @@
 import { useI18n } from '../i18n'
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Folder } from 'lucide-react'
 import { AppIcon } from './AppIcon'
 import { LoginLanguageSwitcher } from './LoginLanguageSwitcher'
 import { authFeedback } from '../lib/authFeedback'
@@ -27,9 +27,16 @@ interface Props {
   onTryDemo?: () => void
   initialView?: 'welcome' | 'setup'
   deviceUnlockExpired?: ExpiredDeviceUnlock | null
+  localFolderSupported?: boolean
+  rememberedLocalFolderName?: string | null
+  localFolderBusy?: boolean
+  localFolderError?: string | null
+  onOpenLocalFolder?: () => void
+  onReopenLocalFolder?: () => void
+  onForgetLocalFolder?: () => void
 }
 
-export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, onCancelSetup, onUnlock, onClearError, phase, savedSessionConnection = 'idle', onRetrySavedSession, staticPreview, onTryDemo, initialView, deviceUnlockExpired = null }: Props) {
+export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, onCancelSetup, onUnlock, onClearError, phase, savedSessionConnection = 'idle', onRetrySavedSession, staticPreview, onTryDemo, initialView, deviceUnlockExpired = null, localFolderSupported = false, rememberedLocalFolderName = null, localFolderBusy = false, localFolderError = null, onOpenLocalFolder, onReopenLocalFolder, onForgetLocalFolder }: Props) {
   const { t, language } = useI18n()
   const title = useRef<HTMLHeadingElement>(null)
   const [view, setView] = useState<'welcome' | 'options' | 'setup' | 'recovery'>(() => initialView ?? 'welcome')
@@ -120,6 +127,63 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   }
   const progress = phase === 'google' ? t.login.googleConnecting : phase === 'create' ? t.login.passkeyCreating : phase === 'verify' ? t.login.passkeyVerifying : phase === 'restore' ? t.login.googleRestoring : t.login.passkeyWorking
   const currentStep = !setupEmail ? 0 : phase === 'verify' ? 2 : 1
+  const showLocalFolderOption = !staticPreview && localFolderSupported && !setup && Boolean(onOpenLocalFolder)
+  const localFolderAction = showLocalFolderOption ? (
+    <div className="passkey-local-folder">
+      {rememberedLocalFolderName && onReopenLocalFolder ? (
+        <>
+          <button
+            className="passkey-secondary passkey-local-action"
+            type="button"
+            disabled={busy || localFolderBusy}
+            aria-busy={localFolderBusy || undefined}
+            onClick={onReopenLocalFolder}
+          >
+            <Folder size={16} strokeWidth={2} aria-hidden="true" />
+            <span>{t.localFolder.reopenAction(rememberedLocalFolderName)}</span>
+          </button>
+          <div className="passkey-local-subactions">
+            <button
+              className="btn-use-another-account"
+              type="button"
+              disabled={busy || localFolderBusy}
+              onClick={onOpenLocalFolder}
+            >
+              {t.localFolder.chooseAnother}
+            </button>
+            {onForgetLocalFolder && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  className="btn-use-another-account"
+                  type="button"
+                  disabled={busy || localFolderBusy}
+                  onClick={onForgetLocalFolder}
+                >
+                  {t.localFolder.forgetShort}
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      ) : (
+        <button
+          className="passkey-secondary passkey-local-action"
+          type="button"
+          disabled={busy || localFolderBusy}
+          aria-busy={localFolderBusy || undefined}
+          onClick={onOpenLocalFolder}
+        >
+          <Folder size={16} strokeWidth={2} aria-hidden="true" />
+          <span>{t.localFolder.openAction}</span>
+        </button>
+      )}
+      {localFolderError && (
+        <p className="session-expired-msg notice notice-error" role="alert">{localFolderError}</p>
+      )}
+    </div>
+  ) : null
+
   return (
     <section id="top" className="login-screen passkey-gate" aria-labelledby="passkey-gate-title">
       <div className="login-card passkey-gate-card">
@@ -175,6 +239,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
               <button className="passkey-secondary" type="button" disabled={staticPreview || busy} onClick={() => changeView('setup')}>
                 {t.login.passkeyFirstTime}
               </button>
+              {localFolderAction}
               <RememberDeviceChoice value={rememberDays} onChange={setRememberChoice} disabled={staticPreview || busy} />
               {onTryDemo && (
                 <button className="btn-use-another-account passkey-demo-link" type="button" disabled={staticPreview || busy} onClick={onTryDemo}>
@@ -187,6 +252,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
                 onClick={() => changeView('setup')}>
                 {t.login.passkeyFirstTime}
               </button>
+              {localFolderAction}
               {onTryDemo && (
                 <button className="passkey-secondary passkey-demo-action" type="button" disabled={staticPreview || busy} onClick={onTryDemo}>
                   {t.login.tryDemo}
