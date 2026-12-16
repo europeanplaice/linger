@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  UnsupportedDiaryFormatError,
   deleteLocalEntry,
   isNotFoundError,
   isPermissionError,
@@ -99,6 +100,7 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
   const [loading, setLoading] = useState(true)
   const [freshListLoaded, setFreshListLoaded] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [unsupportedDates, setUnsupportedDates] = useState<string[]>([])
   const [folderIssue, setFolderIssue] = useState<LocalFolderIssue>(null)
   const [dates, setDates] = useState<string[]>([])
   const [entryLengths, setEntryLengths] = useState<Map<string, number>>(() => new Map())
@@ -126,12 +128,18 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
   const contentMapRef = useRef<Map<string, string>>(new Map())
   const tfidfIndexRef = useRef<TfIdfIndex | null>(null)
   const generationRef = useRef(0)
+  // A focus refresh replaces the scan, but keeps the same folder session.
+  const folderSessionRef = useRef(0)
   const channelRef = useRef<BroadcastChannel | null>(null)
   const scanPromiseRef = useRef<Promise<void> | null>(null)
   const milestonesWriteQueueRef = useRef<Promise<void>>(Promise.resolve())
   const preferencesWriteQueueRef = useRef<Promise<void>>(Promise.resolve())
 
   const classifyFolderError = useCallback((err: unknown): boolean => {
+    if (err instanceof UnsupportedDiaryFormatError) {
+      setUnsupportedDates(prev => prev.includes(err.date) ? prev : [...prev, err.date])
+      return true
+    }
     if (isPermissionError(err)) {
       setFolderIssue('permission')
       return true
@@ -179,6 +187,7 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
       ])
       if (isStale()) return
 
+      setUnsupportedDates(listing.unsupportedDates)
       setDates(listing.dates)
       datesRef.current = listing.dates
       setEntryLengths(new Map())
@@ -246,6 +255,7 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
     void loadFolder()
     return () => {
       generationRef.current += 1
+      folderSessionRef.current += 1
     }
   }, [handle, loadFolder])
 
@@ -452,22 +462,33 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
     exportDates: string[],
     onProgress?: (done: number, total: number) => void,
   ): Promise<DiaryExportResult> => {
+    const activeHandle = handleRef.current
+    const session = folderSessionRef.current
+    const checkSession = () => {
+      if (session !== folderSessionRef.current || handleRef.current !== activeHandle) {
+        throw new DOMException('Folder changed during export', 'AbortError')
+      }
+    }
     const entries: { date: string; content: string }[] = []
     const missing: string[] = []
     const failed: { date: string; error: string }[] = []
     let done = 0
     for (const date of exportDates) {
+      checkSession()
       try {
-        const loaded = await readLocalEntry(handleRef.current, date)
+        const loaded = await readLocalEntry(activeHandle, date)
         if (loaded) entries.push({ date, content: loaded.entry.content })
         else missing.push(date)
       } catch (err) {
+        checkSession()
         classifyFolderError(err)
         failed.push({ date, error: err instanceof Error ? err.message : 'Read failed' })
       }
+      checkSession()
       done += 1
       onProgress?.(done, exportDates.length)
     }
+    checkSession()
     return { entries, missing, failed }
   }, [classifyFolderError])
 
@@ -491,7 +512,7 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
         if (existing && existing.entry.content === content) {
           skippedDates.push(date)
         } else {
-          await saveLocalEntry(activeHandle, date, content, existing?.meta.version ?? null, true)
+          await saveLocalEntry(activeHandle, date, content, existing?.meta.version ?? null)
           if (isCurrent()) contentMapRef.current.set(date, content)
           importedDates.push(date)
         }
@@ -639,6 +660,7 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
     indexing,
     error,
     folderIssue,
+    unsupportedDates,
     dates,
     datesSet,
     entryLengths,

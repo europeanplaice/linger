@@ -1,12 +1,26 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { matchesDeleteTarget, needsVersionCheck, withDiaryLock } from '../../src/lib/entryWrites'
+import { canLeaveDiary, matchesDeleteTarget, needsVersionCheck, withDiaryLock } from '../../src/lib/entryWrites'
 import { pbtParams } from './_helpers/pbt'
 
 const token = fc.string({ minLength: 1, maxLength: 32 })
 const version = fc.oneof(token, fc.constantFrom('', undefined, null))
 
 describe('shared diary write rules', () => {
+  it('permits leaving only after edits and pending writes have cleared', () => {
+    fc.assert(fc.property(fc.array(fc.constantFrom('edit', 'discard', 'start', 'finish')), events => {
+      let dirty = false
+      let pending = 0
+      for (const event of events) {
+        if (event === 'edit') dirty = true
+        if (event === 'discard') dirty = false
+        if (event === 'start') { pending++; dirty = false }
+        if (event === 'finish' && pending > 0) pending--
+        expect(canLeaveDiary(dirty, pending > 0)).toBe(!(dirty || pending))
+      }
+    }), pbtParams(100))
+  })
+
   it('allows creates, matching updates and explicit overrides without conflict resolution', () => {
     fc.assert(fc.property(token, version, version, fc.boolean(), (id, disk, base, force) => {
       expect(needsVersionCheck(null, base, force)).toBe(!force && base != null)

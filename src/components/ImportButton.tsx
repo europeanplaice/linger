@@ -23,6 +23,7 @@ interface MilestoneImportResult {
 }
 
 interface ImportButtonProps {
+  localMode?: boolean
   existingDates: string[]
   onImport: (entries: ParsedEntry[], onProgress: (done: number, total: number) => void) => Promise<ImportResult>
   existingMilestones?: Milestone[]
@@ -58,6 +59,7 @@ export const DEFAULT_ZIP_LIMITS: ZipImportLimits = {
   maxTotalExtractedChars: MAX_TOTAL_EXTRACTED_CHARS,
 }
 
+class MarkdownArchiveError extends Error {}
 class InvalidDiaryArchiveError extends Error {}
 export class ArchiveTooLargeError extends Error {}
 
@@ -137,7 +139,7 @@ function stripFrontmatter(text: string): string {
   return match ? match[1].replace(/^\n/, '') : text
 }
 
-export async function parseZip(file: File, limits: ZipImportLimits = DEFAULT_ZIP_LIMITS): Promise<ParsedZip> {
+export async function parseZip(file: File, limits: ZipImportLimits = DEFAULT_ZIP_LIMITS, localMode = false): Promise<ParsedZip> {
   if (file.size > limits.maxZipFileBytes) throw new ArchiveTooLargeError()
   const { default: JSZip } = await import('jszip')
   const zip = await JSZip.loadAsync(file)
@@ -155,6 +157,7 @@ export async function parseZip(file: File, limits: ZipImportLimits = DEFAULT_ZIP
 
     const diaryMatch = DIARY_FILENAME.exec(basename)
     if (diaryMatch) {
+      if (localMode && basename.endsWith('.md')) throw new MarkdownArchiveError()
       if (!parseYmd(diaryMatch[1]) || dates.has(diaryMatch[1])) throw new InvalidDiaryArchiveError()
       dates.add(diaryMatch[1])
       const remainingChars = Math.max(0, limits.maxTotalExtractedChars - totalExtractedChars)
@@ -201,7 +204,7 @@ export async function parseZip(file: File, limits: ZipImportLimits = DEFAULT_ZIP
 
 type Phase = 'idle' | 'confirming' | 'importing' | 'done' | 'error'
 
-export function ImportButton({ existingDates, onImport, existingMilestones = [], onImportMilestones }: ImportButtonProps) {
+export function ImportButton({ localMode = false, existingDates, onImport, existingMilestones = [], onImportMilestones }: ImportButtonProps) {
   const { t } = useI18n()
   const [phase, setPhase] = useState<Phase>('idle')
   const [parsed, setParsed] = useState<ParsedZip | null>(null)
@@ -255,15 +258,20 @@ export function ImportButton({ existingDates, onImport, existingMilestones = [],
     if (!file) return
 
     try {
-      const zip = await parseZip(file)
+      const zip = await parseZip(file, DEFAULT_ZIP_LIMITS, localMode)
       if (zip.entries.length === 0 && zip.milestones.length === 0) {
-        setErrorMsg(t.import.noEntriesFound)
+        setErrorMsg(localMode ? t.localFolder.importHelp : t.import.noEntriesFound)
         setPhase('error')
         return
       }
       setParsed(zip)
       setPhase('confirming')
     } catch (err) {
+      if (err instanceof MarkdownArchiveError) {
+        setErrorMsg(t.localFolder.markdownArchiveError)
+        setPhase('error')
+        return
+      }
       logClientError('import_parse', err)
       setErrorMsg(
         err instanceof ArchiveTooLargeError ? t.import.archiveTooLarge
@@ -272,7 +280,7 @@ export function ImportButton({ existingDates, onImport, existingMilestones = [],
       )
       setPhase('error')
     }
-  }, [t])
+  }, [t, localMode])
 
   const doImport = useCallback(async () => {
     if (!parsed) return

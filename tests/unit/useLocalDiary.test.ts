@@ -191,3 +191,51 @@ test('a removal in another same-named directory cannot evict an existing file', 
     vi.unstubAllGlobals()
   }
 })
+
+test('import reports a conflict if the file changes after the initial read', async () => {
+  const date = '2026-12-16'
+  const filename = `diary-${date}.txt`
+  const mock = createMockDirectoryHandle('Diary', { [filename]: 'old' })
+  const { result } = renderHook(() => useLocalDiary({ handle: mock.handle }))
+  await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+  await result.current.search('old')
+  const get = mock.handle.getFileHandle.bind(mock.handle)
+  let reads = 0
+  mock.handle.getFileHandle = async (name, options) => {
+    if (name === filename && ++reads === 2) mock.writeExternal(name, 'concurrent edit')
+    return get(name, options)
+  }
+  const report = await act(async () => result.current.importAll([{ date, content: 'imported' }]))
+  expect(report).toEqual({ imported: [], skipped: [], failed: [date] })
+  expect(mock.files.get(filename)?.content).toBe('concurrent edit')
+})
+
+test('export aborts when switching folders between reads, even with identical names', async () => {
+  const dates = ['2026-12-15', '2026-12-16']
+  const first = createMockDirectoryHandle('Diary', { 'diary-2026-12-15.txt': 'first' })
+  const second = createMockDirectoryHandle('Diary', { 'diary-2026-12-16.txt': 'second' })
+  const { result, rerender } = renderHook(handle => useLocalDiary({ handle }), { initialProps: first.handle })
+  await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+  const progress = vi.fn(() => rerender(second.handle))
+  await expect(result.current.exportAll(dates, progress)).rejects.toMatchObject({ name: 'AbortError' })
+  expect(progress).toHaveBeenCalledTimes(1)
+})
+
+test('refreshing the same folder during an export keeps the session valid', async () => {
+  const dates = ['2026-12-15', '2026-12-16']
+  const mock = createMockDirectoryHandle('Diary', {
+    'diary-2026-12-15.txt': 'first',
+    'diary-2026-12-16.txt': 'second',
+  })
+  const { result } = renderHook(() => useLocalDiary({ handle: mock.handle }))
+  await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+  const report = await act(async () => {
+    let refresh: Promise<void> | undefined
+    const exported = await result.current.exportAll(dates, done => {
+      if (done === 1) refresh = result.current.refresh()
+    })
+    await refresh
+    return exported
+  })
+  expect(report.entries.map(entry => entry.content)).toEqual(['first', 'second'])
+})

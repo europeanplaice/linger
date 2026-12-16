@@ -1,5 +1,9 @@
 type EntryVersion = { id: string; version?: string | null }
 
+export function canLeaveDiary(editorDirty: boolean, backgroundSaving: boolean): boolean {
+  return !editorDirty && !backgroundSaving
+}
+
 export function needsVersionCheck(
   current: EntryVersion | null, baseVersion?: string | null, force = false,
 ): boolean {

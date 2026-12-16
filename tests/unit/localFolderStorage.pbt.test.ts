@@ -7,6 +7,7 @@ import {
   listLocalEntries,
   LocalFolderPermissionError,
   LocalFileTooLargeError,
+  UnsupportedDiaryFormatError,
   parseEntryFilename,
   readLocalEntry,
   readLocalMilestones,
@@ -83,10 +84,10 @@ const opArb: fc.Arbitrary<Op> = fc.oneof(
 describe('localFolderStorage property-based tests', () => {
   it('round-trips valid diary filenames and rejects malformed or non-calendar filenames', () => {
     fc.assert(
-      fc.property(validYmdArb, fc.constantFrom('txt' as const, 'md' as const), (date, ext) => {
+      fc.property(validYmdArb, date => {
         expect(isValidYmd(date)).toBe(true)
-        const filename = entryFilenameForDate(date, ext)
-        expect(parseEntryFilename(filename)).toEqual({ date, ext })
+        const filename = entryFilenameForDate(date)
+        expect(parseEntryFilename(filename)).toEqual({ date })
       }),
       pbtParams(200),
     )
@@ -109,7 +110,7 @@ describe('localFolderStorage property-based tests', () => {
           const parsed = parseEntryFilename(raw)
           if (parsed !== null) {
             expect(isValidYmd(parsed.date)).toBe(true)
-            expect(raw).toBe(entryFilenameForDate(parsed.date, parsed.ext))
+            expect(raw).toBe(entryFilenameForDate(parsed.date))
           }
         },
       ),
@@ -199,18 +200,28 @@ describe('localFolderStorage property-based tests', () => {
           }
 
           if (op.kind === 'externalWriteTxt') {
-            mock.writeExternal(entryFilenameForDate(op.date, 'txt'), op.content)
+            mock.writeExternal(entryFilenameForDate(op.date), op.content)
             continue
           }
 
           if (op.kind === 'externalWriteMd') {
-            mock.writeExternal(entryFilenameForDate(op.date, 'md'), op.content)
+            mock.writeExternal(`diary-${op.date}.md`, op.content)
             continue
           }
 
           if (op.kind === 'externalDelete') {
-            mock.files.delete(entryFilenameForDate(op.date, 'txt'))
-            mock.files.delete(entryFilenameForDate(op.date, 'md'))
+            mock.files.delete(entryFilenameForDate(op.date))
+            mock.files.delete(`diary-${op.date}.md`)
+            continue
+          }
+
+          if (permGranted && mock.files.has(`diary-${op.date}.md`)) {
+            const before = snapshotFiles()
+            const action = op.kind === 'clientSave'
+              ? saveLocalEntry(mock.handle, op.date, op.content, clientVersion.get(op.date) ?? null, op.force)
+              : deleteLocalEntry(mock.handle, op.date, clientVersion.get(op.date) ?? undefined)
+            await expect(action).rejects.toBeInstanceOf(UnsupportedDiaryFormatError)
+            expect(snapshotFiles()).toEqual(before)
             continue
           }
 
@@ -242,14 +253,11 @@ describe('localFolderStorage property-based tests', () => {
                 expect(snapshotFiles()).toEqual(beforeDisk)
                 continue
               }
-              expect(saved.meta.name).toBe(entryFilenameForDate(op.date, 'txt'))
+              const filename = existing?.meta.name ?? entryFilenameForDate(op.date)
+              expect(saved.meta.name).toBe(filename)
               const reloaded = await readLocalEntry(mock.handle, op.date)
               expect(reloaded?.entry.content).toBe(op.content)
-              expect(reloaded?.meta.name).toBe(entryFilenameForDate(op.date, 'txt'))
-              // If previous winner was .md, legacy .md was cleaned up
-              if (existing?.meta.name.endsWith('.md')) {
-                expect(mock.files.has(entryFilenameForDate(op.date, 'md'))).toBe(false)
-              }
+              expect(reloaded?.meta.name).toBe(filename)
             }
             continue
           }
@@ -266,9 +274,7 @@ describe('localFolderStorage property-based tests', () => {
             }
 
             const existing = await readLocalEntry(mock.handle, op.date)
-            const duplicate = mock.files.has(entryFilenameForDate(op.date, 'txt'))
-              && mock.files.has(entryFilenameForDate(op.date, 'md'))
-            const shouldConflict = existing !== null && (duplicate || existing.meta.version !== baseVer)
+            const shouldConflict = existing !== null && existing.meta.version !== baseVer
 
             if (shouldConflict) {
               await expect(deleteLocalEntry(mock.handle, op.date, baseVer))
@@ -286,6 +292,12 @@ describe('localFolderStorage property-based tests', () => {
         mock.setPermission('granted')
         const listing = await listLocalEntries(mock.handle)
         for (const date of SAMPLE_DATES) {
+          if (mock.files.has(`diary-${date}.md`)) {
+            expect(listing.unsupportedDates).toContain(date)
+            expect(listing.filesByDate.has(date)).toBe(false)
+            await expect(readLocalEntry(mock.handle, date)).rejects.toBeInstanceOf(UnsupportedDiaryFormatError)
+            continue
+          }
           const read = await readLocalEntry(mock.handle, date)
           const listedFile = listing.filesByDate.get(date)
           if (read === null) {

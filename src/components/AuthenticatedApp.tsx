@@ -1,3 +1,4 @@
+import { canLeaveDiary } from '../lib/entryWrites'
 import { logClientError } from '../lib/clientLog'
 import { useDiaryWriteRecovery } from '../hooks/useDiaryWriteRecovery'
 import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react'
@@ -736,7 +737,7 @@ export function AuthenticatedApp({
   }, [signOut])
 
   const beforeDiaryFolderSelect = useCallback(async () => {
-    if (editorDirtyRef.current || hasBackgroundSavesRef.current || tokenExpired) return false
+    if (!canLeaveDiary(editorDirtyRef.current, hasBackgroundSavesRef.current) || tokenExpired) return false
     if (localStorage.getItem('linger_pending_sync_queue') !== null) return false
     try { await waitForMilestoneChanges() } catch { return false }
     const [drafts, pending, pendingMilestones] = await Promise.all([
@@ -747,7 +748,7 @@ export function AuthenticatedApp({
     // Queued S3 mirror deletions do not block a folder rebind: replaying one
     // after the switch reconciles against the new folder's current state.
     const blockingPending = pending.filter(item => item.type !== 'S3_REMOVE' && item.type !== 'S3_SAVE')
-    return !editorDirtyRef.current && !hasBackgroundSavesRef.current && !pendingMilestones && drafts.length === 0 && blockingPending.length === 0
+    return canLeaveDiary(editorDirtyRef.current, hasBackgroundSavesRef.current) && !pendingMilestones && drafts.length === 0 && blockingPending.length === 0
   }, [email, tokenExpired, waitForMilestoneChanges, hasBackgroundSavesRef])
 
   const handleDiaryFolderSelected = useCallback(async () => {
@@ -1160,7 +1161,7 @@ export function AuthenticatedApp({
               }}
               onClose={() => setSettingsOpen(false)}
               onSignOut={handleSignOut}
-              folderRecoveryDisabled={editorDirty || hasBackgroundSaves || tokenExpired || vaultBusy || diary.loading}
+              folderRecoveryDisabled={!canLeaveDiary(editorDirty, hasBackgroundSaves) || tokenExpired || vaultBusy || diary.loading}
               beforeDiaryFolderSelect={beforeDiaryFolderSelect}
               onDiaryFolderSelected={handleDiaryFolderSelected}
               passkeyControls={<PasskeySettings key={vaultUserId} phase={vaultPhase} userId={vaultUserId} busy={vaultBusy} error={vaultError} onAdd={addPasskey} refreshSignal={passkeyRefreshSignal} connectedSessionsCount={connectedSessionsCount} />}

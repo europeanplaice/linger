@@ -88,3 +88,12 @@ describe('ImportButton parseZip bounds', () => {
     await expect(parseZip(file, smallLimits)).rejects.toBeInstanceOf(ArchiveTooLargeError)
   })
 })
+
+it('rejects a mixed Markdown ZIP in local mode while preserving Drive imports', async () => {
+  const file = await makeZipFile({
+    'diary-2026-05-01.txt': 'one',
+    'nested/diary-2026-05-02.md': 'two',
+  })
+  await expect(parseZip(file, smallLimits, true)).rejects.toThrow()
+  expect((await parseZip(file, smallLimits)).entries).toHaveLength(2)
+})

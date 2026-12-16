@@ -9,6 +9,7 @@ import {
   listLocalEntries,
   LocalFolderPermissionError,
   LocalFileTooLargeError,
+  UnsupportedDiaryFormatError,
   MILESTONES_FILENAME,
   parseEntryFilename,
   pickLocalFolder,
@@ -34,8 +35,8 @@ describe('localFolderStorage filename & date helpers', () => {
     expect(isValidYmd('2026-02-29')).toBe(false)
     expect(isValidYmd('2026-13-01')).toBe(false)
 
-    expect(parseEntryFilename('diary-2026-12-16.txt')).toEqual({ date: '2026-12-16', ext: 'txt' })
-    expect(parseEntryFilename('diary-2026-12-16.md')).toEqual({ date: '2026-12-16', ext: 'md' })
+    expect(parseEntryFilename('diary-2026-12-16.txt')).toEqual({ date: '2026-12-16' })
+    expect(parseEntryFilename('diary-2026-12-16.md')).toBeNull()
     expect(parseEntryFilename('diary-2026-02-31.txt')).toBeNull()
     expect(parseEntryFilename('notes.txt')).toBeNull()
     expect(entryFilenameForDate('2026-12-16')).toBe('diary-2026-12-16.txt')
@@ -43,7 +44,7 @@ describe('localFolderStorage filename & date helpers', () => {
 })
 
 describe('localFolderStorage file operations', () => {
-  test('lists valid entries sorted descending and prefers .txt over legacy .md', async () => {
+  test('reports unsupported dates and leaves unrelated text entries accessible', async () => {
     const mock = createMockDirectoryHandle('diary', {
       'diary-2026-01-01.txt': 'New Year',
       'diary-2026-01-02.md': 'Legacy markdown',
@@ -54,29 +55,22 @@ describe('localFolderStorage file operations', () => {
     })
 
     const listing = await listLocalEntries(mock.handle)
-    expect(listing.dates).toEqual(['2026-01-03', '2026-01-02', '2026-01-01'])
-    expect(listing.filesByDate.get('2026-01-02')).toBe('diary-2026-01-02.txt')
-    expect(listing.filesByDate.get('2026-01-03')).toBe('diary-2026-01-03.md')
-
-    const canonical = await readLocalEntry(mock.handle, '2026-01-02')
-    expect(canonical?.entry.content).toBe('Canonical text')
-    const legacy = await readLocalEntry(mock.handle, '2026-01-03')
-    expect(legacy?.entry.content).toBe('Only markdown')
+    expect(listing.dates).toEqual(['2026-01-01'])
+    expect(listing.unsupportedDates).toEqual(['2026-01-02', '2026-01-03'])
+    expect((await readLocalEntry(mock.handle, '2026-01-01'))?.entry.content).toBe('New Year')
+    for (const date of listing.unsupportedDates) {
+      await expect(readLocalEntry(mock.handle, date)).rejects.toBeInstanceOf(UnsupportedDiaryFormatError)
+      await expect(saveLocalEntry(mock.handle, date, 'forced', null, true)).rejects.toBeInstanceOf(UnsupportedDiaryFormatError)
+      await expect(deleteLocalEntry(mock.handle, date, 'version')).rejects.toBeInstanceOf(UnsupportedDiaryFormatError)
+    }
+    expect(mock.files.has('diary-2026-01-03.txt')).toBe(false)
+    expect(mock.files.get('diary-2026-01-02.txt')?.content).toBe('Canonical text')
+    expect(mock.files.get('diary-2026-01-02.md')?.content).toBe('Legacy markdown')
   })
 
-  test('saves entries, migrates legacy .md to .txt, and detects external edits', async () => {
-    const mock = createMockDirectoryHandle('diary', {
-      'diary-2026-05-10.md': 'Old markdown body',
-    })
-
-    const initial = await readLocalEntry(mock.handle, '2026-05-10')
-    expect(initial?.meta.name).toBe('diary-2026-05-10.md')
-
-    // Saving migrates .md -> .txt and removes legacy .md
-    const saved = await saveLocalEntry(mock.handle, '2026-05-10', 'Updated body', initial!.meta.version ?? null)
-    expect(saved.meta.name).toBe('diary-2026-05-10.txt')
-    expect(mock.files.has('diary-2026-05-10.txt')).toBe(true)
-    expect(mock.files.has('diary-2026-05-10.md')).toBe(false)
+  test('saves text entries and detects external edits', async () => {
+    const mock = createMockDirectoryHandle('diary')
+    const saved = await saveLocalEntry(mock.handle, '2026-05-10', 'Updated body', null)
 
     // External modification triggers EntryConflictError when saving with stale version
     mock.writeExternal('diary-2026-05-10.txt', 'Edited outside Linger')
@@ -176,7 +170,6 @@ describe('localFolderStorage picker & remembered hint', () => {
 describe('local entry write safety', () => {
   const date = '2026-12-16'
   const txt = entryFilenameForDate(date)
-  const md = entryFilenameForDate(date, 'md')
 
   test('concurrent writers cannot both commit against the same version', async () => {
     const { handle } = createMockDirectoryHandle()
@@ -196,18 +189,49 @@ describe('local entry write safety', () => {
     expect(files.size).toBe(0)
   })
 
-  test('rejects ambiguous deletes without touching either file', async () => {
-    const { handle, files } = createMockDirectoryHandle('Diary', { [txt]: 'A', [md]: 'B' })
-    const base = await readLocalEntry(handle, date)
-    await expect(deleteLocalEntry(handle, date, base!.meta.version)).rejects.toBeInstanceOf(EntryConflictError)
-    expect(files.get(txt)?.content).toBe('A')
-    expect(files.get(md)?.content).toBe('B')
-  })
-
   test('checks UTF-8 bytes even on forced saves before touching the file', async () => {
     const { handle, files } = createMockDirectoryHandle('Diary', { [txt]: 'original' })
     const content = '日'.repeat(Math.ceil(5 * 1024 * 1024 / 3))
     await expect(saveLocalEntry(handle, date, content, null, true)).rejects.toBeInstanceOf(LocalFileTooLargeError)
     expect(files.get(txt)?.content).toBe('original')
+  })
+})
+
+test('external edits during a staged write abort even a forced save', async () => {
+  const date = '2026-12-16'
+  const filename = entryFilenameForDate(date)
+  const mock = createMockDirectoryHandle('Diary', { [filename]: 'before' })
+  const get = mock.handle.getFileHandle.bind(mock.handle)
+  mock.handle.getFileHandle = async (name, options) => {
+    const file = await get(name, options)
+    if (options?.create === false) mock.writeExternal(filename, 'external edit')
+    return file
+  }
+  await expect(saveLocalEntry(mock.handle, date, 'my edit', null, true)).rejects.toBeInstanceOf(EntryConflictError)
+  expect(mock.files.get(filename)?.content).toBe('external edit')
+  expect(mock.files.size).toBe(1)
+})
+
+test('does not acknowledge a save overwritten immediately after close', async () => {
+  const date = '2026-12-16'
+  const filename = entryFilenameForDate(date)
+  const mock = createMockDirectoryHandle('Diary', { [filename]: 'before' })
+  const get = mock.handle.getFileHandle.bind(mock.handle)
+  mock.handle.getFileHandle = async (name, options) => {
+    const file = await get(name, options)
+    const create = file.createWritable.bind(file)
+    file.createWritable = async () => {
+      const stream = await create()
+      const close = stream.close.bind(stream)
+      stream.close = async () => {
+        await close()
+        mock.writeExternal(filename, 'external edit')
+      }
+      return stream
+    }
+    return file
+  }
+  await expect(saveLocalEntry(mock.handle, date, 'mine', null, true)).rejects.toMatchObject({
+    name: 'EntryConflictError', remote: { entry: { content: 'external edit' } },
   })
 })

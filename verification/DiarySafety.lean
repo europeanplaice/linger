@@ -378,7 +378,48 @@ theorem accepted_size_readable (bytes : Nat) (accepted : ¬ bytes > 5 * 1024 * 1
     readable bytes = true := by
   exact decide_eq_true (Nat.le_of_not_gt accepted)
 
+-- An import uses the snapshot version and the same non-forced save as an edit.
+theorem stale_import_cannot_replace (old current next : Nat) (changed : current ≠ old)
+    (equalContent : Bool) :
+    save (some current) (some old) equalContent next ∈ [none, some current] := by
+  cases equalContent <;> simp [save, changed]
+
+-- A staged edit can commit only against the snapshot taken at the start of the write.
+def beforeClose (readVersion latest next : Nat) : Nat :=
+  if latest = readVersion then next else latest
+
+theorem concurrent_edit_retained (old latest next : Nat) (changed : latest ≠ old) :
+    beforeClose old latest next = latest := by
+  simp [beforeClose, changed]
+
 end LocalEntry
+
+namespace FolderSession
+
+def canLeave (dirty saving : Bool) := !dirty && !saving
+
+theorem pending_blocks_exit (dirty saving : Bool) (pending : dirty || saving) :
+    canLeave dirty saving = false := by
+  cases dirty <;> cases saving <;> simp_all [canLeave]
+
+-- The key increments on a handle change, even for identical display names.
+def retained (key current : Nat) (body : Option String) :=
+  if current = key then body else none
+
+theorem switch_clears_editor (key : Nat) (body : Option String) :
+    retained key (key + 1) body = none := by
+  simp [retained]
+
+-- Each successful read must still belong to the original session before export.
+def exportOk (start : Nat) (observations : List Nat) : Bool :=
+  observations.all (fun session ↦ session == start)
+
+theorem successful_export_is_scoped (start : Nat) (observations : List Nat)
+    (ok : exportOk start observations = true) :
+    ∀ session ∈ observations, session = start := by
+  simpa [exportOk, List.all_eq_true] using ok
+
+end FolderSession
 
 end DiarySafety
 
@@ -404,3 +445,8 @@ end DiarySafety
 #print axioms DiarySafety.LocalEntry.duplicate_preserved
 #print axioms DiarySafety.LocalEntry.present_entry_retained
 #print axioms DiarySafety.LocalEntry.accepted_size_readable
+#print axioms DiarySafety.LocalEntry.stale_import_cannot_replace
+#print axioms DiarySafety.LocalEntry.concurrent_edit_retained
+#print axioms DiarySafety.FolderSession.pending_blocks_exit
+#print axioms DiarySafety.FolderSession.switch_clears_editor
+#print axioms DiarySafety.FolderSession.successful_export_is_scoped

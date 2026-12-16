@@ -1,3 +1,4 @@
+import { canLeaveDiary } from '../lib/entryWrites'
 import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
 import { Folder, Keyboard } from 'lucide-react'
@@ -42,7 +43,17 @@ export interface LocalAppProps {
   onCloseFolder: (options?: { forget?: boolean }) => Promise<void>
 }
 
-export function LocalApp({
+// A directory name is not an identity. Reset all folder-scoped state together.
+export function LocalApp(props: LocalAppProps) {
+  const [session, setSession] = useState({ handle: props.handle, id: 0 })
+  if (session.handle !== props.handle) {
+    setSession({ handle: props.handle, id: session.id + 1 })
+    return null
+  }
+  return <LocalWorkspace key={session.id} {...props} />
+}
+
+function LocalWorkspace({
   handle,
   theme,
   accent,
@@ -70,9 +81,11 @@ export function LocalApp({
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [entryRefreshSignal, setEntryRefreshSignal] = useState(0)
   const [searchReturnContext, setSearchReturnContext] = useState<string | null>(null)
+  const [backgroundSaving, setBackgroundSaving] = useState(false)
   const [folderActionBusy, setFolderActionBusy] = useState(false)
   const [folderActionError, setFolderActionError] = useState<string | null>(null)
 
+  const leaveBlocked = folderActionBusy || !canLeaveDiary(editorDirty, backgroundSaving)
   const selectedDateRef = useRef(selectedDate)
   selectedDateRef.current = selectedDate
   const editorDirtyRef = useRef(editorDirty)
@@ -377,6 +390,7 @@ export function LocalApp({
   }, [diary, onReconnectFolder, t.localFolder.openFailed, t.localFolder.permissionDenied])
 
   const handleChangeFolderClick = useCallback(async () => {
+    if (leaveBlocked) return
     setFolderActionBusy(true)
     setFolderActionError(null)
     try {
@@ -386,25 +400,30 @@ export function LocalApp({
     } finally {
       setFolderActionBusy(false)
     }
-  }, [onChangeFolder, t.localFolder.openFailed])
+  }, [leaveBlocked, onChangeFolder, t.localFolder.openFailed])
 
   const handleCloseFolderClick = useCallback(() => {
-    void onCloseFolder({ forget: false })
-  }, [onCloseFolder])
+    if (!leaveBlocked) void onCloseFolder({ forget: false })
+  }, [leaveBlocked, onCloseFolder])
 
   const handleForgetFolderClick = useCallback(() => {
-    void onCloseFolder({ forget: true })
-  }, [onCloseFolder])
+    if (!leaveBlocked) void onCloseFolder({ forget: true })
+  }, [leaveBlocked, onCloseFolder])
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="app local-app">
+      <div className="app local-app" inert={folderActionBusy}>
         {exitPromptOpen && (
           <div className={`update-banner exit-guard-banner notice ${editorDirty ? 'notice-warning' : 'notice-info'}`} role="status">
             <span>{editorDirty ? t.app.backAgainToLeaveUnsaved : t.app.backAgainToLeave}</span>
             <div className="notice-actions">
               <button className="update-banner-dismiss" type="button" onClick={dismissExitPrompt} aria-label={t.common.close}>✕</button>
             </div>
+          </div>
+        )}
+        {diary.unsupportedDates.length > 0 && !diary.folderIssue && !folderActionError && (
+          <div className="update-banner local-folder-banner notice notice-warning" role="alert">
+            <span>{t.localFolder.unsupportedMarkdown} {diary.unsupportedDates.join(', ')}</span>
           </div>
         )}
         {(diary.folderIssue || folderActionError) && (
@@ -427,7 +446,8 @@ export function LocalApp({
               <button
                 type="button"
                 className="update-banner-btn"
-                disabled={folderActionBusy}
+                disabled={leaveBlocked}
+                title={leaveBlocked ? t.localFolder.saveBeforeLeaving : undefined}
                 onClick={() => { void handleChangeFolderClick() }}
               >
                 {t.localFolder.chooseAnother}
@@ -443,7 +463,6 @@ export function LocalApp({
             </div>
           </div>
           <SearchBar
-            key={`local-search-${handle.name}`}
             ref={searchBarRef}
             onSearch={diary.search}
             onSelect={handleSearchResultSelect}
@@ -510,6 +529,7 @@ export function LocalApp({
             <Suspense fallback={null}>
               <SettingsModal
                 localMode
+                folderRecoveryDisabled={leaveBlocked}
                 localFolderName={handle.name}
                 onChangeLocalFolder={handleChangeFolderClick}
                 onForgetLocalFolder={handleForgetFolderClick}
@@ -529,7 +549,6 @@ export function LocalApp({
                 holidayCountry="off"
                 onHolidayCountryChange={() => {}}
                 dates={diary.dates}
-                exportScopeKey={`local-${handle.name}`}
                 onExport={diary.exportAll}
                 onImport={diary.importAll}
                 onClose={() => setSettingsOpen(false)}
@@ -576,7 +595,6 @@ export function LocalApp({
 
         <main ref={mainRef} className="main" id="main-content" tabIndex={-1}>
           <EntryEditor
-            key={`local:${handle.name}`}
             localMode
             date={selectedDate}
             cachedCharCount={diary.entryLengths.get(selectedDate)}
@@ -588,6 +606,7 @@ export function LocalApp({
             canReturnToSearch={canReturnToSearch}
             onReturnToSearch={handleReturnToSearchResults}
             onDirtyChange={onEditorDirtyChange}
+            onBackgroundSavingChange={setBackgroundSaving}
             autoSave={autoSave}
             onPrevDay={onPrevDay}
             onNextDay={onNextDay}
@@ -604,7 +623,7 @@ export function LocalApp({
             onGoToToday={handleGoToToday}
             refreshSignal={entryRefreshSignal}
             knownDates={diary.datesSet}
-            diaryListLoaded={diary.freshListLoaded}
+            diaryListLoaded={diary.freshListLoaded && !diary.unsupportedDates.includes(selectedDate)}
             holidayCountry="off"
             milestones={diary.milestones}
             onMilestoneAdd={diary.addMilestone}

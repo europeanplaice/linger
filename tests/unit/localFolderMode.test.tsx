@@ -113,10 +113,55 @@ describe('LocalApp offline workspace', () => {
     window.location.hash = ''
   })
 
+  test('resets the editor for a different same-named folder and blocks dirty exits', async () => {
+    HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    HTMLDialogElement.prototype.close = function () { this.open = false }
+    const first = createMockDirectoryHandle('Diary', { 'diary-2026-12-16.txt': 'Private entry' })
+    const second = createMockDirectoryHandle('Diary', { 'diary-2026-12-16.txt': 'Work entry' })
+    window.location.hash = '#2026-12-16'
+    const change = vi.fn(async () => {})
+    const close = vi.fn(async () => {})
+    const workspace = (handle: typeof first.handle, dirty: boolean) => (
+      <I18nProvider>
+        <LocalApp
+          handle={handle}
+          theme={{ mode: 'light', effectiveTheme: 'light', setMode: vi.fn(), toggleTheme: vi.fn() }}
+          accent={{ accent: 'indigo', setAccent: vi.fn() }}
+          font={{ mode: 'sans', setMode: vi.fn(), toggleFont: vi.fn() }}
+          fontSizeControl={{ fontSize: 'md', setFontSize: vi.fn() }}
+          editorDirty={dirty}
+          onEditorDirtyChange={vi.fn()}
+          onChangeFolder={change}
+          onReconnectFolder={vi.fn(async () => true)}
+          onCloseFolder={close}
+        />
+      </I18nProvider>
+    )
+    const view = render(workspace(first.handle, false))
+    await screen.findByDisplayValue('Private entry')
+    view.rerender(workspace(second.handle, false))
+    expect(screen.queryByDisplayValue('Private entry')).toBeNull()
+    await screen.findByDisplayValue('Work entry')
+    view.rerender(workspace(second.handle, true))
+    fireEvent.click(view.container.querySelector('.btn-settings')!)
+    fireEvent.click(await screen.findByText('Account', { selector: '.settings-nav-label' }, { timeout: 3000 }))
+    const switchFolder = await screen.findByText('Choose another folder', {}, { timeout: 3000 })
+    for (const action of [switchFolder, screen.getByText('Close folder'), screen.getByText('Close & forget folder')]) {
+      expect(action.closest('button')?.disabled).toBe(true)
+      fireEvent.click(action)
+    }
+    expect(change).not.toHaveBeenCalled()
+    expect(close).not.toHaveBeenCalled()
+    view.rerender(workspace(second.handle, false))
+    fireEvent.click(switchFolder)
+    expect(change).toHaveBeenCalledOnce()
+  })
+
   test('loads folder entries and applies folder settings without making any fetch calls', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
     const mock = createMockDirectoryHandle('OfflineJournal', {
       'diary-2026-12-16.txt': 'Hello from local disk!',
+      'diary-2026-12-15.md': 'unsupported',
       'settings.json': JSON.stringify({ theme: 'dark', accent: 'sage' }),
     })
 
@@ -147,6 +192,7 @@ describe('LocalApp offline workspace', () => {
       expect(screen.getByDisplayValue('Hello from local disk!')).toBeTruthy()
     }, { timeout: 3000 })
     expect(screen.getByText('OfflineJournal')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toContain('2026-12-15')
     expect(setThemeMode).toHaveBeenCalledWith('dark')
     expect(setAccent).toHaveBeenCalledWith('sage')
     expect(fetchSpy).not.toHaveBeenCalled()

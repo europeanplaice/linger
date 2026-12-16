@@ -9,7 +9,7 @@ const STORE_NAME = 'handles'
 const LAST_HANDLE_KEY = 'last'
 const FOLDER_NAME_HINT_KEY = 'linger_local_folder_name'
 
-const ENTRY_FILENAME_RE = /^diary-(\d{4}-\d{2}-\d{2})\.(txt|md)$/
+const ENTRY_FILENAME_RE = /^diary-(\d{4}-\d{2}-\d{2})\.txt$/
 const MAX_ENTRY_BYTES = 5 * 1024 * 1024
 const MAX_MILESTONES_BYTES = 256 * 1024
 const MAX_SETTINGS_BYTES = 64 * 1024
@@ -228,17 +228,21 @@ export function isValidYmd(date: string): boolean {
     && parsed.getDate() === day
 }
 
-export function parseEntryFilename(name: string): { date: string; ext: 'txt' | 'md' } | null {
-  const match = ENTRY_FILENAME_RE.exec(name)
-  if (!match) return null
-  const date = match[1]
-  if (!isValidYmd(date)) return null
-  return { date, ext: match[2] as 'txt' | 'md' }
+export class UnsupportedDiaryFormatError extends Error {
+  constructor(readonly date: string) {
+    super(`Unsupported diary file: diary-${date}.md`)
+    this.name = 'UnsupportedDiaryFormatError'
+  }
 }
 
-export function entryFilenameForDate(date: string, ext: 'txt' | 'md' = 'txt'): string {
+export function parseEntryFilename(name: string): { date: string } | null {
+  const match = ENTRY_FILENAME_RE.exec(name)
+  return match && isValidYmd(match[1]) ? { date: match[1] } : null
+}
+
+export function entryFilenameForDate(date: string): string {
   if (!isValidYmd(date)) throw new Error(`Invalid diary date: ${date}`)
-  return `diary-${date}.${ext}`
+  return `diary-${date}.txt`
 }
 
 async function computeContentDigest(content: string): Promise<string> {
@@ -276,18 +280,22 @@ async function readTextFile(fileHandle: FileSystemFileHandle, maxBytes: number):
   return { content, file }
 }
 
-async function writeTextFile(dir: LocalDirectoryHandle, filename: string, content: string): Promise<FileSystemFileHandle> {
+async function writeTextFile(
+  dir: LocalDirectoryHandle, filename: string, content: string,
+  options?: { create: boolean; beforeCommit: () => Promise<void> },
+): Promise<void> {
   try {
-    const fileHandle = await dir.getFileHandle(filename, { create: true })
+    const fileHandle = await dir.getFileHandle(filename, { create: options?.create ?? true })
     const writable = await fileHandle.createWritable()
     try {
       await writable.write(content)
+      // FileSystemWritableFileStream stages changes until close.
+      await options?.beforeCommit()
       await writable.close()
     } catch (writeError) {
       await writable.abort?.().catch(() => {})
       throw writeError
     }
-    return fileHandle
   } catch (error) {
     if (isPermissionError(error)) throw new LocalFolderPermissionError(undefined, { cause: error })
     if (isNotFoundError(error)) throw new LocalFolderNotFoundError(undefined, { cause: error })
@@ -321,44 +329,37 @@ async function toLoadedEntry(date: string, filename: string, fileHandle: FileSys
 }
 
 export interface LocalEntryListing {
+  unsupportedDates: string[]
   dates: string[]
   filesByDate: Map<string, string>
 }
 
 export async function listLocalEntries(dir: LocalDirectoryHandle): Promise<LocalEntryListing> {
   const filesByDate = new Map<string, string>()
+  const unsupportedDates: string[] = []
   try {
     for await (const handle of dir.values()) {
       if (handle.kind !== 'file') continue
+      const markdown = /^diary-(\d{4}-\d{2}-\d{2})\.md$/.exec(handle.name)
+      if (markdown && isValidYmd(markdown[1])) unsupportedDates.push(markdown[1])
       const parsed = parseEntryFilename(handle.name)
-      if (!parsed) continue
-      const existing = filesByDate.get(parsed.date)
-      // Prefer canonical .txt over legacy .md if both exist.
-      if (!existing || (existing.endsWith('.md') && parsed.ext === 'txt')) {
-        filesByDate.set(parsed.date, handle.name)
-      }
+      if (parsed) filesByDate.set(parsed.date, handle.name)
     }
   } catch (error) {
     if (isPermissionError(error)) throw new LocalFolderPermissionError(undefined, { cause: error })
     if (isNotFoundError(error)) throw new LocalFolderNotFoundError(undefined, { cause: error })
     throw error
   }
+  for (const date of unsupportedDates) filesByDate.delete(date)
   const dates = Array.from(filesByDate.keys()).sort().reverse()
-  return { dates, filesByDate }
+  return { dates, filesByDate, unsupportedDates: unsupportedDates.sort() }
 }
 
 export async function readLocalEntry(dir: LocalDirectoryHandle, date: string): Promise<LoadedDiaryEntry | null> {
-  const txtName = entryFilenameForDate(date, 'txt')
-  const txtHandle = await tryGetFileHandle(dir, txtName)
-  if (txtHandle) {
-    return toLoadedEntry(date, txtName, txtHandle)
-  }
-  const mdName = entryFilenameForDate(date, 'md')
-  const mdHandle = await tryGetFileHandle(dir, mdName)
-  if (mdHandle) {
-    return toLoadedEntry(date, mdName, mdHandle)
-  }
-  return null
+  const filename = entryFilenameForDate(date)
+  if (await tryGetFileHandle(dir, `diary-${date}.md`)) throw new UnsupportedDiaryFormatError(date)
+  const file = await tryGetFileHandle(dir, filename)
+  return file ? toLoadedEntry(date, filename, file) : null
 }
 
 export async function saveLocalEntry(
@@ -378,31 +379,23 @@ export async function saveLocalEntry(
       throw new EntryConflictError(existing)
     }
 
-    const txtName = entryFilenameForDate(date, 'txt')
-    const fileHandle = await writeTextFile(dir, txtName, content)
-
-    // Clean up legacy .md file once canonical .txt has been saved.
-    const mdName = entryFilenameForDate(date, 'md')
-    if (existing?.meta.name === mdName) {
-      try {
-        await dir.removeEntry(mdName)
-      } catch {
-        // Non-fatal: canonical .txt takes precedence on future reads.
-      }
-    }
-
-    const file = await fileHandle.getFile()
-    const version = await makeVersion(file.lastModified, content)
-    return {
-      entry: { date, content },
-      meta: {
-        id: txtName,
-        name: txtName,
-        version,
-        modifiedTime: new Date(file.lastModified).toISOString(),
-        mimeType: 'text/plain',
+    const filename = entryFilenameForDate(date)
+    await writeTextFile(dir, filename, content, {
+      create: !existing,
+      beforeCommit: async () => {
+        const latest = await readLocalEntry(dir, date)
+        // Creating a file exposes an empty placeholder until close.
+        if (!latest || latest.meta.name !== filename ||
+            (existing ? latest.meta.version !== existing.meta.version : latest.entry.content !== '')) {
+          throw new EntryConflictError(latest)
+        }
       },
+    })
+    const committed = await readLocalEntry(dir, date)
+    if (!committed || committed.meta.name !== filename || committed.entry.content !== content) {
+      throw new EntryConflictError(committed)
     }
+    return committed
   })
 }
 
@@ -419,9 +412,10 @@ export async function deleteLocalEntry(
     if (!matchesDeleteTarget(meta, expectedFileId ?? meta.id, expectedVersion)) {
       throw new EntryConflictError(existing)
     }
-    // Deleting the preferred file would silently reveal another entry for this date.
-    const other = entryFilenameForDate(date, meta.name.endsWith('.txt') ? 'md' : 'txt')
-    if (await tryGetFileHandle(dir, other)) throw new EntryConflictError(existing)
+    const latest = await readLocalEntry(dir, date)
+    if (!latest || !matchesDeleteTarget(latest.meta, meta.id, expectedVersion)) {
+      throw new EntryConflictError(latest)
+    }
     try {
       await dir.removeEntry(meta.name)
     } catch (error) {

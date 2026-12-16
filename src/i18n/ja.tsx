@@ -304,7 +304,7 @@ export const ja: Dictionary = {
       },
       {
         title: 'そのままオフラインで書く',
-        body: '選んだフォルダに diary-YYYY-MM-DD.txt・milestones.json・settings.json だけが保存されます。他のファイルには触れません。',
+        body: '日記は diary-YYYY-MM-DD.txt に保存します。ほかに milestones.json と settings.json を使用します。',
       },
     ],
     chooseFolderPrimary: 'フォルダを選択して開く',
@@ -314,6 +314,10 @@ export const ja: Dictionary = {
       '選んだフォルダはブラウザが記憶しますが、セキュリティのためブラウザ再起動後は1クリックで権限の再確認が必要です。',
       'Chrome・Edge・Brave などのデスクトップ Chromium 系ブラウザ専用機能です。',
     ],
+    importHelp: 'diary-YYYY-MM-DD.txt または milestones.json が入った ZIP を選んでください。',
+    markdownArchiveError: 'ZIP に .md 形式の日記が含まれています。ローカル版では .txt 形式の日記のみ取り込めます。',
+    unsupportedMarkdown: '日記は .txt のみ対応しています。.md ファイルを別のフォルダに移動してください。対象日：',
+    saveBeforeLeaving: 'フォルダを変更・終了する前に、日記を保存するか変更を破棄し、保存の完了をお待ちください。',
     chooseAnother: '別のフォルダを選ぶ',
     forgetShort: '記憶を消す',
     forgetFolder: '閉じて記憶を消す',
@@ -335,7 +339,7 @@ export const ja: Dictionary = {
     storageTitle: 'ローカルフォルダの保存形式',
     storageIntro: '選択したフォルダに直接ファイルを読み書きします。通信や Google との同期は一切行いません。',
     storageItems: [
-      'diary-YYYY-MM-DD.txt — 1日1ファイルのプレーンテキスト（既存の .md も読み込み対応）',
+      'diary-YYYY-MM-DD.txt — 1日1ファイルのプレーンテキスト',
       'milestones.json — マイルストーンとバッジ設定',
       'settings.json — このフォルダのテーマ・アクセント・フォント・言語・自動保存設定',
     ],

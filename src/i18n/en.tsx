@@ -316,7 +316,7 @@ export const en = {
       },
       {
         title: 'Write offline',
-        body: 'Linger only reads and writes diary-YYYY-MM-DD.txt, milestones.json, and settings.json inside that folder. Other files are never touched.',
+        body: 'Entries use diary-YYYY-MM-DD.txt. Linger also uses milestones.json and settings.json.',
       },
     ],
     chooseFolderPrimary: 'Choose a folder to open',
@@ -326,6 +326,10 @@ export const en = {
       'Your browser remembers which folder you chose, but for security it will ask for permission again after restarting the browser (one click to reopen).',
       'Supported on desktop Chromium browsers (Chrome, Edge, Brave, etc.).',
     ],
+    importHelp: 'Choose a ZIP containing diary-YYYY-MM-DD.txt entries or milestones.json.',
+    markdownArchiveError: 'The ZIP contains .md entries. Local folders only accept .txt entries.',
+    unsupportedMarkdown: 'Only .txt entries are supported. Move the .md files out of this folder to use these dates:',
+    saveBeforeLeaving: 'Save or discard changes and wait for pending saves before switching or closing the folder.',
     chooseAnother: 'Choose another folder',
     forgetShort: 'Forget',
     forgetFolder: 'Close & forget folder',
@@ -347,7 +351,7 @@ export const en = {
     storageTitle: 'Local folder storage',
     storageIntro: 'Linger reads and writes plain files directly in the folder you selected, with no network requests or Google sync:',
     storageItems: [
-      'diary-YYYY-MM-DD.txt — One plain-text file per day (existing .md files are also readable)',
+      'diary-YYYY-MM-DD.txt — One plain-text file per day',
       'milestones.json — Your milestones and badges',
       'settings.json — Theme, accent, font, language, and auto-save settings for this folder',
     ],

@@ -669,11 +669,13 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                 </div>
               </div>
               <p className="settings-item-description">{t.localFolder.accountDesc}</p>
+              {folderRecoveryDisabled && <p role="status">{t.localFolder.saveBeforeLeaving}</p>}
               <div className="demo-settings-actions local-settings-actions">
                 {onChangeLocalFolder && (
                   <button
                     type="button"
                     className="settings-action-btn"
+                    disabled={folderRecoveryDisabled || dataTransfers > 0}
                     onClick={() => { onClose(); onChangeLocalFolder() }}
                   >
                     {t.localFolder.chooseAnother}
@@ -682,6 +684,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                 <button
                   type="button"
                   className="settings-signout-btn"
+                  disabled={folderRecoveryDisabled || dataTransfers > 0}
                   onClick={() => { onClose(); onSignOut() }}
                 >
                   <LogOut size={14} strokeWidth={2} aria-hidden="true" />
@@ -691,6 +694,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                   <button
                     type="button"
                     className="settings-action-btn local-settings-forget-btn"
+                    disabled={folderRecoveryDisabled || dataTransfers > 0}
                     onClick={() => { onClose(); onForgetLocalFolder() }}
                   >
                     {t.localFolder.forgetFolder}
@@ -1011,9 +1015,10 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
               <div className="settings-item">
                 <span className="settings-item-label-group">
                   <span className="settings-item-label">{t.settings.importAllEntries}</span>
-                  <InfoTip text={t.settings.importHelp} />
+                  <InfoTip text={localMode ? t.localFolder.importHelp : t.settings.importHelp} />
                 </span>
                 <ImportButton
+                  localMode={localMode}
                   existingDates={dates}
                   onImport={async (entries, progress) => {
                     setDataTransfers(count => count + 1)
