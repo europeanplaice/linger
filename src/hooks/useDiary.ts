@@ -1,3 +1,4 @@
+import { withDiaryLock } from '../lib/entryWrites'
 import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
@@ -1092,11 +1093,7 @@ export function useDiary(
       }
     }
     try {
-      if (typeof navigator !== 'undefined' && navigator.locks) {
-        await navigator.locks.request(`linger-draft-replay:${scope.email ?? ''}`, runReplay)
-      } else {
-        await runReplay()
-      }
+      await withDiaryLock(`linger-draft-replay:${scope.email ?? ''}`, runReplay)
     } finally {
       if (scope.active) replayingDraftsRef.current = false
     }

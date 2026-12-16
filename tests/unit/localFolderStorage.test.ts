@@ -8,6 +8,7 @@ import {
   isValidYmd,
   listLocalEntries,
   LocalFolderPermissionError,
+  LocalFileTooLargeError,
   MILESTONES_FILENAME,
   parseEntryFilename,
   pickLocalFolder,
@@ -169,5 +170,44 @@ describe('localFolderStorage picker & remembered hint', () => {
     // jsdom has no native indexedDB unless polyfilled, so getSavedLocalFolderHandle returns null cleanly
     const restored = await getSavedLocalFolderHandle()
     expect(restored === null || restored.name === 'LocalNotes').toBe(true)
+  })
+})
+
+describe('local entry write safety', () => {
+  const date = '2026-12-16'
+  const txt = entryFilenameForDate(date)
+  const md = entryFilenameForDate(date, 'md')
+
+  test('concurrent writers cannot both commit against the same version', async () => {
+    const { handle } = createMockDirectoryHandle()
+    const base = await saveLocalEntry(handle, date, 'initial', null)
+    const results = await Promise.allSettled(['first', 'second'].map(content =>
+      saveLocalEntry(handle, date, content, base.meta.version!)))
+    expect(results.map(r => r.status)).toEqual(['fulfilled', 'rejected'])
+    expect(results[1]).toMatchObject({ reason: expect.any(EntryConflictError) })
+    expect((await readLocalEntry(handle, date))?.entry.content).toBe('first')
+  })
+
+  test('a stale save cannot resurrect a deleted entry', async () => {
+    const { handle, files } = createMockDirectoryHandle()
+    const base = await saveLocalEntry(handle, date, 'initial', null)
+    await deleteLocalEntry(handle, date, base.meta.version)
+    await expect(saveLocalEntry(handle, date, 'edit', base.meta.version!)).rejects.toBeInstanceOf(EntryConflictError)
+    expect(files.size).toBe(0)
+  })
+
+  test('rejects ambiguous deletes without touching either file', async () => {
+    const { handle, files } = createMockDirectoryHandle('Diary', { [txt]: 'A', [md]: 'B' })
+    const base = await readLocalEntry(handle, date)
+    await expect(deleteLocalEntry(handle, date, base!.meta.version)).rejects.toBeInstanceOf(EntryConflictError)
+    expect(files.get(txt)?.content).toBe('A')
+    expect(files.get(md)?.content).toBe('B')
+  })
+
+  test('checks UTF-8 bytes even on forced saves before touching the file', async () => {
+    const { handle, files } = createMockDirectoryHandle('Diary', { [txt]: 'original' })
+    const content = '日'.repeat(Math.ceil(5 * 1024 * 1024 / 3))
+    await expect(saveLocalEntry(handle, date, content, null, true)).rejects.toBeInstanceOf(LocalFileTooLargeError)
+    expect(files.get(txt)?.content).toBe('original')
   })
 })

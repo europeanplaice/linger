@@ -1,3 +1,4 @@
+import { matchesDeleteTarget, needsVersionCheck } from '../lib/entryWrites'
 import { ENTRY_BYTES } from './limitedResponse'
 import { getAccountSnapshot } from '../lib/accountSession'
 import { diaryCrypto } from '../lib/diaryCrypto'
@@ -572,8 +573,9 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
         meta = found
       }
       const mismatch = !!options.fileId && options.fileId !== meta?.id
-      if (!meta && (mismatch || (!options.force && options.baseVersion != null))) throw new SaveConflictError(null)
-      if (meta && (mismatch || (!options.force && (!meta.version || meta.version !== options.baseVersion)))) {
+      const check = mismatch || needsVersionCheck(meta, options.baseVersion, options.force)
+      if (!meta && check) throw new SaveConflictError(null)
+      if (meta && check) {
         const remote = await readVerifiedEntry(meta, date, signal, undefined, {
           baseContent: mismatch ? undefined : options.baseContent,
         })
@@ -653,7 +655,7 @@ export async function deleteEntry(
       if (lock.staged) await lock.finish(record, 'removed')
       return
     }
-    if (meta.id !== target.fileId || meta.version !== target.baseVersion) {
+    if (!matchesDeleteTarget(meta, target.fileId, target.baseVersion)) {
       throw new SaveConflictError(await readVerifiedEntry(meta, date, signal))
     }
     // Refresh the lease immediately before dispatch, including a retry of an existing record.

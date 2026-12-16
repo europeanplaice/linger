@@ -1,3 +1,4 @@
+import { matchesDeleteTarget, needsVersionCheck, withDiaryLock } from './entryWrites'
 import { EntryConflictError } from './diaryErrors'
 import { parseLocalPreferences, type LocalPreferences } from './preferencesSchema'
 import { normalizeMilestones, type LoadedDiaryEntry, type Milestone } from '../types'
@@ -367,62 +368,68 @@ export async function saveLocalEntry(
   baseVersion: string | null,
   force = false,
 ): Promise<LoadedDiaryEntry> {
-  const existing = await readLocalEntry(dir, date)
-  if (!force && existing) {
-    const versionMismatch = baseVersion === null || existing.meta.version !== baseVersion
-    if (versionMismatch && existing.entry.content !== content) {
+  if (new TextEncoder().encode(content).byteLength > MAX_ENTRY_BYTES) {
+    throw new LocalFileTooLargeError(`Entry exceeds ${MAX_ENTRY_BYTES} bytes`)
+  }
+  return withDiaryLock(`linger-local-entry:${date}`, async () => {
+    const existing = await readLocalEntry(dir, date)
+    if (needsVersionCheck(existing?.meta ?? null, baseVersion, force)) {
+      if (existing?.entry.content === content) return existing
       throw new EntryConflictError(existing)
     }
-  }
 
-  const txtName = entryFilenameForDate(date, 'txt')
-  const fileHandle = await writeTextFile(dir, txtName, content)
+    const txtName = entryFilenameForDate(date, 'txt')
+    const fileHandle = await writeTextFile(dir, txtName, content)
 
-  // Clean up legacy .md file once canonical .txt has been saved.
-  const mdName = entryFilenameForDate(date, 'md')
-  if (existing?.meta.name === mdName) {
-    try {
-      await dir.removeEntry(mdName)
-    } catch {
-      // Non-fatal: canonical .txt takes precedence on future reads.
+    // Clean up legacy .md file once canonical .txt has been saved.
+    const mdName = entryFilenameForDate(date, 'md')
+    if (existing?.meta.name === mdName) {
+      try {
+        await dir.removeEntry(mdName)
+      } catch {
+        // Non-fatal: canonical .txt takes precedence on future reads.
+      }
     }
-  }
 
-  const file = await fileHandle.getFile()
-  const version = await makeVersion(file.lastModified, content)
-  return {
-    entry: { date, content },
-    meta: {
-      id: txtName,
-      name: txtName,
-      version,
-      modifiedTime: new Date(file.lastModified).toISOString(),
-      mimeType: 'text/plain',
-    },
-  }
+    const file = await fileHandle.getFile()
+    const version = await makeVersion(file.lastModified, content)
+    return {
+      entry: { date, content },
+      meta: {
+        id: txtName,
+        name: txtName,
+        version,
+        modifiedTime: new Date(file.lastModified).toISOString(),
+        mimeType: 'text/plain',
+      },
+    }
+  })
 }
 
 export async function deleteLocalEntry(
   dir: LocalDirectoryHandle,
   date: string,
   expectedVersion?: string,
+  expectedFileId?: string,
 ): Promise<void> {
-  if (expectedVersion) {
+  return withDiaryLock(`linger-local-entry:${date}`, async () => {
     const existing = await readLocalEntry(dir, date)
-    if (existing && existing.meta.version !== expectedVersion) {
+    if (!existing) return
+    const { meta } = existing
+    if (!matchesDeleteTarget(meta, expectedFileId ?? meta.id, expectedVersion)) {
       throw new EntryConflictError(existing)
     }
-  }
-  const candidates = [entryFilenameForDate(date, 'txt'), entryFilenameForDate(date, 'md')]
-  for (const filename of candidates) {
+    // Deleting the preferred file would silently reveal another entry for this date.
+    const other = entryFilenameForDate(date, meta.name.endsWith('.txt') ? 'md' : 'txt')
+    if (await tryGetFileHandle(dir, other)) throw new EntryConflictError(existing)
     try {
-      await dir.removeEntry(filename)
+      await dir.removeEntry(meta.name)
     } catch (error) {
-      if (isNotFoundError(error)) continue
+      if (isNotFoundError(error)) return
       if (isPermissionError(error)) throw new LocalFolderPermissionError(undefined, { cause: error })
       throw error
     }
-  }
+  })
 }
 
 export async function readLocalMilestones(dir: LocalDirectoryHandle): Promise<Milestone[]> {

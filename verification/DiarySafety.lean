@@ -344,6 +344,42 @@ theorem verified_create_targets_live_current_folder
 
 end DirectWrite
 
+namespace LocalEntry
+
+-- A normal save reads the disk inside the lock. Equal content is a no-op.
+def save (disk base : Option Nat) (sameContent : Bool) (next : Nat) : Option Nat :=
+  if disk = base then some next else if sameContent then disk else none
+
+theorem stale_writer_rejected (old first second : Nat) (changed : first ≠ old) :
+    save (save (some old) (some old) false first) (some old) false second = none := by
+  simp [save, changed]
+
+theorem deleted_entry_stays_deleted (old next : Nat) :
+    save none (some old) false next = none := by
+  rfl
+
+def delete (txt md : Option Nat) (expected : Nat) : Option Nat × Option Nat :=
+  match txt, md with
+  | some v, none | none, some v => if v = expected then (none, none) else (txt, md)
+  | _, _ => (txt, md)
+
+theorem duplicate_preserved (txt md expected : Nat) :
+    delete (some txt) (some md) expected = (some txt, some md) := by
+  rfl
+
+def evict (readSucceeded present current : Bool) := readSucceeded && !present && current
+
+theorem present_entry_retained (ok current : Bool) : evict ok true current = false := by
+  simp [evict]
+
+def readable (bytes : Nat) := decide (bytes ≤ 5 * 1024 * 1024)
+
+theorem accepted_size_readable (bytes : Nat) (accepted : ¬ bytes > 5 * 1024 * 1024) :
+    readable bytes = true := by
+  exact decide_eq_true (Nat.le_of_not_gt accepted)
+
+end LocalEntry
+
 end DiarySafety
 
 #print axioms DiarySafety.Related.displayed_valid
@@ -363,3 +399,8 @@ end DiarySafety
 #print axioms DiarySafety.DirectWrite.legacy_do_never_uses_direct_patch
 #print axioms DiarySafety.DirectWrite.acquired_folder_stable_while_locked
 #print axioms DiarySafety.DirectWrite.verified_create_targets_live_current_folder
+#print axioms DiarySafety.LocalEntry.stale_writer_rejected
+#print axioms DiarySafety.LocalEntry.deleted_entry_stays_deleted
+#print axioms DiarySafety.LocalEntry.duplicate_preserved
+#print axioms DiarySafety.LocalEntry.present_entry_retained
+#print axioms DiarySafety.LocalEntry.accepted_size_readable

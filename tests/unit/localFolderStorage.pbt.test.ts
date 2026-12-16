@@ -6,6 +6,7 @@ import {
   isValidYmd,
   listLocalEntries,
   LocalFolderPermissionError,
+  LocalFileTooLargeError,
   parseEntryFilename,
   readLocalEntry,
   readLocalMilestones,
@@ -226,7 +227,7 @@ describe('localFolderStorage property-based tests', () => {
 
             const existing = await readLocalEntry(mock.handle, op.date)
             const versionMismatch = existing !== null && (baseVer === null || existing.meta.version !== baseVer)
-            const shouldConflict = !op.force && existing !== null && versionMismatch && existing.entry.content !== op.content
+            const shouldConflict = !op.force && (existing === null ? baseVer !== null : versionMismatch && existing.entry.content !== op.content)
 
             if (shouldConflict) {
               await expect(saveLocalEntry(mock.handle, op.date, op.content, baseVer, op.force))
@@ -236,6 +237,11 @@ describe('localFolderStorage property-based tests', () => {
             } else {
               const saved = await saveLocalEntry(mock.handle, op.date, op.content, baseVer, op.force)
               clientVersion.set(op.date, saved.meta.version ?? null)
+              if (!op.force && existing && versionMismatch) {
+                expect(saved).toEqual(existing)
+                expect(snapshotFiles()).toEqual(beforeDisk)
+                continue
+              }
               expect(saved.meta.name).toBe(entryFilenameForDate(op.date, 'txt'))
               const reloaded = await readLocalEntry(mock.handle, op.date)
               expect(reloaded?.entry.content).toBe(op.content)
@@ -260,7 +266,9 @@ describe('localFolderStorage property-based tests', () => {
             }
 
             const existing = await readLocalEntry(mock.handle, op.date)
-            const shouldConflict = baseVer !== undefined && existing !== null && existing.meta.version !== baseVer
+            const duplicate = mock.files.has(entryFilenameForDate(op.date, 'txt'))
+              && mock.files.has(entryFilenameForDate(op.date, 'md'))
+            const shouldConflict = existing !== null && (duplicate || existing.meta.version !== baseVer)
 
             if (shouldConflict) {
               await expect(deleteLocalEntry(mock.handle, op.date, baseVer))
@@ -289,5 +297,59 @@ describe('localFolderStorage property-based tests', () => {
       }),
       pbtParams(80),
     )
+  })
+})
+
+describe('local entry write invariants', () => {
+  it('only the first save or delete can commit against a shared snapshot', async () => {
+    await fc.assert(fc.asyncProperty(fc.scheduler(), validYmdArb, diaryTextArb,
+      async (scheduler, date, text) => {
+        const { handle } = createMockDirectoryHandle()
+        const { meta } = await saveLocalEntry(handle, date, text, null)
+        const edited = text + '!'
+        const arrivals: string[] = []
+        const save = scheduler.schedule(Promise.resolve(), 'save')
+          .then(() => {
+            arrivals.push('save')
+            return saveLocalEntry(handle, date, edited, meta.version!)
+          })
+        const remove = scheduler.schedule(Promise.resolve(), 'delete')
+          .then(() => {
+            arrivals.push('delete')
+            return deleteLocalEntry(handle, date, meta.version, meta.id)
+          })
+        const [write, deletion] = await scheduler.waitFor(Promise.allSettled([save, remove]))
+        const disk = await readLocalEntry(handle, date)
+        expect(write.status === 'fulfilled').toBe(arrivals[0] === 'save')
+        if (write.status === 'fulfilled') {
+          expect(deletion).toMatchObject({ status: 'rejected', reason: expect.any(EntryConflictError) })
+          expect(disk?.entry.content).toBe(edited)
+        } else {
+          expect(write.reason).toBeInstanceOf(EntryConflictError)
+          expect(deletion.status).toBe('fulfilled')
+          expect(disk).toBeNull()
+        }
+      }), pbtParams(60))
+  })
+
+  it('round-trips through the UTF-8 byte limit and rejects overflow without mutation', async () => {
+    const limit = 5 * 1024 * 1024
+    await fc.assert(fc.asyncProperty(fc.string({ unit: 'binary', maxLength: 64 }), async suffix => {
+      const date = SAMPLE_DATES[0]
+      const { handle, files } = createMockDirectoryHandle()
+      const filename = entryFilenameForDate(date)
+      const padding = limit - Buffer.byteLength(suffix, 'utf8')
+      for (const offset of [-1, 0, 1]) {
+        const content = 'x'.repeat(padding + offset) + suffix
+        if (offset > 0) {
+          const before = files.get(filename)
+          await expect(saveLocalEntry(handle, date, content, null, true)).rejects.toBeInstanceOf(LocalFileTooLargeError)
+          expect(files.get(filename)).toBe(before)
+        } else {
+          await saveLocalEntry(handle, date, content, null, true)
+          expect((await readLocalEntry(handle, date))?.entry.content).toBe(content)
+        }
+      }
+    }), pbtParams(4))
   })
 })

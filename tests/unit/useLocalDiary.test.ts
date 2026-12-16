@@ -164,3 +164,30 @@ describe('useLocalDiary', () => {
     })
   })
 })
+
+test('a removal in another same-named directory cannot evict an existing file', async () => {
+  let receive!: (event: { data: unknown }) => void
+  vi.stubGlobal('BroadcastChannel', class {
+    addEventListener(_: string, fn: typeof receive) { receive = fn }
+    removeEventListener() {}
+    close() {}
+  })
+  const date = '2026-12-16'
+  const mock = createMockDirectoryHandle('Diary', { [`diary-${date}.txt`]: 'present' })
+  const { result, unmount } = renderHook(() => useLocalDiary({ handle: mock.handle }))
+  try {
+    await waitFor(() => expect(result.current.dates).toEqual([date]))
+    const notify = () => act(async () => {
+      receive({ data: { type: 'LOCAL_DIARY_REMOVED', folderName: 'Diary', date } })
+      await new Promise(resolve => setTimeout(resolve, 10))
+    })
+    await notify()
+    expect(result.current.dates).toEqual([date])
+    mock.files.clear()
+    await notify()
+    expect(result.current.dates).toEqual([])
+  } finally {
+    unmount()
+    vi.unstubAllGlobals()
+  }
+})

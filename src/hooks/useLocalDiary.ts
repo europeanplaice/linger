@@ -285,15 +285,19 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
           }
         })()
       } else if (data.type === 'LOCAL_DIARY_REMOVED') {
-        contentMapRef.current.delete(data.date)
-        setDates(prev => prev.filter(d => d !== data.date))
-        setEntryLengths(prev => {
-          const next = new Map(prev)
-          next.delete(data.date)
-          return next
-        })
-        void rebuildTfidf(gen)
-        onExternalEntryChangeRef.current?.([data.date])
+        // A folder name is only a hint. Recheck our own disk before evicting.
+        void readLocalEntry(activeHandle, data.date).then(loaded => {
+          if (loaded || !isCurrent()) return
+          contentMapRef.current.delete(data.date)
+          setDates(prev => prev.filter(d => d !== data.date))
+          setEntryLengths(prev => {
+            const next = new Map(prev)
+            next.delete(data.date)
+            return next
+          })
+          void rebuildTfidf(gen)
+          onExternalEntryChangeRef.current?.([data.date])
+        }).catch(() => {})
       } else if (data.type === 'LOCAL_MILESTONES_UPDATED') {
         void readLocalMilestones(activeHandle).then(next => {
           if (!isCurrent()) return
@@ -394,7 +398,7 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
     const gen = generationRef.current
     const isCurrent = () => gen === generationRef.current && handleRef.current === activeHandle
     try {
-      await deleteLocalEntry(activeHandle, date, target?.baseVersion)
+      await deleteLocalEntry(activeHandle, date, target?.baseVersion, target?.fileId)
       if (isCurrent()) {
         contentMapRef.current.delete(date)
         setDates(prev => prev.filter(d => d !== date))
