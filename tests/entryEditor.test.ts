@@ -16,7 +16,11 @@ test('warns when an encrypted recovery draft cannot be written', async ({ page }
   await page.evaluate(() => window.editorHarness.setOnline(false))
   await expect(page.locator('.editor-save-status')).toHaveText('Encrypted draft not saved')
   await expect(page.locator('textarea.editor-textarea')).toHaveValue('unsaved private text')
-  await page.evaluate(() => sessionStorage.setItem('storage-restored', '1'))
+  await page.getByRole('alert').getByRole('button', { name: 'Retry' }).evaluate(button => {
+    button.addEventListener('pointerdown', () => {
+      sessionStorage.setItem('storage-restored', '1')
+    }, { once: true })
+  })
   await page.getByRole('alert').getByRole('button', { name: 'Retry' }).click()
   await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only · Drive save is manual')
   await expect(page.getByRole('alert')).toHaveCount(0)

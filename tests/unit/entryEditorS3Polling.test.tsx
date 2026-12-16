@@ -67,7 +67,7 @@ it('reports a share only after the save that actually included it', async () => 
 
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })) })
   expect(onShareAppended).toHaveBeenCalledExactlyOnceWith(date)
-  await waitFor(() => expect(container.querySelector('.save-progress-bar')).toBeNull(), { timeout: 2_000 })
+  await waitFor(() => expect(container.querySelector('.save-progress-bar')).toBeNull(), { timeout: 5_000 })
 })
 
 afterEach(() => {

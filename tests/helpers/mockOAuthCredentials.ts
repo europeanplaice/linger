@@ -98,4 +98,6 @@ export async function installMockOAuthCredentials(
     }
     return route.fulfill({ status: 404, json: { error: 'Not mocked' } })
   })
+  await target.route('**/api/holidays/**', route => route.fulfill({ json: { holidays: {} } }))
+  await target.route('**/api/drive/ws-ticket', route => route.fulfill({ status: 404, json: { error: 'Not mocked' } }))
 }

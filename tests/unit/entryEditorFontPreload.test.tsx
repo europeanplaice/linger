@@ -60,7 +60,7 @@ describe('EntryEditor font preloading', () => {
 
     await act(async () => { render(editor('2026-05-01')) })
 
-    expect(preloadEntryFonts).toHaveBeenCalledWith('content of 2026-05-01', expect.any(String))
+    expect(preloadEntryFonts).toHaveBeenCalledWith('content of 2026-05-01', expect.any(String), undefined, undefined)
     expect(textbox()).toBeNull()
 
     await act(async () => { fonts.resolve() })
@@ -76,7 +76,7 @@ describe('EntryEditor font preloading', () => {
 
     const { rerender } = await act(async () => render(editor('2026-05-01')))
     await act(async () => { rerender(editor('2026-05-02')) })
-    expect(preloadEntryFonts).toHaveBeenLastCalledWith('content of 2026-05-02', expect.any(String))
+    expect(preloadEntryFonts).toHaveBeenLastCalledWith('content of 2026-05-02', expect.any(String), undefined, undefined)
 
     await act(async () => { firstFonts.resolve() })
     // Longer than the skeleton exit animation: the stale resolve must not end loading.

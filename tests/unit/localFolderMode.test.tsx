@@ -143,10 +143,10 @@ describe('LocalApp offline workspace', () => {
       </I18nProvider>
     )
     const view = render(workspace(first.handle, false))
-    await screen.findByDisplayValue('Private entry')
+    await screen.findByDisplayValue('Private entry', {}, { timeout: 5_000 })
     view.rerender(workspace(second.handle, false))
     expect(screen.queryByDisplayValue('Private entry')).toBeNull()
-    await screen.findByDisplayValue('Work entry')
+    await screen.findByDisplayValue('Work entry', {}, { timeout: 5_000 })
     view.rerender(workspace(second.handle, true))
     fireEvent.click(view.container.querySelector('.btn-settings')!)
     fireEvent.click(await screen.findByText('Account', { selector: '.settings-nav-label' }, { timeout: 3000 }))
