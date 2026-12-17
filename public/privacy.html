@@ -9,17 +9,17 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
   <title>Privacy Policy — Linger</title>
-  <meta name="description" content="How Linger handles your Google Drive diary files, passkey protection, optional S3 backups, and browser data." />
+  <meta name="description" content="How Linger handles your Google Drive diary files, local folder storage, passkey protection, optional S3 backups, and browser data." />
   <link rel="canonical" href="https://linger.europeanplaice.com/privacy" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Linger" />
   <meta property="og:title" content="Privacy Policy — Linger" />
-  <meta property="og:description" content="How Linger handles your Google Drive diary files, passkey protection, optional S3 backups, and browser data." />
+  <meta property="og:description" content="How Linger handles your Google Drive diary files, local folder storage, passkey protection, optional S3 backups, and browser data." />
   <meta property="og:url" content="https://linger.europeanplaice.com/privacy" />
   <meta property="og:image" content="https://linger.europeanplaice.com/screenshots/editor.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Privacy Policy — Linger" />
-  <meta name="twitter:description" content="How Linger handles your Google Drive diary files, passkey protection, optional S3 backups, and browser data." />
+  <meta name="twitter:description" content="How Linger handles your Google Drive diary files, local folder storage, passkey protection, optional S3 backups, and browser data." />
   <meta name="twitter:image" content="https://linger.europeanplaice.com/screenshots/editor.png" />
   <style>
     body {
@@ -50,15 +50,22 @@
     <a href="/" class="back">Open app</a>
   </nav>
   <h1>Privacy Policy</h1>
-  <p class="meta">Last updated: December 5, 2026</p>
+  <p class="meta">Last updated: December 17, 2026</p>
 
   <h2>1. Overview</h2>
   <p>
-    Linger is a personal diary web app. Your Google Drive is the primary store for diary entries.
-    Linger's Cloudflare backend handles sign-in and coordinates diary saves. Your browser sends and
-    receives diary text directly from Google Drive during ordinary saves and reads.
-    If you enable the optional S3 backup, your browser sends diary files directly to the S3 bucket you
-    configure in your own AWS account.
+    Linger is a personal diary web app. In Google Drive mode, your Google Drive is the primary store
+    for diary entries: Linger's Cloudflare backend handles sign-in and coordinates diary saves, while
+    your browser sends and receives diary text directly from Google Drive during ordinary saves and
+    reads. If you enable the optional S3 backup, your browser sends diary files directly to the S3
+    bucket you configure in your own AWS account.
+  </p>
+  <p>
+    On desktop Chromium browsers, Linger also offers an offline <strong>local folder mode</strong>
+    using the File System Access API. In local folder mode, no Google account, passkey, Cloudflare
+    account session, or S3 backup is used: diary files, milestones, and folder settings are read and
+    written directly in the folder you select on your device, without sending diary data to Linger's
+    servers or Google.
   </p>
   <p>
     This policy describes information Linger processes, the service providers involved, and the
@@ -77,6 +84,7 @@
     <li><strong>Google account information:</strong> your email address and a stable Google account identifier, used to sign you in and keep sessions associated with the right account.</li>
     <li><strong>Diary and app files:</strong> entry text and dates, milestone labels and dates, display, language and holiday preferences, and (if configured) S3 backup settings and sync status. These files are stored in the Linger folder in your Google Drive, normally <code>linger_diary/</code>. Google Drive may also keep file revisions. Sync status and progress are also processed as operational metadata.</li>
     <li><strong>Authentication and sync information:</strong> OAuth tokens, session identifiers, Drive file identifiers, and, when S3 backup is configured, the AWS role and bucket settings and entry sync progress or error status.</li>
+    <li><strong>Local folder mode data (when used):</strong> on desktop Chromium browsers, if you choose a local folder instead of Google Drive, Linger reads and writes <code>diary-YYYY-MM-DD.txt</code>, <code>milestones.json</code>, and <code>settings.json</code> directly in that folder on your device. Your browser stores the folder handle in IndexedDB (<code>linger_local_folder</code>) and the folder name hint in <code>localStorage</code> (<code>linger_local_folder_name</code>) so you can reopen it after restarting the browser.</li>
     <li><strong>Browser data:</strong> preferences, holiday-calendar selection, milestones, cached diary entries, offline drafts, and pending changes that help the app work across reloads and during network interruptions.</li>
     <li><strong>Technical information:</strong> website and API request information, service error diagnostics, and the aggregate traffic and performance metrics described below.</li>
   </ul>
@@ -222,7 +230,7 @@
     <li>Your Google account password. Google handles the sign-in and does not send the password to Linger.</li>
     <li>Google Drive files outside the files available to Linger through the <code>drive.file</code> authorization.</li>
     <li>Browser storage as a whole. An unsaved offline draft that has not been sent to Linger remains on your device; it is sent only when the app syncs or submits it.</li>
-    <li>Local exports, clipboard contents, or other device data that you do not submit or share through the app.</li>
+    <li>Local exports, clipboard contents, local folder files (when using local folder mode), or other device data that you do not submit or share through the app.</li>
   </ul>
   <p>
     The last list describes what the current backend receives in normal operation; it is not a
@@ -309,6 +317,12 @@
   <p>Linger does not use advertising or behavioral ad tracking.</p>
 
   <h2>9. Retention and Deleting Your Data</h2>
+  <p>
+    In local folder mode, Linger does not upload or sync files to Google Drive or S3, and unlinking
+    a folder removes the saved handle from IndexedDB (<code>linger_local_folder</code>) and
+    <code>localStorage</code> while leaving the folder and all diary files intact on your device.
+    You can delete local folder files directly from your computer's file manager.
+  </p>
   <p>
     Your diary files and milestones remain in Google Drive until you delete them there. Deleting an
     entry in Linger moves its Drive file to Google Drive Trash; permanently remove it from Trash if

@@ -1,6 +1,6 @@
 # Linger
 
-A private daily diary that saves plain-text entries to your Google Drive.
+A private daily diary that saves plain-text entries to your Google Drive or a local folder on your computer.
 
 **[Open Linger](https://linger.europeanplaice.com/)** · [Blog](https://linger.europeanplaice.com/blog/) · [Privacy](public/privacy.html) · [Terms](public/terms-of-service.html)
 
@@ -14,6 +14,7 @@ A private daily diary that saves plain-text entries to your Google Drive.
 - Themes, fonts, keyboard shortcuts, English and Japanese UI, and mobile support
 - Optional S3 backup to a bucket in your own AWS account
 - Passkey-protected account metadata and Google authorization
+- Optional offline local folder mode on desktop Chromium browsers (no Google account or sign-in required)
 
 ## Your data
 
@@ -28,6 +29,16 @@ A compatible passkey with WebAuthn PRF support protects the metadata key. If all
 With autosave off, typing creates a recovery draft on this browser. Open its date in the sidebar and choose Save to send it to Drive, or Discard to remove the local draft. Linger retries submitted saves when connectivity returns. Older drafts without a recorded save preference stay local for review when autosave is off.
 
 Recovery drafts are saved after a short typing delay. Abrupt termination can lose the most recent edits. On the first upgrade from an older storage format, save work and close other Linger tabs before continuing.
+
+### Local folder mode (offline)
+
+On desktop Chromium browsers (Chrome, Edge, Brave, etc.), you can choose **Use a local folder** on the start screen to keep a diary completely offline without a Google account or passkey. It uses the browser's File System Access API to read and write files directly in a folder you choose on your computer:
+
+- `diary-YYYY-MM-DD.txt` — one plain-text file per day (`.txt` only; `.md` entries are not supported in local folder mode)
+- `milestones.json` — your milestones and badges
+- `settings.json` — theme, accent color, font, language, and auto-save settings for that folder
+
+Local folder mode is completely separate from Google Drive: nothing is uploaded, synced with Google, or backed up to S3, and no Linger account is created. You can move entries between Google Drive and a local folder manually using ZIP export and import. Your browser remembers the selected folder handle in IndexedDB (`linger_local_folder`), and for security will ask you to re-confirm folder permission after restarting the browser. Unlinking a folder removes the browser's saved reference while keeping the folder and all diary files on your device. Local folder mode is disabled on mobile and tablet browsers.
 
 ## Development
 
@@ -110,4 +121,4 @@ Turnstile runs only in a temporary `/verify-human` frame. The default frame shar
 
 ## Stack
 
-React, TypeScript, and Vite on Cloudflare Pages and Workers. Google Drive stores diary files; D1 stores passkey credentials and encrypted account metadata. Durable Objects coordinate diary writes and S3 sync state. Optional S3 backup uses authorized browser requests while the app is open. Passkey unlock protects Cloudflare metadata and browser-local storage; diary files in Drive and S3 stay plaintext. See [passkey privacy and rollout](PASSKEY-PRIVACY.md) for key handling, recovery, and migration requirements.
+React, TypeScript, and Vite on Cloudflare Pages and Workers. Google Drive stores diary files (or a user-selected local folder on desktop Chromium browsers via the File System Access API); D1 stores passkey credentials and encrypted account metadata. Durable Objects coordinate diary writes and S3 sync state. Optional S3 backup uses authorized browser requests while the app is open. Passkey unlock protects Cloudflare metadata and browser-local storage; diary files in Drive, local folders, and S3 stay plaintext. See [passkey privacy and rollout](PASSKEY-PRIVACY.md) for key handling, recovery, and migration requirements.

@@ -49,7 +49,7 @@
     <a href="/" class="back">Open app</a>
   </nav>
   <h1>Terms of Service</h1>
-  <p class="meta">Last updated: December 13, 2026</p>
+  <p class="meta">Last updated: December 17, 2026</p>
 
   <h2>1. Acceptance of Terms</h2>
   <p>
@@ -59,12 +59,18 @@
 
   <h2>2. Service Description</h2>
   <p>
-    Linger is a personal diary web app. It uses Google sign-in and Google Drive to store diary
-    entries as plain-text files in your Google Drive. Cloudflare Pages and Workers provide the app's
-    hosting, authentication, and Drive/backup metadata coordination. During ordinary reads and saves,
-    your browser transfers entry text directly to and from Google Drive; when optional S3 backup is
-    enabled, your browser transfers entry text directly between Google Drive and your configured S3
-    bucket (legacy backend proxy routes are retired).
+    Linger is a personal diary web app. In Google Drive mode, it uses Google sign-in and Google Drive
+    to store diary entries as plain-text files in your Google Drive. Cloudflare Pages and Workers
+    provide the app's hosting, authentication, and Drive/backup metadata coordination. During ordinary
+    reads and saves, your browser transfers entry text directly to and from Google Drive; when optional
+    S3 backup is enabled, your browser transfers entry text directly between Google Drive and your
+    configured S3 bucket (legacy backend proxy routes are retired).
+  </p>
+  <p>
+    On desktop Chromium browsers, Linger also provides an offline local folder mode via the File
+    System Access API. In local folder mode, Linger reads and writes plain-text diary files,
+    milestones, and folder preferences directly in a folder you choose on your device, without Google
+    sign-in, cloud sync, or S3 backup.
   </p>
   <p>
     Linger is independently developed and operated by an individual. Support, maintenance, and
@@ -160,10 +166,10 @@
 
   <h2>10. Suspension and Termination</h2>
   <p>
-    You may stop using Linger at any time and sign out or revoke its Google authorization. Stopping
-    use does not delete your Google Drive files, local exports, or S3 backups; you must remove those
-    separately. We may suspend access if reasonably necessary to protect the Service or address a
-    violation of these Terms.
+    You may stop using Linger at any time and sign out or revoke its Google authorization, or unlink a
+    local folder. Stopping use does not delete your Google Drive files, local folder files, local
+    exports, or S3 backups; you must remove those separately. We may suspend access if reasonably
+    necessary to protect the Service or address a violation of these Terms.
   </p>
 
   <h2>11. Privacy</h2>

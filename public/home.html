@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <title>Private Daily Diary &amp; Journal App in Google Drive | Linger</title>
-  <meta name="description" content="A free, open-source private diary and daily journaling app. Entries save as plain-text files in your own Google Drive with full-text search and calendar." />
+  <meta name="description" content="A free, open-source private diary and daily journaling app. Save entries as plain-text files in your own Google Drive or a local folder with full-text search and calendar." />
   <link rel="canonical" href="https://linger.europeanplaice.com/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Linger" />
@@ -117,7 +117,7 @@
   <div class="hero">
     <img src="/icon.svg" alt="Linger logo" width="72" height="72" />
     <h1>Private Daily Diary in Google Drive</h1>
-    <p class="subtitle">Your private diary and daily journal, stored as plain text in your own Google Drive.</p>
+    <p class="subtitle">Your private diary and daily journal, stored as plain text in your own Google Drive or a local folder on your computer.</p>
     <a href="/" class="btn">Open app</a>
   </div>
 
@@ -151,7 +151,9 @@
   <p>
     Linger is a free, open-source private diary and daily journaling web app. Write daily entries
     from desktop or mobile and save them as individual plain-text (<code>.txt</code>) files inside
-    your own Google Drive account — you retain full ownership and control of your data at all times.
+    your own Google Drive account — or, on desktop Chromium browsers, directly in a local folder on
+    your computer completely offline without signing in. You retain full ownership and control of your
+    data at all times.
   </p>
   <p>
     To store and retrieve your diary files, Linger requests the
@@ -170,6 +172,7 @@
     <li>Browse past entries on a monthly calendar and revisit memories with Looking Back</li>
     <li>Mark important days as milestones and find anything with fast client-side full-text search</li>
     <li>Offline drafts, Google Drive version history, and one-click ZIP import/export with an offline viewer</li>
+    <li>Optional offline local folder mode on desktop Chromium browsers (no Google account or network sync required)</li>
     <li>Installable PWA, available in English and Japanese</li>
   </ul>
 
@@ -188,6 +191,14 @@
     transfers entry text directly to and from Google Drive using short-lived Google OAuth tokens held
     in browser memory while the app is open, while your refresh token is encrypted in D1 with your
     passkey-protected key.
+  </p>
+  <p>
+    On desktop Chromium browsers (Chrome, Edge, Brave, etc.), you can also choose
+    <strong>Use a local folder</strong> to store entries (<code>diary-YYYY-MM-DD.txt</code>),
+    milestones (<code>milestones.json</code>), and folder settings (<code>settings.json</code>)
+    directly in a folder on your device via the File System Access API. Local folder mode requires
+    no Google account or passkey and makes no network requests to Linger's servers or Google; it is
+    completely separate from Google Drive, and entries can be moved manually via ZIP export/import.
   </p>
   <p>
     For full details, see the <a href="/privacy">Privacy Policy</a>.
