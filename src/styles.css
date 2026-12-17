@@ -5693,6 +5693,7 @@ dialog.session-expired-dialog::backdrop {
 .editor-footer-meta {
   display: flex;
   align-items: center;
+  gap: 0.75rem;
   padding: 0.45rem 0 0.15rem;
   border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
   margin-top: 0.25rem;
@@ -5705,8 +5706,57 @@ dialog.session-expired-dialog::backdrop {
 .editor-footer-meta--empty {
   display: none;
 }
+.editor-local-filepath {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.15rem 0.4rem;
+  margin-left: -0.4rem;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: ui-monospace, monospace;
+  font-size: var(--font-size-ui-sm);
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.editor-local-filepath:hover,
+.editor-local-filepath:focus-visible {
+  background: var(--selected-bg);
+  color: var(--text);
+}
+.editor-local-filepath:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.editor-local-filepath--copied,
+.editor-local-filepath--copied:hover,
+.editor-local-filepath--copied:focus-visible {
+  color: var(--accent);
+}
+.editor-local-filepath-icon {
+  flex-shrink: 0;
+}
+.editor-local-filepath-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+}
+.editor-local-filepath-status {
+  flex-shrink: 0;
+  font-family: inherit;
+  font-size: 0.92em;
+  font-weight: 500;
+}
 .editor-charcount {
   margin-left: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
   text-align: right;
   font-size: var(--font-size-ui-sm);
   color: var(--text-muted);

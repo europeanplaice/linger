@@ -276,6 +276,12 @@ export function entryFilenameForDate(date: string): string {
   return `diary-${date}.txt`
 }
 
+export function entryPathForDate(folderName: string, date: string): string {
+  const filename = entryFilenameForDate(date)
+  const trimmed = folderName.replace(/[/\\]+$/, '')
+  return trimmed ? `${trimmed}/${filename}` : filename
+}
+
 async function computeContentDigest(content: string): Promise<string> {
   const bytes = new TextEncoder().encode(content)
   if (typeof crypto !== 'undefined' && crypto.subtle) {

@@ -338,6 +338,8 @@ export const ja: Dictionary = {
     savedToFolder: 'フォルダに保存済み',
     savedBadge: 'ローカルフォルダに保存済み',
     saveToFolderAction: 'ローカルフォルダに保存',
+    copyFilePath: (path: string) => `ファイルパスをコピー: ${path}`,
+    filePathCopied: 'コピーしました',
     accountTitle: 'ローカルフォルダ（完全オフライン）',
     accountDesc: '日記はこのフォルダ内に直接保存されます。Google への送信や同期は一切行われません。',
     preferencesNote: '表示や執筆の設定はこのフォルダ内の settings.json に保存されます。',

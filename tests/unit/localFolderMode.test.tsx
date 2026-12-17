@@ -204,4 +204,66 @@ describe('LocalApp offline workspace', () => {
 
     fetchSpy.mockRestore()
   })
+
+  test('displays saved entry file path with click-to-copy and hides it on unsaved dates', async () => {
+    const writeText = vi.fn(async () => {})
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    try {
+      const mock = createMockDirectoryHandle('OfflineJournal', {
+        'diary-2026-12-16.txt': 'Saved entry',
+      })
+      window.location.hash = '#2026-12-16'
+      render(
+        <I18nProvider>
+          <LocalApp
+            handle={mock.handle}
+            theme={{ mode: 'light', effectiveTheme: 'light', setMode: vi.fn(), toggleTheme: vi.fn() }}
+            accent={{ accent: 'indigo', setAccent: vi.fn() }}
+            font={{ mode: 'sans', setMode: vi.fn(), toggleFont: vi.fn() }}
+            fontSizeControl={{ fontSize: 'md', setFontSize: vi.fn() }}
+            editorDirty={false}
+            onEditorDirtyChange={vi.fn()}
+            onChangeFolder={vi.fn(async () => {})}
+            onReconnectFolder={vi.fn(async () => true)}
+            onCloseFolder={vi.fn(async () => {})}
+          />
+        </I18nProvider>,
+      )
+
+      await screen.findByDisplayValue('Saved entry', {}, { timeout: 5_000 })
+      const pathBtn = await screen.findByRole('button', { name: /Copy file path: OfflineJournal\/diary-2026-12-16\.txt/ })
+      expect(pathBtn.textContent).toContain('OfflineJournal/diary-2026-12-16.txt')
+
+      fireEvent.click(pathBtn)
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith('OfflineJournal/diary-2026-12-16.txt')
+      })
+      expect(await screen.findByText('Copied')).toBeTruthy()
+
+      // Navigate to the next day (unsaved/new) and verify the file path is hidden
+      fireEvent.click(screen.getByRole('button', { name: /Next day/i }))
+      await waitFor(() => {
+        expect(screen.queryByText(/diary-2026-12-17\.txt/)).toBeNull()
+      })
+
+      // Write and save on the new date, then verify the file path appears
+      const textarea = screen.getByLabelText(/Diary entry for 2026-12-17/) as HTMLTextAreaElement
+      fireEvent.change(textarea, { target: { value: 'New day entry' } })
+      fireEvent.click(await screen.findByRole('button', { name: /^Save$/i }))
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Copy file path: OfflineJournal\/diary-2026-12-17\.txt/ })).toBeTruthy()
+      }, { timeout: 5_000 })
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      } else {
+        Reflect.deleteProperty(navigator, 'clipboard')
+      }
+    }
+  }, 15_000)
 })

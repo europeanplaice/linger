@@ -36,7 +36,7 @@ import { useHolidays } from '../hooks/useHolidays'
 import type { HolidayCountry } from '../utils/holidays'
 import { haptics } from '../utils/haptics'
 import { broadcastMessage, subscribeTabSync } from '../utils/tabSync'
-import { History, Clock3, ExternalLink, Flag, MoreHorizontal, Search, Share2, Sparkles, Trash2 } from 'lucide-react'
+import { Check, History, Clock3, ExternalLink, FileText, Flag, MoreHorizontal, Search, Share2, Sparkles, Trash2 } from 'lucide-react'
 
 const dayNavWhileTap = { scale: 0.82 }
 const dayNavTransition = { type: 'spring' as const, stiffness: 600, damping: 25 }
@@ -141,6 +141,7 @@ interface Props {
   onBackgroundSaveError?: (info: { date: string; kind: 'conflict' | 'error' }) => void
   demoMode?: boolean
   localMode?: boolean
+  localFilePath?: string
 }
 
 function renderDiffLines(lines: DetailedDiffLine[]) {
@@ -276,7 +277,7 @@ function TodayIcon() {
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false, localMode = false }: Props) {
+export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false, localMode = false, localFilePath }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -334,6 +335,33 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // confirmation pulse rather than popping in flatly (off on plain entry loads).
   const [justSaved, setJustSaved] = useState(false)
   const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [pathCopied, setPathCopied] = useState(false)
+  const pathCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => {
+    setPathCopied(false)
+    if (pathCopiedTimerRef.current) {
+      clearTimeout(pathCopiedTimerRef.current)
+      pathCopiedTimerRef.current = null
+    }
+    return () => {
+      if (pathCopiedTimerRef.current) {
+        clearTimeout(pathCopiedTimerRef.current)
+        pathCopiedTimerRef.current = null
+      }
+    }
+  }, [date, localFilePath])
+  const handleCopyLocalFilePath = useCallback(async () => {
+    if (!localFilePath || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return
+    try {
+      await navigator.clipboard.writeText(localFilePath)
+      setPathCopied(true)
+      if (pathCopiedTimerRef.current) clearTimeout(pathCopiedTimerRef.current)
+      pathCopiedTimerRef.current = setTimeout(() => {
+        pathCopiedTimerRef.current = null
+        setPathCopied(false)
+      }, 1600)
+    } catch { /* ignore clipboard errors */ }
+  }, [localFilePath])
   const triggerJustSaved = useCallback(() => {
     setJustSaved(true)
     if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current)
@@ -938,6 +966,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const showLoading = loading || isDatePending
   // Never flash the outgoing day's length or the temporary empty editor.
   // Keep the label in place until this date's content or draft is ready.
+  const showLocalFilePath = Boolean(localMode && localFilePath) && !showLoading && !loadFailed && baseVersion !== null
   const showCharCount = showLoading ? !dateKnownAbsent : !loadFailed && !isNewEmptyEntry
   const charCount = showLoading ? startupCachedContent?.length ?? cachedCharCount ?? null : text.length
   const showSkeletonNow = showLoading && !isDatePending && startupCachedContent === undefined && skeletonDelayReady
@@ -3735,7 +3764,23 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           )}
         </p>
       )}
-      <div className={`editor-footer-meta${showCharCount ? '' : ' editor-footer-meta--empty'}`}>
+      <div className={`editor-footer-meta${showCharCount || showLocalFilePath ? '' : ' editor-footer-meta--empty'}`}>
+        {showLocalFilePath && localFilePath && (
+          <button
+            type="button"
+            className={`editor-local-filepath${pathCopied ? ' editor-local-filepath--copied' : ''}`}
+            onPointerDown={preventFocusSteal}
+            onClick={() => { void handleCopyLocalFilePath() }}
+            title={pathCopied ? t.localFolder.filePathCopied : t.localFolder.copyFilePath(localFilePath)}
+            aria-label={pathCopied ? t.localFolder.filePathCopied : t.localFolder.copyFilePath(localFilePath)}
+          >
+            {pathCopied
+              ? <Check className="editor-local-filepath-icon" size={12} strokeWidth={2.2} aria-hidden="true" />
+              : <FileText className="editor-local-filepath-icon" size={12} strokeWidth={1.8} aria-hidden="true" />}
+            <span className="editor-local-filepath-text">{localFilePath}</span>
+            {pathCopied && <span className="editor-local-filepath-status" role="status">{t.localFolder.filePathCopied}</span>}
+          </button>
+        )}
         <div className="editor-charcount" aria-hidden="true">
           {showCharCount && t.entry.charCount(charCount)}
         </div>

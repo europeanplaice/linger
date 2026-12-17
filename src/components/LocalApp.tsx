@@ -10,7 +10,7 @@ import { readStoredAutoSave } from '../hooks/useAutoSave'
 import { useLocalDiary } from '../hooks/useLocalDiary'
 import { useLatestRef } from '../hooks/useEvent'
 import { isMobileLayout, useMobileSidebar } from '../hooks/useMobileSidebar'
-import type { LocalDirectoryHandle } from '../lib/localFolderStorage'
+import { entryPathForDate, type LocalDirectoryHandle } from '../lib/localFolderStorage'
 import type { LocalPreferences } from '../lib/preferencesSchema'
 import { CalendarView } from './CalendarView'
 import { SidebarShell } from './SidebarShell'
@@ -410,6 +410,8 @@ function LocalWorkspace({
     if (!leaveBlocked) void onCloseFolder({ forget: true })
   }, [leaveBlocked, onCloseFolder])
 
+  const localFilePath = useMemo(() => entryPathForDate(handle.name, selectedDate), [handle.name, selectedDate])
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="app local-app" inert={folderActionBusy}>
@@ -596,6 +598,7 @@ function LocalWorkspace({
         <main ref={mainRef} className="main" id="main-content" tabIndex={-1}>
           <EntryEditor
             localMode
+            localFilePath={localFilePath}
             date={selectedDate}
             cachedCharCount={diary.entryLengths.get(selectedDate)}
             getContent={diary.getContent}

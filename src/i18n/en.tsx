@@ -350,6 +350,8 @@ export const en = {
     savedToFolder: 'Saved in folder',
     savedBadge: 'Saved in your local folder',
     saveToFolderAction: 'Save to local folder',
+    copyFilePath: (path: string) => `Copy file path: ${path}`,
+    filePathCopied: 'Copied',
     accountTitle: 'Local folder (offline)',
     accountDesc: 'Your diary is stored directly in this folder on your computer. Nothing is uploaded or synced with Google.',
     preferencesNote: 'Display and writing settings are saved in settings.json inside this folder.',

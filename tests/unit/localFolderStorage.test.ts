@@ -3,6 +3,7 @@ import {
   clearSavedLocalFolderHandle,
   deleteLocalEntry,
   entryFilenameForDate,
+  entryPathForDate,
   getSavedLocalFolderHandle,
   isFileSystemAccessSupported,
   isMobileBrowser,
@@ -41,6 +42,11 @@ describe('localFolderStorage filename & date helpers', () => {
     expect(parseEntryFilename('diary-2026-02-31.txt')).toBeNull()
     expect(parseEntryFilename('notes.txt')).toBeNull()
     expect(entryFilenameForDate('2026-12-16')).toBe('diary-2026-12-16.txt')
+    expect(entryPathForDate('linger_diary', '2026-12-16')).toBe('linger_diary/diary-2026-12-16.txt')
+    expect(entryPathForDate('linger_diary/', '2026-12-16')).toBe('linger_diary/diary-2026-12-16.txt')
+    expect(entryPathForDate('linger_diary\\', '2026-12-16')).toBe('linger_diary/diary-2026-12-16.txt')
+    expect(entryPathForDate('', '2026-12-16')).toBe('diary-2026-12-16.txt')
+    expect(() => entryPathForDate('linger_diary', '2026-02-31')).toThrow()
   })
 })
 
