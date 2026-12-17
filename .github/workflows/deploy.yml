@@ -39,6 +39,11 @@ jobs:
 
       - run: npm run test:unit
 
+      - name: Run fast-check property-based tests
+        env:
+          PBT_NUM_RUNS: '100'
+        run: npm run test:pbt
+
       - name: Verify production bundle code splitting
         env:
           USE_EXISTING_DIST: '1'

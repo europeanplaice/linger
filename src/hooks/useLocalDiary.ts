@@ -9,8 +9,8 @@ import {
   readLocalMilestones,
   readLocalPreferences,
   saveLocalEntry,
+  updateLocalPreferences,
   writeLocalMilestones,
-  writeLocalPreferences,
   type LocalDirectoryHandle,
 } from '../lib/localFolderStorage'
 import { EntryConflictError } from '../lib/diaryErrors'
@@ -626,7 +626,7 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
       .then(async () => {
         if (!isCurrent()) return
         try {
-          const saved = await writeLocalPreferences(activeHandle, merged)
+          const saved = await updateLocalPreferences(activeHandle, edits, baseline)
           if (isCurrent()) {
             preferencesRef.current = saved
             setPreferences(saved)

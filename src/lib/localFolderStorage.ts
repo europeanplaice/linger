@@ -60,6 +60,17 @@ export class LocalFileTooLargeError extends Error {
   }
 }
 
+export class LocalMetadataCorruptError extends Error {
+  constructor(readonly filename: string, options?: ErrorOptions) {
+    super(`Metadata file "${filename}" contains invalid JSON or schema`, options)
+    this.name = 'LocalMetadataCorruptError'
+  }
+}
+
+export function isCorruptMetadataError(error: unknown): error is LocalMetadataCorruptError {
+  return error instanceof LocalMetadataCorruptError
+}
+
 type MobileAwareNavigator = Navigator & {
   userAgentData?: { mobile?: boolean }
 }
@@ -392,7 +403,7 @@ export async function saveLocalEntry(
   if (new TextEncoder().encode(content).byteLength > MAX_ENTRY_BYTES) {
     throw new LocalFileTooLargeError(`Entry exceeds ${MAX_ENTRY_BYTES} bytes`)
   }
-  return withDiaryLock(`linger-local-entry:${date}`, async () => {
+  return withDiaryLock(`linger-local-entry:${dir.name}:${date}`, async () => {
     const existing = await readLocalEntry(dir, date)
     if (needsVersionCheck(existing?.meta ?? null, baseVersion, force)) {
       if (existing?.entry.content === content) return existing
@@ -425,7 +436,7 @@ export async function deleteLocalEntry(
   expectedVersion?: string,
   expectedFileId?: string,
 ): Promise<void> {
-  return withDiaryLock(`linger-local-entry:${date}`, async () => {
+  return withDiaryLock(`linger-local-entry:${dir.name}:${date}`, async () => {
     const existing = await readLocalEntry(dir, date)
     if (!existing) return
     const { meta } = existing
@@ -458,9 +469,26 @@ export async function readLocalMilestones(dir: LocalDirectoryHandle): Promise<Mi
   }
 }
 
-export async function writeLocalMilestones(dir: LocalDirectoryHandle, milestones: Milestone[]): Promise<void> {
+export async function writeLocalMilestones(
+  dir: LocalDirectoryHandle,
+  milestones: Milestone[],
+  options?: { forceOverwriteCorrupt?: boolean },
+): Promise<void> {
   const normalized = normalizeMilestones(milestones)
-  await writeTextFile(dir, MILESTONES_FILENAME, JSON.stringify(normalized, null, 2))
+  return withDiaryLock(`linger-local-milestones:${dir.name}`, async () => {
+    if (!options?.forceOverwriteCorrupt) {
+      const existing = await tryGetFileHandle(dir, MILESTONES_FILENAME)
+      if (existing) {
+        const { content } = await readTextFile(existing, MAX_MILESTONES_BYTES)
+        try {
+          JSON.parse(content)
+        } catch (error) {
+          throw new LocalMetadataCorruptError(MILESTONES_FILENAME, { cause: error })
+        }
+      }
+    }
+    await writeTextFile(dir, MILESTONES_FILENAME, JSON.stringify(normalized, null, 2))
+  })
 }
 
 export async function readLocalPreferences(dir: LocalDirectoryHandle): Promise<LocalPreferences | null> {
@@ -474,8 +502,84 @@ export async function readLocalPreferences(dir: LocalDirectoryHandle): Promise<L
   }
 }
 
-export async function writeLocalPreferences(dir: LocalDirectoryHandle, prefs: LocalPreferences): Promise<LocalPreferences> {
+async function readCheckedDiskPreferences(
+  dir: LocalDirectoryHandle,
+  forceOverwriteCorrupt = false,
+): Promise<LocalPreferences> {
+  const existing = await tryGetFileHandle(dir, SETTINGS_FILENAME)
+  if (!existing) return {}
+  const { content } = await readTextFile(existing, MAX_SETTINGS_BYTES)
+  try {
+    return parseLocalPreferences(JSON.parse(content))
+  } catch (error) {
+    if (!forceOverwriteCorrupt) {
+      throw new LocalMetadataCorruptError(SETTINGS_FILENAME, { cause: error })
+    }
+    return {}
+  }
+}
+
+export async function writeLocalPreferences(
+  dir: LocalDirectoryHandle,
+  prefs: LocalPreferences,
+  options?: { forceOverwriteCorrupt?: boolean },
+): Promise<LocalPreferences> {
   const sanitized = parseLocalPreferences(prefs)
-  await writeTextFile(dir, SETTINGS_FILENAME, JSON.stringify(sanitized, null, 2))
-  return sanitized
+  return withDiaryLock(`linger-local-settings:${dir.name}`, async () => {
+    if (!options?.forceOverwriteCorrupt) {
+      await readCheckedDiskPreferences(dir, false)
+    }
+    await writeTextFile(dir, SETTINGS_FILENAME, JSON.stringify(sanitized, null, 2))
+    return sanitized
+  })
+}
+
+export async function updateLocalPreferences(
+  dir: LocalDirectoryHandle,
+  edits: LocalPreferences,
+  baseline: LocalPreferences = {},
+  options?: { forceOverwriteCorrupt?: boolean },
+): Promise<LocalPreferences> {
+  return withDiaryLock(`linger-local-settings:${dir.name}`, async () => {
+    const diskPrefs = await readCheckedDiskPreferences(dir, options?.forceOverwriteCorrupt)
+    const sanitized = parseLocalPreferences({ ...baseline, ...diskPrefs, ...edits })
+    await writeTextFile(dir, SETTINGS_FILENAME, JSON.stringify(sanitized, null, 2))
+    return sanitized
+  })
+}
+
+export interface EntryFileSignature {
+  lastModified: number
+  size: number
+  version?: string
+}
+
+export function needsEntryReload(cached: EntryFileSignature | undefined, disk: EntryFileSignature): boolean {
+  if (!cached) return true
+  if (cached.lastModified !== disk.lastModified || cached.size !== disk.size) return true
+  if (cached.version !== undefined && disk.version !== undefined && cached.version !== disk.version) return true
+  return false
+}
+
+export function resolveRefreshAction(
+  dirty: boolean,
+  cached: EntryFileSignature | undefined,
+  disk: EntryFileSignature | null,
+): 'keep-dirty' | 'keep-cached' | 'reload' | 'evict' {
+  if (dirty) return 'keep-dirty'
+  if (!disk) return 'evict'
+  return needsEntryReload(cached, disk) ? 'reload' : 'keep-cached'
+}
+
+export function getLocalRecoveryActions(
+  issue: 'permission' | 'not-found' | null,
+  editorDirty: boolean,
+  backgroundSaving: boolean,
+): { canSave: boolean; canReconnect: boolean; canLeave: boolean; canRescueDraft: boolean } {
+  return {
+    canSave: issue === null && !backgroundSaving,
+    canReconnect: issue === 'permission',
+    canLeave: !editorDirty && !backgroundSaving,
+    canRescueDraft: issue === 'not-found' && editorDirty && !backgroundSaving,
+  }
 }

@@ -421,6 +421,124 @@ theorem successful_export_is_scoped (start : Nat) (observations : List Nat)
 
 end FolderSession
 
+namespace LocalFolder
+
+namespace MetadataSafety
+
+inductive MetaDisk where
+  | absent
+  | valid (v : Nat)
+  | corrupt
+  deriving DecidableEq, Repr
+
+def writeMeta (disk : MetaDisk) (allowOverwriteCorrupt : Bool) (next : Nat) : Option MetaDisk :=
+  match disk with
+  | .corrupt => if allowOverwriteCorrupt then some (.valid next) else none
+  | _ => some (.valid next)
+
+theorem corrupt_metadata_never_silently_overwritten (next : Nat) :
+    writeMeta .corrupt false next = none := by
+  rfl
+
+structure PrefState where
+  theme : Nat
+  font : Nat
+  deriving DecidableEq, Repr
+
+def applyEdit (s : PrefState) (themeEdit fontEdit : Option Nat) : PrefState :=
+  { theme := themeEdit.getD s.theme, font := fontEdit.getD s.font }
+
+theorem disjoint_pref_edits_preserved (s : PrefState) (t f : Nat) :
+    applyEdit (applyEdit s (some t) none) none (some f) = { theme := t, font := f } ∧
+      applyEdit (applyEdit s none (some f)) (some t) none = { theme := t, font := f } := by
+  simp [applyEdit]
+
+end MetadataSafety
+
+namespace IncrementalRefresh
+
+structure FileSig where
+  mtime : Nat
+  size : Nat
+  digest : Nat
+  deriving DecidableEq, Repr
+
+def needsReload (cached disk : FileSig) : Bool :=
+  cached.mtime != disk.mtime || cached.size != disk.size || cached.digest != disk.digest
+
+def refreshEntry (dirty : Bool) (cached disk : Option FileSig) : Option FileSig :=
+  if dirty then cached else disk
+
+theorem dirty_entry_not_clobbered (cached disk : Option FileSig) :
+    refreshEntry true cached disk = cached := by
+  rfl
+
+theorem same_mtime_diff_content_detected (cached disk : FileSig)
+    (hDiff : cached.size ≠ disk.size ∨ cached.digest ≠ disk.digest) :
+    needsReload cached disk = true := by
+  rcases hDiff with hSize | hDigest
+  · simp [needsReload, hSize]
+  · simp [needsReload, hDigest]
+
+theorem unchanged_entry_skips_reload (sig : FileSig) :
+    needsReload sig sig = false := by
+  simp [needsReload]
+
+theorem removed_clean_entry_evicted (cached : Option FileSig) :
+    refreshEntry false cached none = none := by
+  rfl
+
+end IncrementalRefresh
+
+namespace RecoveryLiveness
+
+inductive FolderIssue where
+  | ok
+  | permission
+  | notFound
+  deriving DecidableEq, Repr
+
+def canSave (issue : FolderIssue) (saving : Bool) : Bool :=
+  issue == .ok && !saving
+
+def canReconnect (issue : FolderIssue) : Bool :=
+  issue == .permission
+
+def canLeave (dirty saving : Bool) : Bool :=
+  !dirty && !saving
+
+def canRescueDraft (issue : FolderIssue) (dirty saving : Bool) : Bool :=
+  issue == .notFound && dirty && !saving
+
+theorem notFound_dirty_deadlocks_without_rescue :
+    canSave .notFound false = false ∧
+      canReconnect .notFound = false ∧
+      canLeave true false = false := by
+  decide
+
+theorem progress_guaranteed_with_rescue (issue : FolderIssue) (dirty : Bool) :
+    canSave issue false = true ∨
+      canReconnect issue = true ∨
+      canLeave dirty false = true ∨
+      canRescueDraft issue dirty false = true := by
+  cases issue <;> cases dirty <;> decide
+
+end RecoveryLiveness
+
+namespace LockScope
+
+def lockKey (folder date : Nat) : Nat × Nat := (folder, date)
+
+theorem distinct_folders_do_not_collide (f1 f2 d : Nat) (h : f1 ≠ f2) :
+    lockKey f1 d ≠ lockKey f2 d := by
+  intro hEq
+  apply h
+  exact congrArg Prod.fst hEq
+
+end LockScope
+
+end LocalFolder
+
 end DiarySafety
 
 #print axioms DiarySafety.Related.displayed_valid
@@ -450,3 +568,12 @@ end DiarySafety
 #print axioms DiarySafety.FolderSession.pending_blocks_exit
 #print axioms DiarySafety.FolderSession.switch_clears_editor
 #print axioms DiarySafety.FolderSession.successful_export_is_scoped
+#print axioms DiarySafety.LocalFolder.MetadataSafety.corrupt_metadata_never_silently_overwritten
+#print axioms DiarySafety.LocalFolder.MetadataSafety.disjoint_pref_edits_preserved
+#print axioms DiarySafety.LocalFolder.IncrementalRefresh.dirty_entry_not_clobbered
+#print axioms DiarySafety.LocalFolder.IncrementalRefresh.same_mtime_diff_content_detected
+#print axioms DiarySafety.LocalFolder.IncrementalRefresh.unchanged_entry_skips_reload
+#print axioms DiarySafety.LocalFolder.IncrementalRefresh.removed_clean_entry_evicted
+#print axioms DiarySafety.LocalFolder.RecoveryLiveness.notFound_dirty_deadlocks_without_rescue
+#print axioms DiarySafety.LocalFolder.RecoveryLiveness.progress_guaranteed_with_rescue
+#print axioms DiarySafety.LocalFolder.LockScope.distinct_folders_do_not_collide
