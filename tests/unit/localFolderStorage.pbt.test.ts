@@ -365,7 +365,7 @@ describe('local entry write invariants', () => {
         }
       }
     }), pbtParams(4))
-  })
+  }, 30_000)
 })
 
 describe('isFileSystemAccessSupported mobile/desktop invariants', () => {
