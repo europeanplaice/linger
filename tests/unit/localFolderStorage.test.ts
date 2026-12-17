@@ -1,10 +1,11 @@
-import { describe, expect, test, vi, beforeEach } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   clearSavedLocalFolderHandle,
   deleteLocalEntry,
   entryFilenameForDate,
   getSavedLocalFolderHandle,
   isFileSystemAccessSupported,
+  isMobileBrowser,
   isValidYmd,
   listLocalEntries,
   LocalFolderPermissionError,
@@ -139,6 +140,11 @@ describe('localFolderStorage picker & remembered hint', () => {
     delete (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker
   })
 
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    delete (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker
+  })
+
   test('feature-detects showDirectoryPicker and handles picker cancel gracefully', async () => {
     expect(isFileSystemAccessSupported()).toBe(false)
 
@@ -155,6 +161,38 @@ describe('localFolderStorage picker & remembered hint', () => {
 
     await clearSavedLocalFolderHandle()
     expect(readRememberedFolderNameHint()).toBeNull()
+  })
+
+  test('disables File System Access support on mobile browsers even if showDirectoryPicker exists', () => {
+    ;(window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker = vi.fn()
+    const baseNav = window.navigator
+
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv81',
+      maxTouchPoints: 5,
+    })
+    expect(isMobileBrowser()).toBe(true)
+    expect(isFileSystemAccessSupported()).toBe(false)
+
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+    })
+    expect(isMobileBrowser()).toBe(true)
+    expect(isFileSystemAccessSupported()).toBe(false)
+
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36',
+      platform: 'Win32',
+      maxTouchPoints: 10,
+      userAgentData: { mobile: false },
+    })
+    expect(isMobileBrowser()).toBe(false)
+    expect(isFileSystemAccessSupported()).toBe(true)
+
+    vi.stubGlobal('navigator', baseNav)
   })
 
   test('saveLocalFolderHandle and getSavedLocalFolderHandle update hint even without IDB', async () => {

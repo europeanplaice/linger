@@ -60,8 +60,28 @@ export class LocalFileTooLargeError extends Error {
   }
 }
 
+type MobileAwareNavigator = Navigator & {
+  userAgentData?: { mobile?: boolean }
+}
+
+const MOBILE_UA_RE = /Android|iPhone|iPad|iPod|Mobile/i
+
+/**
+ * Returns true on mobile/tablet browsers where the File System Access API
+ * directory picker is either unavailable or restricted to desktop-incompatible
+ * storage providers.
+ */
+export function isMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const nav = navigator as MobileAwareNavigator
+  if (nav.userAgentData?.mobile === true) return true
+  if (MOBILE_UA_RE.test(nav.userAgent ?? '')) return true
+  return nav.platform === 'MacIntel' && nav.maxTouchPoints > 1
+}
+
 export function isFileSystemAccessSupported(): boolean {
   if (typeof window === 'undefined') return false
+  if (isMobileBrowser()) return false
   return typeof (window as DirectoryPickerWindow).showDirectoryPicker === 'function'
 }
 

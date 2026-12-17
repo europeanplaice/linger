@@ -1,8 +1,10 @@
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   deleteLocalEntry,
   entryFilenameForDate,
+  isFileSystemAccessSupported,
+  isMobileBrowser,
   isValidYmd,
   listLocalEntries,
   LocalFolderPermissionError,
@@ -363,5 +365,79 @@ describe('local entry write invariants', () => {
         }
       }
     }), pbtParams(4))
+  })
+})
+
+describe('isFileSystemAccessSupported mobile/desktop invariants', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const desktopNavigatorArb = fc.record({
+    userAgent: fc.constantFrom(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36',
+    ),
+    platform: fc.constantFrom('Win32', 'MacIntel', 'Linux x86_64'),
+    maxTouchPoints: fc.integer({ min: 0, max: 10 }),
+    mobileHint: fc.constantFrom<boolean | undefined>(false, undefined),
+  }).filter(nav => !(nav.platform === 'MacIntel' && nav.maxTouchPoints > 1))
+
+  const mobileNavigatorArb = fc.oneof(
+    fc.record({
+      userAgent: fc.constantFrom(
+        'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/132.0.0.0 Mobile Safari/537.36',
+        'Mozilla/5.0 (Linux; Android 14; SM-X710) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+        'Mozilla/5.0 (iPad; CPU OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      ),
+      platform: fc.constantFrom('Linux armv81', 'iPhone', 'iPad'),
+      maxTouchPoints: fc.integer({ min: 1, max: 10 }),
+      mobileHint: fc.constantFrom<boolean | undefined>(true, false, undefined),
+    }),
+    // iPadOS desktop-mode UA with touch points > 1
+    fc.record({
+      userAgent: fc.constant('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15'),
+      platform: fc.constant('MacIntel'),
+      maxTouchPoints: fc.integer({ min: 2, max: 10 }),
+      mobileHint: fc.constantFrom<boolean | undefined>(false, undefined),
+    }),
+    // Any UA where Client Hints explicitly flags mobile: true
+    fc.record({
+      userAgent: fc.string({ maxLength: 60 }),
+      platform: fc.constantFrom('Win32', 'MacIntel', 'Linux armv81'),
+      maxTouchPoints: fc.integer({ min: 0, max: 10 }),
+      mobileHint: fc.constant(true),
+    }),
+  )
+
+  it('matches showDirectoryPicker presence on desktop and always disables on mobile', () => {
+    fc.assert(
+      fc.property(
+        fc.boolean(),
+        fc.oneof(
+          desktopNavigatorArb.map(nav => ({ ...nav, expectedMobile: false })),
+          mobileNavigatorArb.map(nav => ({ ...nav, expectedMobile: true })),
+        ),
+        (hasPicker, nav) => {
+          vi.stubGlobal('navigator', {
+            userAgent: nav.userAgent,
+            platform: nav.platform,
+            maxTouchPoints: nav.maxTouchPoints,
+            ...(nav.mobileHint !== undefined ? { userAgentData: { mobile: nav.mobileHint } } : {}),
+          })
+          vi.stubGlobal(
+            'window',
+            hasPicker ? { showDirectoryPicker: vi.fn() } : {},
+          )
+
+          expect(isMobileBrowser()).toBe(nav.expectedMobile)
+          expect(isFileSystemAccessSupported()).toBe(!nav.expectedMobile && hasPicker)
+        },
+      ),
+      pbtParams(200),
+    )
   })
 })
