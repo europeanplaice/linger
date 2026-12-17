@@ -876,7 +876,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
             const recentSave = lastSaveAtRef.current
             const since = recentSave?.date === date && Date.now() - Date.parse(recentSave.at) < S3_RECENT_SAVE_CARRY_MS
               ? recentSave.at : ''
-            pollS3Status(date, entry.meta.version, since)
+            pollS3Status(date, entry.meta.version, since, { fileId: entry.meta.id })
           }
         }
       } else if (draft) {
@@ -1170,7 +1170,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     // rather than the local clock — see save()'s identical comment below.
     const attemptStartedAt = reauthSaveResult.meta.modifiedTime ?? new Date().toISOString()
     lastSaveAtRef.current = { date, at: attemptStartedAt }
-    resetS3ForVersion(date, newVersion, attemptStartedAt)
+    resetS3ForVersion(date, newVersion, attemptStartedAt, reauthSaveResult.meta.id)
 
     if (currentText === previousSavedText || currentText === content) {
       setText(content)
@@ -1294,7 +1294,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     // PENDING_GRACE_MS/freshSaveError comparisons against `since`.
     const attemptStartedAt = saved.meta.modifiedTime ?? new Date().toISOString()
     lastSaveAtRef.current = { date: forDate, at: attemptStartedAt }
-    pollS3Status(forDate, newVersion, attemptStartedAt)
+    pollS3Status(forDate, newVersion, attemptStartedAt, { fileId: saved.meta.id })
     if (needsReview) {
       setStatus(t.entry.changedElsewhere)
       haptics.warning()
@@ -1925,7 +1925,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       // anchor it to Drive's own modifiedTime for the same clock-skew reason.
       const attemptStartedAt = saved.meta.modifiedTime ?? new Date().toISOString()
       lastSaveAtRef.current = { date, at: attemptStartedAt }
-      resetS3ForVersion(date, newVersion, attemptStartedAt)
+      resetS3ForVersion(date, newVersion, attemptStartedAt, saved.meta.id)
     } catch (e) {
       if (dateGenerationRef.current !== dateGeneration) {
         reportBackgroundSaveError(date, e)
@@ -2010,7 +2010,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         }
       }
       setRemoteUpdateAvailable(false)
-      resetS3ForVersion(capturedDate, entry?.meta.version ?? null)
+      resetS3ForVersion(capturedDate, entry?.meta.version ?? null, '', entry?.meta.id ?? null)
       setEntryTooLarge(false)
       setLoadFailed(false)
       setDraftReadFailed(false)

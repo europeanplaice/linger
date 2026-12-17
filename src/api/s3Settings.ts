@@ -3,7 +3,7 @@ import { s3Failure, S3TransferBusyError, S3TransferError } from './s3Errors'
 import type { BackfillProgress, S3Settings, S3EntryStatusResult } from '../types'
 import { accountRequest, getAccountSnapshot } from '../lib/accountSession'
 import { getIdToken } from '../lib/oauthCredentials'
-import { apiFetch, checkEntryMetadata, getEntryByDate, listEntries, resolveCurrentFolderId, saveEntry, SaveConflictError, TokenExpiredError } from './driveEntries'
+import { apiFetch, checkEntryMetadata, DriveHttpError, getEntryByDate, listEntries, resolveCurrentFolderId, saveEntry, SaveConflictError, TokenExpiredError } from './driveEntries'
 import {
   assumeRoleWithWebIdentity, deleteObject, getObjectContent, headObject, isAtLeast,
   listObjectKeys, listObjectVersions, type S3Version, putObject, putObjectIfNewer, type AssumedCredentials,
@@ -224,17 +224,43 @@ export async function retryS3EntrySync(date: string, remove = false, fileId?: st
   }
 }
 
-export async function getS3EntryStatus(date: string, version: string, since: string): Promise<S3EntryStatusResult> {
+function isTransientLookupError(error: unknown): boolean {
+  if (error instanceof DriveHttpError) return true
+  if (error instanceof S3Error && error.status >= 500) return true
+  const reason = s3Failure(error)
+  return reason === 'network' || reason === 'timeout' || reason === 'throttled'
+}
+
+export async function getS3EntryStatus(date: string, version: string, since: string, fileId?: string): Promise<S3EntryStatusResult> {
   const key = entryKey(date)
   const { assertCurrent } = accountRequest()
   const settings = await loadS3Settings()
   if (!settings?.enabled) return { status: 'disabled' }
+  let driveError: unknown = null
+  let synced = false
   try {
     const creds = await credentials(settings, assertCurrent)
-    const [head, meta] = await Promise.all([headObject(creds, settings.bucket, settings.region, key), currentEntry(date)])
+    const [head, meta] = await Promise.all([
+      headObject(creds, settings.bucket, settings.region, key),
+      currentEntry(date).catch(error => {
+        driveError = error
+        return null
+      }),
+    ])
     assertCurrent()
-    if (meta && head?.fileId === meta.id && head.version && isAtLeast(head.version, version)) return { status: 'synced' }
-  } catch (error) { return { status: 'failed', error: failure(error).error } }
+    if (driveError && (driveError instanceof TokenExpiredError || (driveError instanceof DOMException && driveError.name === 'AbortError'))) {
+      throw driveError
+    }
+    const metaId = meta?.id ?? fileId ?? null
+    if (metaId && head?.fileId === metaId && head.version && isAtLeast(head.version, version)) {
+      synced = true
+    }
+  } catch (error) {
+    if (isTransientLookupError(error)) throw error
+    return { status: 'failed', error: failure(error).error }
+  }
+  if (synced) return { status: 'synced' }
+  if (driveError) throw driveError
   const progress = settings.backfillProgress
   if (progress?.failed.includes(date)) return { status: 'failed', error: progress.reasons?.[date] ?? settings.lastSyncError }
   if (progress && !progress.finishedAt && progress.remaining?.includes(date)) return { status: 'backfilling' }

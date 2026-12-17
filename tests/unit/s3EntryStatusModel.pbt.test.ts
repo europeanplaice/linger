@@ -1,0 +1,232 @@
+import fc from 'fast-check'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { S3Error } from '../../functions/_shared/s3'
+import { pbtParams, validYmdArb } from './_helpers/pbt'
+
+const mockState = vi.hoisted(() => ({
+  settings: null as Record<string, unknown> | null,
+  driveMeta: null as { id: string; name: string; version?: string } | null,
+  driveError: null as unknown,
+  headResult: null as { etag: string; version: string | null; fileId: string | null } | null,
+  headError: null as unknown,
+  stsError: null as unknown,
+}))
+
+vi.mock('../../src/lib/accountSession', () => ({
+  accountRequest: () => ({ assertCurrent: () => {} }),
+  getAccountSnapshot: () => ({ email: 'user@example.com' }),
+}))
+
+vi.mock('../../src/lib/oauthCredentials', () => ({
+  getIdToken: () => 'mock-id-token',
+}))
+
+vi.mock('../../src/api/driveEntries', () => {
+  class DriveHttpError extends Error {
+    constructor(readonly status: number, message = `Drive HTTP ${status}`, readonly busy = false) {
+      super(message)
+      this.name = 'DriveHttpError'
+    }
+  }
+  class SaveConflictError extends Error {}
+  class TokenExpiredError extends Error {}
+  return {
+    DriveHttpError,
+    SaveConflictError,
+    TokenExpiredError,
+    apiFetch: vi.fn(async () => ({ status: 200, data: mockState.settings })),
+    checkEntryMetadata: vi.fn(async () => {
+      if (mockState.driveError) throw mockState.driveError
+      return mockState.driveMeta
+    }),
+    getEntryByDate: vi.fn(),
+    listEntries: vi.fn(),
+    resolveCurrentFolderId: vi.fn(),
+    saveEntry: vi.fn(),
+  }
+})
+
+vi.mock('../../src/api/s3Client', () => ({
+  assumeRoleWithWebIdentity: vi.fn(async () => {
+    if (mockState.stsError) throw mockState.stsError
+    return { accessKeyId: 'ak', secretAccessKey: 'sk', sessionToken: 'st', expiresAt: Date.now() + 60_000 }
+  }),
+  deleteObject: vi.fn(),
+  getObjectContent: vi.fn(),
+  headObject: vi.fn(async () => {
+    if (mockState.headError) throw mockState.headError
+    return mockState.headResult
+  }),
+  isAtLeast: (existing: string, incoming: string) => {
+    try {
+      return BigInt(existing) >= BigInt(incoming)
+    } catch {
+      return false
+    }
+  },
+  listObjectKeys: vi.fn(),
+  listObjectVersions: vi.fn(),
+  putObject: vi.fn(),
+  putObjectIfNewer: vi.fn(),
+}))
+
+import { DriveHttpError } from '../../src/api/driveEntries'
+import { getS3EntryStatus } from '../../src/api/s3Settings'
+
+const fileIdArb = fc.stringMatching(/^[a-zA-Z0-9_-]{10,20}$/)
+const versionArb = fc.integer({ min: 1, max: 500 }).map(String)
+
+const transientS3ErrorArb: fc.Arbitrary<unknown> = fc.oneof(
+  fc.constant(new TypeError('Failed to fetch')),
+  fc.constant(new DOMException('The operation timed out', 'TimeoutError')),
+  fc.constant(new S3Error(503, 'SlowDown')),
+  fc.constant(new S3Error(429, 'Throttling')),
+  fc.constant(new S3Error(500, 'InternalError')),
+  fc.constant(new S3Error(502, 'Bad Gateway')),
+)
+
+const definitiveS3ErrorArb: fc.Arbitrary<unknown> = fc.oneof(
+  fc.constant(new S3Error(403, 'AccessDenied')),
+  fc.constant(new S3Error(404, 'NoSuchBucket')),
+  fc.constant(new S3Error(400, 'InvalidIdentityToken')),
+)
+
+const transientDriveErrorArb: fc.Arbitrary<unknown> = fc.oneof(
+  fc.constant(new DriveHttpError(500, 'Drive 500')),
+  fc.constant(new DriveHttpError(503, 'Drive 503')),
+  fc.constant(new DriveHttpError(429, 'Drive 429')),
+  fc.constant(new TypeError('NetworkError')),
+  fc.constant(new DOMException('Timeout', 'TimeoutError')),
+)
+
+const recordedFailureArb = fc.constantFrom('none', 'backfillFailed', 'lastSyncError', 'backfilling')
+
+function buildSettings(date: string, recorded: string): Record<string, unknown> {
+  return {
+    enabled: true,
+    roleArn: 'arn:aws:iam::123456789012:role/linger',
+    bucket: 'linger-test-bucket',
+    region: 'us-east-1',
+    ...(recorded === 'backfillFailed' ? { backfillProgress: { total: 1, done: 1, failed: [date], reasons: { [date]: 'network' } } } : {}),
+    ...(recorded === 'backfilling' ? { backfillProgress: { total: 2, done: 1, failed: [], remaining: [date] } } : {}),
+    ...(recorded === 'lastSyncError' ? { lastSyncError: 'network', lastSyncErrorDate: date, lastSyncErrorAt: '2026-01-01T00:00:00.000Z' } : {}),
+  }
+}
+
+beforeEach(() => {
+  mockState.settings = null
+  mockState.driveMeta = null
+  mockState.driveError = null
+  mockState.headResult = null
+  mockState.headError = null
+  mockState.stsError = null
+})
+
+describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
+  it('never returns failed on transient STS or S3 lookup errors (throws so polling retries / becomes unverified)', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        validYmdArb,
+        fileIdArb,
+        versionArb,
+        fc.boolean(),
+        transientS3ErrorArb,
+        recordedFailureArb,
+        async (date, fileId, version, failAtSts, err, recorded) => {
+          mockState.settings = buildSettings(date, recorded)
+          mockState.driveMeta = { id: fileId, name: `diary-${date}.txt`, version }
+          mockState.driveError = null
+          mockState.headResult = { etag: '"e1"', version, fileId }
+          mockState.stsError = failAtSts ? err : null
+          mockState.headError = failAtSts ? null : err
+
+          await expect(getS3EntryStatus(date, version, '', fileId)).rejects.toBe(err)
+        },
+      ),
+      pbtParams(100),
+    )
+  })
+
+  it('always returns synced when S3 has matching fileId & version >= loadedVersion, even if Drive lookup misses/errors or stale error exists', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        validYmdArb,
+        fileIdArb,
+        fc.integer({ min: 1, max: 200 }),
+        fc.integer({ min: 0, max: 50 }),
+        fc.oneof(
+          fc.constant('ok' as const),
+          fc.constant('null' as const),
+          transientDriveErrorArb.map(err => ({ err })),
+        ),
+        recordedFailureArb,
+        async (date, fileId, loadedVerNum, extraVer, driveOutcome, recorded) => {
+          const loadedVersion = String(loadedVerNum)
+          const s3Version = String(loadedVerNum + extraVer)
+          mockState.settings = buildSettings(date, recorded)
+          mockState.stsError = null
+          mockState.headError = null
+          mockState.headResult = { etag: '"e1"', version: s3Version, fileId }
+          if (driveOutcome === 'ok') {
+            mockState.driveError = null
+            mockState.driveMeta = { id: fileId, name: `diary-${date}.txt`, version: loadedVersion }
+          } else if (driveOutcome === 'null') {
+            mockState.driveError = null
+            mockState.driveMeta = null
+          } else {
+            mockState.driveError = driveOutcome.err
+            mockState.driveMeta = null
+          }
+
+          await expect(getS3EntryStatus(date, loadedVersion, '', fileId)).resolves.toEqual({ status: 'synced' })
+        },
+      ),
+      pbtParams(100),
+    )
+  })
+
+  it('never returns failed when Drive metadata lookup fails transiently and S3 is absent or stale', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        validYmdArb,
+        fileIdArb,
+        versionArb,
+        transientDriveErrorArb,
+        recordedFailureArb,
+        async (date, fileId, version, driveErr, recorded) => {
+          mockState.settings = buildSettings(date, recorded)
+          mockState.stsError = null
+          mockState.headError = null
+          mockState.headResult = null
+          mockState.driveError = driveErr
+          mockState.driveMeta = null
+
+          await expect(getS3EntryStatus(date, version, '', fileId)).rejects.toBe(driveErr)
+        },
+      ),
+      pbtParams(80),
+    )
+  })
+
+  it('still reports failed on definitive S3 permission, bucket, or identity errors', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        validYmdArb,
+        fileIdArb,
+        versionArb,
+        definitiveS3ErrorArb,
+        async (date, fileId, version, err) => {
+          mockState.settings = buildSettings(date, 'none')
+          mockState.driveMeta = { id: fileId, name: `diary-${date}.txt`, version }
+          mockState.driveError = null
+          mockState.stsError = null
+          mockState.headError = err
+
+          const res = await getS3EntryStatus(date, version, '', fileId)
+          expect(res.status).toBe('failed')
+        },
+      ),
+      pbtParams(60),
+    )
+  })
+})

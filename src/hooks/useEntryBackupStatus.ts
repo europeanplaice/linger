@@ -12,6 +12,7 @@ const S3_BACKFILL_POLL_INTERVAL_MS = 8000
 export function useEntryBackupStatus(date: string, version: string | null, s3BackupEnabled?: boolean | null) {
   const currentDateRef = useLatestRef(date)
   const baseVersionRef = useLatestRef(version)
+  const fileIdRef = useRef<string | null>(null)
   const [s3Issue, setS3Issue] = useState<S3Failure>()
   const [s3Status, setS3Status] = useState<Exclude<S3EntrySyncStatus, 'disabled'> | null>(null)
   const [s3PollDirection, setS3PollDirection] = useState<'read' | 'write'>('read')
@@ -35,13 +36,16 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     setS3Status(null)
     setS3Retrying(false)
     s3AutoRetryKeyRef.current = null
+    fileIdRef.current = null
   }, [invalidate])
 
   // A save carries its start time. An open checks the current version directly.
-  const pollS3Status = useCallback((forDate: string, version: string | null, since = '', opts: { retry?: boolean; staleDetect?: boolean } = {}) => {
+  const pollS3Status = useCallback((forDate: string, version: string | null, since = '', opts: { retry?: boolean; staleDetect?: boolean; fileId?: string | null } = {}) => {
     if (s3AvailabilityRef.current === 'disabled' || s3BackupEnabledRef.current === false || !version) return
     const retry = opts.retry ?? true
     const staleDetect = opts.staleDetect ?? true
+    if (opts.fileId !== undefined) fileIdRef.current = opts.fileId
+    const targetFileId = opts.fileId ?? fileIdRef.current ?? undefined
     invalidate()
     const pollId = s3PollTokenRef.current
     setS3PollDirection(since || !staleDetect ? 'write' : 'read')
@@ -59,7 +63,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
       if (s3PollTokenRef.current !== pollId) return
       let result: S3EntryStatusResult
       try {
-        result = await getS3EntryStatus(forDate, version, since)
+        result = await getS3EntryStatus(forDate, version, since, targetFileId)
         gotRealAnswer = true
       } catch {
         result = { status: 'pending' }
@@ -117,9 +121,10 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     void attempt(0)
   }, [invalidate, s3BackupEnabledRef])
 
-  const resetS3ForVersion = useCallback((forDate: string, newVersion: string | null, since = '') => {
+  const resetS3ForVersion = useCallback((forDate: string, newVersion: string | null, since = '', newFileId?: string | null) => {
     setS3Status(null)
-    if (newVersion) pollS3Status(forDate, newVersion, since)
+    if (newFileId !== undefined) fileIdRef.current = newFileId
+    if (newVersion) pollS3Status(forDate, newVersion, since, newFileId !== undefined ? { fileId: newFileId } : undefined)
     else invalidate()
   }, [pollS3Status, invalidate])
 
