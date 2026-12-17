@@ -33,7 +33,7 @@ export type WriteReply =
   | {
       status: 'ok'; lease?: string; pending?: string; hint?: string; entries?: string[]; active?: boolean
       deletionGeneration?: number; keptDeletion?: string; generations?: Record<string, number>
-      folder?: string | null; directFinish?: boolean
+      folder?: string | null; directFinish?: boolean; writeEpoch?: number
     }
 
 export function parseCommand(value: unknown): WriteCommand | null {

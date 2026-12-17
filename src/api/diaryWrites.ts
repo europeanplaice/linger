@@ -11,8 +11,8 @@ import {
   SaveConflictError, TokenExpiredError, type SaveEntryOptions,
 } from './driveClient'
 import {
-  clearCachedFolderId, findEntryMetaDirect, getDiaryFileMetaDirect, readVerifiedEntry, rejectOnCallerAbort,
-  resolveCurrentFolderId, syncCachedFolderId, verifyFolder,
+  clearCachedFolderId, findEntryMetaDirect, getCachedFolderId, getDiaryFileMetaDirect, readVerifiedEntry,
+  rejectOnCallerAbort, resolveCurrentFolderId, syncCachedFolderId, verifyFolder,
 } from './driveFiles'
 
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files'
@@ -47,6 +47,12 @@ type Vault = ReturnType<typeof diaryCrypto>
 
 const DELETION_GENERATION_STORE = 'deletion-generation'
 const knownGenerations = new Map<string, number>()
+const knownEpochs = new Map<string, number>()
+const sameTabPendingFinishes = new Map<string, Promise<void>>()
+
+export async function flushPendingFinishes(): Promise<void> {
+  await Promise.allSettled([...sameTabPendingFinishes.values()])
+}
 
 function generationMemoryKey(entryKey: string): string {
   return `${getVaultUserId() ?? ''}:${getVaultRevision()}:${entryKey}`
@@ -106,7 +112,12 @@ export async function getEntryFileIdHint(date: string, signal?: AbortSignal): Pr
     const entryKey = await vault.entryKey(date)
     vault.assertCurrent()
     const result = await command({ action: 'hint', entryKey }, signal)
-    if (result.status === 'ok') recordDeletionGenerationForKey(entryKey, result.deletionGeneration)
+    if (result.status === 'ok') {
+      recordDeletionGenerationForKey(entryKey, result.deletionGeneration)
+      if (typeof result.writeEpoch === 'number') {
+        knownEpochs.set(generationMemoryKey(entryKey), result.writeEpoch)
+      }
+    }
     return result.status === 'ok' && result.hint ? await vault.open<string>('hint:' + entryKey, result.hint) : null
   } catch (error) {
     if (error instanceof TokenExpiredError || signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
@@ -190,21 +201,33 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
     vault.assertCurrent()
     signal?.throwIfAborted()
   }
+  let hadPending = false
   for (let i = 0; i < 3; i++) {
     check()
     const acquiredAt = Date.now()
     const {
-      lease, pending, hint, folder, directFinish, deletionGeneration = 0, keptDeletion,
+      lease, pending, hint, folder, directFinish, writeEpoch, deletionGeneration = 0, keptDeletion,
     } = await request(vault, { action: 'acquire', entryKey }, signal)
     if (!lease) throw new DriveHttpError(503, 'No write lease')
+    if (pending) hadPending = true
+    const prevEpoch = typeof writeEpoch === 'number' ? writeEpoch : undefined
     recordDeletionGenerationForKey(entryKey, deletionGeneration)
     const owner = { entryKey, lease }
     let finished = false
     let hasStaged = Boolean(pending)
+    const sealFinishPayload = async (record: Pending, result: DriveFileMeta | 'removed' | null) => {
+      const event = result === 'removed' ? { type: 'DIARY_REMOVED', date: record.date }
+        : result ? { type: 'DIARY_UPDATED', date: record.date, version: result.version } : null
+      const payload = event && await vault.seal('event', event)
+      const next = result === 'removed' ? null : await vault.seal('hint:' + entryKey, record.fileId)
+      return { payload, next }
+    }
     const lock = {
       check,
       acquiredAt,
       directFinish: directFinish === true,
+      prevEpoch,
+      hadPending,
       isStaged: () => hasStaged,
       async stage(record: Pending, keepalive = false, existingEnvelope?: string) {
         const sealed = existingEnvelope ?? await vault.seal('pending:' + entryKey, record)
@@ -214,10 +237,7 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
         check()
       },
       async finish(record: Pending, result: DriveFileMeta | 'removed' | null, kept = false) {
-        const event = result === 'removed' ? { type: 'DIARY_REMOVED', date: record.date }
-          : result ? { type: 'DIARY_UPDATED', date: record.date, version: result.version } : null
-        const payload = event && await vault.seal('event', event)
-        const next = result === 'removed' ? null : await vault.seal('hint:' + entryKey, record.fileId)
+        const { payload, next } = await sealFinishPayload(record, result)
         check()
         const reply = await request(vault, {
           ...owner, action: 'finish', hint: next, event: payload, ...(kept ? { keep: true } : {}),
@@ -231,6 +251,21 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
           )
         }
         finished = true
+      },
+      async finishAsync(record: Pending, result: DriveFileMeta | 'removed' | null) {
+        const { payload, next } = await sealFinishPayload(record, result)
+        check()
+        finished = true
+        const memKey = generationMemoryKey(entryKey)
+        const pendingFinish = request(vault, {
+          ...owner, action: 'finish', hint: next, event: payload,
+        }, undefined, true).then(
+          () => {},
+          () => command({ action: 'release', ...owner }, undefined, true).then(() => {}, () => {}),
+        ).finally(() => {
+          if (sameTabPendingFinishes.get(memKey) === pendingFinish) sameTabPendingFinishes.delete(memKey)
+        })
+        sameTabPendingFinishes.set(memKey, pendingFinish)
       },
       async release() {
         if (finished) return
@@ -359,6 +394,7 @@ export function clearFileIdPool(): void {
   pooledFileIds = null
   pendingPoolFetch?.fetch.controller.abort()
   pendingPoolFetch = null
+  knownEpochs.clear()
 }
 
 function getSessionPool(key: string): string[] | null {
@@ -482,8 +518,20 @@ async function startWrite(
 ) {
   const { trash, deletionAttempt, saveFileId, verifyFolder: forceVerify = Boolean(trash) } = options
   const key = await vault.entryKey(date)
+  const memKey = generationMemoryKey(key)
   for (let attempt = 0; ; attempt++) {
+    const pendingFinish = sameTabPendingFinishes.get(memKey)
+    if (pendingFinish) {
+      await rejectOnCallerAbort(pendingFinish, signal)
+      vault.assertCurrent()
+    }
     const shouldVerify = forceVerify || attempt > 0
+    const cachedFolder = getCachedFolderId()
+    const frozenKnownEpoch = knownEpochs.get(memKey)
+    const canSpeculate = !trash && !shouldVerify && Boolean(saveFileId) && cachedFolder !== null && frozenKnownEpoch !== undefined
+    const speculative = canSpeculate
+      ? Promise.allSettled([existing(saveFileId!, date, signal, Promise.resolve(cachedFolder))])
+      : undefined
     // Acquire the DO lease first so folder pointer reads are strictly serialized
     // with swapPointer (which refuses folder switches while any lease is active).
     const lock = await acquire(vault, key, signal, { retryTrash: trash, deletionAttempt })
@@ -492,15 +540,20 @@ async function startWrite(
       if (typeof lock.folder === 'string') {
         const folderId = lock.folder
         syncCachedFolderId(folderId)
-        const lookup = !trash && id
-          ? Promise.allSettled([existing(id, date, signal, Promise.resolve(folderId))])
-          : undefined
+        const acceptSpeculative = Boolean(speculative) && !shouldVerify && !lock.hadPending &&
+          typeof lock.prevEpoch === 'number' && lock.prevEpoch === frozenKnownEpoch &&
+          folderId === cachedFolder && (!lock.fileId || lock.fileId === saveFileId)
+        const lookup = acceptSpeculative
+          ? speculative
+          : !trash && id
+            ? Promise.allSettled([existing(id, date, signal, Promise.resolve(folderId))])
+            : undefined
         if (shouldVerify) {
           const valid = await verifyFolder(folderId, signal)
           if (!valid) throw new DriveHttpError(409, 'Diary folder is no longer available')
         }
         lock.check()
-        return { lock, folderId, lookup, verifiedFolder: shouldVerify }
+        return { lock, folderId, lookup, verifiedFolder: shouldVerify, entryKey: key }
       }
       // Folder not yet claimed on DO, or talking to an older DO without folder in acquire.
       const folder = resolveCurrentFolderId(signal, true, true)
@@ -509,7 +562,7 @@ async function startWrite(
         : undefined
       const folderId = await folder
       lock.check()
-      return { lock, folderId, lookup, verifiedFolder: true }
+      return { lock, folderId, lookup, verifiedFolder: true, entryKey: key }
     } catch (error) {
       await lock.release()
       // Invalidating a trashed folder requires an empty writer queue.
@@ -533,8 +586,34 @@ async function currentFile(date: string, hint?: string, fileId?: string, signal?
   return findEntryMetaDirect(date, signal, undefined, folderId)
 }
 
-async function begin(date: string, folderId: string, meta: DriveFileMeta | null, bytes: number, signal?: AbortSignal): Promise<Upload> {
-  const fileId = meta?.id ?? await takePooledFileId(signal)
+function buildMultipart(
+  meta: object,
+  body: string,
+  bodyMimeType = 'text/plain; charset=UTF-8',
+): { contentType: string; data: string } {
+  const metaJson = JSON.stringify(meta)
+  let boundary: string
+  do {
+    boundary = `linger_boundary_${crypto.randomUUID().replace(/-/g, '')}`
+  } while (metaJson.includes(boundary) || body.includes(boundary))
+  const data = [
+    `--${boundary}`,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    metaJson,
+    `--${boundary}`,
+    `Content-Type: ${bodyMimeType}`,
+    '',
+    body,
+    `--${boundary}--`,
+  ].join('\r\n')
+  return { contentType: `multipart/related; boundary=${boundary}`, data }
+}
+
+async function begin(
+  date: string, folderId: string, meta: DriveFileMeta | null, bytes: number, signal?: AbortSignal, existingFileId?: string,
+): Promise<Upload> {
+  const fileId = meta?.id ?? existingFileId ?? await takePooledFileId(signal)
   if (!fileId || !ID.test(fileId)) throw new DriveHttpError(502, 'Invalid Drive file ID')
   const response = await driveFetch(UPLOAD + (meta ? '/' + fileId : '') + '?uploadType=resumable&fields=' + FIELDS, {
     method: meta ? 'PATCH' : 'POST',
@@ -553,10 +632,14 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   if (entry.content.length > 500_000 || bytes > ENTRY_BYTES) throw new DriveHttpError(413, 'Entry is too large')
   const vault = diaryCrypto()
   for (let folderAttempt = 0; ; folderAttempt++) {
-    const { lock, folderId, lookup, verifiedFolder } = await startWrite(vault, date, signal, {
+    const { lock, folderId, lookup, verifiedFolder, entryKey } = await startWrite(vault, date, signal, {
       saveFileId: options.fileId,
       verifyFolder: folderAttempt > 0,
     })
+    const memKey = generationMemoryKey(entryKey)
+    const updateKnownEpoch = () => {
+      if (typeof lock.prevEpoch === 'number') knownEpochs.set(memKey, lock.prevEpoch + 1)
+    }
     try {
       const first = lookup && (await lookup)[0]
       if (first?.status === 'rejected') throw first.reason
@@ -591,8 +674,8 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       lock.check()
       const elapsedMs = Math.max(0, Date.now() - lock.acquiredAt)
       const remainingDirectBudget = WRITE_LEASE_MS - DIRECT_PATCH_SAFETY_MARGIN_MS - elapsedMs
-      const useDirectPatch = Boolean(meta) && lock.directFinish && remainingDirectBudget >= DIRECT_PATCH_MIN_TIMEOUT_MS
-      if (meta && useDirectPatch) {
+      const useDirectWrite = lock.directFinish && remainingDirectBudget >= DIRECT_PATCH_MIN_TIMEOUT_MS
+      if (meta && useDirectWrite) {
         // Existing entry with sufficient lease budget on a directFinish-capable DO:
         // direct 1-RTT media PATCH bounded strictly within the active lease window.
         const patchTimeoutMs = Math.min(DIRECT_PATCH_MAX_TIMEOUT_MS, remainingDirectBudget)
@@ -608,12 +691,45 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
           throw new DriveHttpError(404, 'Drive file or folder not found')
         }
         const result = receipt({ date, fileId: meta.id, url, bytes }, await response.json())
-        await lock.finish({ date, fileId: meta.id, url, bytes }, result)
+        updateKnownEpoch()
+        if (options.asyncFinish) await lock.finishAsync({ date, fileId: meta.id, url, bytes }, result)
+        else await lock.finish({ date, fileId: meta.id, url, bytes }, result)
         return result
       }
-      // Creates, legacy DOs, or leases near/past expiry use resumable + lock.stage()
+      let reservedFileId: string | undefined
+      if (!meta && useDirectWrite) {
+        reservedFileId = await takePooledFileId(signal)
+        if (!reservedFileId || !ID.test(reservedFileId)) throw new DriveHttpError(502, 'Invalid Drive file ID')
+        lock.check()
+        const remainingAfterId = WRITE_LEASE_MS - DIRECT_PATCH_SAFETY_MARGIN_MS - Math.max(0, Date.now() - lock.acquiredAt)
+        if (remainingAfterId >= DIRECT_PATCH_MIN_TIMEOUT_MS) {
+          const postTimeoutMs = Math.min(DIRECT_PATCH_MAX_TIMEOUT_MS, remainingAfterId)
+          const { contentType, data } = buildMultipart(
+            { id: reservedFileId, name: `diary-${date}.txt`, mimeType: 'text/plain', parents: [folderId] },
+            entry.content,
+          )
+          const multipartBytes = new TextEncoder().encode(data).byteLength
+          const url = `${UPLOAD}?uploadType=multipart&fields=${FIELDS}`
+          const response = await driveFetch(url, {
+            method: 'POST',
+            body: data,
+            headers: { 'Content-Type': contentType },
+            keepalive: Boolean(keepalive && multipartBytes <= 60_000),
+          }, { signal, retry: false, timeoutMs: postTimeoutMs, acceptStatuses: [404], errorMessage: 'Drive upload failed' })
+          if (response.status === 404) {
+            await response.body?.cancel()
+            throw new DriveHttpError(404, 'Drive file or folder not found')
+          }
+          const result = receipt({ date, fileId: reservedFileId, url, bytes }, await response.json())
+          updateKnownEpoch()
+          if (options.asyncFinish) await lock.finishAsync({ date, fileId: reservedFileId, url, bytes }, result)
+          else await lock.finish({ date, fileId: reservedFileId, url, bytes }, result)
+          return result
+        }
+      }
+      // Legacy DOs or leases near/past expiry use resumable + lock.stage()
       // to fence stale leases before sending entry bytes and renew the lease window.
-      const upload = await begin(date, folderId, meta, bytes, signal)
+      const upload = await begin(date, folderId, meta, bytes, signal, reservedFileId)
       await lock.stage(upload, keepalive)
       let result: DriveFileMeta | null
       try {
@@ -629,6 +745,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       }
       await lock.finish(upload, result)
       if (!result) throw new DriveHttpError(503, 'Upload expired without confirmation')
+      updateKnownEpoch()
       return result
     } catch (error) {
       if (!(!verifiedFolder && folderAttempt === 0 && !lock.isStaged() && error instanceof DriveHttpError && error.status === 404)) {

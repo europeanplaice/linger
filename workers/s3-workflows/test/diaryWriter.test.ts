@@ -66,7 +66,7 @@ describe('opaque diary locks', () => {
     expect(await writer.coordinate(finish, handle)).toEqual({ status: 'stale' })
     expect(await writer.coordinate({ action: 'stage', entryKey, lease: next.lease, pending: pending + 'A' }, handle)).toEqual({ status: 'stale' })
     expect(await writer.coordinate({ ...finish, lease: next.lease }, handle)).toEqual({ status: 'ok' })
-    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toEqual({ status: 'ok', hint: pending })
+    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', hint: pending })
     expect(await service.selectDiaryFolder({ ...auth, folderId: 'other' })).toBe('other')
     expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', hint: undefined })
   })
@@ -104,7 +104,7 @@ describe('opaque diary locks', () => {
       active: false,
       generations: { [entryKey]: 1 },
     })
-    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toEqual({
+    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({
       status: 'ok',
       hint: pending,
       deletionGeneration: 1,
@@ -131,7 +131,7 @@ describe('opaque diary locks', () => {
       .toEqual({ status: 'stale' })
     expect(await writer.coordinate({ action: 'finish', entryKey, lease: beforeClaim.lease, hint: pending, event: null }, handle))
       .toEqual({ status: 'ok' })
-    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toEqual({ status: 'ok', hint: pending })
+    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', hint: pending })
 
     await service.claimDiaryFolder({ ...auth, folderId: 'folder-abc' })
     const afterClaim = await writer.coordinate(acquire, handle) as { lease: string; folder?: string | null; directFinish?: boolean }
@@ -146,6 +146,27 @@ describe('opaque diary locks', () => {
     })
     expect(await writer.coordinate({ action: 'finish', entryKey, lease: afterClaim.lease, hint: pending, event: null }, handle))
       .toEqual({ status: 'stale' })
+  })
+
+  it('increments writeEpoch monotonically on every acquire and preserves it across swapPointer', async () => {
+    const { writer, handle, auth, service } = await account()
+    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', writeEpoch: 0 })
+
+    const first = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
+    expect(first.writeEpoch).toBe(0)
+    await writer.coordinate({ action: 'release', entryKey, lease: first.lease }, handle)
+
+    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', writeEpoch: 1 })
+    const second = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
+    expect(second.writeEpoch).toBe(1)
+    await writer.coordinate({ action: 'finish', entryKey, lease: second.lease, hint: pending, event: null }, handle)
+
+    const folder1 = await service.claimDiaryFolder({ ...auth, folderId: 'folder-1' })
+    expect(folder1).toBe('folder-1')
+    await service.selectDiaryFolder({ ...auth, folderId: 'folder-2' })
+
+    const third = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
+    expect(third.writeEpoch).toBe(2)
   })
 })
 

@@ -908,7 +908,7 @@ export function useDiary(
           version = remote.meta.version
         }
         try {
-          meta = await saveEntry(date, entry, { ...requestOptions, fileId, baseVersion: version, baseContent, force })
+          meta = await saveEntry(date, entry, { ...requestOptions, fileId, baseVersion: version, baseContent, force, asyncFinish: true })
         } catch (error) {
           if (!scope.active || !options?.mergeOnConflict || force || !(error instanceof SaveConflictError)) throw error
           const remote = error.remote
@@ -922,7 +922,7 @@ export function useDiary(
           }
           entry = { date, content: merged.text }
           meta = await saveEntry(date, entry, {
-            ...requestOptions, fileId: remote.meta.id, baseVersion: remote.meta.version, baseContent: remote.entry.content, force: false,
+            ...requestOptions, fileId: remote.meta.id, baseVersion: remote.meta.version, baseContent: remote.entry.content, force: false, asyncFinish: true,
           })
         }
         if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')

@@ -11,6 +11,7 @@ const PREFERENCE_WRITE_KEY = 'preferences:writer'
 const LOCK = 'lock:v3:'
 const HINT = 'hint:v3:'
 const DELETION_GENERATION = 'deletion-generation:v1:'
+const EPOCH = 'epoch:v1:'
 interface Lock { lease: string; handle: string; until: number; pending?: string }
 interface KeptDeletion { generation: number; receipt: string }
 export interface Pointers { folder?: string; preferences?: string }
@@ -383,21 +384,36 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       const key = LOCK + command.entryKey
       const hintKey = HINT + command.entryKey
       const generationKey = DELETION_GENERATION + command.entryKey
+      const epochKey = EPOCH + command.entryKey
       if (command.action === 'hint') {
-        const [hint, keep] = await Promise.all([storage.get<string>(hintKey), storage.get<KeptDeletion>(generationKey)])
-        return { status: 'ok', hint, ...(keep?.generation ? { deletionGeneration: keep.generation } : {}) }
+        const [hint, keep, epoch] = await Promise.all([
+          storage.get<string>(hintKey),
+          storage.get<KeptDeletion>(generationKey),
+          storage.get<number>(epochKey),
+        ])
+        return {
+          status: 'ok',
+          hint,
+          writeEpoch: epoch ?? 0,
+          ...(keep?.generation ? { deletionGeneration: keep.generation } : {}),
+        }
       }
       const lock = await storage.get<Lock>(key)
       if (command.action === 'acquire') {
         if (lock && lock.until > Date.now()) return { status: 'busy' }
         if (!lock && (await this.liveLocks()).size >= 32) return { status: 'busy' }
         const lease = crypto.randomUUID()
-        const [hint, keep, folder] = await Promise.all([
+        const [hint, keep, folder, epoch] = await Promise.all([
           storage.get<string>(hintKey),
           storage.get<KeptDeletion>(generationKey),
           storage.get<string>('folder'),
+          storage.get<number>(epochKey),
         ])
-        await storage.put(key, { lease, handle, until: Date.now() + WRITE_LEASE_MS, pending: lock?.pending } satisfies Lock)
+        const currentEpoch = epoch ?? 0
+        await storage.transaction(async txn => {
+          await txn.put(epochKey, currentEpoch + 1)
+          await txn.put(key, { lease, handle, until: Date.now() + WRITE_LEASE_MS, pending: lock?.pending } satisfies Lock)
+        })
         return {
           status: 'ok',
           lease,
@@ -405,6 +421,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           hint,
           folder: folder ?? null,
           directFinish: true,
+          writeEpoch: currentEpoch,
           deletionGeneration: keep?.generation,
           keptDeletion: keep?.receipt,
         }
@@ -537,7 +554,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           console.warn('S3 sync index vault reset pending marker failed')
         }
       }
-      await this.clearPrefixes(['file:', 'create:', UPLOAD_RECEIPT_PREFIX, PENDING_UPLOAD_PREFIX, LOCK, HINT, DELETION_GENERATION])
+      await this.clearPrefixes(['file:', 'create:', UPLOAD_RECEIPT_PREFIX, PENDING_UPLOAD_PREFIX, LOCK, HINT, DELETION_GENERATION, EPOCH])
       await this.ctx.storage.delete(['folder', PREFERENCE_WRITE_KEY, FILE_ID_POOL_KEY])
     })
   }

@@ -22,7 +22,7 @@ export function clearCachedFolderId(): void {
   folderCacheGeneration++
 }
 
-function getCachedFolderId(): string | null {
+export function getCachedFolderId(): string | null {
   const key = folderCacheKey()
   return cachedFolder && cachedFolder.key === key ? cachedFolder.folderId : null
 }

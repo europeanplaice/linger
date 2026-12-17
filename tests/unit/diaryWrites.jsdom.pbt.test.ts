@@ -179,6 +179,31 @@ function createFakeBackend(options: { directFinish?: boolean; includeFolderInAcq
       const ids = Array.from({ length: count }, () => `file-id-${String(nextId++).padStart(8, '0')}`)
       return json({ ids })
     }
+    if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files') && url.includes('uploadType=multipart')) {
+      const headers = new Headers(init?.headers)
+      const contentType = headers.get('Content-Type') ?? ''
+      const boundaryMatch = /boundary=([^\s;]+)/.exec(contentType)
+      const rawBody = String(init?.body ?? '')
+      if (!boundaryMatch) return new Response(null, { status: 400 })
+      const boundary = boundaryMatch[1]
+      const sections = rawBody.split(`--${boundary}`)
+      const metaPart = sections[1]?.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, '') ?? '{}'
+      const bodyPart = sections[2]?.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, '') ?? ''
+      const metaObj = JSON.parse(metaPart) as { id?: string; parents?: string[] }
+      const fileId = metaObj.id!
+      const folderId = metaObj.parents?.[0] ?? FOLDER_ID
+      if (drive && drive.id === fileId) return new Response(null, { status: 409 })
+      if (saveFault === 'failBeforePut') {
+        saveFault = 'none'
+        return new Response('unavailable', { status: 503 })
+      }
+      drive = { id: fileId, version: 1, content: bodyPart, folderId }
+      if (saveFault === 'dropAfterPut') {
+        saveFault = 'none'
+        throw new TypeError('network drop after multipart POST')
+      }
+      return json(await makeMeta(drive))
+    }
     if (url.startsWith('https://www.googleapis.com/upload/drive/v3/files') && url.includes('uploadType=media')) {
       const targetId = decodeURIComponent(new URL(url).pathname.slice('/upload/drive/v3/files/'.length))
       if (saveFault === 'failBeforePut') {
@@ -566,7 +591,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
     )
   }, 45_000)
 
-  it('uses 1-RTT direct media PATCH without stage for updates, while keeping resumable+stage for creates and idempotent retry on drop', async () => {
+  it('uses 1-RTT direct media PATCH and 1-RTT direct multipart POST without stage on directFinish DO, with idempotent retry on drop', async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.array(diaryTextArb, { minLength: 2, maxLength: 6 }),
@@ -581,11 +606,11 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
             return backend.fetchImpl(input, init)
           }))
 
-          // First save creates the file via resumable + stage.
+          // First save creates the file via 1-RTT direct multipart POST without stage.
           const firstMeta = await saveEntry(DATE, { date: DATE, content: contents[0] }, { baseVersion: null })
           expect(backend.getDrive()?.content).toBe(contents[0])
-          expect(recordedCalls.some(c => c.url.includes('uploadType=resumable'))).toBe(true)
-          expect(recordedCalls.some(c => c.url === '/api/drive/upload' && c.body.includes('"stage"'))).toBe(true)
+          expect(recordedCalls.some(c => c.url.includes('uploadType=multipart') && c.method === 'POST')).toBe(true)
+          expect(recordedCalls.some(c => c.url === '/api/drive/upload' && c.body.includes('"stage"'))).toBe(false)
 
           let baseVersion = firstMeta.version!
           let baseContent = contents[0]

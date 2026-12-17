@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""
+Z3 SMT edge-case extraction and invariant verification for Google Drive save RTT reductions.
+
+Part A: Extracts concrete edge-case counterexamples (sat) for 5 subtle interactions:
+  1. swapPointer (folder switch) x speculative GET epoch collision
+  2. Lease budget vs server-side commit lag / client clock skew
+  3. Async lock.finish failure causing single-device self-429 busy
+  4. Pending-recovery loop in acquire x knownEpoch overwrite
+  5. Uncertain directMultipartPost failure x fileId regeneration
+
+Part B: Verifies the hardened protocol invariants (unsat of safety negation).
+"""
+
+import sys
+import z3
+
+
+def assert_sat(name: str, solver: z3.Solver) -> z3.ModelRef:
+    res = solver.check()
+    if res != z3.sat:
+        raise AssertionError(f"[Part A] Expected sat for {name}, got {res}")
+    model = solver.model()
+    print(f"[SAT edge case] {name}:")
+    for decl in sorted(model.decls(), key=lambda d: d.name()):
+        print(f"  {decl.name()} = {model[decl]}")
+    return model
+
+
+def assert_unsat(name: str, solver: z3.Solver) -> None:
+    res = solver.check()
+    if res != z3.unsat:
+        model = solver.model() if res == z3.sat else None
+        raise AssertionError(f"[Part B] Expected unsat for {name}, got {res} (model={model})")
+    print(f"[UNSAT verified] {name}")
+
+
+def case1_swap_pointer_epoch_collision() -> None:
+    # Part A: swapPointer resets doEpoch to 0 and client skips folderId check ->
+    # old-folder speculative GET (knownEpoch=0) falsely matches new folder's prevEpoch=0.
+    s_sat = z3.Solver()
+    old_folder, new_folder = z3.Ints("old_folder new_folder")
+    known_epoch, epoch_before_swap, epoch_after_swap, prev_epoch = z3.Ints(
+        "known_epoch epoch_before_swap epoch_after_swap prev_epoch"
+    )
+    skip_folder_check = z3.Bool("skip_folder_check")
+
+    s_sat.add(old_folder != new_folder)
+    s_sat.add(known_epoch == 0, epoch_before_swap >= 1)
+    s_sat.add(epoch_after_swap == 0)  # Bug: swapPointer deletes/resets doEpoch
+    s_sat.add(prev_epoch == epoch_after_swap)
+    s_sat.add(skip_folder_check == True)
+    spec_accepted = z3.And(
+        prev_epoch == known_epoch,
+        z3.Or(skip_folder_check, old_folder == new_folder),
+    )
+    s_sat.add(spec_accepted)
+    assert_sat("case1_swap_pointer_epoch_collision", s_sat)
+
+    # Part B: Hardened: require old_folder == new_folder AND monotonic epoch across swapPointer
+    s_unsat = z3.Solver()
+    s_unsat.add(old_folder != new_folder)
+    s_unsat.add(known_epoch >= 0, epoch_before_swap >= known_epoch)
+    s_unsat.add(epoch_after_swap > epoch_before_swap)  # Monotonic across swapPointer
+    s_unsat.add(prev_epoch == epoch_after_swap)
+    hardened_spec_accepted = z3.And(prev_epoch == known_epoch, old_folder == new_folder)
+    s_unsat.add(hardened_spec_accepted)
+    assert_unsat("case1_monotonic_epoch_and_folder_check", s_unsat)
+
+
+def case2_lease_budget_vs_commit_lag() -> None:
+    WRITE_LEASE_MS = 60_000
+    SAFETY_MARGIN_MS = 10_000
+    MIN_TIMEOUT_MS = 5_000
+    MAX_TIMEOUT_MS = 20_000
+
+    # Part A: remainingDirectBudget >= 5000 allows direct write, yet serverCommitLag + clockSkew
+    # pushes tCommit >= leaseUntil (late commit after lease expiry).
+    s_sat = z3.Solver()
+    acquired_at = z3.Int("acquired_at")
+    elapsed_ms, clock_skew_ms, server_commit_lag_ms = z3.Ints(
+        "elapsed_ms clock_skew_ms server_commit_lag_ms"
+    )
+    remaining_budget = WRITE_LEASE_MS - SAFETY_MARGIN_MS - elapsed_ms
+    patch_timeout = z3.If(remaining_budget < MAX_TIMEOUT_MS, remaining_budget, MAX_TIMEOUT_MS)
+    lease_until = acquired_at + WRITE_LEASE_MS
+    t_commit = acquired_at + elapsed_ms + patch_timeout + clock_skew_ms + server_commit_lag_ms
+
+    s_sat.add(acquired_at == 0)
+    s_sat.add(elapsed_ms >= 0, clock_skew_ms >= 0, server_commit_lag_ms >= 0)
+    s_sat.add(remaining_budget >= MIN_TIMEOUT_MS)
+    s_sat.add(clock_skew_ms <= 2_000, server_commit_lag_ms <= 15_000)
+    s_sat.add(t_commit >= lease_until)
+    assert_sat("case2_lease_budget_exceeded_by_commit_lag", s_sat)
+
+    # Part B: Under bounded skew + server commit lag < SAFETY_MARGIN_MS, tCommit < leaseUntil
+    s_unsat = z3.Solver()
+    s_unsat.add(acquired_at == 0)
+    s_unsat.add(elapsed_ms >= 0, clock_skew_ms >= 0, server_commit_lag_ms >= 0)
+    s_unsat.add(remaining_budget >= MIN_TIMEOUT_MS)
+    s_unsat.add(clock_skew_ms + server_commit_lag_ms < SAFETY_MARGIN_MS)
+    s_unsat.add(t_commit >= lease_until)
+    assert_unsat("case2_bounded_lag_within_safety_margin", s_unsat)
+
+
+def case3_async_finish_failure_self_busy() -> None:
+    # Part A: Save 1 async finish fails transiently -> leaseActive remains True ->
+    # same-tab Save 2 awaits finish settle and calls acquire -> 429 busy on single device.
+    s_sat = z3.Solver()
+    finish_succeeded = z3.Bool("finish_succeeded")
+    lease_active_after_finish = z3.Bool("lease_active_after_finish")
+    other_device_active = z3.Bool("other_device_active")
+    self_busy = z3.Bool("self_busy")
+
+    s_sat.add(other_device_active == False)
+    s_sat.add(finish_succeeded == False)
+    s_sat.add(lease_active_after_finish == z3.Not(finish_succeeded))
+    s_sat.add(self_busy == lease_active_after_finish)
+    s_sat.add(self_busy == True)
+    assert_sat("case3_async_finish_failure_causes_self_429_busy", s_sat)
+
+    # Part B: Hardened: on failed async finish, fall back to release() or reuse same-tab lease
+    s_unsat = z3.Solver()
+    release_succeeded = z3.Bool("release_succeeded")
+    reuse_same_tab_lease = z3.Bool("reuse_same_tab_lease")
+    s_unsat.add(other_device_active == False)
+    s_unsat.add(finish_succeeded == False)
+    s_unsat.add(z3.Or(release_succeeded, reuse_same_tab_lease))
+    hardened_self_busy = z3.And(
+        z3.Not(finish_succeeded),
+        z3.Not(release_succeeded),
+        z3.Not(reuse_same_tab_lease),
+    )
+    s_unsat.add(hardened_self_busy == True)
+    assert_unsat("case3_release_fallback_or_lease_reuse_avoids_self_busy", s_unsat)
+
+
+def case4_pending_recovery_known_epoch_overwrite() -> None:
+    # Part A: acquire #1 sees pending != none (at epoch0 -> bumps to epoch1), recovers pending,
+    # and if client prematurely updates knownEpoch := prevEpoch1 (= epoch0+1) before acquire #2
+    # (which sees prevEpoch2 = epoch1), it falsely accepts the pre-recovery speculative GET!
+    s_sat = z3.Solver()
+    epoch0, prev_epoch1, prev_epoch2 = z3.Ints("epoch0 prev_epoch1 prev_epoch2")
+    known_epoch_initial, known_epoch_updated = z3.Ints("known_epoch_initial known_epoch_updated")
+    pending_at_acq1 = z3.Bool("pending_at_acq1")
+    spec_get_stale = z3.Bool("spec_get_stale")
+
+    s_sat.add(epoch0 >= 0)
+    s_sat.add(known_epoch_initial == epoch0)
+    s_sat.add(pending_at_acq1 == True)
+    s_sat.add(prev_epoch1 == epoch0)
+    s_sat.add(prev_epoch2 == epoch0 + 1)
+    # Bug: client overwrites knownEpoch during recovery loop
+    s_sat.add(known_epoch_updated == prev_epoch1 + 1)
+    s_sat.add(spec_get_stale == pending_at_acq1)
+    falsely_accepted = z3.And(spec_get_stale, prev_epoch2 == known_epoch_updated)
+    s_sat.add(falsely_accepted)
+    assert_sat("case4_pending_recovery_overwrites_known_epoch", s_sat)
+
+    # Part B: Hardened: require pending == False AND compare prevEpoch == known_epoch_initial
+    s_unsat = z3.Solver()
+    s_unsat.add(epoch0 >= 0)
+    s_unsat.add(known_epoch_initial == epoch0)
+    s_unsat.add(pending_at_acq1 == True)
+    s_unsat.add(prev_epoch2 >= epoch0 + 1)
+    hardened_accepted = z3.And(z3.Not(pending_at_acq1), prev_epoch2 == known_epoch_initial)
+    s_unsat.add(hardened_accepted)
+    assert_unsat("case4_frozen_known_epoch_and_no_pending_rejects_stale_get", s_unsat)
+
+
+def case5_direct_multipart_fileid_regeneration() -> None:
+    # Part A: Uncertain directMultipartPost(fileIdA) committed on Drive, retry generates
+    # fileIdB != fileIdA without seeing fileIdA -> 2 duplicate files in Drive.
+    s_sat = z3.Solver()
+    file_id_a, file_id_b = z3.Ints("file_id_a file_id_b")
+    post_a_committed, post_b_committed = z3.Bools("post_a_committed post_b_committed")
+    reused_same_id = z3.Bool("reused_same_id")
+
+    s_sat.add(post_a_committed == True)
+    s_sat.add(reused_same_id == False)
+    s_sat.add(file_id_b != file_id_a)
+    s_sat.add(post_b_committed == True)
+    duplicate_files = z3.And(post_a_committed, post_b_committed, file_id_a != file_id_b)
+    s_sat.add(duplicate_files)
+    assert_sat("case5_multipart_retry_with_new_fileid_creates_duplicate", s_sat)
+
+    # Part B: Reusing the same pre-generated fileIdA prevents distinct duplicate IDs
+    # (Drive rejects duplicate id with 409; no second distinct file can be created).
+    s_unsat = z3.Solver()
+    s_unsat.add(post_a_committed == True)
+    s_unsat.add(reused_same_id == True)
+    s_unsat.add(z3.Implies(reused_same_id, file_id_b == file_id_a))
+    s_unsat.add(z3.And(post_a_committed, post_b_committed, file_id_a != file_id_b))
+    assert_unsat("case5_reusing_fileid_prevents_distinct_duplicate", s_unsat)
+
+
+def main() -> int:
+    case1_swap_pointer_epoch_collision()
+    case2_lease_budget_vs_commit_lag()
+    case3_async_finish_failure_self_busy()
+    case4_pending_recovery_known_epoch_overwrite()
+    case5_direct_multipart_fileid_regeneration()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

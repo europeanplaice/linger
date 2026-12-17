@@ -119,6 +119,7 @@ export interface SaveEntryOptions {
   force?: boolean
   signal?: AbortSignal
   keepalive?: boolean
+  asyncFinish?: boolean
 }
 
 function shouldRetry(status: number): boolean {
