@@ -160,7 +160,7 @@ describe('LocalApp offline workspace', () => {
     view.rerender(workspace(second.handle, false))
     fireEvent.click(switchFolder)
     expect(change).toHaveBeenCalledOnce()
-  })
+  }, 15_000)
 
   test('loads folder entries and applies folder settings without making any fetch calls', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch')

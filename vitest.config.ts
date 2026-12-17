@@ -42,6 +42,7 @@ const ISOLATED_NODE_TESTS = [
   'tests/unit/encryptedLocalStore.test.ts',
   'tests/unit/entryMutation.pbt.test.ts',
   'tests/unit/s3Backup.test.ts',
+  'tests/unit/s3EntryStatusModel.pbt.test.ts',
   'tests/unit/s3Settings.test.ts',
   'tests/unit/secureDrafts.pbt.test.ts',
   'tests/unit/secureDrafts.test.ts',
