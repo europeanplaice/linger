@@ -1,0 +1,30 @@
+; One file. Tab A caches text before Drive changes. B opens the latest version.
+(declare-const cached Int)
+(declare-const remote Int)
+(declare-const edit Int)
+(declare-const online Bool)
+(declare-const siblingLocked Bool)
+(declare-const conflict Bool)
+(declare-const recoveryOnly Bool)
+(declare-const refreshed Bool)
+(assert (distinct remote cached))
+(assert (distinct edit remote))
+; B's offline checkpoint is the only pending draft. No concurrent Drive writes here.
+(define-fun eligible () Bool (and online (not siblingLocked) (not conflict) (not recoveryOnly)))
+(define-fun seen () Int (ite refreshed remote cached))
+(define-fun lost ((observed Int)) Bool
+  (and eligible (= observed edit) (distinct remote edit)))
+(push)
+(assert (lost seen))
+(check-sat)
+(get-value (cached remote edit online siblingLocked conflict recoveryOnly refreshed))
+(pop)
+; No such loss with fresh confirmation.
+(push)
+(assert (lost remote))
+(check-sat)
+(pop)
+; A held sibling lock blocks this shortcut.
+(assert siblingLocked)
+(assert (lost seen))
+(check-sat)

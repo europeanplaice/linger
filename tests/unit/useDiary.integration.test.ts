@@ -874,6 +874,42 @@ describe('useDiary HTTP and storage integration', () => {
     expect(fetchMock.mock.calls.at(-1)?.[0]).toContain('https://www.googleapis.com/drive/v3/changes?pageToken=tok-listed')
   })
 
+  it.each([200, 503])('replays an offline revert matching a stale sibling cache (HTTP %i)', async status => {
+    // A still has v1. Drive changed to v2 before B opened the same file.
+    read.mockImplementation(async day => day === date ? json(entry(date, '1', 'old')) : json(null, 404))
+    const a = await start([meta()])
+    await act(async () => { expect((await a.result.current.getContent(date))?.entry.content).toBe('old') })
+    read.mockImplementation(async day => day === date ? json(entry(date, '2', 'new')) : json(null, 404))
+    const b = await start([meta(date, '2')])
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    try {
+      write.mockRejectedValueOnce(new TypeError('offline'))
+      await act(async () => {
+        await expect(b.result.current.save(date, 'old', '2', false, 'new', {
+          baseFileId: meta().id,
+        })).rejects.toThrow()
+      })
+      b.unmount()
+      expect(await getAllDrafts(email)).toMatchObject([{ content: 'old', baseVersion: '2', recoveryOnly: false }])
+      write.mockClear()
+      const response = deferred<Response>()
+      write.mockReturnValueOnce(response.promise)
+      online.mockReturnValue(true)
+      act(() => { window.dispatchEvent(new Event('online')) })
+      await waitFor(() => expect(write).toHaveBeenCalledWith(date, expect.objectContaining({
+        baseVersion: '2', fileId: meta().id, force: false,
+      })))
+      expect(await getAllDrafts(email)).toMatchObject([{ content: 'old', baseVersion: '2' }])
+      await act(async () => { response.resolve(json(meta(date, '3'), status)) })
+      await waitFor(() => expect(a.result.current.savingCount).toBe(0))
+      const remaining = await getAllDrafts(email)
+      if (status === 200) expect(remaining).toEqual([])
+      else expect(remaining).toMatchObject([{ content: 'old', baseVersion: '2', recoveryOnly: false }])
+    } finally {
+      online.mockRestore()
+    }
+  })
+
   it('skips replaying drafts for dates actively edited in a sibling tab', async () => {
     const otherDate = '2026-05-02'
     const remoteMeta = meta(otherDate, '1')

@@ -1070,13 +1070,8 @@ export function useDiary(
         if (!scope.active) return
         if (!latestDraft || latestDraft.conflicted || isRecoveryOnly(latestDraft) || latestDraft.content !== draft.content || latestDraft.savedAt !== draft.savedAt ||
           latestDraft.baseFileId !== draft.baseFileId || latestDraft.baseVersion !== draft.baseVersion || latestDraft.baseContent !== draft.baseContent) continue
-        const cached = cacheRef.current.get(draft.date)
-        if (cached?.content?.content === draft.content && (!draft.baseFileId || draft.baseFileId === cached.meta.id)) {
-          await queueMirrorRef.current(draft.date, false, cached.meta.id)
-          if (!scope.active) return
-          deleteDraft(draft.date, scope.email ?? undefined, draft.content, draft.savedAt).catch(() => {})
-          continue
-        }
+        // A sibling can revert to our stale cached text. Only the versioned save
+        // can confirm the submitted draft before releasing its recovery checkpoint.
         try {
           await save(draft.date, draft.content, draft.baseVersion, false, draft.baseContent, {
             baseFileId: draft.baseFileId ?? null, skipDraftCheckpoint: true, draftSavedAt: draft.savedAt, mergeOnConflict: true,
