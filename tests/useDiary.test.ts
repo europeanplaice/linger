@@ -953,7 +953,7 @@ test.describe('useDiary offline drafts — multi-draft replay', () => {
     expect(expiredCalls).toBeGreaterThan(0)
   })
 
-  test('replay deletes a draft without saving when its content already matches the cached entry', async ({ page }) => {
+  test('replay preserves a legacy draft matching stale cache when Drive has changed', async ({ page }) => {
     await loadHarness(page)
     // Start with 2026-05-01 listed and content pre-loaded
     await startHarness(page, { files: [datedFileMeta('2026-05-01', '1')] })
@@ -962,15 +962,15 @@ test.describe('useDiary offline drafts — multi-draft replay', () => {
     await page.evaluate(({ entry }) => {
       window.diaryHarness.q({ status: 200, body: entry })
       return window.diaryHarness.triggerGetContent('2026-05-01')
-    }, { entry: datedEntryResponse('2026-05-01', 'already synced') })
+    }, { entry: datedEntryResponse('2026-05-01', 'cached text') })
     await page.evaluate(() => window.diaryHarness.clearCalls())
 
-    // Seed a legacy autosaved draft with the same content (now redundant)
+    // A matching cache cannot prove a legacy draft reached Drive.
     await page.evaluate(async () => {
       localStorage.setItem('linger_autosave', 'true')
       await window.diaryHarness.seedDrafts([{
         date: '2026-05-01',
-        content: 'already synced',
+        content: 'cached text',
         baseVersion: '1',
         baseContent: null,
         savedAt: Date.now(),
@@ -978,12 +978,14 @@ test.describe('useDiary offline drafts — multi-draft replay', () => {
       window.diaryHarness.clearExpiredCalls()
     })
 
-    // Trigger replay
-    await page.evaluate(() => window.dispatchEvent(new Event('online')))
-    await expect.poll(() => page.evaluate(() => window.diaryHarness.getDrafts())).toEqual([])
+    await page.evaluate(entry => {
+      window.diaryHarness.q({ status: 200, body: entry })
+      window.dispatchEvent(new Event('online'))
+    }, datedEntryResponse('2026-05-01', 'changed on Drive', '2'))
 
-    // No save call should have been made
-    const calls = await page.evaluate(() => window.diaryHarness.calls())
-    expect(calls).toHaveLength(0)
+    await expect.poll(() => page.evaluate(() => window.diaryHarness.getDrafts())).toMatchObject([
+      { date: '2026-05-01', content: 'cached text', conflicted: true },
+    ])
+    expect(await page.evaluate(() => window.diaryHarness.calls())).toHaveLength(1)
   })
 })
