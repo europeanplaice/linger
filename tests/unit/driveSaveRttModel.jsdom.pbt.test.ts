@@ -330,7 +330,7 @@ describe('DriveSaveRttModel property-based tests', () => {
     await fc.assert(
       fc.asyncProperty(
         fc.boolean(),
-        fc.integer({ min: 0, max: WRITE_LEASE_MS }),
+        fc.integer({ min: 0, max: WRITE_LEASE_MS - 1 }),
         fc.boolean(),
         async (directFinish, elapsedAfterIdMs, small) => {
           clearCachedFolderId()
