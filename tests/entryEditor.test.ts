@@ -3721,7 +3721,7 @@ test.describe('EntryEditor — unsaved indicator', () => {
 
     await page.clock.fastForward(1000)
     await expect(status).toHaveAttribute('data-phase', 'local')
-    await expect(status).toHaveText('Saved on device only')
+    await expect(status).toHaveText('Draft saved (not synced)')
   })
 
   test('unsaved label disappears after saving', async ({ page }) => {
@@ -3775,7 +3775,7 @@ test.describe('EntryEditor — save button appearance', () => {
     }
 
     await page.locator('textarea.editor-textarea').fill('下書き')
-    await expect(status).toHaveText('この端末のみに保存')
+    await expect(status).toHaveText('下書き保存（未同期）')
     await expect(status.locator('.editor-save-device')).toHaveCSS('width', '19px')
     await checkSpace()
     await page.evaluate(() => window.editorHarness.blockSave())
@@ -3797,7 +3797,7 @@ test.describe('EntryEditor — save button appearance', () => {
     await renderEditor(page, { token: 'tok', autoSave: false })
     await page.locator('textarea.editor-textarea').fill('下書き')
     const status = page.locator('.editor-save-status')
-    await expect(status).toHaveText('この端末のみに保存')
+    await expect(status).toHaveText('下書き保存（未同期）')
 
     // Capture the outgoing label before its short fade finishes.
     const sizes = await status.locator('.editor-save-status-slot').evaluate(async slot => {
@@ -4354,7 +4354,7 @@ test.describe('EntryEditor — offline drafts', () => {
 
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('draft text written offline')
     await expect(page.locator('.editor-save-status')).toBeVisible()
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only')
+    await expect(page.locator('.editor-save-status')).toHaveText('Draft saved (not synced)')
     await expect(page.locator('.editor-status-line')).toHaveText('Restored edits saved only on this device (not yet in Google Drive).')
 
     await page.locator('button.btn-save').click()
@@ -4413,7 +4413,7 @@ test.describe('EntryEditor — offline drafts', () => {
     await page.evaluate(() => window.editorHarness.setOnline(false))
     await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only · Drive save is manual')
     await page.evaluate(() => window.editorHarness.setOnline(true))
-    await expect(page.locator('.editor-save-status')).toHaveText('Saved on device only')
+    await expect(page.locator('.editor-save-status')).toHaveText('Draft saved (not synced)')
     expect(await page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(0)
   })
 

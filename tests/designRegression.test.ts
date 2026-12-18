@@ -232,7 +232,7 @@ test.describe('Design regression — entry editor states', () => {
     await page.locator('textarea.editor-textarea').fill('modified')
     const saveStatus = page.locator('.editor-save-status')
     await expect(saveStatus).toBeVisible()
-    await expect(saveStatus).toHaveText('Saved on device only')
+    await expect(saveStatus).toHaveText('Draft saved (not synced)')
     await expect(saveStatus.locator('.editor-save-device')).toBeVisible()
     const localPillStyle = await saveStatus.locator('.editor-save-status-inner').evaluate(el => {
       const s = getComputedStyle(el)

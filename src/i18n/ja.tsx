@@ -397,7 +397,7 @@ export const ja: Dictionary = {
     failedToLoadHint: '接続を確認してから、もう一度読み込んでください。',
     changedElsewhere: 'この日記は別の端末で変更されています。',
     editing: '編集中',
-    savedOnDevice: 'この端末のみに保存',
+    savedOnDevice: '下書き保存（未同期）',
     savedOnDeviceHint: 'この端末のブラウザー内にのみ暗号化して保存されています。Google Drive にはまだ保存されていません。',
     savingToDrive: 'Driveに保存中…',
     savedLocally: '端末に保存済み',

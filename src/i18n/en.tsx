@@ -409,7 +409,7 @@ export const en = {
     failedToLoadHint: 'Check your connection, then try loading this entry again.',
     changedElsewhere: 'This entry changed on another device.',
     editing: 'Editing',
-    savedOnDevice: 'Saved on device only',
+    savedOnDevice: 'Draft saved (not synced)',
     savedOnDeviceHint: 'Encrypted and saved on this device only. Not saved to Google Drive yet.',
     savingToDrive: 'Saving to Drive…',
     savedLocally: 'Saved on device',
