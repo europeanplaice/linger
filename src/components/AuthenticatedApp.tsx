@@ -1,4 +1,5 @@
 import { canLeaveDiary } from '../lib/entryWrites'
+import { shouldWarnBeforeUnload } from '../lib/localFirstSave'
 import { logClientError } from '../lib/clientLog'
 import { useDiaryWriteRecovery } from '../hooks/useDiaryWriteRecovery'
 import { useState, useCallback, useEffect, useRef, useMemo, Suspense } from 'react'
@@ -575,13 +576,13 @@ export function AuthenticatedApp({
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!editorDirtyRef.current && !hasBackgroundSavesRef.current) return
+      if (!shouldWarnBeforeUnload({ hasUncommittedLocalEdits: editorDirtyRef.current, hasConflict: false })) return
       event.preventDefault()
     }
 
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [hasBackgroundSavesRef])
+  }, [])
 
   const [previousDate, setPreviousDate] = useState<string | null>(null)
 

@@ -118,6 +118,9 @@ interface SyncBadgesSlotProps {
   showS3Badge: boolean
   driveBadgeLabel: string
   driveStatus: string
+  driveBadgeStatus?: 'synced' | 'pending' | 'failed'
+  driveBadgeDirection?: 'write'
+  onDriveRetry?: () => void
   localBadgeLabel?: string
   localStatus?: string
   justSaved: boolean
@@ -137,6 +140,9 @@ export function SyncBadgesSlot({
   showS3Badge,
   driveBadgeLabel,
   driveStatus,
+  driveBadgeStatus = 'synced',
+  driveBadgeDirection,
+  onDriveRetry,
   localBadgeLabel = '',
   localStatus = '',
   justSaved,
@@ -177,9 +183,11 @@ export function SyncBadgesSlot({
           {...fade}
         >
           <SyncBadge
-            status="synced"
+            status={driveBadgeStatus}
             title={driveBadgeLabel}
             label={driveBadgeLabel}
+            onClick={driveBadgeStatus === 'failed' ? onDriveRetry : undefined}
+            direction={driveBadgeStatus === 'pending' ? driveBadgeDirection : undefined}
             justSaved={justSaved}
           >
             <DriveBadgeIcon />

@@ -307,7 +307,9 @@ describe('EntryEditor draft cleanup', () => {
     await act(async () => {
       fireEvent.blur(textbox)
     })
-    expect(onSave).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => {
+      expect(onSave).toHaveBeenCalledTimes(1)
+    })
 
     // Edit further while the save is in flight so IDB gets overwritten,
     // then revert back to the in-flight text and navigate away before 350ms.

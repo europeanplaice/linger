@@ -48,6 +48,12 @@ export function useDiaryRetry({
       wake()
       void replay().catch(() => {})
     }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        wake(0)
+        void replay().catch(() => {})
+      }
+    }
     const pending = async () => {
       const drafts = await getAllDrafts(email ?? undefined).catch(() => [])
       if (stopped) return
@@ -84,12 +90,14 @@ export function useDiaryRetry({
       else schedule()
     })
     window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
       clearTimeout(timer)
       unsubscribe()
       unsubscribeQueue()
       window.removeEventListener('online', onOnline)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [isSignedIn, email, syncQueue, replay, setQueueError, setS3QueueError])
 }

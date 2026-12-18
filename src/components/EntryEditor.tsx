@@ -23,6 +23,7 @@ import { useI18n } from '../i18n'
 import { preserveConflict } from '../lib/conflictBackup'
 import { useConflictBackup } from '../hooks/useConflictBackup'
 import { EASE_LINGER, SKELETON_DELAY_MS, preventFocusSteal, SpinnerIcon, SyncBadgesSlot, SaveActionSlot, SaveStatusSlot } from './EntrySaveStatus'
+import { resolveDriveSyncBadgeState } from '../lib/localFirstSave'
 import { useEntryBackupStatus } from '../hooks/useEntryBackupStatus'
 import { useSaveProgress } from '../hooks/useSaveProgress'
 import { useEvent, useLatestRef } from '../hooks/useEvent'
@@ -304,6 +305,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const saveDraftOverwrittenRef = useRef(false)
   const [draftWrite, setDraftWrite] = useState<{ date: string; content: string; state: 'pending' | 'saved' | 'failed' } | null>(null)
   const [localStatusSettled, setLocalStatusSettled] = useState<{ date: string; content: string } | null>(null)
+  const [localCommitted, setLocalCommitted] = useState<{ date: string; content: string; savedAt: number } | null>(null)
   useEffect(() => {
     const warn = () => setDraftWriteFailed(true)
     window.addEventListener(DRAFT_STORAGE_ERROR_EVENT, warn)
@@ -692,6 +694,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     clearedConflictRef.current = false
     laggingLocalBaseRef.current = false
     setKeptLocalValue(false)
+    setLocalCommitted(null)
     const driveText = entry?.entry.content ?? ''
     setText(driveText)
     setSavedTextValue(driveText)
@@ -804,6 +807,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     setDraftWriteFailed(false)
     setDraftWrite(null)
     setLocalStatusSettled(null)
+    setLocalCommitted(null)
     if (draftTimerRef.current !== null) {
       window.clearTimeout(draftTimerRef.current)
       draftTimerRef.current = null
@@ -1168,9 +1172,15 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     }
   }, [draftOwner, flushLocalDraft])
 
+  const isLocallyCommitted = Boolean(
+    !demoMode && !localMode && draftOwner &&
+    localCommitted?.date === date && localCommitted.content === text &&
+    !hasConflict && !keptLocal && !draftWriteFailed,
+  )
+
   useEffect(() => {
-    onDirtyChange((isDirty || hasConflict || keptLocal) && !editorLockUnavailable)
-  }, [isDirty, hasConflict, keptLocal, editorLockUnavailable, onDirtyChange])
+    onDirtyChange(((isDirty && !isLocallyCommitted) || hasConflict || keptLocal) && !editorLockUnavailable)
+  }, [isDirty, isLocallyCommitted, hasConflict, keptLocal, editorLockUnavailable, onDirtyChange])
 
   const displayedReauthResult = useRef<LoadedDiaryEntry | null>(null)
   useEffect(() => {
@@ -1308,6 +1318,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     setPendingOfflineSave(false)
     setAutoSavePausedValue(false)
     setRemoteUpdateAvailable(false)
+    setLocalCommitted(null)
     if (!needsReview) {
       clearedConflictRef.current = false
       laggingLocalBaseRef.current = false
@@ -1393,10 +1404,11 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     const currentFileId = fileIdRef.current
     const currentBaseVersion = baseVersionRef.current
     const currentBaseContent = baseContentRef.current
+    const canUseLocalFirstCommit = !demoMode && !localMode && Boolean(draftOwner)
     savingContentRef.current = currentText
     savingRef.current = true
     setSaving(true)
-    if (explicit) startSave()
+    if (explicit && !canUseLocalFirstCommit) startSave()
     if (explicit) {
       setStatus('')
       setAutoSavePausedValue(false)
@@ -1407,9 +1419,44 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     const run = async (): Promise<boolean> => {
       let success = false
       const dateGeneration = dateGenerationRef.current
+      let preCommittedTime: number | undefined
       try {
+        if (canUseLocalFirstCommit && draftOwner) {
+          const checkpointTime = nextDraftCheckpointTime()
+          try {
+            await putDraft({
+              owner: draftOwner,
+              date,
+              content: currentText,
+              baseFileId: currentFileId,
+              baseVersion: currentBaseVersion,
+              baseContent: currentBaseContent,
+              savedAt: checkpointTime,
+              recoveryOnly: false,
+            })
+            preCommittedTime = checkpointTime
+            if (dateGenerationRef.current === dateGeneration && textRef.current === currentText) {
+              setLocalCommitted({ date, content: currentText, savedAt: checkpointTime })
+              setDraftWrite({ date, content: currentText, state: 'saved' })
+              setDraftWriteFailed(false)
+            }
+            if (explicit) haptics.success()
+          } catch {
+            if (dateGenerationRef.current === dateGeneration) {
+              setDraftWriteFailed(true)
+              setStatus(t.entry.offlineDraftFailed)
+              if (explicit) haptics.error()
+            }
+            resolveResult({ kind: 'failed', error: new Error('Could not save local draft') })
+            return false
+          }
+        }
         const saved = await onSaveRef.current(date, currentText, currentBaseVersion, undefined, currentBaseContent, {
-          ...options, baseFileId: currentFileId, mergeOnConflict: true,
+          ...options,
+          keepalive: options?.keepalive ?? canUseLocalFirstCommit,
+          baseFileId: currentFileId,
+          mergeOnConflict: true,
+          ...(preCommittedTime !== undefined ? { skipDraftCheckpoint: true, draftSavedAt: preCommittedTime } : {}),
         })
         notifySavedShare(sharedAppend, saved)
         if (dateGenerationRef.current !== dateGeneration) {
@@ -1449,7 +1496,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           savingRef.current = false
           setSaving(false)
         }
-        if (explicit && mountedRef.current) completeSave(success)
+        if (explicit && !canUseLocalFirstCommit && mountedRef.current) completeSave(success)
       }
     }
     const pending = run().finally(() => {
@@ -1470,6 +1517,45 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
 
   const handleSaveAndNavigate = useCallback(async () => {
     const target = pendingNavDateRef.current
+    if (!demoMode && !localMode && draftOwner) {
+      const leavingDate = date
+      const latestText = textRef.current
+      const savedAtLeave = savedTextRef.current
+      const leaveBaseVersion = baseVersionRef.current
+      const leaveFileId = fileIdRef.current
+      const leaveBaseContent = baseContentRef.current
+      const checkpointTime = nextDraftCheckpointTime()
+      try {
+        await putDraft({
+          owner: draftOwner,
+          date: leavingDate,
+          content: latestText,
+          baseFileId: leaveFileId,
+          baseVersion: leaveBaseVersion,
+          baseContent: leaveBaseContent,
+          savedAt: checkpointTime,
+          recoveryOnly: false,
+        })
+      } catch {
+        setDraftWriteFailed(true)
+        if (pendingNavDateRef.current === target) onCancelNavigation()
+        return
+      }
+      if (pendingNavDateRef.current !== target) return
+      if (!saveInFlightRef.current && latestText !== savedAtLeave) {
+        const pending = save(false)
+        const resultPromise = saveInFlightResultRef.current ?? pending.then((): InFlightSaveResult => ({ kind: 'failed' }))
+        trackBackgroundSave(leavingDate, pending, {
+          resultPromise,
+          latestText,
+          savedText: savedAtLeave,
+          baseVersion: leaveBaseVersion,
+          fileId: leaveFileId,
+        })
+      }
+      onPendingNavigate()
+      return
+    }
     let ok: boolean
     do {
       ok = await save(true)
@@ -1477,7 +1563,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     if (pendingNavDateRef.current !== target) return
     if (ok) onPendingNavigate()
     else onCancelNavigation()
-  }, [save, onPendingNavigate, onCancelNavigation, pendingNavDateRef])
+  }, [demoMode, localMode, draftOwner, date, save, trackBackgroundSave, onPendingNavigate, onCancelNavigation, pendingNavDateRef, textRef, savedTextRef, baseVersionRef])
 
   const handleDiscardAndNavigate = useCallback(async () => {
     const target = pendingNavDateRef.current
@@ -2792,9 +2878,13 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     : null
   const isLocalStatusSettled = localStatusSettled?.date === date && localStatusSettled.content === text
   const hasPendingLocal = isDirty || keptLocal
+  const driveSyncFailed = isOnline && status === t.entry.saveFailed && hasPendingLocal
   const savePhase = hasConflict ? 'conflict'
+    : isLocallyCommitted && driveSyncFailed ? 'error'
+    : isLocallyCommitted && !isOnline ? 'offline'
+    : isLocallyCommitted ? 'saved'
     : saving ? 'saving'
-    : isOnline && status === t.entry.saveFailed && hasPendingLocal ? 'error'
+    : driveSyncFailed ? 'error'
     : isDirty && currentDraftState === 'failed' ? 'draft-error'
     : !isOnline && hasPendingLocal && (autoSave || pendingOfflineSave || (draftOwner !== null && currentDraftState !== null)) ? 'offline'
     : autoSave && autoSavePaused && hasPendingLocal ? 'paused'
@@ -2806,7 +2896,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const saveStatusText = savePhase === 'conflict' ? t.entry.changedElsewhere
     : savePhase === 'saving' ? (localMode ? t.localFolder.savingToFolder : demoMode ? t.common.savingEllipsis : t.entry.savingToDrive)
     : savePhase === 'offline' && currentDraftState === 'pending' ? t.entry.offlineDraftPending
-    : savePhase === 'offline' && currentDraftState === 'saved' && (autoSave || pendingOfflineSave) ? t.entry.offlineDraftSaved
+    : savePhase === 'offline' && (isLocallyCommitted || (currentDraftState === 'saved' && (autoSave || pendingOfflineSave))) ? t.entry.offlineDraftSaved
     : savePhase === 'offline' && currentDraftState === 'saved' ? t.entry.offlineDraftSavedManual
     : savePhase === 'offline' ? t.entry.saveSyncPending
     : savePhase === 'error' ? t.entry.saveFailed
@@ -2814,10 +2904,10 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     : savePhase === 'paused' ? t.entry.autoSavePaused
     : savePhase === 'local' ? t.entry.savedOnDevice
     : savePhase === 'waiting' ? t.entry.editing
-    : savePhase === 'saved' ? (localMode ? t.localFolder.savedToFolder : demoMode ? t.demo.saved : t.entry.driveStatus)
+    : savePhase === 'saved' ? (localMode ? t.localFolder.savedToFolder : demoMode ? t.demo.saved : isLocallyCommitted ? t.entry.savedLocally : t.entry.driveStatus)
     : ''
 
-  const saveStatusVisible = saveStatusText !== '' && (savePhase !== 'saved' || (demoMode && status === savedStatus))
+  const saveStatusVisible = saveStatusText !== '' && (savePhase !== 'saved' || isLocallyCommitted || (demoMode && status === savedStatus))
   const statusTone = status === t.entry.failedToRefresh
     || status === t.entry.deleteFailed
     || status === t.entry.saveFailed
@@ -2828,6 +2918,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       ? null
       : savePhase === 'error' ? 'retry'
       : savePhase === 'paused' ? 'save-now'
+      : isLocallyCommitted ? null
       : autoSave ? null : 'save'
 
   // Keep the mobile meta row visible while typing in manual-save mode (avoids
@@ -2835,7 +2926,22 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // save action, visible status (saving/error/offline/paused/conflict), or
   // offline indicator needs attention.
   const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline || status === savedStatus
-  const showDriveBadge = !demoMode && !localMode && !hasPendingLocal && !loading && !loadFailed && baseVersion !== null
+  const showDriveBadge = !demoMode && !localMode && (!hasPendingLocal || isLocallyCommitted) && !loading && !loadFailed && (baseVersion !== null || isLocallyCommitted)
+  const driveBadgeResolvedState = resolveDriveSyncBadgeState({
+    localCommitted: isLocallyCommitted,
+    driveSyncing: saving,
+    driveSynced: !hasPendingLocal && baseVersion !== null,
+    hasConflict,
+    syncFailed: driveSyncFailed,
+    isOnline,
+  })
+  const driveBadgeStatus: 'synced' | 'pending' | 'failed' =
+    driveBadgeResolvedState === 'failed' ? 'failed'
+      : driveBadgeResolvedState === 'pending' ? 'pending'
+      : 'synced'
+  const driveBadgeLabel = driveBadgeStatus === 'failed' ? t.entry.driveBadgeFailed
+    : driveBadgeStatus === 'pending' ? t.entry.driveBadgeSyncing
+    : t.entry.driveBadge
   const showLocalBadge = localMode && !hasPendingLocal && !loading && !loadFailed && baseVersion !== null
   const showS3Badge = !hasPendingLocal && !loading && !loadFailed && baseVersion !== null && Boolean(s3Status)
   const hasSyncBadges = showDriveBadge || showLocalBadge || showS3Badge
@@ -3344,8 +3450,11 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 showDriveBadge={showDriveBadge}
                 showLocalBadge={showLocalBadge}
                 showS3Badge={showS3Badge}
-                driveBadgeLabel={t.entry.driveBadge}
+                driveBadgeLabel={driveBadgeLabel}
                 driveStatus={t.entry.driveStatus}
+                driveBadgeStatus={driveBadgeStatus}
+                driveBadgeDirection={driveBadgeStatus === 'pending' ? 'write' : undefined}
+                onDriveRetry={driveBadgeStatus === 'failed' ? handleExplicitSave : undefined}
                 localBadgeLabel={t.localFolder.savedBadge}
                 localStatus={t.localFolder.savedToFolder}
                 justSaved={justSaved}

@@ -1,4 +1,5 @@
 import { matchesDeleteTarget, needsVersionCheck } from '../lib/entryWrites'
+import { shouldUseKeepaliveForSave } from '../lib/localFirstSave'
 import { ENTRY_BYTES } from './limitedResponse'
 import { getAccountSnapshot } from '../lib/accountSession'
 import { diaryCrypto } from '../lib/diaryCrypto'
@@ -692,7 +693,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
           method: 'PATCH',
           body: entry.content,
           headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
-          keepalive: Boolean(keepalive && bytes <= 60_000),
+          keepalive: shouldUseKeepaliveForSave(bytes, keepalive),
         }, { signal, retry: false, timeoutMs: patchTimeoutMs, acceptStatuses: [404], errorMessage: 'Drive upload failed' })
         if (response.status === 404) {
           await response.body?.cancel()
@@ -723,7 +724,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
             method: 'POST',
             body: data,
             headers: { 'Content-Type': contentType },
-            keepalive: Boolean(keepalive && multipartBytes <= 60_000),
+            keepalive: shouldUseKeepaliveForSave(multipartBytes, keepalive),
           }, { signal, retry: false, timeoutMs: postTimeoutMs, acceptStatuses: [404], errorMessage: 'Drive upload failed' })
           if (response.status === 404) {
             pendingCreateIds.delete(memKey)
@@ -746,7 +747,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       try {
         const response = await sessionRequest(upload, {
           method: 'PUT', body: entry.content, headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
-          keepalive: Boolean(keepalive && bytes <= 60_000),
+          keepalive: shouldUseKeepaliveForSave(bytes, keepalive),
         }, signal)
         if (!response.ok) throw new DriveHttpError(response.status, 'Drive upload failed')
         result = receipt(upload, await response.json())
