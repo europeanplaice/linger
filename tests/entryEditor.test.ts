@@ -2997,6 +2997,9 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await page.locator('button.btn-save').click()
     await expect(drive).toBeVisible()
     await expect.poll(() => page.locator('.editor-meta-drive-slot').evaluate(el => getComputedStyle(el).transform)).toBe('none')
+    await expect.poll(() => page.locator('.editor-drive-status').evaluate(el =>
+      el.getAnimations().length === 0 && getComputedStyle(el).opacity === '1'
+    )).toBe(true)
     expect(await drive.boundingBox()).toEqual(driveBefore)
     const textareaAfterSave = await textarea.boundingBox()
     expect(textareaAfterSave?.y).toBe(textareaBefore?.y)
