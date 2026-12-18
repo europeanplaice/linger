@@ -414,6 +414,7 @@ interface PendingPoolFetch {
 }
 
 const FILE_ID_POOL_SIZE = 5
+const FILE_ID_POOL_REFILL_THRESHOLD = 1
 let pooledFileIds: { key: string; ids: string[] } | null = null
 let pendingPoolFetch: { key: string; fetch: PendingPoolFetch } | null = null
 let poolGeneration = 0
@@ -502,6 +503,9 @@ async function takePooledFileId(signal?: AbortSignal): Promise<string> {
   if (existingPool) {
     const next = existingPool.shift()!
     if (existingPool.length === 0) pooledFileIds = null
+    if (existingPool.length <= FILE_ID_POOL_REFILL_THRESHOLD) {
+      void fetchPoolForKey(key).catch(() => {})
+    }
     return next
   }
   await fetchPoolForKey(key, signal)
@@ -526,7 +530,8 @@ async function takePooledFileId(signal?: AbortSignal): Promise<string> {
 export async function prefetchFileIds(signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted()
   const key = fileIdPoolKey()
-  if (getSessionPool(key)) return
+  const existingPool = getSessionPool(key)
+  if (existingPool && existingPool.length > FILE_ID_POOL_REFILL_THRESHOLD) return
   try {
     await fetchPoolForKey(key, signal)
   } catch (error) {

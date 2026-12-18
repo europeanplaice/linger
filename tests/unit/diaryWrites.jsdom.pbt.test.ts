@@ -362,6 +362,11 @@ function createFakeBackend(options: { directFinish?: boolean; includeFolderInAcq
     setDeleteDropNetwork: (drop: boolean) => {
       deleteDropNetwork = drop
     },
+    resetVaultMetadata: () => {
+      coord.hint = undefined
+      coord.lock = null
+      coord.keep = undefined
+    },
   }
 }
 
@@ -655,15 +660,21 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
     )
   }, 30_000)
 
-  it('batches generateIds via write-ahead pool and isolates pools across vault revisions', async () => {
+  it('batches generateIds via write-ahead pool with background refill and isolates pools across vault revisions', async () => {
     await fc.assert(
-      fc.asyncProperty(fc.integer({ min: 1, max: 7 }), async createCount => {
+      fc.asyncProperty(fc.integer({ min: 1, max: 11 }), async createCount => {
         clearCachedFolderId()
         clearFileIdPool()
         const backend = createFakeBackend()
         let generateIdsCalls = 0
+        const pendingIdRequests: Promise<unknown>[] = []
         vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-          if (String(input).includes('/files/generateIds')) generateIdsCalls++
+          if (String(input).includes('/files/generateIds')) {
+            generateIdsCalls++
+            const p = backend.fetchImpl(input, init)
+            pendingIdRequests.push(p)
+            return p
+          }
           return backend.fetchImpl(input, init)
         }))
 
@@ -676,9 +687,12 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
           const meta = await saveEntry(DATE, { date: DATE, content: `entry-${i}` }, { baseVersion: null })
           expect(seenIds.has(meta.id)).toBe(false)
           seenIds.add(meta.id)
+          // Allow any triggered background refill to settle before the next create.
+          if (pendingIdRequests.length > 0) await Promise.all(pendingIdRequests.splice(0))
         }
-        // Pool size is 5, so 1..5 creates need only 1 generateIds call; 6..7 need 2.
-        expect(generateIdsCalls).toBe(Math.ceil(createCount / 5))
+        // Pool size is 5 and background refill triggers at <= 1 remaining:
+        // 1..3 creates -> 1 call, 4..8 -> 2 calls, 9..11 -> 3 calls.
+        expect(generateIdsCalls).toBe(Math.floor((createCount + 1) / 5) + 1)
 
         // Rotating the vault revision must not reuse IDs from the previous session's pool.
         await unlockVaultWithKey('pbt-writes-vault-2', new Uint8Array(32).fill(99))
@@ -696,6 +710,171 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
       pbtParams(15),
     )
   }, 30_000)
+
+  it('maintains file ID uniqueness, session isolation, and failure recovery under interleaved pool ops and background refills', async () => {
+    type Op =
+      | { kind: 'prepare' }
+      | { kind: 'prefetch' }
+      | { kind: 'create'; failIds: boolean }
+      | { kind: 'clear' }
+      | { kind: 'rotateVault' }
+      | { kind: 'switchAccount' }
+
+    const opArb: fc.Arbitrary<Op> = fc.oneof(
+      fc.constant<Op>({ kind: 'prepare' }),
+      fc.constant<Op>({ kind: 'prefetch' }),
+      fc.boolean().map<Op>(failIds => ({ kind: 'create', failIds })),
+      fc.constant<Op>({ kind: 'clear' }),
+      fc.constant<Op>({ kind: 'rotateVault' }),
+      fc.constant<Op>({ kind: 'switchAccount' }),
+    )
+
+    await fc.assert(
+      fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 20 }), async ops => {
+        clearCachedFolderId()
+        clearFileIdPool()
+        let currentSession = 0
+        let vaultSeq = 10
+        let accountSeq = 0
+        let failNextIds = false
+        const usedIds = new Set<string>()
+        const sessionById = new Map<string, number>()
+        let nextSeqId = 1
+        const backend = createFakeBackend()
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input)
+          if (url.includes('/files/generateIds')) {
+            const mintedSession = currentSession
+            if (failNextIds) {
+              failNextIds = false
+              return new Response('transient error', { status: 503 })
+            }
+            const parsed = new URL(url)
+            const count = Math.max(1, Number(parsed.searchParams.get('count') ?? '1'))
+            const ids = Array.from({ length: count }, () => {
+              const id = `file-s${mintedSession}-${String(nextSeqId++).padStart(6, '0')}`
+              sessionById.set(id, mintedSession)
+              return id
+            })
+            return new Response(JSON.stringify({ ids }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          }
+          return backend.fetchImpl(input, init)
+        }))
+
+        const unhandled: unknown[] = []
+        const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+        process.on('unhandledRejection', onUnhandled)
+        try {
+          for (let i = 0; i < ops.length; i++) {
+            const op = ops[i]
+            switch (op.kind) {
+              case 'prepare':
+                await prepareEntryWrite()
+                break
+              case 'prefetch':
+                await prefetchFileIds()
+                break
+              case 'clear':
+                clearFileIdPool()
+                break
+              case 'rotateVault': {
+                currentSession++
+                vaultSeq++
+                backend.resetVaultMetadata()
+                await unlockVaultWithKey(`pbt-pool-vault-${vaultSeq}`, new Uint8Array(32).fill(vaultSeq & 0xff))
+                break
+              }
+              case 'switchAccount': {
+                currentSession++
+                accountSeq++
+                backend.resetVaultMetadata()
+                const nextOwner = `pbt-pool-${accountSeq}@example.com`
+                setActiveAccount(`email:${nextOwner}`, false, nextOwner)
+                await unlockVaultWithKey(`pbt-pool-acct-${accountSeq}`, new Uint8Array(32).fill((accountSeq + 50) & 0xff))
+                break
+              }
+              case 'create': {
+                failNextIds = op.failIds
+                backend.remoteDelete()
+                try {
+                  const meta = await saveEntry(DATE, { date: DATE, content: `op-${i}` }, { baseVersion: null })
+                  expect(usedIds.has(meta.id)).toBe(false)
+                  usedIds.add(meta.id)
+                  // IDs minted for a prior vault revision or account must never be used.
+                  expect(sessionById.get(meta.id)).toBe(currentSession)
+                } catch (err) {
+                  // Only expected when a synchronous generateIds call fails with 503.
+                  expect(err).toBeInstanceOf(DriveHttpError)
+                  failNextIds = false
+                }
+                break
+              }
+            }
+          }
+          // After flushing microtasks, a fresh prepare + create after clearing failure flag must succeed.
+          failNextIds = false
+          await Promise.resolve()
+          backend.remoteDelete()
+          await prepareEntryWrite()
+          const recovered = await saveEntry(DATE, { date: DATE, content: 'recovered' }, { baseVersion: null })
+          expect(usedIds.has(recovered.id)).toBe(false)
+          expect(sessionById.get(recovered.id)).toBe(currentSession)
+          expect(unhandled).toEqual([])
+        } finally {
+          process.off('unhandledRejection', onUnhandled)
+          setActiveAccount(`email:${OWNER}`, false, OWNER)
+          await unlockVaultWithKey('pbt-writes-vault', new Uint8Array(32).fill(13))
+        }
+      }),
+      pbtParams(20),
+    )
+  }, 30_000)
+
+  it('drops a late background refill minted before a vault rotation', async () => {
+    clearCachedFolderId()
+    clearFileIdPool()
+    const backend = createFakeBackend()
+    let releaseRefill!: () => void
+    const refillGate = new Promise<void>(resolve => { releaseRefill = resolve })
+    let batch = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/files/generateIds')) {
+        batch++
+        const mintedBatch = batch
+        if (mintedBatch === 2) await refillGate
+        const parsed = new URL(url)
+        const count = Math.max(1, Number(parsed.searchParams.get('count') ?? '1'))
+        const ids = Array.from({ length: count }, (_, idx) => `file-b${mintedBatch}-id${String(idx).padStart(6, '0')}`)
+        return new Response(JSON.stringify({ ids }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return backend.fetchImpl(input, init)
+    }))
+
+    await prepareEntryWrite()
+    // Consume 4 of 5 IDs; the 4th triggers background refill batch 2.
+    for (let i = 0; i < 4; i++) {
+      backend.remoteDelete()
+      await saveEntry(DATE, { date: DATE, content: `initial-${i}` }, { baseVersion: null })
+    }
+    expect(batch).toBe(2)
+
+    // Rotate vault while batch 2 is still in flight, then let batch 2 resolve.
+    backend.resetVaultMetadata()
+    await unlockVaultWithKey('pbt-writes-vault-late-refill', new Uint8Array(32).fill(77))
+    releaseRefill()
+    await Promise.resolve()
+
+    backend.remoteDelete()
+    const afterRotate = await saveEntry(DATE, { date: DATE, content: 'after-rotate' }, { baseVersion: null })
+    expect(afterRotate.id.startsWith('file-b3-')).toBe(true)
+  })
 
   it('keeps only small direct media PATCHes alive when keepalive is requested', async () => {
     await fc.assert(

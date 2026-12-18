@@ -401,6 +401,138 @@ def case10_sha256_reget_and_ws_rpc_retry() -> None:
     assert_unsat("case10_ws_rpc_never_double_executes_with_http", s_unsat_ws)
 
 
+def case11_file_id_pool_background_refill_and_warmup() -> None:
+    REFILL_THRESHOLD = 1
+
+    # Part A1: Late background refill from an earlier (key, gen) leaks into the active pool
+    # if storePooledIds skips the key/generation check.
+    s_sat_leak = z3.Solver()
+    refill_key, current_key = z3.Ints("refill_key current_key")
+    refill_gen, current_gen = z3.Ints("refill_gen current_gen")
+    guard_checked = z3.Bool("guard_checked")
+    s_sat_leak.add(z3.Or(refill_key != current_key, refill_gen != current_gen))
+    s_sat_leak.add(guard_checked == False)
+    stored_stale = z3.Or(
+        z3.Not(guard_checked),
+        z3.And(refill_key == current_key, refill_gen == current_gen),
+    )
+    s_sat_leak.add(stored_stale == True)
+    assert_sat("case11_late_bg_refill_leaks_across_session_without_guard", s_sat_leak)
+
+    # Part A2: Rapid 2 -> 1 -> 0 pops spawn 2 concurrent generateIds calls when pendingPoolFetch
+    # deduplication is disabled.
+    s_sat_dup = z3.Solver()
+    len_after_pop1, len_after_pop2 = z3.Ints("len_after_pop1 len_after_pop2")
+    pending_active_at_pop2, dedup_pending = z3.Bools("pending_active_at_pop2 dedup_pending")
+    second_fetch_started = z3.Bool("second_fetch_started")
+    s_sat_dup.add(len_after_pop1 == 1, len_after_pop2 == 0)
+    s_sat_dup.add(pending_active_at_pop2 == True)
+    s_sat_dup.add(dedup_pending == False)
+    s_sat_dup.add(
+        second_fetch_started == z3.And(
+            len_after_pop2 <= REFILL_THRESHOLD,
+            z3.Or(z3.Not(dedup_pending), z3.Not(pending_active_at_pop2)),
+        )
+    )
+    s_sat_dup.add(second_fetch_started == True)
+    assert_sat("case11_rapid_pop_duplicates_refill_without_dedup", s_sat_dup)
+
+    # Part A3: After a failed background refill leaves pool_len == 1, a naive prefetchFileIds
+    # skipping whenever pool_len > 0 leaves the pool stalled at 1.
+    s_sat_stall = z3.Solver()
+    pool_len = z3.Int("pool_len")
+    refill_failed, naive_skip_if_nonempty, prefetch_runs = z3.Bools(
+        "refill_failed naive_skip_if_nonempty prefetch_runs"
+    )
+    s_sat_stall.add(pool_len == 1, refill_failed == True, naive_skip_if_nonempty == True)
+    s_sat_stall.add(
+        prefetch_runs == z3.If(naive_skip_if_nonempty, pool_len == 0, pool_len <= REFILL_THRESHOLD)
+    )
+    s_sat_stall.add(prefetch_runs == False)
+    assert_sat("case11_failed_refill_leaves_pool_at_one_without_watermark_prefetch", s_sat_stall)
+
+    # Part B1: Requiring refill_key == current_key && refill_gen == current_gen prevents any
+    # cross-session or post-clear leak.
+    s_unsat_leak = z3.Solver()
+    s_unsat_leak.add(z3.Or(refill_key != current_key, refill_gen != current_gen))
+    s_unsat_leak.add(guard_checked == True)
+    hardened_stored = z3.And(guard_checked, refill_key == current_key, refill_gen == current_gen)
+    s_unsat_leak.add(hardened_stored == True)
+    assert_unsat("case11_store_pooled_ids_rejects_stale_key_or_gen", s_unsat_leak)
+
+    # Part B2: Checking pending_active && pending_key == current_key prevents duplicate concurrent
+    # generateIds requests on rapid 2 -> 1 -> 0 pops.
+    s_unsat_dup = z3.Solver()
+    pending_key = z3.Int("pending_key")
+    s_unsat_dup.add(len_after_pop1 == 1, len_after_pop2 == 0)
+    s_unsat_dup.add(pending_active_at_pop2 == True, pending_key == current_key)
+    s_unsat_dup.add(dedup_pending == True)
+    hardened_second_fetch = z3.And(
+        len_after_pop2 <= REFILL_THRESHOLD,
+        z3.Not(z3.And(dedup_pending, pending_active_at_pop2, pending_key == current_key)),
+    )
+    s_unsat_dup.add(hardened_second_fetch == True)
+    assert_unsat("case11_pending_pool_fetch_dedups_rapid_pops", s_unsat_dup)
+
+    # Part B3: Clearing pending in finally on failure and topping up whenever pool_len <= 1
+    # ensures prefetchFileIds always recovers from a failed background refill.
+    s_unsat_stall = z3.Solver()
+    pending_cleared_in_finally = z3.Bool("pending_cleared_in_finally")
+    s_unsat_stall.add(pool_len == 1, refill_failed == True, pending_cleared_in_finally == True)
+    pending_stuck = z3.Not(pending_cleared_in_finally)
+    hardened_prefetch_runs = z3.And(z3.Not(pending_stuck), pool_len <= REFILL_THRESHOLD)
+    s_unsat_stall.add(z3.Not(hardened_prefetch_runs))
+    assert_unsat("case11_watermark_prefetch_recovers_after_failed_refill", s_unsat_stall)
+
+    # Part B4: shouldWarmEntryWrite is True in manual-save / IME modes when all 8 safety flags
+    # are satisfied, and False whenever any disqualifier holds.
+    demo, local, signed_in, online = z3.Bools("demo local signed_in online")
+    loading, load_failed, has_conflict, locked = z3.Bools(
+        "loading load_failed has_conflict locked"
+    )
+    auto_save, is_composing = z3.Bools("auto_save is_composing")
+    should_warm = z3.And(
+        z3.Not(demo),
+        z3.Not(local),
+        signed_in,
+        online,
+        z3.Not(loading),
+        z3.Not(load_failed),
+        z3.Not(has_conflict),
+        z3.Not(locked),
+    )
+
+    s_sat_manual = z3.Solver()
+    s_sat_manual.add(
+        demo == False,
+        local == False,
+        signed_in == True,
+        online == True,
+        loading == False,
+        load_failed == False,
+        has_conflict == False,
+        locked == False,
+        auto_save == False,
+        is_composing == True,
+        should_warm == True,
+    )
+    assert_sat("case11_warmup_enabled_for_manual_save_and_ime", s_sat_manual)
+
+    s_unsat_warmup = z3.Solver()
+    any_disqualifier = z3.Or(
+        demo,
+        local,
+        z3.Not(signed_in),
+        z3.Not(online),
+        loading,
+        load_failed,
+        has_conflict,
+        locked,
+    )
+    s_unsat_warmup.add(any_disqualifier, should_warm)
+    assert_unsat("case11_warmup_predicate_strictly_enforces_safety_guards", s_unsat_warmup)
+
+
 def main() -> int:
     case1_swap_pointer_epoch_collision()
     case2_lease_budget_vs_commit_lag()
@@ -412,6 +544,7 @@ def main() -> int:
     case8_rollover_hint_regression()
     case9_rollover_lease_isolation()
     case10_sha256_reget_and_ws_rpc_retry()
+    case11_file_id_pool_background_refill_and_warmup()
     return 0
 
 

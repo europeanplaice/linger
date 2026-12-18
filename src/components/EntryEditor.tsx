@@ -28,6 +28,7 @@ import { useEntryBackupStatus } from '../hooks/useEntryBackupStatus'
 import { useSaveProgress } from '../hooks/useSaveProgress'
 import { useEvent, useLatestRef } from '../hooks/useEvent'
 import { isRecoveryOnly, useAutoSave, type AutoSaveSaveOptions } from '../hooks/useAutoSave'
+import { useWriteWarmup } from '../hooks/useWriteWarmup'
 import { useKeyboardInset } from '../hooks/useKeyboardInset'
 import { useFooterInset } from '../hooks/useFooterInset'
 import { useScrollEdges } from '../hooks/useScrollEdges'
@@ -2503,6 +2504,20 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     !showHistoryModalRef.current && !isComposingRef.current && !loadingRef.current && !loadFailedRef.current &&
     textRef.current !== savedTextRef.current,
   )
+  useWriteWarmup({
+    demoMode,
+    localMode,
+    isSignedIn,
+    isOnline,
+    loading,
+    loadFailed,
+    hasConflict,
+    editorLockUnavailable,
+    isDirty,
+    date,
+    getFileId: () => fileIdRef.current,
+    prepare: prepareEntryWrite,
+  })
   const flushPendingAutoSave = useAutoSave({
     enabled: autoSave && !autoSavePaused && !remoteUpdateAvailable && !showHistoryModal && !editorLockUnavailable,
     isDirty,
@@ -2511,11 +2526,6 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     savedText,
     text,
     save,
-    onPrepare: useEvent(() => {
-      if (!demoMode && isSignedIn && !loadingRef.current && !hasConflictRef.current) {
-        void prepareEntryWrite(fileIdRef.current ?? undefined, undefined, date).catch(() => {})
-      }
-    }),
     canSave: canAutoSave,
   })
 
