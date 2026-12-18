@@ -204,4 +204,34 @@ describe('EntrySaveStatus transitions', () => {
     expect(enteringSlot?.textContent).toBe('Saved on device')
     expect(enteringSlot?.classList.contains('editor-save-status-slot--local')).toBe(true)
   })
+
+  it('animates S3 badge exit via inner AnimatePresence when Drive badge stays mounted', async () => {
+    const props = {
+      showDriveBadge: true,
+      showLocalBadge: false,
+      showS3Badge: true,
+      driveBadgeLabel: 'Saved to Google Drive',
+      driveStatus: '',
+      driveBadgeStatus: 'synced' as const,
+      justSaved: false,
+      s3Status: 'synced' as const,
+      s3BadgeLabel: 'Backed up to S3',
+      s3Retryable: false,
+      s3Retrying: false,
+      s3PollDirection: 'read' as const,
+      onS3Retry: vi.fn(),
+      reducedMotion: true,
+      syncEnterDelay: 0,
+    }
+
+    const { container, rerender } = render(<SyncBadgesSlot {...props} />)
+    expect(container.querySelector('.editor-meta-s3-slot')).not.toBeNull()
+
+    rerender(<SyncBadgesSlot {...props} showS3Badge={false} s3Status={null} />)
+
+    // Inner AnimatePresence keeps the exiting S3 slot briefly while fading out, then unmounts it.
+    expect(container.querySelector('.editor-meta-s3-slot')).not.toBeNull()
+    await waitFor(() => expect(container.querySelector('.editor-meta-s3-slot')).toBeNull())
+    expect(container.querySelector('.editor-meta-drive-slot')).not.toBeNull()
+  })
 })

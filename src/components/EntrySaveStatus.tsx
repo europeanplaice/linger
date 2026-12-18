@@ -212,91 +212,93 @@ export function SyncBadgesSlot({
       data-exiting={!isPresent ? '' : undefined}
       aria-hidden={!isPresent || undefined}
     >
-      {showDriveBadge && (
-        <motion.span
-          key="drive"
-          className="editor-meta-drive-slot"
-          {...fade}
-        >
-          <SyncBadge
-            status={driveBadgeStatus}
-            title={driveBadgeLabel}
-            label={driveBadgeLabel}
-            onClick={driveBadgeStatus === 'failed' ? onDriveRetry : undefined}
-            direction={driveBadgeStatus === 'pending' ? driveBadgeDirection : undefined}
-            justSaved={justSaved}
-            reducedMotion={reducedMotion}
+      <AnimatePresence>
+        {showDriveBadge && (
+          <motion.span
+            key="drive"
+            className="editor-meta-drive-slot"
+            {...fade}
           >
-            <DriveBadgeIcon />
-          </SyncBadge>
-          <AnimatePresence initial={false}>
-            {driveBadgeStatus === 'synced' && driveStatus && (
-              <motion.span
-                key="drive-status"
-                className="editor-drive-status"
-                aria-hidden="true"
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
-                animate={reducedMotion ? { opacity: 1 } : { opacity: 1, width: 'auto' }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
-                transition={{ duration: reducedMotion ? 0.06 : 0.18, ease: EASE_LINGER }}
-              >
-                {driveStatus}
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </motion.span>
-      )}
-      {showLocalBadge && (
-        <motion.span
-          key="local"
-          className="editor-meta-drive-slot"
-          {...fade}
-        >
-          <SyncBadge
-            status="synced"
-            title={localBadgeLabel}
-            label={localBadgeLabel}
-            justSaved={justSaved}
-            reducedMotion={reducedMotion}
+            <SyncBadge
+              status={driveBadgeStatus}
+              title={driveBadgeLabel}
+              label={driveBadgeLabel}
+              onClick={driveBadgeStatus === 'failed' ? onDriveRetry : undefined}
+              direction={driveBadgeStatus === 'pending' ? driveBadgeDirection : undefined}
+              justSaved={justSaved}
+              reducedMotion={reducedMotion}
+            >
+              <DriveBadgeIcon />
+            </SyncBadge>
+            <AnimatePresence initial={false}>
+              {driveBadgeStatus === 'synced' && driveStatus && (
+                <motion.span
+                  key="drive-status"
+                  className="editor-drive-status"
+                  aria-hidden="true"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
+                  animate={reducedMotion ? { opacity: 1 } : { opacity: 1, width: 'auto' }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
+                  transition={{ duration: reducedMotion ? 0.06 : 0.18, ease: EASE_LINGER }}
+                >
+                  {driveStatus}
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </motion.span>
+        )}
+        {showLocalBadge && (
+          <motion.span
+            key="local"
+            className="editor-meta-drive-slot"
+            {...fade}
           >
-            <Folder size={17} strokeWidth={1.9} aria-hidden="true" />
-          </SyncBadge>
-          <AnimatePresence initial={false}>
-            {localStatus && (
-              <motion.span
-                key="local-status"
-                className="editor-drive-status"
-                aria-hidden="true"
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
-                animate={reducedMotion ? { opacity: 1 } : { opacity: 1, width: 'auto' }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
-                transition={{ duration: reducedMotion ? 0.06 : 0.18, ease: EASE_LINGER }}
-              >
-                {localStatus}
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </motion.span>
-      )}
-      {showS3Badge && s3Status && (
-        <motion.span
-          key="s3"
-          className="editor-meta-s3-slot"
-          {...fade}
-        >
-          <SyncBadge
-            status={s3Status}
-            title={s3BadgeLabel}
-            label={s3BadgeLabel}
-            onClick={s3Retryable && !s3Retrying ? onS3Retry : undefined}
-            busy={s3Retrying}
-            direction={s3Status === 'backfilling' ? 'write' : s3Status === 'pending' ? s3PollDirection : undefined}
-            reducedMotion={reducedMotion}
+            <SyncBadge
+              status="synced"
+              title={localBadgeLabel}
+              label={localBadgeLabel}
+              justSaved={justSaved}
+              reducedMotion={reducedMotion}
+            >
+              <Folder size={17} strokeWidth={1.9} aria-hidden="true" />
+            </SyncBadge>
+            <AnimatePresence initial={false}>
+              {localStatus && (
+                <motion.span
+                  key="local-status"
+                  className="editor-drive-status"
+                  aria-hidden="true"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
+                  animate={reducedMotion ? { opacity: 1 } : { opacity: 1, width: 'auto' }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
+                  transition={{ duration: reducedMotion ? 0.06 : 0.18, ease: EASE_LINGER }}
+                >
+                  {localStatus}
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </motion.span>
+        )}
+        {showS3Badge && s3Status && (
+          <motion.span
+            key="s3"
+            className="editor-meta-s3-slot"
+            {...fade}
           >
-            <S3BadgeIcon />
-          </SyncBadge>
-        </motion.span>
-      )}
+            <SyncBadge
+              status={s3Status}
+              title={s3BadgeLabel}
+              label={s3BadgeLabel}
+              onClick={s3Retryable && !s3Retrying ? onS3Retry : undefined}
+              busy={s3Retrying}
+              direction={s3Status === 'backfilling' ? 'write' : s3Status === 'pending' ? s3PollDirection : undefined}
+              reducedMotion={reducedMotion}
+            >
+              <S3BadgeIcon />
+            </SyncBadge>
+          </motion.span>
+        )}
+      </AnimatePresence>
     </div>
   )
 }
