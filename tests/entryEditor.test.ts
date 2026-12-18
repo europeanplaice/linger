@@ -3775,7 +3775,7 @@ test.describe('EntryEditor — save button appearance', () => {
     }
 
     await page.locator('textarea.editor-textarea').fill('下書き')
-    await expect(status).toHaveText('下書き保存（未同期）')
+    await expect(status).toHaveText('下書き保存済（未同期）')
     await expect(status.locator('.editor-save-device')).toHaveCSS('width', '19px')
     await checkSpace()
     await page.evaluate(() => window.editorHarness.blockSave())
@@ -3797,7 +3797,7 @@ test.describe('EntryEditor — save button appearance', () => {
     await renderEditor(page, { token: 'tok', autoSave: false })
     await page.locator('textarea.editor-textarea').fill('下書き')
     const status = page.locator('.editor-save-status')
-    await expect(status).toHaveText('下書き保存（未同期）')
+    await expect(status).toHaveText('下書き保存済（未同期）')
 
     // Capture the outgoing label before its short fade finishes.
     const sizes = await status.locator('.editor-save-status-slot').evaluate(async slot => {
