@@ -261,7 +261,21 @@ export function SyncBadgesSlot({
           >
             <Folder size={17} strokeWidth={1.9} aria-hidden="true" />
           </SyncBadge>
-          <span className="editor-drive-status" aria-hidden="true">{localStatus}</span>
+          <AnimatePresence initial={false}>
+            {localStatus && (
+              <motion.span
+                key="local-status"
+                className="editor-drive-status"
+                aria-hidden="true"
+                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
+                animate={reducedMotion ? { opacity: 1 } : { opacity: 1, width: 'auto' }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, width: 0 }}
+                transition={{ duration: reducedMotion ? 0.06 : 0.18, ease: EASE_LINGER }}
+              >
+                {localStatus}
+              </motion.span>
+            )}
+          </AnimatePresence>
         </motion.span>
       )}
       {showS3Badge && s3Status && (

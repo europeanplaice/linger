@@ -261,6 +261,7 @@ function EntrySlidePane({
 }
 
 const SAVED_STATUS_VISIBLE_MS = 1600
+const SYNCED_LABEL_VISIBLE_MS = 2500
 const SAVED_STATUS_EXIT_MS = 220
 
 
@@ -336,6 +337,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // Briefly true right after a save completes so the Drive badge plays a single
   // confirmation pulse rather than popping in flatly (off on plain entry loads).
   const [justSaved, setJustSaved] = useState(false)
+  const [syncedLabelVisible, setSyncedLabelVisible] = useState(true)
+  const [syncedLabelTrigger, setSyncedLabelTrigger] = useState(0)
   const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [pathCopied, setPathCopied] = useState(false)
   const pathCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -366,6 +369,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   }, [localFilePath])
   const triggerJustSaved = useCallback(() => {
     setJustSaved(true)
+    setSyncedLabelVisible(true)
+    setSyncedLabelTrigger(n => n + 1)
     if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current)
     justSavedTimerRef.current = setTimeout(() => {
       justSavedTimerRef.current = null
@@ -2944,6 +2949,19 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const showLocalBadge = localMode && !hasPendingLocal && !loading && !loadFailed && baseVersion !== null
   const showS3Badge = !hasPendingLocal && !loading && !loadFailed && baseVersion !== null && Boolean(s3Status)
   const hasSyncBadges = showDriveBadge || showLocalBadge || showS3Badge
+  const showSyncedBadge = (showDriveBadge && driveBadgeStatus === 'synced') || showLocalBadge
+
+  useEffect(() => {
+    if (!showSyncedBadge) {
+      setSyncedLabelVisible(false)
+      return
+    }
+    setSyncedLabelVisible(true)
+    const timer = window.setTimeout(() => {
+      setSyncedLabelVisible(false)
+    }, SYNCED_LABEL_VISIBLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [showSyncedBadge, date, syncedLabelTrigger])
   const statusEnterDelay = reducedMotion
     ? 0
     : savePhase === 'saving'
@@ -3451,12 +3469,12 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 showLocalBadge={showLocalBadge}
                 showS3Badge={showS3Badge}
                 driveBadgeLabel={driveBadgeLabel}
-                driveStatus={driveBadgeStatus === 'synced' ? t.entry.driveStatus : ''}
+                driveStatus={driveBadgeStatus === 'synced' && syncedLabelVisible ? t.entry.driveStatus : ''}
                 driveBadgeStatus={driveBadgeStatus}
                 driveBadgeDirection={driveBadgeStatus === 'pending' ? 'write' : undefined}
                 onDriveRetry={driveBadgeStatus === 'failed' ? handleExplicitSave : undefined}
                 localBadgeLabel={t.localFolder.savedBadge}
-                localStatus={t.localFolder.savedToFolder}
+                localStatus={syncedLabelVisible ? t.localFolder.savedToFolder : ''}
                 justSaved={justSaved}
                 s3Status={s3Status}
                 s3BadgeLabel={s3BadgeLabel}

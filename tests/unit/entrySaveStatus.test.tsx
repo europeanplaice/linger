@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { AnimatePresence } from 'motion/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SaveActionSlot, SaveStatusSlot, SyncBadgesSlot } from '../../src/components/EntrySaveStatus'
@@ -8,7 +8,7 @@ afterEach(() => {
 })
 
 describe('EntrySaveStatus transitions', () => {
-  it('transitions SyncBadgesSlot from pending write to synced with Drive status label', () => {
+  it('transitions SyncBadgesSlot from pending write to synced with Drive status label', async () => {
     const baseProps = {
       showDriveBadge: true,
       showLocalBadge: false,
@@ -47,6 +47,20 @@ describe('EntrySaveStatus transitions', () => {
     expect(container.querySelector('.editor-meta-badge-status--synced')).not.toBeNull()
     expect(container.querySelectorAll('.editor-meta-badge-status-svg')).toHaveLength(1)
     expect(container.querySelector('.editor-drive-status')?.textContent).toBe('Saved to Drive')
+
+    rerender(
+      <SyncBadgesSlot
+        {...baseProps}
+        driveBadgeLabel="Saved to Google Drive"
+        driveStatus=""
+        driveBadgeStatus="synced"
+        driveBadgeDirection={undefined}
+        justSaved={false}
+      />,
+    )
+
+    await waitFor(() => expect(container.querySelector('.editor-drive-status')).toBeNull())
+    expect(container.querySelector('.editor-meta-badge-status--synced')).not.toBeNull()
   })
 
   it('transitions SaveStatusSlot within offline phase when draft becomes saved', () => {

@@ -4782,7 +4782,7 @@ button.editor-save-status-inner {
   height: 6px;
   display: block;
 }
-.editor-meta-sync .editor-meta-drive-slot {
+.editor-meta-sync .editor-meta-drive-slot:has(.editor-drive-status) {
   width: auto;
   gap: 0.3rem;
   color: var(--deployment-success);
@@ -6651,7 +6651,7 @@ dialog.history-dialog::backdrop {
   }
   /* Anchor Drive to the first row's trailing edge, even while a second
      row of memories appears or the saved label is hidden. */
-  .editor-meta-sync .editor-meta-drive-slot {
+  .editor-meta-sync .editor-meta-drive-slot:has(.editor-drive-status) {
     flex-direction: row-reverse;
     padding: 0 0.12rem 0 0.35rem;
     gap: 0.2rem;
@@ -6667,7 +6667,7 @@ dialog.history-dialog::backdrop {
     .editor-drive-status {
       display: none;
     }
-    .editor-meta-sync .editor-meta-drive-slot {
+    .editor-meta-sync .editor-meta-drive-slot:has(.editor-drive-status) {
       width: 28px;
       padding: 0;
       background: transparent;
