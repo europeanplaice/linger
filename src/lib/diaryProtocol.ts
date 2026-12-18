@@ -8,6 +8,7 @@ export const SEALED = /^v1\.[\w-]{16}\.[\w-]{22,12288}$/
 export const ENTRY_KEY = /^[\w-]{43}$/
 export const WRITE_LEASE_MS = 60_000
 export const MAX_WS_CLIENT_MESSAGE_BYTES = 512
+export const MAX_WS_WRITE_RPC_BYTES = 16_384
 export const BULK_ID_RE = /^[0-9a-f-]{36}$/
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/
 
@@ -24,6 +25,7 @@ export type WriteCommand =
   | ({ entryKey: string; lease: string } & (
       | { action: 'stage'; pending: string }
       | { action: 'finish'; hint: string | null; event: string | null; keep?: true }
+      | { action: 'rollover'; hint: string | null; event: string | null }
       | { action: 'release' }
     ))
 
@@ -33,8 +35,14 @@ export type WriteReply =
   | {
       status: 'ok'; lease?: string; pending?: string; hint?: string; entries?: string[]; active?: boolean
       deletionGeneration?: number; keptDeletion?: string; generations?: Record<string, number>
-      folder?: string | null; directFinish?: boolean; writeEpoch?: number
+      folder?: string | null; directFinish?: boolean; rollover?: boolean; writeEpoch?: number
     }
+
+export type DiarySocketWriteRpc = {
+  type: 'WRITE_CMD'
+  id: string
+  command: WriteCommand
+}
 
 export function parseCommand(value: unknown): WriteCommand | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -57,7 +65,29 @@ export function parseCommand(value: unknown): WriteCommand | null {
     if (size === 5 && keep === undefined) return { action, entryKey, lease, hint, event }
     if (size === 6 && keep === true && hint && event) return { action, entryKey, lease, hint, event, keep }
   }
+  if (action === 'rollover' && size === 5
+    && (hint === null || (typeof hint === 'string' && SEALED.test(hint)))
+    && (event === null || (typeof event === 'string' && event.length <= 512 && SEALED.test(event)))) {
+    return { action, entryKey, lease, hint, event }
+  }
   return null
+}
+
+export function parseSocketWriteRpc(raw: string): DiarySocketWriteRpc | null {
+  if (!raw || raw.length > MAX_WS_WRITE_RPC_BYTES) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+  const msg = parsed as Record<string, unknown>
+  if (Object.keys(msg).length !== 3 || msg.type !== 'WRITE_CMD') return null
+  if (typeof msg.id !== 'string' || !UUID.test(msg.id)) return null
+  const command = parseCommand(msg.command)
+  if (!command) return null
+  return { type: 'WRITE_CMD', id: msg.id, command }
 }
 
 function isValidSharing(value: unknown): value is DiaryFolderSharing {

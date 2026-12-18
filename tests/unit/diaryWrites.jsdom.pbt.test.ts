@@ -410,7 +410,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
     setActiveAccount(null)
   })
 
-  it('skips only the body read for a byte-identical base and still checks the version before writing', async () => {
+  it('skips both body read and redundant re-GET for a byte-identical local SHA-256 base', async () => {
     await fc.assert(fc.asyncProperty(diaryTextArb, fc.boolean(), async (text, changed) => {
       const baseContent = '日記:' + text
       clearCachedFolderId()
@@ -431,7 +431,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
       }
       const urls = fetch.mock.calls.map(([url]) => String(url))
       expect(urls.filter(url => url.includes('alt=media'))).toHaveLength(changed ? 1 : 0)
-      expect(urls.filter(url => url.includes('/files/' + fileId + '?fields='))).toHaveLength(changed ? 1 : 2)
+      expect(urls.filter(url => url.includes('/files/' + fileId + '?fields='))).toHaveLength(1)
     }), pbtParams())
   })
 

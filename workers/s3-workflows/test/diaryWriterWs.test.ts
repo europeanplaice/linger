@@ -268,4 +268,53 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
     late.close(1000)
     ws2.close(1000)
   })
+
+  it('executes WRITE_CMD RPCs over WebSocket and returns stale when the session is revoked', async () => {
+    const workflowEnv = env as unknown as WorkflowEnv
+    const key = vaultKey()
+    await createTestSession('session-rpc', testSession('account-ws-rpc', { vault_key: key, google_sub: 'sub-ws-rpc' }), workflowEnv)
+    const service = makeService(workflowEnv)
+    const stub = workflowEnv.DIARY_WRITER.getByName('account-ws-rpc')
+
+    const ticket = await service.issueWsTicket({
+      sessionId: 'session-rpc',
+      accountKey: 'account-ws-rpc',
+      vaultKey: key,
+      accessToken: 'token-rpc',
+      expiresAt: Date.now() + 60_000,
+    })
+    const res = await stub.fetch(await internalUpgrade(ticket, 'session-rpc'))
+    const ws = res.webSocket!
+    const replies = new Map<string, Record<string, unknown>>()
+    ws.addEventListener('message', e => {
+      if (typeof e.data !== 'string') return
+      const msg = JSON.parse(e.data) as { type?: string; id?: string; reply?: Record<string, unknown> }
+      if (msg.type === 'WRITE_REPLY' && msg.id && msg.reply) replies.set(msg.id, msg.reply)
+    })
+    ws.accept()
+
+    const sendRpc = async (command: Record<string, unknown>) => {
+      const id = crypto.randomUUID()
+      ws.send(JSON.stringify({ type: 'WRITE_CMD', id, command }))
+      await vi.waitFor(() => expect(replies.has(id)).toBe(true))
+      return replies.get(id)!
+    }
+
+    const entryKey = 'r'.repeat(43)
+    const hint = 'v1.' + 'A'.repeat(16) + '.' + '1'.repeat(24)
+    const acq = await sendRpc({ action: 'acquire', entryKey })
+    expect(acq.status).toBe('ok')
+    expect(acq.rollover).toBe(true)
+    expect(typeof acq.lease).toBe('string')
+
+    const roll = await sendRpc({ action: 'rollover', entryKey, lease: acq.lease, hint, event: null })
+    expect(roll.status).toBe('ok')
+    expect(roll.hint).toBe(hint)
+    expect(roll.lease).not.toBe(acq.lease)
+
+    await revokeD1Session('session-rpc', workflowEnv)
+    const stale = await sendRpc({ action: 'hint', entryKey })
+    expect(stale).toEqual({ status: 'stale' })
+    ws.close(1000)
+  })
 })

@@ -14,6 +14,7 @@ import { SaveConflictError } from '../../src/api/driveClient'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { diaryCrypto } from '../../src/lib/diaryCrypto'
 import { WRITE_LEASE_MS, type WriteCommand } from '../../src/lib/diaryProtocol'
+import { handleDiaryWriteSocketReply, registerDiaryWriteSocket } from '../../src/lib/diarySocketRpc'
 import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 import { clearVaultKey, getVaultInternalUserId, unlockVaultWithKey, vaultKeyHeader } from '../../src/lib/passkeyVault'
 import { driveChecksum } from '../helpers/driveChecksum'
@@ -32,8 +33,8 @@ interface RemoteDriveFile {
   trashed: boolean
 }
 
-function createRttFakeBackend(options: { directFinish?: boolean } = {}) {
-  const { directFinish = true } = options
+function createRttFakeBackend(options: { directFinish?: boolean; rollover?: boolean } = {}) {
+  const { directFinish = true, rollover = true } = options
   let drive: RemoteDriveFile | null = null
   let folderId = FOLDER_1
   let lock: { lease: string; until: number; pending?: string } | null = null
@@ -47,6 +48,7 @@ function createRttFakeBackend(options: { directFinish?: boolean } = {}) {
   let onBeforeAcquire: (() => void) | null = null
   let finishDelayGate: Promise<void> | null = null
   let failNextFinish = false
+  let trashCurrentFolderOnce = false
 
   const makeMeta = async (file: RemoteDriveFile) => ({
     id: file.id,
@@ -80,6 +82,41 @@ function createRttFakeBackend(options: { directFinish?: boolean } = {}) {
         const lockActive = Boolean(lock && (lock.pending || lock.until > now))
         return json({ status: 'ok', hint, ...(lockActive ? {} : { writeEpoch: epoch }) })
       }
+      if (cmd.action === 'rollover') {
+        onBeforeAcquire?.()
+        if (lock && lock.lease === cmd.lease && !lock.pending) {
+          const canApplyPrev = lock.until > now
+          if (canApplyPrev) hint = cmd.hint ?? undefined
+          const prevEpoch = epoch
+          epoch += 1
+          const lease = crypto.randomUUID()
+          lock = { lease, until: now + WRITE_LEASE_MS }
+          return json({
+            status: 'ok',
+            lease,
+            hint,
+            folder: await sealFolder(folderId),
+            ...(directFinish ? { directFinish: true } : {}),
+            ...(rollover ? { rollover: true } : {}),
+            writeEpoch: prevEpoch,
+          })
+        }
+        if (lock && lock.until > now) return json({ status: 'busy' }, 429)
+        const prevEpoch = epoch
+        epoch += 1
+        const lease = crypto.randomUUID()
+        lock = { lease, until: now + WRITE_LEASE_MS, pending: lock?.pending }
+        return json({
+          status: 'ok',
+          lease,
+          pending: lock.pending,
+          hint,
+          folder: await sealFolder(folderId),
+          ...(directFinish ? { directFinish: true } : {}),
+          ...(rollover ? { rollover: true } : {}),
+          writeEpoch: prevEpoch,
+        })
+      }
       if (cmd.action === 'acquire') {
         onBeforeAcquire?.()
         if (lock && lock.until > now) return json({ status: 'busy' }, 429)
@@ -94,6 +131,7 @@ function createRttFakeBackend(options: { directFinish?: boolean } = {}) {
           hint,
           folder: await sealFolder(folderId),
           ...(directFinish ? { directFinish: true } : {}),
+          ...(rollover ? { rollover: true } : {}),
           writeEpoch: prevEpoch,
         })
       }
@@ -185,7 +223,14 @@ function createRttFakeBackend(options: { directFinish?: boolean } = {}) {
     const fileMatch = /^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/([^?]+)/.exec(url)
     if (fileMatch) {
       const targetId = decodeURIComponent(fileMatch[1])
-      if (targetId === folderId) return json({ id: folderId, mimeType: 'application/vnd.google-apps.folder', trashed: false })
+      if (targetId === folderId) {
+        if (trashCurrentFolderOnce) {
+          trashCurrentFolderOnce = false
+          folderId = FOLDER_2
+          return json({ id: targetId, mimeType: 'application/vnd.google-apps.folder', trashed: true })
+        }
+        return json({ id: folderId, mimeType: 'application/vnd.google-apps.folder', trashed: false })
+      }
       if (drive && drive.id === targetId && !drive.trashed) return json(await makeMeta(drive))
       return new Response(null, { status: 404 })
     }
@@ -219,6 +264,16 @@ function createRttFakeBackend(options: { directFinish?: boolean } = {}) {
       epoch += 1
       folderId = FOLDER_2
     },
+    interveneBumpMetadataVersion: () => {
+      if (drive) drive = { ...drive, version: drive.version + 1 }
+    },
+    interveneConcurrentCreate: async (content: string) => {
+      epoch += 1
+      drive = { id: `file-rtt-${String(nextId++).padStart(6, '0')}`, version: 1, content, folderId, trashed: false }
+      hint = await diaryCrypto().seal('hint:' + await diaryCrypto().entryKey(DATE), drive.id)
+    },
+    setTrashCurrentFolderOnce: (v: boolean) => { trashCurrentFolderOnce = v },
+    getHint: () => hint,
     seedPendingUpload: async () => {
       const entryKey = await diaryCrypto().entryKey(DATE)
       const pending = await diaryCrypto().seal('pending:' + entryKey, {
@@ -566,6 +621,258 @@ describe('DriveSaveRttModel property-based tests', () => {
         expect(postedIds).toEqual([postedIds[0], postedIds[0]])
         expect(backend.getDrive()?.id).toBe(postedIds[0])
       }
+    }
+  })
+
+  it('Proposal 1: prepareEntryWrite(fileId, undefined, DATE) warms knownEpochs so first update is 2 RTT', async () => {
+    await fc.assert(
+      fc.asyncProperty(diaryTextArb, diaryTextArb, async (initialText, nextText) => {
+        fc.pre(initialText !== nextText)
+        clearCachedFolderId()
+        clearFileIdPool()
+        const backend = createRttFakeBackend()
+        const calls: Array<{ url: string; method: string }> = []
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          calls.push({ url: String(input), method: init?.method ?? 'GET' })
+          return backend.fetchImpl(input, init)
+        }))
+
+        const created = await saveEntry(DATE, { date: DATE, content: initialText }, { baseVersion: null })
+        // Simulate fresh tab / reloaded session by clearing in-memory caches, then warming via prepareEntryWrite.
+        clearCachedFolderId()
+        clearFileIdPool()
+        await prepareEntryWrite(created.id, undefined, DATE)
+
+        calls.length = 0
+        const updated = await saveEntry(DATE, { date: DATE, content: nextText }, {
+          fileId: created.id,
+          baseVersion: created.version!,
+          baseContent: initialText,
+        })
+        expect(updated.version).toBe('2')
+        const getCalls = calls.filter(c => c.method === 'GET' && c.url.includes(`/files/${created.id}`))
+        expect(getCalls).toHaveLength(1)
+        expect(calls).toHaveLength(4)
+      }),
+      pbtParams(10),
+    )
+  }, 20_000)
+
+  it('Proposal 2: overlaps acquire || findEntryMetaDirect || verifyFolder on warm creates and fences concurrent creates / folder swaps / trashed folders', async () => {
+    type CreateScenario = 'clean' | 'concurrentCreate' | 'swapFolder' | 'trashedFolder'
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom<CreateScenario>('clean', 'concurrentCreate', 'swapFolder', 'trashedFolder'),
+        diaryTextArb,
+        async (scenario, text) => {
+          clearCachedFolderId()
+          clearFileIdPool()
+          const backend = createRttFakeBackend()
+          const calls: Array<{ url: string; method: string }> = []
+          vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            calls.push({ url: String(input), method: init?.method ?? 'GET' })
+            return backend.fetchImpl(input, init)
+          }))
+
+          await prepareEntryWrite(undefined, undefined, DATE)
+          calls.length = 0
+
+          if (scenario === 'trashedFolder') backend.setTrashCurrentFolderOnce(true)
+          let intervened = false
+          backend.setOnBeforeAcquire(() => {
+            if (intervened) return
+            intervened = true
+            if (scenario === 'concurrentCreate') void backend.interveneConcurrentCreate('other-device-entry')
+            else if (scenario === 'swapFolder') backend.interveneSwapFolder()
+          })
+
+          if (scenario === 'clean') {
+            const created = await saveEntry(DATE, { date: DATE, content: text }, { baseVersion: null })
+            expect(backend.getDrive()?.content).toBe(text)
+            expect(created.version).toBe('1')
+            const listCalls = calls.filter(c => c.url.includes('?q='))
+            const folderVerifies = calls.filter(c => c.url.includes(`/files/${FOLDER_1}?fields=`))
+            expect(listCalls).toHaveLength(1)
+            expect(folderVerifies).toHaveLength(1)
+          } else if (scenario === 'concurrentCreate') {
+            await expect(
+              saveEntry(DATE, { date: DATE, content: text }, { baseVersion: null }),
+            ).rejects.toBeInstanceOf(SaveConflictError)
+            expect(backend.getDrive()?.content).toBe('other-device-entry')
+          } else {
+            const created = await saveEntry(DATE, { date: DATE, content: text }, { baseVersion: null })
+            expect(backend.getDrive()?.content).toBe(text)
+            expect(created.parents).toEqual([FOLDER_2])
+          }
+        },
+      ),
+      pbtParams(12),
+    )
+  }, 25_000)
+
+  it('Proposal 3: uses atomic rollover for back-to-back asyncFinish saves across all interleavings with 0 self-429 and preserves newer hints', async () => {
+    type Interleaving = 'finishInFlight' | 'finishAlreadyLanded' | 'otherDeviceBetween' | 'legacyNoRollover'
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom<Interleaving>('finishInFlight', 'finishAlreadyLanded', 'otherDeviceBetween', 'legacyNoRollover'),
+        diaryTextArb,
+        diaryTextArb,
+        async (mode, text1, text2) => {
+          fc.pre(text1 !== text2)
+          clearCachedFolderId()
+          clearFileIdPool()
+          const backend = createRttFakeBackend({ rollover: mode !== 'legacyNoRollover' })
+          let busyCount = 0
+          let rolloverCount = 0
+          vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const res = await backend.fetchImpl(input, init)
+            if (String(input) === '/api/drive/upload') {
+              if (res.status === 429) busyCount++
+              if (String(init?.body ?? '').includes('"rollover"')) rolloverCount++
+            }
+            return res
+          }))
+
+          const created = await saveEntry(DATE, { date: DATE, content: 'seed' }, { baseVersion: null })
+          let releaseFinish!: () => void
+          if (mode === 'finishInFlight' || mode === 'legacyNoRollover') {
+            backend.setFinishDelayGate(new Promise<void>(r => { releaseFinish = r }))
+          }
+
+          const saved1 = await saveEntry(DATE, { date: DATE, content: text1 }, {
+            fileId: created.id,
+            baseVersion: created.version!,
+            baseContent: 'seed',
+            asyncFinish: true,
+          })
+
+          if (mode === 'finishAlreadyLanded' || mode === 'otherDeviceBetween') {
+            await flushPendingFinishes()
+          }
+          if (mode === 'otherDeviceBetween') {
+            backend.interveneFinish('other-device-v3')
+          }
+
+          const saving2 = saveEntry(DATE, { date: DATE, content: text2 }, {
+            fileId: created.id,
+            baseVersion: saved1.version!,
+            baseContent: text1,
+            asyncFinish: true,
+          })
+
+          if (mode === 'legacyNoRollover') {
+            backend.setFinishDelayGate(null)
+            releaseFinish()
+          }
+
+          if (mode === 'otherDeviceBetween') {
+            await expect(saving2).rejects.toBeInstanceOf(SaveConflictError)
+            expect(backend.getDrive()?.content).toBe('other-device-v3')
+          } else {
+            const saved2 = await saving2
+            expect(saved2.version).toBe('3')
+            expect(backend.getDrive()?.content).toBe(text2)
+          }
+
+          if (mode === 'finishInFlight') {
+            backend.setFinishDelayGate(null)
+            releaseFinish()
+          }
+
+          await flushPendingFinishes()
+          expect(busyCount).toBe(0)
+          expect(backend.getLock()).toBeNull()
+          expect(rolloverCount).toBe(mode === 'finishInFlight' ? 1 : 0)
+        },
+      ),
+      pbtParams(16),
+    )
+  }, 30_000)
+
+  it('Proposal 4a: skips both alt=media download and redundant post-verify GET on local SHA-256 match', async () => {
+    await fc.assert(
+      fc.asyncProperty(diaryTextArb, diaryTextArb, async (initialText, nextText) => {
+        fc.pre(initialText !== nextText)
+        clearCachedFolderId()
+        clearFileIdPool()
+        const backend = createRttFakeBackend()
+        const calls: Array<{ url: string; method: string }> = []
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          calls.push({ url: String(input), method: init?.method ?? 'GET' })
+          return backend.fetchImpl(input, init)
+        }))
+
+        const created = await saveEntry(DATE, { date: DATE, content: initialText }, { baseVersion: null })
+        await getEntryFileIdHint(DATE)
+        // Metadata-only version bump with identical content & sha256Checksum:
+        // local SHA-256 matches baseContent, so both alt=media and redundant re-GET are skipped.
+        backend.interveneBumpMetadataVersion()
+        calls.length = 0
+
+        const saved = await saveEntry(DATE, { date: DATE, content: nextText }, {
+          fileId: created.id,
+          baseVersion: created.version!,
+          baseContent: initialText,
+        })
+        expect(saved.version).toBe('3')
+        expect(backend.getDrive()?.content).toBe(nextText)
+        expect(calls.some(c => c.url.includes('alt=media'))).toBe(false)
+        const metaGets = calls.filter(c => c.method === 'GET' && c.url.includes(`/files/${created.id}`))
+        expect(metaGets).toHaveLength(1)
+
+        // Content-changing edit still rejects with SaveConflictError.
+        backend.interveneFinish('different-remote-content')
+        await expect(
+          saveEntry(DATE, { date: DATE, content: nextText + '!' }, {
+            fileId: created.id,
+            baseVersion: saved.version!,
+            baseContent: nextText,
+          }),
+        ).rejects.toBeInstanceOf(SaveConflictError)
+      }),
+      pbtParams(10),
+    )
+  }, 20_000)
+
+  it('Proposal 4b: routes non-keepalive DO commands over open WebSocket while keeping keepalive finish on HTTP', async () => {
+    clearCachedFolderId()
+    clearFileIdPool()
+    const backend = createRttFakeBackend()
+    const httpCommands: string[] = []
+    const wsCommands: string[] = []
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/drive/upload' && init?.method === 'POST') {
+        httpCommands.push(JSON.parse(String(init.body)).action)
+      }
+      return backend.fetchImpl(input, init)
+    }))
+
+    const mockSocket = {
+      readyState: 1,
+      send(raw: string) {
+        const frame = JSON.parse(raw) as { type: string; id: string; command: WriteCommand }
+        wsCommands.push(frame.command.action)
+        void backend.fetchImpl('/api/drive/upload', {
+          method: 'POST',
+          body: JSON.stringify(frame.command),
+        }).then(async res => {
+          const reply = await res.json()
+          handleDiaryWriteSocketReply({ type: 'WRITE_REPLY', id: frame.id, reply })
+        })
+      },
+    } as unknown as WebSocket
+
+    const unregister = registerDiaryWriteSocket(mockSocket)
+    try {
+      await prepareEntryWrite(undefined, undefined, DATE)
+      const created = await saveEntry(DATE, { date: DATE, content: 'via-ws' }, { baseVersion: null })
+      expect(created.version).toBe('1')
+      expect(wsCommands).toContain('hint')
+      expect(wsCommands).toContain('acquire')
+      expect(httpCommands).toEqual(['finish'])
+    } finally {
+      unregister()
     }
   })
 })

@@ -480,14 +480,14 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT' || c.init?.method === 'PATCH')).toBe(false)
   })
 
-  test('checks the latest version even after a local checksum hit', async () => {
+  test('skips both body download and redundant re-GET on a local checksum hit', async () => {
     const base = { ...current, sha256Checksum: await driveChecksum('') }
-    const changed = { ...current, version: '4', sha256Checksum: await driveChecksum('remote') }
-    fetchMock.mock(...await updateChecks(jsonResponse(base)), jsonResponse(changed), textResponse('remote', 200), ok())
+    fetchMock.mock(...await updateChecks(jsonResponse(base)), jsonResponse({ ...current, version: '4' }), ok())
     await expect(saveEntry(day, entry, { fileId: id, baseVersion: '2', baseContent: '' }))
-      .rejects.toMatchObject({ remote: { entry: { content: 'remote' }, meta: { version: '4' } } })
-    expect(fetchMock.calls.filter(c => c.url.includes('alt=media'))).toHaveLength(1)
-    expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(false)
+      .resolves.toMatchObject({ version: '4' })
+    expect(fetchMock.calls.filter(c => c.url.includes('alt=media'))).toHaveLength(0)
+    expect(fetchMock.calls.filter(c => c.url.includes('/files/' + id + '?fields='))).toHaveLength(1)
+    expect(fetchMock.calls.some(c => c.init?.method === 'PATCH')).toBe(true)
   })
 
   test('downloads and parses legacy bytes when the local text lacks frontmatter', async () => {

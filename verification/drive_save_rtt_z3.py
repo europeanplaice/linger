@@ -254,6 +254,153 @@ def case6_hint_during_active_lock_lost_update() -> None:
     assert_unsat("case6_hint_omits_epoch_while_locked", s_unsat)
 
 
+def case7_speculative_create_guards() -> None:
+    # Part A: Accepting speculative findEntryMetaDirect = none when lock.fileId is present,
+    # or prevEpoch != knownEpoch, or folder switched -> duplicate Drive file or stale folder.
+    s_sat = z3.Solver()
+    had_pending, lock_has_file_id = z3.Bools("had_pending lock_has_file_id")
+    prev_epoch, known_epoch = z3.Ints("prev_epoch known_epoch")
+    lock_folder, cached_folder = z3.Ints("lock_folder cached_folder")
+    guard_checked = z3.Bool("guard_checked")
+
+    s_sat.add(guard_checked == False)
+    s_sat.add(z3.Or(had_pending, lock_has_file_id, prev_epoch != known_epoch, lock_folder != cached_folder))
+    spec_create_accepted = z3.Or(
+        z3.Not(guard_checked),
+        z3.And(
+            z3.Not(had_pending),
+            z3.Not(lock_has_file_id),
+            prev_epoch == known_epoch,
+            lock_folder == cached_folder,
+        ),
+    )
+    s_sat.add(spec_create_accepted == True)
+    assert_sat("case7_unguarded_speculative_create_accepts_stale_lookup", s_sat)
+
+    # Part B: Hardened: guarding speculative create with !hadPending && !lock.fileId &&
+    # prevEpoch == knownEpoch && lock.folder == cachedFolder rejects all stale/concurrent cases.
+    s_unsat = z3.Solver()
+    s_unsat.add(guard_checked == True)
+    s_unsat.add(z3.Or(had_pending, lock_has_file_id, prev_epoch != known_epoch, lock_folder != cached_folder))
+    hardened_accepted = z3.And(
+        z3.Not(had_pending),
+        z3.Not(lock_has_file_id),
+        prev_epoch == known_epoch,
+        lock_folder == cached_folder,
+    )
+    s_unsat.add(hardened_accepted == True)
+    assert_unsat("case7_guarded_speculative_create_rejects_stale_lookup", s_unsat)
+
+
+def case8_rollover_hint_regression() -> None:
+    # Part A: Previous finishAsync already landed (lock == none) and another device updated hint.
+    # Unconditionally applying prevHint in rollover overwrites the newer hint.
+    s_sat = z3.Solver()
+    lock_present = z3.Bool("lock_present")
+    prev_hint, current_hint, result_hint = z3.Ints("prev_hint current_hint result_hint")
+    apply_prev_hint = z3.Bool("apply_prev_hint")
+
+    s_sat.add(lock_present == False)
+    s_sat.add(current_hint > prev_hint)
+    s_sat.add(apply_prev_hint == True)  # Bug: applied even when lock_present == False
+    s_sat.add(result_hint == z3.If(apply_prev_hint, prev_hint, current_hint))
+    s_sat.add(result_hint < current_hint)
+    assert_sat("case8_rollover_overwrites_newer_hint_when_unlocked", s_sat)
+
+    # Part B: Hardened: apply prevHint only when lock == some l && l.lease == prevLease &&
+    # l.handle == handle && !l.pending && l.until > now; preserve current_hint when unlocked.
+    s_unsat = z3.Solver()
+    lease_matches, handle_matches, has_pending, lease_live = z3.Bools(
+        "lease_matches handle_matches has_pending lease_live"
+    )
+    can_apply_prev = z3.And(
+        lock_present, lease_matches, handle_matches, z3.Not(has_pending), lease_live
+    )
+    s_unsat.add(lock_present == False)
+    s_unsat.add(current_hint > prev_hint)
+    s_unsat.add(result_hint == z3.If(can_apply_prev, prev_hint, current_hint))
+    s_unsat.add(result_hint != current_hint)
+    assert_unsat("case8_rollover_preserves_newer_hint_when_unlocked", s_unsat)
+
+
+def case9_rollover_lease_isolation() -> None:
+    # Part A: A late finish/release from prevLease clearing the lock without lease matching
+    # clobbers the newly rolled-over lease.
+    s_sat = z3.Solver()
+    prev_lease, new_lease, active_lease = z3.Ints("prev_lease new_lease active_lease")
+    check_lease_on_release = z3.Bool("check_lease_on_release")
+    lock_cleared = z3.Bool("lock_cleared")
+
+    s_sat.add(new_lease != prev_lease)
+    s_sat.add(active_lease == new_lease)
+    s_sat.add(check_lease_on_release == False)
+    s_sat.add(lock_cleared == z3.Or(z3.Not(check_lease_on_release), active_lease == prev_lease))
+    s_sat.add(lock_cleared == True)
+    assert_sat("case9_late_finish_without_lease_check_clobbers_rollover", s_sat)
+
+    # Part B: Hardened: strict lease equality on finish/release + newLease != prevLease +
+    # rollover rejects foreign handle or pending lock.
+    s_unsat = z3.Solver()
+    s_unsat.add(new_lease != prev_lease)
+    s_unsat.add(active_lease == new_lease)
+    s_unsat.add(check_lease_on_release == True)
+    s_unsat.add(lock_cleared == z3.And(check_lease_on_release, active_lease == prev_lease))
+    s_unsat.add(lock_cleared == True)
+    assert_unsat("case9_strict_lease_check_prevents_rollover_clobber", s_unsat)
+
+    # Also verify rollover rejects foreign handle or pending lock.
+    s_guard = z3.Solver()
+    foreign_handle, has_pending, rollover_applied = z3.Bools(
+        "foreign_handle has_pending rollover_applied"
+    )
+    s_guard.add(z3.Or(foreign_handle, has_pending))
+    s_guard.add(rollover_applied == z3.And(z3.Not(foreign_handle), z3.Not(has_pending)))
+    s_guard.add(rollover_applied == True)
+    assert_unsat("case9_rollover_rejects_foreign_handle_and_pending", s_guard)
+
+
+def case10_sha256_reget_and_ws_rpc_retry() -> None:
+    # Part A1: Skipping post-verify re-GET after a network body download misses an intervening
+    # version change between body download and conflict check.
+    s_sat_get = z3.Solver()
+    matched_local_checksum, skipped_reget, version_changed_during_dl = z3.Bools(
+        "matched_local_checksum skipped_reget version_changed_during_dl"
+    )
+    s_sat_get.add(matched_local_checksum == False)
+    s_sat_get.add(skipped_reget == True)
+    s_sat_get.add(version_changed_during_dl == True)
+    missed_change = z3.And(z3.Not(matched_local_checksum), skipped_reget, version_changed_during_dl)
+    s_sat_get.add(missed_change == True)
+    assert_sat("case10_skip_reget_after_network_download_misses_change", s_sat_get)
+
+    # Part A2: Retrying a non-idempotent WS write command over HTTP after mid-flight disconnect
+    # can double-acquire / double-execute.
+    s_sat_ws = z3.Solver()
+    sent_on_ws, ws_dropped_mid_flight, retried_over_http = z3.Bools(
+        "sent_on_ws ws_dropped_mid_flight retried_over_http"
+    )
+    s_sat_ws.add(sent_on_ws == True, ws_dropped_mid_flight == True, retried_over_http == True)
+    double_exec = z3.And(sent_on_ws, retried_over_http)
+    s_sat_ws.add(double_exec == True)
+    assert_sat("case10_http_retry_after_midflight_ws_drop_doubles_command", s_sat_ws)
+
+    # Part B1: Hardened: skip re-GET ONLY when matchedLocalChecksum == True (0-RTT local SHA-256).
+    s_unsat_get = z3.Solver()
+    s_unsat_get.add(matched_local_checksum == True)
+    s_unsat_get.add(version_changed_during_dl == False)  # No network download occurred
+    s_unsat_get.add(z3.And(matched_local_checksum, version_changed_during_dl))
+    assert_unsat("case10_local_checksum_match_has_zero_network_download_window", s_unsat_get)
+
+    # Part B2: Hardened: WS RPC used only when !keepalive && wsOpen; fallback to HTTP only when
+    # !sent_on_ws; never auto-retry over HTTP after mid-flight WS drop.
+    s_unsat_ws = z3.Solver()
+    keepalive, ws_open = z3.Bools("keepalive ws_open")
+    s_unsat_ws.add(sent_on_ws == z3.And(z3.Not(keepalive), ws_open))
+    s_unsat_ws.add(retried_over_http == z3.Not(sent_on_ws))
+    s_unsat_ws.add(z3.And(sent_on_ws, retried_over_http))
+    assert_unsat("case10_ws_rpc_never_double_executes_with_http", s_unsat_ws)
+
+
 def main() -> int:
     case1_swap_pointer_epoch_collision()
     case2_lease_budget_vs_commit_lag()
@@ -261,6 +408,10 @@ def main() -> int:
     case4_pending_recovery_known_epoch_overwrite()
     case5_direct_multipart_fileid_regeneration()
     case6_hint_during_active_lock_lost_update()
+    case7_speculative_create_guards()
+    case8_rollover_hint_regression()
+    case9_rollover_lease_isolation()
+    case10_sha256_reget_and_ws_rpc_retry()
     return 0
 
 

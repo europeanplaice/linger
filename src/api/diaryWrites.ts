@@ -3,6 +3,7 @@ import { shouldUseKeepaliveForSave } from '../lib/localFirstSave'
 import { ENTRY_BYTES } from './limitedResponse'
 import { getAccountSnapshot } from '../lib/accountSession'
 import { diaryCrypto } from '../lib/diaryCrypto'
+import { sendDiaryWriteViaSocket } from '../lib/diarySocketRpc'
 import { deletionReceipt, WRITE_LEASE_MS, type WriteCommand, type WriteReply } from '../lib/diaryProtocol'
 import { getVaultRevision, getVaultUserId } from '../lib/passkeyVault'
 import { SecureLocalData } from '../lib/secureLocalData'
@@ -46,14 +47,22 @@ export class DeletionReviewRequired extends DriveHttpError {
 
 type Vault = ReturnType<typeof diaryCrypto>
 
+interface PendingFinishEntry {
+  promise: Promise<void>
+  lease: string
+  hint: string | null
+  event: string | null
+  rollover: boolean
+}
+
 const DELETION_GENERATION_STORE = 'deletion-generation'
 const knownGenerations = new Map<string, number>()
 const knownEpochs = new Map<string, number>()
 const pendingCreateIds = new Map<string, { folderId: string; fileId: string }>()
-const sameTabPendingFinishes = new Map<string, Promise<void>>()
+const sameTabPendingFinishes = new Map<string, PendingFinishEntry>()
 
 export async function flushPendingFinishes(): Promise<void> {
-  await Promise.allSettled([...sameTabPendingFinishes.values()])
+  await Promise.allSettled([...sameTabPendingFinishes.values()].map(entry => entry.promise))
 }
 
 function generationMemoryKey(entryKey: string): string {
@@ -101,6 +110,15 @@ export async function getKnownDeletionGeneration(date: string): Promise<number |
 }
 
 async function command(input: WriteCommand, signal?: AbortSignal, keepalive = false) {
+  if (!keepalive) {
+    const wsReply = await sendDiaryWriteViaSocket(input, signal)
+    if (wsReply !== null) {
+      if (wsReply.status === 'busy') throw new DriveHttpError(429, 'Diary writer busy')
+      if (wsReply.status === 'stale') throw new DriveHttpError(409, 'Write lease expired')
+      if (wsReply.status !== 'ok' && wsReply.status !== 'legacy') throw new DriveHttpError(503, 'Write not confirmed')
+      return wsReply
+    }
+  }
   const { data } = await apiFetch<WriteReply>('/api/drive/upload', {
     method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(input), signal, keepalive,
   })
@@ -195,13 +213,14 @@ async function existing(fileId: string, date: string, signal?: AbortSignal, veri
 
 type Recovery =
   | { drain: true; keep?: DeletionReview }
-  | { drain?: false; retryTrash?: Trash; deletionAttempt?: DeletionAttempt }
+  | { drain?: false; retryTrash?: Trash; deletionAttempt?: DeletionAttempt; rolloverPrev?: { lease: string; hint: string | null; event: string | null } }
 
 async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, recovery: Recovery = {}) {
   const { drain } = recovery
   const keep = drain ? recovery.keep : undefined
   const retryTrash = !drain ? recovery.retryTrash : undefined
   const deletionAttempt = !drain ? recovery.deletionAttempt : undefined
+  const rolloverPrev = !drain ? recovery.rolloverPrev : undefined
   const check = () => {
     vault.assertCurrent()
     signal?.throwIfAborted()
@@ -210,9 +229,12 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
   for (let i = 0; i < 3; i++) {
     check()
     const acquiredAt = Date.now()
+    const acquireCmd: WriteCommand = i === 0 && rolloverPrev
+      ? { action: 'rollover', entryKey, ...rolloverPrev }
+      : { action: 'acquire', entryKey }
     const {
-      lease, pending, hint, folder, directFinish, writeEpoch, deletionGeneration = 0, keptDeletion,
-    } = await request(vault, { action: 'acquire', entryKey }, signal)
+      lease, pending, hint, folder, directFinish, rollover, writeEpoch, deletionGeneration = 0, keptDeletion,
+    } = await request(vault, acquireCmd, signal)
     if (!lease) throw new DriveHttpError(503, 'No write lease')
     if (pending) hadPending = true
     const prevEpoch = typeof writeEpoch === 'number' ? writeEpoch : undefined
@@ -231,6 +253,7 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
       check,
       acquiredAt,
       directFinish: directFinish === true,
+      rollover: rollover === true,
       prevEpoch,
       hadPending,
       isStaged: () => hasStaged,
@@ -262,15 +285,22 @@ async function acquire(vault: Vault, entryKey: string, signal?: AbortSignal, rec
         check()
         finished = true
         const memKey = generationMemoryKey(entryKey)
-        const pendingFinish = request(vault, {
+        const pendingEntry: PendingFinishEntry = {
+          promise: Promise.resolve(),
+          lease,
+          hint: next,
+          event: payload,
+          rollover: rollover === true,
+        }
+        pendingEntry.promise = request(vault, {
           ...owner, action: 'finish', hint: next, event: payload,
         }, undefined, true).then(
           () => {},
           () => command({ action: 'release', ...owner }, undefined, true).then(() => {}, () => {}),
         ).finally(() => {
-          if (sameTabPendingFinishes.get(memKey) === pendingFinish) sameTabPendingFinishes.delete(memKey)
+          if (sameTabPendingFinishes.get(memKey) === pendingEntry) sameTabPendingFinishes.delete(memKey)
         })
-        sameTabPendingFinishes.set(memKey, pendingFinish)
+        sameTabPendingFinishes.set(memKey, pendingEntry)
       },
       async release() {
         if (finished) return
@@ -508,10 +538,24 @@ export async function prefetchFileIds(signal?: AbortSignal): Promise<void> {
  * Write-ahead warm-up: ensures the diary folder ID is cached and, for new
  * entries, pre-populates the Drive file ID pool before saveEntry runs.
  */
-export async function prepareEntryWrite(fileId?: string, signal?: AbortSignal): Promise<void> {
+export async function prepareEntryWrite(fileId?: string, signal?: AbortSignal, date?: string): Promise<void> {
   try {
     const tasks: Promise<unknown>[] = [resolveCurrentFolderId(signal, false, false)]
     if (!fileId) tasks.push(prefetchFileIds(signal))
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      tasks.push((async () => {
+        try {
+          const vault = diaryCrypto()
+          const entryKey = await vault.entryKey(date)
+          vault.assertCurrent()
+          if (!knownEpochs.has(generationMemoryKey(entryKey))) {
+            await getEntryFileIdHint(date, signal)
+          }
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') throw error
+        }
+      })())
+    }
     await Promise.all(tasks)
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
@@ -527,9 +571,15 @@ async function startWrite(
   const memKey = generationMemoryKey(key)
   for (let attempt = 0; ; attempt++) {
     const pendingFinish = sameTabPendingFinishes.get(memKey)
+    let rolloverPrev: { lease: string; hint: string | null; event: string | null } | undefined
     if (pendingFinish) {
-      await rejectOnCallerAbort(pendingFinish, signal)
-      vault.assertCurrent()
+      if (attempt === 0 && pendingFinish.rollover && !trash && !deletionAttempt) {
+        sameTabPendingFinishes.delete(memKey)
+        rolloverPrev = { lease: pendingFinish.lease, hint: pendingFinish.hint, event: pendingFinish.event }
+      } else {
+        await rejectOnCallerAbort(pendingFinish.promise, signal)
+        vault.assertCurrent()
+      }
     }
     const shouldVerify = forceVerify || attempt > 0
     const cachedFolder = getCachedFolderId()
@@ -538,9 +588,18 @@ async function startWrite(
     const speculative = canSpeculate
       ? Promise.allSettled([existing(saveFileId!, date, signal, Promise.resolve(cachedFolder))])
       : undefined
+    const canSpeculateCreate = !trash && !shouldVerify && !saveFileId && cachedFolder !== null && frozenKnownEpoch !== undefined
+    const pendingCreateForSpec = canSpeculateCreate ? pendingCreateIds.get(memKey) : undefined
+    const specPendingCreateId = pendingCreateForSpec?.folderId === cachedFolder ? pendingCreateForSpec.fileId : undefined
+    const speculativeCreate = canSpeculateCreate
+      ? Promise.allSettled([
+          currentFile(date, undefined, specPendingCreateId, signal, cachedFolder!),
+          verifyFolder(cachedFolder!, signal),
+        ])
+      : undefined
     // Acquire the DO lease first so folder pointer reads are strictly serialized
     // with swapPointer (which refuses folder switches while any lease is active).
-    const lock = await acquire(vault, key, signal, { retryTrash: trash, deletionAttempt })
+    const lock = await acquire(vault, key, signal, { retryTrash: trash, deletionAttempt, rolloverPrev })
     try {
       const id = lock.fileId || saveFileId
       if (typeof lock.folder === 'string') {
@@ -549,17 +608,21 @@ async function startWrite(
         const acceptSpeculative = Boolean(speculative) && !shouldVerify && !lock.hadPending &&
           typeof lock.prevEpoch === 'number' && lock.prevEpoch === frozenKnownEpoch &&
           folderId === cachedFolder && (!lock.fileId || lock.fileId === saveFileId)
+        const acceptSpeculativeCreate = Boolean(speculativeCreate) && !shouldVerify && !lock.hadPending &&
+          typeof lock.prevEpoch === 'number' && lock.prevEpoch === frozenKnownEpoch &&
+          folderId === cachedFolder && !lock.fileId
         const lookup = acceptSpeculative
           ? speculative
           : !trash && id
             ? Promise.allSettled([existing(id, date, signal, Promise.resolve(folderId))])
             : undefined
+        const createLookup = acceptSpeculativeCreate ? speculativeCreate : undefined
         if (shouldVerify) {
           const valid = await verifyFolder(folderId, signal)
           if (!valid) throw new DriveHttpError(409, 'Diary folder is no longer available')
         }
         lock.check()
-        return { lock, folderId, lookup, verifiedFolder: shouldVerify, entryKey: key }
+        return { lock, folderId, lookup, createLookup, verifiedFolder: shouldVerify, entryKey: key }
       }
       // Folder not yet claimed on DO, or talking to an older DO without folder in acquire.
       const folder = resolveCurrentFolderId(signal, true, true)
@@ -568,7 +631,7 @@ async function startWrite(
         : undefined
       const folderId = await folder
       lock.check()
-      return { lock, folderId, lookup, verifiedFolder: true, entryKey: key }
+      return { lock, folderId, lookup, createLookup: undefined, verifiedFolder: true, entryKey: key }
     } catch (error) {
       await lock.release()
       // Invalidating a trashed folder requires an empty writer queue.
@@ -638,7 +701,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   if (entry.content.length > 500_000 || bytes > ENTRY_BYTES) throw new DriveHttpError(413, 'Entry is too large')
   const vault = diaryCrypto()
   for (let folderAttempt = 0; ; folderAttempt++) {
-    const { lock, folderId, lookup, verifiedFolder, entryKey } = await startWrite(vault, date, signal, {
+    const { lock, folderId, lookup, createLookup, verifiedFolder, entryKey } = await startWrite(vault, date, signal, {
       saveFileId: options.fileId,
       verifyFolder: folderAttempt > 0,
     })
@@ -654,30 +717,42 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       const pendingCreateFileId = pendingCreate?.folderId === folderId ? pendingCreate.fileId : undefined
       let meta = first?.value ?? null
       if (!meta) {
-        // On creates or missing entries, verify the folder is not trashed in Drive
-        // in parallel with finding the entry so we never create a file in a trashed folder.
-        const [found, folderValid] = await Promise.all([
-          currentFile(date, alternate, pendingCreateFileId, signal, folderId),
-          verifiedFolder ? Promise.resolve(true) : verifyFolder(folderId, signal),
-        ])
-        if (!folderValid) throw new DriveHttpError(404, 'Diary folder is no longer available')
-        meta = found
+        if (createLookup) {
+          const [foundRes, folderValidRes] = await createLookup
+          if (foundRes.status === 'rejected') throw foundRes.reason
+          if (folderValidRes.status === 'rejected') throw folderValidRes.reason
+          if (!folderValidRes.value) throw new DriveHttpError(404, 'Diary folder is no longer available')
+          meta = foundRes.value
+        } else {
+          // On creates or missing entries, verify the folder is not trashed in Drive
+          // in parallel with finding the entry so we never create a file in a trashed folder.
+          const [found, folderValid] = await Promise.all([
+            currentFile(date, alternate, pendingCreateFileId, signal, folderId),
+            verifiedFolder ? Promise.resolve(true) : verifyFolder(folderId, signal),
+          ])
+          if (!folderValid) throw new DriveHttpError(404, 'Diary folder is no longer available')
+          meta = found
+        }
       }
       if (meta && pendingCreateFileId) pendingCreateIds.delete(memKey)
       const mismatch = !!options.fileId && options.fileId !== meta?.id
       const check = mismatch || needsVersionCheck(meta, options.baseVersion, options.force)
       if (!meta && check) throw new SaveConflictError(null)
       if (meta && check) {
+        let matchedLocalChecksum = false
         const remote = await readVerifiedEntry(meta, date, signal, undefined, {
           baseContent: mismatch ? undefined : options.baseContent,
+          onLocalChecksumMatch: () => { matchedLocalChecksum = true },
         })
         lock.check()
         if (mismatch || !remote?.meta.version) throw new SaveConflictError(remote)
         if (remote.entry.content === entry.content) return remote.meta
         if (remote.meta.version !== meta.version || remote.entry.content !== options.baseContent) throw new SaveConflictError(remote)
-        const latest = await existing(meta.id, date, signal, Promise.resolve(folderId))
-        if (latest?.version !== meta.version) {
-          throw new SaveConflictError(latest && await readVerifiedEntry(latest, date, signal))
+        if (!matchedLocalChecksum) {
+          const latest = await existing(meta.id, date, signal, Promise.resolve(folderId))
+          if (latest?.version !== meta.version) {
+            throw new SaveConflictError(latest && await readVerifiedEntry(latest, date, signal))
+          }
         }
       }
       lock.check()

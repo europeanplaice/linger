@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import type { PublicChange, WriteCommand, WriteReply } from '../../../src/lib/diaryProtocol'
 import {
-  BULK_ID_RE, deletionReceipt, parseCommand, parseSocketClientMessage, SEALED, WRITE_LEASE_MS,
+  BULK_ID_RE, deletionReceipt, parseCommand, parseSocketClientMessage, parseSocketWriteRpc, SEALED, WRITE_LEASE_MS,
 } from '../../../src/lib/diaryProtocol'
 import { DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_TICKET_TTL_SECONDS, DIARY_WS_URL } from '../../../functions/_shared/diaryWriter'
 import { activePasskeySessionHandles, durableSessionHandle } from '../../../functions/_shared/authStore'
@@ -267,6 +267,18 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     // Heartbeat 'ping' is handled without waking the DO via setWebSocketAutoResponse.
     if (typeof message !== 'string') return
+    const rpc = parseSocketWriteRpc(message)
+    if (rpc) {
+      const handle = this.ctx.getTags(ws)[0]
+      if (!handle) return
+      const reply = await this.coordinate(rpc.command, handle)
+      if (ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'WRITE_REPLY', id: rpc.id, reply }))
+        } catch { /* already closed */ }
+      }
+      return
+    }
     const parsed = parseSocketClientMessage(message)
     if (!parsed) return
     await this.serializeSocketEvent(async () => {
@@ -357,7 +369,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         if (command.event) this.ctx.waitUntil(this.broadcastSealed(command.event, handle))
         return { status: 'ok' }
       }
-      if (command.action === 'inspect' || command.action === 'acquire') {
+      if (command.action === 'inspect' || command.action === 'acquire' || command.action === 'rollover') {
         const old = await storage.list<string>({ prefix: PENDING_UPLOAD_PREFIX, limit: 1 })
         for (const [key, pending] of old) {
           return { status: 'legacy', entryKey: key.slice(PENDING_UPLOAD_PREFIX.length), pending }
@@ -403,7 +415,40 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         }
       }
       const lock = await storage.get<Lock>(key)
-      if (command.action === 'acquire') {
+      if (command.action === 'rollover' && lock && lock.lease === command.lease && lock.handle === handle && !lock.pending) {
+        const canApplyPrev = lock.until > Date.now()
+        const newLease = crypto.randomUUID()
+        const [hint, keep, folder, epoch, folderEpoch] = await Promise.all([
+          storage.get<string>(hintKey),
+          storage.get<KeptDeletion>(generationKey),
+          storage.get<string>('folder'),
+          storage.get<number>(epochKey),
+          storage.get<number>(FOLDER_EPOCH_KEY),
+        ])
+        const currentEntryEpoch = epoch ?? 0
+        const effectiveEpoch = (folderEpoch ?? 0) + currentEntryEpoch
+        await storage.transaction(async txn => {
+          if (canApplyPrev) {
+            if (command.hint) await txn.put(hintKey, command.hint)
+            else await txn.delete(hintKey)
+          }
+          await txn.put(epochKey, currentEntryEpoch + 1)
+          await txn.put(key, { lease: newLease, handle, until: Date.now() + WRITE_LEASE_MS } satisfies Lock)
+        })
+        if (canApplyPrev && command.event) this.ctx.waitUntil(this.broadcastSealed(command.event, handle))
+        return {
+          status: 'ok',
+          lease: newLease,
+          hint: canApplyPrev ? (command.hint ?? undefined) : hint,
+          folder: folder ?? null,
+          directFinish: true,
+          rollover: true,
+          writeEpoch: effectiveEpoch,
+          deletionGeneration: keep?.generation,
+          keptDeletion: keep?.receipt,
+        }
+      }
+      if (command.action === 'acquire' || command.action === 'rollover') {
         if (lock && lock.until > Date.now()) return { status: 'busy' }
         if (!lock && (await this.liveLocks()).size >= 32) return { status: 'busy' }
         const lease = crypto.randomUUID()
@@ -427,6 +472,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           hint,
           folder: folder ?? null,
           directFinish: true,
+          rollover: true,
           writeEpoch: effectiveEpoch,
           deletionGeneration: keep?.generation,
           keptDeletion: keep?.receipt,

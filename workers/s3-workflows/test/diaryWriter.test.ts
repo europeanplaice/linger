@@ -188,6 +188,64 @@ describe('opaque diary locks', () => {
     const fourth = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
     expect(fourth.writeEpoch).toBe(6)
   })
+
+  it('supports atomic rollover while preserving newer hints when already unlocked and isolating foreign/pending locks', async () => {
+    const { writer, handle, auth, service } = await account()
+    const otherSession = 'second-' + auth.sessionId
+    await createTestSession(otherSession, (await getSession(auth.sessionId, env, auth.vaultKey))!, env)
+    const otherHandle = await sessionStorageId(otherSession)
+    const hint1 = 'v1.' + 'A'.repeat(16) + '.' + '1'.repeat(24)
+    const hint2 = 'v1.' + 'B'.repeat(16) + '.' + '2'.repeat(24)
+    const hint3 = 'v1.' + 'C'.repeat(16) + '.' + '3'.repeat(24)
+
+    const first = await writer.coordinate(acquire, handle) as { lease: string; rollover?: boolean; writeEpoch?: number }
+    expect(first.rollover).toBe(true)
+    expect(first.writeEpoch).toBe(0)
+
+    // Atomic rollover from first.lease applies hint1 and issues a fresh lease without 429 busy.
+    const second = await writer.coordinate({
+      action: 'rollover', entryKey, lease: first.lease, hint: hint1, event: null,
+    }, handle) as { status: string; lease: string; hint?: string; writeEpoch?: number; rollover?: boolean }
+    expect(second.status).toBe('ok')
+    expect(second.rollover).toBe(true)
+    expect(second.lease).not.toBe(first.lease)
+    expect(second.hint).toBe(hint1)
+    expect(second.writeEpoch).toBe(1)
+
+    // Late finish/release carrying first.lease cannot clobber second.lease.
+    expect(await writer.coordinate({ action: 'finish', entryKey, lease: first.lease, hint: null, event: null }, handle)).toEqual({ status: 'stale' })
+    expect(await writer.coordinate({ action: 'release', entryKey, lease: first.lease }, handle)).toEqual({ status: 'stale' })
+
+    // Foreign handle attempting rollover while second.lease is active gets busy, not steal.
+    expect(await writer.coordinate({
+      action: 'rollover', entryKey, lease: second.lease, hint: hint2, event: null,
+    }, otherHandle)).toEqual({ status: 'busy' })
+
+    // Finish second.lease, then let another handle acquire and write hint2.
+    expect(await writer.coordinate({ action: 'finish', entryKey, lease: second.lease, hint: hint1, event: null }, handle)).toEqual({ status: 'ok' })
+    const third = await writer.coordinate(acquire, otherHandle) as { lease: string }
+    expect(await writer.coordinate({ action: 'finish', entryKey, lease: third.lease, hint: hint2, event: null }, otherHandle)).toEqual({ status: 'ok' })
+
+    // Now first handle sends rollover with stale second.lease after lock is unlocked:
+    // must behave as plain acquire and preserve hint2 (NOT overwrite with hint1).
+    const fourth = await writer.coordinate({
+      action: 'rollover', entryKey, lease: second.lease, hint: hint1, event: null,
+    }, handle) as { status: string; lease: string; hint?: string; writeEpoch?: number }
+    expect(fourth.status).toBe('ok')
+    expect(fourth.hint).toBe(hint2)
+    expect(fourth.writeEpoch).toBe(3)
+    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', hint: hint2 })
+
+    // If pending state exists on the lock, rollover must surface pending (never bypass it).
+    await writer.coordinate({ action: 'stage', entryKey, lease: fourth.lease, pending: hint3 }, handle)
+    await writer.coordinate({ action: 'release', entryKey, lease: fourth.lease }, handle)
+    const fifth = await writer.coordinate({
+      action: 'rollover', entryKey, lease: fourth.lease, hint: hint1, event: null,
+    }, handle) as { status: string; lease: string; pending?: string }
+    expect(fifth.status).toBe('ok')
+    expect(fifth.pending).toBe(hint3)
+    void service
+  })
 })
 
 describe('preference write coordination', () => {

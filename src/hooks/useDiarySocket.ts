@@ -1,4 +1,5 @@
 import { diaryCrypto } from '../lib/diaryCrypto'
+import { handleDiaryWriteSocketReply, registerDiaryWriteSocket } from '../lib/diarySocketRpc'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { apiFetch } from '../api/driveEntries'
 import type { BackfillProgress, BulkOperation, DiaryFolderSharing, DiarySocketClientMessage, DiarySocketEvent } from '../types'
@@ -128,9 +129,12 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
     let heartbeatTimer: ReturnType<typeof setInterval> | null = null
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null
     let ticketController: AbortController | null = null
+    let unregisterWriteSocket: (() => void) | null = null
     let attempt = 0
 
     const clearTimers = () => {
+      unregisterWriteSocket?.()
+      unregisterWriteSocket = null
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer)
         heartbeatTimer = null
@@ -193,6 +197,7 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
           }
           attempt = 0
           clearTimers()
+          unregisterWriteSocket = registerDiaryWriteSocket(socket)
           setConnected(true)
           heartbeatTimer = setInterval(() => {
             if (socket.readyState === WebSocket.OPEN && document.visibilityState === 'visible') {
@@ -212,6 +217,7 @@ export function useDiarySocket(account: string | null, onEvent: (event: DiarySoc
             return
           }
           if (isDiarySocketEvent(parsed) && parsed.type === 'SESSION_REVOKED') return revoke()
+          if (handleDiaryWriteSocketReply(parsed)) return
           incoming = incoming.then(async () => {
             const event = await decodeEvent(parsed)
             if (event && !disposed && !revoked && ws === socket) callbacks.current.onEvent(event)

@@ -454,6 +454,230 @@ theorem speculative_get_fenced_against_concurrent_write
     exact hM
   omega
 
+/-! ## Lower Bound: External Drive Edits & Speculative Create / Rollover Safety -/
+
+structure DriveDocState where
+  folderEpoch : Nat
+  entryEpoch : Nat
+  lockActive : Bool
+  driveVersion : Nat
+  deriving DecidableEq, Repr
+
+def effEpoch (s : DriveDocState) : Nat := s.folderEpoch + s.entryEpoch
+
+inductive ExtStep : DriveDocState → DriveDocState → Prop where
+  | acquire (s : DriveDocState) (hFree : s.lockActive = false) :
+      ExtStep s { s with entryEpoch := s.entryEpoch + 1, lockActive := true }
+  | appCommit (s : DriveDocState) (hLocked : s.lockActive = true) :
+      ExtStep s { s with driveVersion := s.driveVersion + 1 }
+  | finish (s : DriveDocState) (hLocked : s.lockActive = true) :
+      ExtStep s { s with lockActive := false }
+  | externalDriveEdit (s : DriveDocState) :
+      ExtStep s { s with driveVersion := s.driveVersion + 1 }
+
+/-- Skipping Drive GET when `effEpoch` matches allows silent lost update of an external edit. -/
+theorem skip_get_loses_external_edit :
+    ∃ s₀ s₁ : DriveDocState,
+      ExtStep s₀ s₁ ∧
+      effEpoch s₀ = effEpoch s₁ ∧
+      s₀.driveVersion < s₁.driveVersion := by
+  refine ⟨⟨0, 0, false, 1⟩, ⟨0, 0, false, 2⟩, ?_, rfl, by decide⟩
+  exact ExtStep.externalDriveEdit ⟨0, 0, false, 1⟩
+
+/-- Drive API v3 lacks conditional `If-Match` PATCH, requiring 2 serial Drive RTTs. -/
+def serialDriveRtts (needVersionCheck hasConditionalPatch : Bool) : Nat :=
+  if needVersionCheck && !hasConditionalPatch then 2 else 1
+
+theorem drive_v3_requires_two_rtts_with_version_check :
+    serialDriveRtts true false = 2 := rfl
+
+structure CreateState where
+  folderEpoch : Nat
+  entryEpoch : Nat
+  lockActive : Bool
+  fileExists : Bool
+  folderValid : Bool
+  deriving DecidableEq, Repr
+
+def createEffEpoch (s : CreateState) : Nat := s.folderEpoch + s.entryEpoch
+
+def createHintEpoch (s : CreateState) : Option Nat :=
+  if s.lockActive then none else some (createEffEpoch s)
+
+inductive CreateStep : CreateState → CreateState → Prop where
+  | acquire (s : CreateState) (hFree : s.lockActive = false) :
+      CreateStep s { s with entryEpoch := s.entryEpoch + 1, lockActive := true }
+  | appCreate (s : CreateState) (hLocked : s.lockActive = true) :
+      CreateStep s { s with fileExists := true }
+  | finish (s : CreateState) (hLocked : s.lockActive = true) :
+      CreateStep s { s with lockActive := false }
+  | swapPointer (s : CreateState) (hFree : s.lockActive = false) (newValid : Bool) :
+      CreateStep s { s with folderEpoch := s.folderEpoch + 1, folderValid := newValid }
+
+inductive CreateLater : CreateState → CreateState → Prop where
+  | now (s : CreateState) : CreateLater s s
+  | step {s₁ s₂ s₃ : CreateState} : CreateLater s₁ s₂ → CreateStep s₂ s₃ → CreateLater s₁ s₃
+
+theorem createEffEpoch_monotone {s t : CreateState} (h : CreateLater s t) :
+    createEffEpoch s ≤ createEffEpoch t := by
+  induction h with
+  | now => exact Nat.le_refl _
+  | step _ hStep ih =>
+    cases hStep <;> simp only [createEffEpoch] at * <;> omega
+
+theorem speculative_create_fenced_against_concurrent_create
+    {s₀ s₁ s₂ : CreateState} {k : Nat}
+    (hHint : createHintEpoch s₀ = some k)
+    (hBefore : CreateLater s₀ s₁)
+    (hLocked₁ : s₁.lockActive = true)
+    (hAfter : CreateLater { s₁ with fileExists := true } s₂) :
+    k < createEffEpoch s₂ := by
+  have hFree₀ : s₀.lockActive = false := by
+    cases hL : s₀.lockActive <;> simp [createHintEpoch, hL] at hHint
+    rfl
+  have hk : k = createEffEpoch s₀ := by
+    simp [createHintEpoch, hFree₀] at hHint
+    exact hHint.symm
+  have hStrict : createEffEpoch s₀ < createEffEpoch s₁ := by
+    clear hAfter hHint hk
+    induction hBefore with
+    | now => simp [hFree₀] at hLocked₁
+    | step hPrefix hStep ih =>
+      cases hStep with
+      | acquire hF =>
+        have hMono := createEffEpoch_monotone hPrefix
+        simp only [createEffEpoch] at *
+        omega
+      | appCreate hL => exact ih hL
+      | finish => simp at hLocked₁
+      | swapPointer hF _ => simp [hF] at hLocked₁
+  have hAfterMono : createEffEpoch s₁ ≤ createEffEpoch s₂ := by
+    have hM := createEffEpoch_monotone hAfter
+    simp only [createEffEpoch] at hM ⊢
+    exact hM
+  omega
+
+theorem speculative_create_fenced_against_folder_switch
+    {s₀ s₁ s₂ : CreateState} {k : Nat} {newValid : Bool}
+    (hHint : createHintEpoch s₀ = some k)
+    (hBefore : CreateLater s₀ s₁)
+    (hAfter : CreateLater { s₁ with folderEpoch := s₁.folderEpoch + 1, folderValid := newValid } s₂) :
+    k < createEffEpoch s₂ := by
+  have hFree₀ : s₀.lockActive = false := by
+    cases hL : s₀.lockActive <;> simp [createHintEpoch, hL] at hHint
+    rfl
+  have hk : k = createEffEpoch s₀ := by
+    simp [createHintEpoch, hFree₀] at hHint
+    exact hHint.symm
+  have hMono₁ := createEffEpoch_monotone hBefore
+  have hMono₂ := createEffEpoch_monotone hAfter
+  simp only [createEffEpoch] at *
+  omega
+
+structure LockSlot where
+  lease : Nat
+  handle : Nat
+  pending : Bool
+  deriving DecidableEq, Repr
+
+structure RolloverState where
+  entryEpoch : Nat
+  nextLease : Nat
+  hint : Option Nat
+  lock : Option LockSlot
+  deriving DecidableEq, Repr
+
+def finishAndAcquire (s : RolloverState) (handle prevLease : Nat) (prevHint : Option Nat) :
+    Option (RolloverState × Nat × Nat) :=
+  match s.lock with
+  | none =>
+      let newLease := s.nextLease
+      some ({ entryEpoch := s.entryEpoch + 1
+            , nextLease := s.nextLease + 1
+            , hint := s.hint
+            , lock := some ⟨newLease, handle, false⟩ }, s.entryEpoch, newLease)
+  | some l =>
+      if l.lease == prevLease && l.handle == handle && !l.pending then
+        let newLease := s.nextLease
+        some ({ entryEpoch := s.entryEpoch + 1
+              , nextLease := s.nextLease + 1
+              , hint := prevHint
+              , lock := some ⟨newLease, handle, false⟩ }, s.entryEpoch, newLease)
+      else
+        none
+
+def lateFinishOrRelease (s : RolloverState) (handle oldLease : Nat) : RolloverState :=
+  match s.lock with
+  | some l => if l.lease == oldLease && l.handle == handle then { s with lock := none } else s
+  | none => s
+
+theorem late_prev_finish_cannot_clobber_rollover_lease
+    {s s' : RolloverState} {handle prevLease prevEpoch newLease : Nat} {prevHint : Option Nat}
+    (hFresh : prevLease < s.nextLease)
+    (hRoll : finishAndAcquire s handle prevLease prevHint = some (s', prevEpoch, newLease)) :
+    lateFinishOrRelease s' handle prevLease = s' := by
+  unfold finishAndAcquire at hRoll
+  cases hLock : s.lock with
+  | none =>
+    simp [hLock] at hRoll
+    rcases hRoll with ⟨rfl, rfl, rfl⟩
+    unfold lateFinishOrRelease
+    have hNe : (s.nextLease == prevLease) = false := by
+      simp [beq_eq_false_iff_ne]
+      omega
+    simp [hNe]
+  | some l =>
+    simp [hLock] at hRoll
+    rcases hRoll with ⟨_, rfl, rfl, rfl⟩
+    unfold lateFinishOrRelease
+    have hNe : (s.nextLease == prevLease) = false := by
+      simp [beq_eq_false_iff_ne]
+      omega
+    simp [hNe]
+
+theorem rollover_never_steals_other_handle
+    {s : RolloverState} {l : LockSlot} {handle prevLease : Nat} {prevHint : Option Nat}
+    (hLock : s.lock = some l)
+    (hDiff : l.handle ≠ handle) :
+    finishAndAcquire s handle prevLease prevHint = none := by
+  unfold finishAndAcquire
+  simp [hLock, hDiff]
+
+theorem rollover_never_bypasses_pending
+    {s : RolloverState} {l : LockSlot} {handle prevLease : Nat} {prevHint : Option Nat}
+    (hLock : s.lock = some l)
+    (hPend : l.pending = true) :
+    finishAndAcquire s handle prevLease prevHint = none := by
+  unfold finishAndAcquire
+  simp [hLock, hPend]
+
+theorem rollover_detects_intervening_write
+    {s s' : RolloverState} {handle prevLease knownEpoch prevEpoch newLease : Nat}
+    {prevHint : Option Nat}
+    (hIntervened : knownEpoch < s.entryEpoch)
+    (hRoll : finishAndAcquire s handle prevLease prevHint = some (s', prevEpoch, newLease)) :
+    knownEpoch < prevEpoch := by
+  unfold finishAndAcquire at hRoll
+  cases hLock : s.lock with
+  | none =>
+    simp [hLock] at hRoll
+    rcases hRoll with ⟨rfl, rfl, rfl⟩
+    exact hIntervened
+  | some l =>
+    simp [hLock] at hRoll
+    rcases hRoll with ⟨_, rfl, rfl, rfl⟩
+    exact hIntervened
+
+theorem rollover_preserves_newer_hint_when_unlocked
+    {s s' : RolloverState} {handle prevLease prevEpoch newLease : Nat} {prevHint : Option Nat}
+    (hUnlocked : s.lock = none)
+    (hRoll : finishAndAcquire s handle prevLease prevHint = some (s', prevEpoch, newLease)) :
+    s'.hint = s.hint := by
+  unfold finishAndAcquire at hRoll
+  simp [hUnlocked] at hRoll
+  rcases hRoll with ⟨rfl, rfl, rfl⟩
+  rfl
+
 end DirectWrite
 
 namespace LocalEntry
@@ -677,6 +901,15 @@ end DiarySafety
 #print axioms DiarySafety.DirectWrite.swapPointer_strictly_advances_epoch
 #print axioms DiarySafety.DirectWrite.hint_during_active_lock_omits_epoch
 #print axioms DiarySafety.DirectWrite.speculative_get_fenced_against_concurrent_write
+#print axioms DiarySafety.DirectWrite.skip_get_loses_external_edit
+#print axioms DiarySafety.DirectWrite.drive_v3_requires_two_rtts_with_version_check
+#print axioms DiarySafety.DirectWrite.speculative_create_fenced_against_concurrent_create
+#print axioms DiarySafety.DirectWrite.speculative_create_fenced_against_folder_switch
+#print axioms DiarySafety.DirectWrite.late_prev_finish_cannot_clobber_rollover_lease
+#print axioms DiarySafety.DirectWrite.rollover_never_steals_other_handle
+#print axioms DiarySafety.DirectWrite.rollover_never_bypasses_pending
+#print axioms DiarySafety.DirectWrite.rollover_detects_intervening_write
+#print axioms DiarySafety.DirectWrite.rollover_preserves_newer_hint_when_unlocked
 #print axioms DiarySafety.LocalEntry.stale_writer_rejected
 #print axioms DiarySafety.LocalEntry.deleted_entry_stays_deleted
 #print axioms DiarySafety.LocalEntry.duplicate_preserved

@@ -2,9 +2,13 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   BULK_ID_RE,
+  ENTRY_KEY,
   MAX_WS_CLIENT_MESSAGE_BYTES,
+  MAX_WS_WRITE_RPC_BYTES,
   parseSocketClientMessage,
+  parseSocketWriteRpc,
   SEALED,
+  type WriteCommand,
 } from '../../src/lib/diaryProtocol'
 import type { DiarySocketClientMessage } from '../../src/types'
 import { pbtParams } from './_helpers/pbt'
@@ -100,6 +104,81 @@ describe('diarySocketProtocol parseSocketClientMessage property tests', () => {
         expect(parseSocketClientMessage(oversized)).toBeNull()
       }),
       pbtParams(50),
+    )
+  })
+})
+
+const entryKeyArb = fc.string({ unit: fc.constantFrom(...WORD_CHAR), minLength: 43, maxLength: 43 })
+const leaseArb = fc.uuid().map(u => u.toLowerCase())
+
+const validWriteCommandArb: fc.Arbitrary<WriteCommand> = fc.oneof(
+  fc.constant({ action: 'inspect' as const }),
+  fc.record({ action: fc.constant('hint' as const), entryKey: entryKeyArb }),
+  fc.record({ action: fc.constant('acquire' as const), entryKey: entryKeyArb }),
+  fc.record({ action: fc.constant('release' as const), entryKey: entryKeyArb, lease: leaseArb }),
+  fc.record({
+    action: fc.constant('stage' as const),
+    entryKey: entryKeyArb,
+    lease: leaseArb,
+    pending: sealedArb,
+  }),
+  fc.record({
+    action: fc.constant('finish' as const),
+    entryKey: entryKeyArb,
+    lease: leaseArb,
+    hint: fc.option(sealedArb, { nil: null }),
+    event: fc.option(sealedArb, { nil: null }),
+  }),
+  fc.record({
+    action: fc.constant('rollover' as const),
+    entryKey: entryKeyArb,
+    lease: leaseArb,
+    hint: fc.option(sealedArb, { nil: null }),
+    event: fc.option(sealedArb, { nil: null }),
+  }),
+)
+
+describe('diarySocketProtocol parseSocketWriteRpc property tests', () => {
+  it('never throws on arbitrary strings and enforces size/format invariants', () => {
+    expect(parseSocketWriteRpc('')).toBeNull()
+    expect(parseSocketWriteRpc('ping')).toBeNull()
+
+    fc.assert(
+      fc.property(fc.string({ maxLength: MAX_WS_WRITE_RPC_BYTES + 80 }), (raw) => {
+        const parsed = parseSocketWriteRpc(raw)
+        if (parsed === null) return
+
+        expect(raw.length).toBeLessThanOrEqual(MAX_WS_WRITE_RPC_BYTES)
+        expect(parsed.type).toBe('WRITE_CMD')
+        if ('entryKey' in parsed.command) {
+          expect(ENTRY_KEY.test(parsed.command.entryKey)).toBe(true)
+        }
+      }),
+      pbtParams(200),
+    )
+  })
+
+  it('round-trips valid WRITE_CMD frames including rollover and rejects oversized or extra-key frames', () => {
+    fc.assert(
+      fc.property(leaseArb, validWriteCommandArb, (id, command) => {
+        const frame = { type: 'WRITE_CMD', id, command }
+        const raw = JSON.stringify(frame)
+        if (raw.length <= MAX_WS_WRITE_RPC_BYTES) {
+          expect(parseSocketWriteRpc(raw)).toEqual(frame)
+        }
+        expect(parseSocketWriteRpc(JSON.stringify({ ...frame, extra: 1 }))).toBeNull()
+      }),
+      pbtParams(200),
+    )
+
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: MAX_WS_WRITE_RPC_BYTES + 1, maxLength: MAX_WS_WRITE_RPC_BYTES + 64 }),
+        (oversized) => {
+          expect(parseSocketWriteRpc(oversized)).toBeNull()
+        },
+      ),
+      pbtParams(30),
     )
   })
 })

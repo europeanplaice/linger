@@ -326,7 +326,7 @@ export async function findEntryMetaDirect(
 // Conflict handling and ordinary loads must agree on the version of the text.
 export async function readVerifiedEntry(
   initial: DriveFileMeta, date: string, signal?: AbortSignal, priority?: RequestPriority,
-  source?: { speculative?: Promise<ArrayBuffer | null>; baseContent?: string | null },
+  source?: { speculative?: Promise<ArrayBuffer | null>; baseContent?: string | null; onLocalChecksumMatch?: () => void },
 ): Promise<LoadedDiaryEntry | null> {
   const account = accountRequest({ signal })
   const matches = async (bytes: ArrayBuffer, checksum: string) => {
@@ -342,10 +342,13 @@ export async function readVerifiedEntry(
   }
   // A metadata-only version change can leave the original bytes intact.
   // A local miss (including legacy frontmatter) still gets the full remote read.
-  const { speculative, baseContent } = source ?? {}
+  const { speculative, baseContent, onLocalChecksumMatch } = source ?? {}
   if (initial.sha256Checksum && baseContent != null) {
     const bytes = new TextEncoder().encode(baseContent).buffer
-    if (await matches(bytes, initial.sha256Checksum)) return verified(initial, bytes)
+    if (await matches(bytes, initial.sha256Checksum)) {
+      onLocalChecksumMatch?.()
+      return verified(initial, bytes)
+    }
   }
   let meta = initial
   for (let attempt = 0; attempt < 2; attempt++) {
