@@ -167,4 +167,41 @@ describe('EntrySaveStatus transitions', () => {
     expect(enteringSlot?.classList.contains('editor-save-status-slot--exiting')).toBe(false)
     expect(enteringSlot?.getAttribute('data-phase')).toBe('saving')
   })
+
+  it('crossfades SaveStatusSlot when transitioning from Draft saved (not synced) to Saved on device', () => {
+    const { container, rerender } = render(
+      <AnimatePresence>
+        <SaveStatusSlot
+          key="local"
+          savePhase="local"
+          saveStatusText="Draft saved (not synced)"
+          saveAction="save"
+          reducedMotion={false}
+          enterDelay={0}
+        />
+      </AnimatePresence>,
+    )
+
+    rerender(
+      <AnimatePresence>
+        <SaveStatusSlot
+          key="local-committed"
+          savePhase="local"
+          saveStatusText="Saved on device"
+          saveAction={null}
+          reducedMotion={false}
+          enterDelay={0.07}
+        />
+      </AnimatePresence>,
+    )
+
+    const exitingSlot = container.querySelector('.editor-save-status-slot--exiting')
+    const slots = container.querySelectorAll('.editor-save-status-slot')
+    expect(slots).toHaveLength(2)
+    expect(exitingSlot?.textContent).toBe('Draft saved (not synced)')
+    expect(exitingSlot?.classList.contains('editor-save-status-slot--local')).toBe(true)
+    const enteringSlot = Array.from(slots).find(el => !el.classList.contains('editor-save-status-slot--exiting'))
+    expect(enteringSlot?.textContent).toBe('Saved on device')
+    expect(enteringSlot?.classList.contains('editor-save-status-slot--local')).toBe(true)
+  })
 })

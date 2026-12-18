@@ -2966,7 +2966,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     ? 0
     : savePhase === 'saving'
       ? 0.08
-      : savePhase === 'error'
+      : savePhase === 'error' || (savePhase === 'local' && isLocallyCommitted)
         ? 0.07
         : (savePhase === 'waiting' || savePhase === 'offline') && baseVersion !== null
           ? 0.06
@@ -3433,7 +3433,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               {saveStatusVisible ? (
                 <AnimatePresence>
                   <SaveStatusSlot
-                    key={savePhase}
+                    key={savePhase === 'local' && isLocallyCommitted ? 'local-committed' : savePhase}
                     savePhase={savePhase}
                     saveStatusText={saveStatusText}
                     saveAction={saveAction}
