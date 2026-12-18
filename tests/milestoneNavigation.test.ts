@@ -4,7 +4,8 @@ import { mockGoogleDrive } from './helpers/mockGoogleDrive'
 import { installMockOAuthCredentials } from './helpers/mockOAuthCredentials'
 
 const currentDate = '2026-01-01'
-const milestoneDate = '2020-05-10'
+const birthdayStart = '2020-05-10'
+const occurrenceDate = '2026-05-10'
 
 test.beforeEach(async ({ context }) => {
   await installMockOAuthCredentials(context)
@@ -18,20 +19,20 @@ test.beforeEach(async ({ context }) => {
   await mockGoogleDrive(context, {
     entries: [
       { id: `${currentDate}-file`, name: `diary-${currentDate}.txt`, version: '1', content: 'Current entry' },
-      { id: `${milestoneDate}-file`, name: `diary-${milestoneDate}.txt`, version: '1', content: 'Milestone entry' },
+      { id: `${occurrenceDate}-file`, name: `diary-${occurrenceDate}.txt`, version: '1', content: 'Milestone entry' },
     ],
-    milestones: [{ id: 'birthday', label: 'Birthday', date: milestoneDate }],
+    milestones: [{ id: 'birthday', label: 'Birthday', date: birthdayStart }],
   })
   await context.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
 })
 
 test('a confirmed milestone appears in another tab through the shared encrypted cache', async ({ page, context }) => {
   let saved = false
-  let milestonesList = [{ id: 'birthday', label: 'Birthday', date: milestoneDate }]
+  let milestonesList = [{ id: 'birthday', label: 'Birthday', date: birthdayStart }]
   await mockGoogleDrive(context, {
     entries: [
       { id: `${currentDate}-file`, name: `diary-${currentDate}.txt`, version: '1', content: 'Current entry' },
-      { id: `${milestoneDate}-file`, name: `diary-${milestoneDate}.txt`, version: '1', content: 'Milestone entry' },
+      { id: `${occurrenceDate}-file`, name: `diary-${occurrenceDate}.txt`, version: '1', content: 'Milestone entry' },
     ],
     milestones: () => milestonesList,
     updateFile: (_fileId, body) => {
@@ -48,7 +49,7 @@ test('a confirmed milestone appears in another tab through the shared encrypted 
   const second = await context.newPage()
   for (const tab of [page, second]) {
     await tab.goto(`${baseUrl}/#${currentDate}`)
-    await expect(tab.getByRole('button', { name: `Open Birthday entry for ${milestoneDate}` })).toBeVisible()
+    await expect(tab.getByRole('button', { name: `Open Birthday entry for ${occurrenceDate}` })).toBeVisible()
   }
 
   await page.getByRole('button', { name: 'More options' }).click()
@@ -66,9 +67,9 @@ test('clicking a milestone badge opens its entry', async ({ page }) => {
   const editor = page.locator('textarea.editor-textarea')
   await expect(editor).toHaveValue('Current entry')
 
-  await page.getByRole('button', { name: `Open Birthday entry for ${milestoneDate}` }).click()
+  await page.getByRole('button', { name: `Open Birthday entry for ${occurrenceDate}` }).click()
 
-  await expect(page).toHaveURL(new RegExp(`#${milestoneDate}$`))
+  await expect(page).toHaveURL(new RegExp(`#${occurrenceDate}$`))
   await expect(editor).toHaveCount(1)
   await expect(editor).toHaveValue('Milestone entry')
 })
@@ -79,14 +80,14 @@ test('milestone navigation uses the unsaved-changes guard', async ({ page }) => 
   await expect(editor).toHaveValue('Current entry')
   await editor.fill('Unsaved current entry')
 
-  await page.getByRole('button', { name: `Open Birthday entry for ${milestoneDate}` }).click()
+  await page.getByRole('button', { name: `Open Birthday entry for ${occurrenceDate}` }).click()
 
   await expect(page).toHaveURL(new RegExp(`#${currentDate}$`))
   const banner = page.locator('.unsaved-nav-banner')
   await expect(banner).toBeVisible()
   await banner.getByRole('button', { name: 'Discard' }).click()
 
-  await expect(page).toHaveURL(new RegExp(`#${milestoneDate}$`))
+  await expect(page).toHaveURL(new RegExp(`#${occurrenceDate}$`))
   await expect(editor).toHaveCount(1)
   await expect(editor).toHaveValue('Milestone entry')
 })
