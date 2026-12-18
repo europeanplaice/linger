@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { Check, CloudOff, Folder, TriangleAlert, CloudUpload } from 'lucide-react'
+import { Check, Folder, Monitor, TriangleAlert, CloudUpload } from 'lucide-react'
 import type { S3EntrySyncStatus } from '../types'
 
 export const EASE_LINGER = [0.22, 0.72, 0.28, 1] as const
@@ -362,7 +362,14 @@ export function SaveStatusSlot({
       {savePhase === 'saving' ? (
         <span className="editor-save-spinner" aria-hidden="true" />
       ) : isDeviceOnly ? (
-        <CloudOff className="editor-save-device" size={15} strokeWidth={2} aria-hidden="true" />
+        <span className="editor-save-device" aria-hidden="true">
+          <Monitor className="editor-save-device-icon" size={15} strokeWidth={2} aria-hidden="true" />
+          <span className="editor-save-device-verified">
+            <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
+              <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
+        </span>
       ) : savePhase === 'saved' ? (
         <Check className="editor-save-check" size={15} strokeWidth={2.4} aria-hidden="true" />
       ) : savePhase === 'error' || savePhase === 'draft-error' ? (

@@ -4744,7 +4744,36 @@ button.editor-save-status-inner {
   padding: 0 0.5rem;
 }
 .editor-save-device {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
+}
+.editor-save-device-icon {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.editor-save-device-verified {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 1.5px var(--unsaved-bg, var(--bg));
+}
+.editor-save-device-verified-svg {
+  width: 6px;
+  height: 6px;
+  display: block;
 }
 .editor-meta-sync .editor-meta-drive-slot {
   width: auto;
@@ -6737,6 +6766,14 @@ dialog.history-dialog::backdrop {
     width: 1.1875rem;
     height: 1.1875rem;
     flex-shrink: 0;
+  }
+  .editor-save-device-verified {
+    width: 10px;
+    height: 10px;
+  }
+  .editor-save-device-verified-svg {
+    width: 7px;
+    height: 7px;
   }
   .editor-save-status-inner {
     flex-shrink: 1;
