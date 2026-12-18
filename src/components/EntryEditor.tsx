@@ -3433,6 +3433,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 key={saveAction}
                 saveAction={saveAction}
                 autoSave={autoSave}
+                localMode={localMode}
                 isMac={isMac}
                 label={saveAction === 'retry' ? t.entry.saveRetry : saveAction === 'save-now' ? t.entry.saveNow : t.entry.save}
                 saveTooltip={localMode ? t.localFolder.saveToFolderAction : t.entry.saveToDriveAction}
