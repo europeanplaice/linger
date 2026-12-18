@@ -48,6 +48,7 @@ type Vault = ReturnType<typeof diaryCrypto>
 const DELETION_GENERATION_STORE = 'deletion-generation'
 const knownGenerations = new Map<string, number>()
 const knownEpochs = new Map<string, number>()
+const pendingCreateIds = new Map<string, { folderId: string; fileId: string }>()
 const sameTabPendingFinishes = new Map<string, Promise<void>>()
 
 export async function flushPendingFinishes(): Promise<void> {
@@ -114,8 +115,11 @@ export async function getEntryFileIdHint(date: string, signal?: AbortSignal): Pr
     const result = await command({ action: 'hint', entryKey }, signal)
     if (result.status === 'ok') {
       recordDeletionGenerationForKey(entryKey, result.deletionGeneration)
+      const memKey = generationMemoryKey(entryKey)
       if (typeof result.writeEpoch === 'number') {
-        knownEpochs.set(generationMemoryKey(entryKey), result.writeEpoch)
+        knownEpochs.set(memKey, result.writeEpoch)
+      } else {
+        knownEpochs.delete(memKey)
       }
     }
     return result.status === 'ok' && result.hint ? await vault.open<string>('hint:' + entryKey, result.hint) : null
@@ -395,6 +399,7 @@ export function clearFileIdPool(): void {
   pendingPoolFetch?.fetch.controller.abort()
   pendingPoolFetch = null
   knownEpochs.clear()
+  pendingCreateIds.clear()
 }
 
 function getSessionPool(key: string): string[] | null {
@@ -644,17 +649,20 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       const first = lookup && (await lookup)[0]
       if (first?.status === 'rejected') throw first.reason
       const alternate = lock.fileId && lock.fileId !== options.fileId ? options.fileId : undefined
+      const pendingCreate = pendingCreateIds.get(memKey)
+      const pendingCreateFileId = pendingCreate?.folderId === folderId ? pendingCreate.fileId : undefined
       let meta = first?.value ?? null
       if (!meta) {
         // On creates or missing entries, verify the folder is not trashed in Drive
         // in parallel with finding the entry so we never create a file in a trashed folder.
         const [found, folderValid] = await Promise.all([
-          currentFile(date, alternate, undefined, signal, folderId),
+          currentFile(date, alternate, pendingCreateFileId, signal, folderId),
           verifiedFolder ? Promise.resolve(true) : verifyFolder(folderId, signal),
         ])
         if (!folderValid) throw new DriveHttpError(404, 'Diary folder is no longer available')
         meta = found
       }
+      if (meta && pendingCreateFileId) pendingCreateIds.delete(memKey)
       const mismatch = !!options.fileId && options.fileId !== meta?.id
       const check = mismatch || needsVersionCheck(meta, options.baseVersion, options.force)
       if (!meta && check) throw new SaveConflictError(null)
@@ -696,9 +704,9 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
         else await lock.finish({ date, fileId: meta.id, url, bytes }, result)
         return result
       }
-      let reservedFileId: string | undefined
+      let reservedFileId: string | undefined = !meta ? pendingCreateFileId : undefined
       if (!meta && useDirectWrite) {
-        reservedFileId = await takePooledFileId(signal)
+        reservedFileId = reservedFileId ?? await takePooledFileId(signal)
         if (!reservedFileId || !ID.test(reservedFileId)) throw new DriveHttpError(502, 'Invalid Drive file ID')
         lock.check()
         const remainingAfterId = WRITE_LEASE_MS - DIRECT_PATCH_SAFETY_MARGIN_MS - Math.max(0, Date.now() - lock.acquiredAt)
@@ -710,6 +718,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
           )
           const multipartBytes = new TextEncoder().encode(data).byteLength
           const url = `${UPLOAD}?uploadType=multipart&fields=${FIELDS}`
+          pendingCreateIds.set(memKey, { folderId, fileId: reservedFileId })
           const response = await driveFetch(url, {
             method: 'POST',
             body: data,
@@ -717,10 +726,12 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
             keepalive: Boolean(keepalive && multipartBytes <= 60_000),
           }, { signal, retry: false, timeoutMs: postTimeoutMs, acceptStatuses: [404], errorMessage: 'Drive upload failed' })
           if (response.status === 404) {
+            pendingCreateIds.delete(memKey)
             await response.body?.cancel()
             throw new DriveHttpError(404, 'Drive file or folder not found')
           }
           const result = receipt({ date, fileId: reservedFileId, url, bytes }, await response.json())
+          pendingCreateIds.delete(memKey)
           updateKnownEpoch()
           if (options.asyncFinish) await lock.finishAsync({ date, fileId: reservedFileId, url, bytes }, result)
           else await lock.finish({ date, fileId: reservedFileId, url, bytes }, result)
@@ -745,6 +756,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       }
       await lock.finish(upload, result)
       if (!result) throw new DriveHttpError(503, 'Upload expired without confirmation')
+      pendingCreateIds.delete(memKey)
       updateKnownEpoch()
       return result
     } catch (error) {

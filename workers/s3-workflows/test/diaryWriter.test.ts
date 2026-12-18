@@ -148,25 +148,45 @@ describe('opaque diary locks', () => {
       .toEqual({ status: 'stale' })
   })
 
-  it('increments writeEpoch monotonically on every acquire and preserves it across swapPointer', async () => {
+  it('increments writeEpoch monotonically on acquire and swapPointer, and omits it from hint while locked', async () => {
     const { writer, handle, auth, service } = await account()
     expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', writeEpoch: 0 })
 
     const first = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
     expect(first.writeEpoch).toBe(0)
+    // While the lease is active, hint must omit writeEpoch so readers cannot cache an in-flight epoch.
+    const hintWhileActive = await writer.coordinate({ action: 'hint', entryKey }, handle) as { writeEpoch?: number }
+    expect(hintWhileActive.writeEpoch).toBeUndefined()
     await writer.coordinate({ action: 'release', entryKey, lease: first.lease }, handle)
 
     expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', writeEpoch: 1 })
     const second = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
     expect(second.writeEpoch).toBe(1)
-    await writer.coordinate({ action: 'finish', entryKey, lease: second.lease, hint: pending, event: null }, handle)
+    await writer.coordinate({ action: 'stage', entryKey, lease: second.lease, pending }, handle)
+    await runInDurableObject(writer, async (_instance: DiaryWriter, state) => {
+      const key = 'lock:v3:' + entryKey
+      const value = await state.storage.get<object>(key)
+      await state.storage.put(key, { ...value, until: 0 })
+    })
+    // Even if the lease expired, pending state keeps the lock active for hint fencing.
+    const hintWhilePending = await writer.coordinate({ action: 'hint', entryKey }, handle) as { writeEpoch?: number }
+    expect(hintWhilePending.writeEpoch).toBeUndefined()
+    const recovery = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
+    expect(recovery.writeEpoch).toBe(2)
+    await writer.coordinate({ action: 'finish', entryKey, lease: recovery.lease, hint: pending, event: null }, handle)
+    expect(await writer.coordinate({ action: 'hint', entryKey }, handle)).toMatchObject({ status: 'ok', writeEpoch: 3 })
 
     const folder1 = await service.claimDiaryFolder({ ...auth, folderId: 'folder-1' })
     expect(folder1).toBe('folder-1')
     await service.selectDiaryFolder({ ...auth, folderId: 'folder-2' })
 
     const third = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
-    expect(third.writeEpoch).toBe(2)
+    expect(third.writeEpoch).toBe(4)
+    await writer.coordinate({ action: 'finish', entryKey, lease: third.lease, hint: pending, event: null }, handle)
+
+    await service.selectDiaryFolder({ ...auth, folderId: 'folder-1' })
+    const fourth = await writer.coordinate(acquire, handle) as { lease: string; writeEpoch?: number }
+    expect(fourth.writeEpoch).toBe(6)
   })
 })
 

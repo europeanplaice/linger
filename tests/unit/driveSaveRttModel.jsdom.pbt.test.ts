@@ -77,7 +77,8 @@ function createRttFakeBackend(options: { directFinish?: boolean } = {}) {
     if (url === '/api/drive/upload' && method === 'POST') {
       const cmd = JSON.parse(String(init?.body)) as WriteCommand
       if (cmd.action === 'hint') {
-        return json({ status: 'ok', hint, writeEpoch: epoch })
+        const lockActive = Boolean(lock && (lock.pending || lock.until > now))
+        return json({ status: 'ok', hint, ...(lockActive ? {} : { writeEpoch: epoch }) })
       }
       if (cmd.action === 'acquire') {
         onBeforeAcquire?.()
@@ -461,4 +462,110 @@ describe('DriveSaveRttModel property-based tests', () => {
       pbtParams(10),
     )
   }, 20_000)
+
+  it('prevents lost update when hint is fetched while another device holds the write lock', async () => {
+    const backend = createRttFakeBackend()
+    let otherWriterPhase: 'idle' | 'holding' | 'committed' = 'idle'
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/api/drive/upload' && init?.method === 'POST') {
+        const cmd = JSON.parse(String(init.body)) as WriteCommand
+        if (cmd.action === 'acquire' && otherWriterPhase === 'holding') {
+          // Simulate Device B committing v2 and finishing right before Device A acquires.
+          otherWriterPhase = 'committed'
+          await backend.fetchImpl('/api/drive/upload', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'release', entryKey: cmd.entryKey, lease: backend.getLock()!.lease }),
+          })
+          backend.interveneDirectPatchThenRelease('device-b-v2')
+        }
+      }
+      return backend.fetchImpl(input, init)
+    }))
+
+    await resolveCurrentFolderId()
+    const created = await saveEntry(DATE, { date: DATE, content: 'v1' }, { baseVersion: null })
+
+    // Device B acquires lock (epoch bumps on DO, Drive still has v1).
+    const entryKey = await diaryCrypto().entryKey(DATE)
+    const acqRes = await backend.fetchImpl('/api/drive/upload', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'acquire', entryKey }),
+    })
+    expect(acqRes.status).toBe(200)
+    otherWriterPhase = 'holding'
+
+    // Device A reads hint while Device B holds the lock; DO must omit writeEpoch so Device A
+    // cannot cache the in-flight epoch and accept a stale speculative GET.
+    await getEntryFileIdHint(DATE)
+
+    await expect(
+      saveEntry(DATE, { date: DATE, content: 'device-a-overwrite' }, {
+        fileId: created.id,
+        baseVersion: created.version!,
+        baseContent: 'v1',
+      }),
+    ).rejects.toBeInstanceOf(SaveConflictError)
+    expect(backend.getDrive()?.content).toBe('device-b-v2')
+  })
+
+  it('reuses reservedFileId across uncertain directMultipartPost failures to prevent duplicate Drive files', async () => {
+    for (const committedBeforeFailure of [true, false]) {
+      clearCachedFolderId()
+      clearFileIdPool()
+      const backend = createRttFakeBackend()
+      const postedIds: string[] = []
+      let failNextMultipart = true
+
+      vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('uploadType=multipart') && failNextMultipart) {
+          failNextMultipart = false
+          const ct = new Headers(init?.headers).get('Content-Type') ?? ''
+          const boundary = /boundary=([^\s;]+)/.exec(ct)?.[1]
+          const sections = String(init?.body ?? '').split(`--${boundary}`)
+          const metaPart = sections[1]?.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, '') ?? '{}'
+          const metaObj = JSON.parse(metaPart) as { id: string }
+          postedIds.push(metaObj.id)
+          if (committedBeforeFailure) {
+            await backend.fetchImpl(input, init)
+          }
+          throw new TypeError('Simulated network drop after multipart POST')
+        }
+        if (url.includes('uploadType=multipart')) {
+          const ct = new Headers(init?.headers).get('Content-Type') ?? ''
+          const boundary = /boundary=([^\s;]+)/.exec(ct)?.[1]
+          const sections = String(init?.body ?? '').split(`--${boundary}`)
+          const metaPart = sections[1]?.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, '') ?? '{}'
+          const metaObj = JSON.parse(metaPart) as { id: string }
+          postedIds.push(metaObj.id)
+        }
+        // Simulate files.list index lag on retry when committedBeforeFailure is true.
+        if (url.startsWith('https://www.googleapis.com/drive/v3/files?q=')) {
+          return new Response(JSON.stringify({ files: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        return backend.fetchImpl(input, init)
+      }))
+
+      await resolveCurrentFolderId()
+      await expect(
+        saveEntry(DATE, { date: DATE, content: 'first-attempt' }, { baseVersion: null }),
+      ).rejects.toThrow()
+
+      if (committedBeforeFailure) {
+        // Retry with baseVersion: null finds the committed file via pendingCreateIds exact lookup
+        // and updates it instead of creating a duplicate.
+        const recovered = await saveEntry(DATE, { date: DATE, content: 'first-attempt' }, { baseVersion: null })
+        expect(recovered.id).toBe(postedIds[0])
+        expect(postedIds).toHaveLength(1)
+        expect(backend.getDrive()?.id).toBe(postedIds[0])
+      } else {
+        // When Drive never committed the first POST, retry reuses the exact same reservedFileId.
+        const retried = await saveEntry(DATE, { date: DATE, content: 'first-attempt' }, { baseVersion: null })
+        expect(retried.id).toBe(postedIds[0])
+        expect(postedIds).toEqual([postedIds[0], postedIds[0]])
+        expect(backend.getDrive()?.id).toBe(postedIds[0])
+      }
+    }
+  })
 })

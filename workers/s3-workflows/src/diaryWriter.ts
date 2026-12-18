@@ -12,6 +12,7 @@ const LOCK = 'lock:v3:'
 const HINT = 'hint:v3:'
 const DELETION_GENERATION = 'deletion-generation:v1:'
 const EPOCH = 'epoch:v1:'
+const FOLDER_EPOCH_KEY = 'folder-epoch:v1'
 interface Lock { lease: string; handle: string; until: number; pending?: string }
 interface KeptDeletion { generation: number; receipt: string }
 export interface Pointers { folder?: string; preferences?: string }
@@ -386,15 +387,18 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       const generationKey = DELETION_GENERATION + command.entryKey
       const epochKey = EPOCH + command.entryKey
       if (command.action === 'hint') {
-        const [hint, keep, epoch] = await Promise.all([
+        const [hint, keep, epoch, lock, folderEpoch] = await Promise.all([
           storage.get<string>(hintKey),
           storage.get<KeptDeletion>(generationKey),
           storage.get<number>(epochKey),
+          storage.get<Lock>(key),
+          storage.get<number>(FOLDER_EPOCH_KEY),
         ])
+        const lockActive = Boolean(lock && (lock.pending || lock.until > Date.now()))
         return {
           status: 'ok',
           hint,
-          writeEpoch: epoch ?? 0,
+          ...(lockActive ? {} : { writeEpoch: (folderEpoch ?? 0) + (epoch ?? 0) }),
           ...(keep?.generation ? { deletionGeneration: keep.generation } : {}),
         }
       }
@@ -403,15 +407,17 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         if (lock && lock.until > Date.now()) return { status: 'busy' }
         if (!lock && (await this.liveLocks()).size >= 32) return { status: 'busy' }
         const lease = crypto.randomUUID()
-        const [hint, keep, folder, epoch] = await Promise.all([
+        const [hint, keep, folder, epoch, folderEpoch] = await Promise.all([
           storage.get<string>(hintKey),
           storage.get<KeptDeletion>(generationKey),
           storage.get<string>('folder'),
           storage.get<number>(epochKey),
+          storage.get<number>(FOLDER_EPOCH_KEY),
         ])
-        const currentEpoch = epoch ?? 0
+        const currentEntryEpoch = epoch ?? 0
+        const effectiveEpoch = (folderEpoch ?? 0) + currentEntryEpoch
         await storage.transaction(async txn => {
-          await txn.put(epochKey, currentEpoch + 1)
+          await txn.put(epochKey, currentEntryEpoch + 1)
           await txn.put(key, { lease, handle, until: Date.now() + WRITE_LEASE_MS, pending: lock?.pending } satisfies Lock)
         })
         return {
@@ -421,7 +427,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           hint,
           folder: folder ?? null,
           directFinish: true,
-          writeEpoch: currentEpoch,
+          writeEpoch: effectiveEpoch,
           deletionGeneration: keep?.generation,
           keptDeletion: keep?.receipt,
         }
@@ -507,6 +513,10 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       }
       await storage.transaction(async txn => {
         await txn.delete(PREFERENCE_WRITE_KEY)
+        if (expected.folder || selecting) {
+          const folderEpoch = (await txn.get<number>(FOLDER_EPOCH_KEY)) ?? 0
+          await txn.put(FOLDER_EPOCH_KEY, folderEpoch + 1)
+        }
         if (value) await txn.put('folder', value)
         else await txn.delete('folder')
       })
@@ -555,7 +565,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         }
       }
       await this.clearPrefixes(['file:', 'create:', UPLOAD_RECEIPT_PREFIX, PENDING_UPLOAD_PREFIX, LOCK, HINT, DELETION_GENERATION, EPOCH])
-      await this.ctx.storage.delete(['folder', PREFERENCE_WRITE_KEY, FILE_ID_POOL_KEY])
+      await this.ctx.storage.delete(['folder', PREFERENCE_WRITE_KEY, FILE_ID_POOL_KEY, FOLDER_EPOCH_KEY])
     })
   }
 

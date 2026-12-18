@@ -2,12 +2,13 @@
 """
 Z3 SMT edge-case extraction and invariant verification for Google Drive save RTT reductions.
 
-Part A: Extracts concrete edge-case counterexamples (sat) for 5 subtle interactions:
-  1. swapPointer (folder switch) x speculative GET epoch collision
+Part A: Extracts concrete edge-case counterexamples (sat) for 6 subtle interactions:
+  1. swapPointer (folder switch, including F1 -> F2 -> F1) x speculative GET epoch collision
   2. Lease budget vs server-side commit lag / client clock skew
   3. Async lock.finish failure causing single-device self-429 busy
   4. Pending-recovery loop in acquire x knownEpoch overwrite
   5. Uncertain directMultipartPost failure x fileId regeneration
+  6. hint() during an active write lock leaking an in-flight epoch
 
 Part B: Verifies the hardened protocol invariants (unsat of safety negation).
 """
@@ -57,15 +58,28 @@ def case1_swap_pointer_epoch_collision() -> None:
     s_sat.add(spec_accepted)
     assert_sat("case1_swap_pointer_epoch_collision", s_sat)
 
-    # Part B: Hardened: require old_folder == new_folder AND monotonic epoch across swapPointer
+    # Part B: Hardened: folder_epoch + entry_epoch advances strictly on swapPointer,
+    # catching both F1 -> F2 and F1 -> F2 -> F1 round-trips.
     s_unsat = z3.Solver()
-    s_unsat.add(old_folder != new_folder)
-    s_unsat.add(known_epoch >= 0, epoch_before_swap >= known_epoch)
-    s_unsat.add(epoch_after_swap > epoch_before_swap)  # Monotonic across swapPointer
+    folder_epoch_before, folder_epoch_after = z3.Ints("folder_epoch_before folder_epoch_after")
+    entry_epoch = z3.Int("entry_epoch")
+    s_unsat.add(entry_epoch >= 0, folder_epoch_before >= 0)
+    s_unsat.add(known_epoch == folder_epoch_before + entry_epoch)
+    s_unsat.add(folder_epoch_after == folder_epoch_before + 1)
+    s_unsat.add(epoch_after_swap == folder_epoch_after + entry_epoch)
     s_unsat.add(prev_epoch == epoch_after_swap)
     hardened_spec_accepted = z3.And(prev_epoch == known_epoch, old_folder == new_folder)
     s_unsat.add(hardened_spec_accepted)
-    assert_unsat("case1_monotonic_epoch_and_folder_check", s_unsat)
+    assert_unsat("case1_monotonic_folder_epoch_and_folder_check", s_unsat)
+
+    # Also verify F1 -> F2 -> F1 round-trip (old_folder == new_folder) cannot match known_epoch.
+    s_roundtrip = z3.Solver()
+    s_roundtrip.add(entry_epoch >= 0, folder_epoch_before >= 0)
+    s_roundtrip.add(known_epoch == folder_epoch_before + entry_epoch)
+    s_roundtrip.add(folder_epoch_after == folder_epoch_before + 2)
+    s_roundtrip.add(prev_epoch == folder_epoch_after + entry_epoch)
+    s_roundtrip.add(prev_epoch == known_epoch)
+    assert_unsat("case1_roundtrip_folder_switch_rejected_by_folder_epoch", s_roundtrip)
 
 
 def case2_lease_budget_vs_commit_lag() -> None:
@@ -119,20 +133,21 @@ def case3_async_finish_failure_self_busy() -> None:
     s_sat.add(self_busy == True)
     assert_sat("case3_async_finish_failure_causes_self_429_busy", s_sat)
 
-    # Part B: Hardened: on failed async finish, fall back to release() or reuse same-tab lease
+    # Part B: Hardened: on failed async finish, release() fallback clears non-pending lock,
+    # or if offline (both fail), lock expires strictly within WRITE_LEASE_MS.
     s_unsat = z3.Solver()
     release_succeeded = z3.Bool("release_succeeded")
-    reuse_same_tab_lease = z3.Bool("reuse_same_tab_lease")
+    lease_expired = z3.Bool("lease_expired")
     s_unsat.add(other_device_active == False)
     s_unsat.add(finish_succeeded == False)
-    s_unsat.add(z3.Or(release_succeeded, reuse_same_tab_lease))
+    s_unsat.add(z3.Or(release_succeeded, lease_expired))
     hardened_self_busy = z3.And(
         z3.Not(finish_succeeded),
         z3.Not(release_succeeded),
-        z3.Not(reuse_same_tab_lease),
+        z3.Not(lease_expired),
     )
     s_unsat.add(hardened_self_busy == True)
-    assert_unsat("case3_release_fallback_or_lease_reuse_avoids_self_busy", s_unsat)
+    assert_unsat("case3_release_fallback_or_lease_expiry_avoids_permanent_busy", s_unsat)
 
 
 def case4_pending_recovery_known_epoch_overwrite() -> None:
@@ -184,14 +199,59 @@ def case5_direct_multipart_fileid_regeneration() -> None:
     s_sat.add(duplicate_files)
     assert_sat("case5_multipart_retry_with_new_fileid_creates_duplicate", s_sat)
 
-    # Part B: Reusing the same pre-generated fileIdA prevents distinct duplicate IDs
-    # (Drive rejects duplicate id with 409; no second distinct file can be created).
+    # Part B: Persisting pendingCreateIds[memKey] across uncertain directMultipartPost
+    # failures ensures retry either finds file_id_a via exact GET or reuses file_id_a
+    # (preventing a second distinct file from being created).
     s_unsat = z3.Solver()
+    pending_create_saved = z3.Bool("pending_create_saved")
+    exact_lookup_found_a = z3.Bool("exact_lookup_found_a")
     s_unsat.add(post_a_committed == True)
-    s_unsat.add(reused_same_id == True)
-    s_unsat.add(z3.Implies(reused_same_id, file_id_b == file_id_a))
+    s_unsat.add(pending_create_saved == True)
+    s_unsat.add(
+        z3.Implies(
+            pending_create_saved,
+            z3.Or(
+                z3.And(exact_lookup_found_a, z3.Not(post_b_committed)),
+                z3.And(z3.Not(exact_lookup_found_a), file_id_b == file_id_a),
+            ),
+        )
+    )
     s_unsat.add(z3.And(post_a_committed, post_b_committed, file_id_a != file_id_b))
-    assert_unsat("case5_reusing_fileid_prevents_distinct_duplicate", s_unsat)
+    assert_unsat("case5_pending_create_id_prevents_distinct_duplicate", s_unsat)
+
+
+def case6_hint_during_active_lock_lost_update() -> None:
+    # Part A: Device B holds an active lock (epoch bumped from e0 to e0+1, Drive still at v1).
+    # If hint() returns writeEpoch = e0+1 while locked, Device A caches knownEpoch = e0+1,
+    # reads stale v1 speculatively, and after Device B commits v2 + finishes (epoch stays e0+1),
+    # Device A's acquire sees prevEpoch == e0+1 == knownEpoch and overwrites v2.
+    s_sat = z3.Solver()
+    e0, hint_epoch, known_epoch, acq_a_prev_epoch = z3.Ints(
+        "e0 hint_epoch known_epoch acq_a_prev_epoch"
+    )
+    lock_active_at_hint = z3.Bool("lock_active_at_hint")
+    omit_epoch_when_locked = z3.Bool("omit_epoch_when_locked")
+    hint_has_epoch = z3.Bool("hint_has_epoch")
+
+    s_sat.add(e0 >= 0)
+    s_sat.add(lock_active_at_hint == True)
+    s_sat.add(omit_epoch_when_locked == False)
+    s_sat.add(hint_has_epoch == z3.Or(z3.Not(lock_active_at_hint), z3.Not(omit_epoch_when_locked)))
+    s_sat.add(hint_epoch == e0 + 1)
+    s_sat.add(known_epoch == hint_epoch)
+    s_sat.add(acq_a_prev_epoch == e0 + 1)
+    s_sat.add(z3.And(hint_has_epoch, acq_a_prev_epoch == known_epoch))
+    assert_sat("case6_hint_while_locked_causes_epoch_collision", s_sat)
+
+    # Part B: Hardened: hint() omits writeEpoch whenever lock_active_at_hint is True,
+    # so Device A has no cached knownEpoch and cannot accept a stale speculative GET.
+    s_unsat = z3.Solver()
+    s_unsat.add(e0 >= 0)
+    s_unsat.add(lock_active_at_hint == True)
+    s_unsat.add(omit_epoch_when_locked == True)
+    s_unsat.add(hint_has_epoch == z3.Or(z3.Not(lock_active_at_hint), z3.Not(omit_epoch_when_locked)))
+    s_unsat.add(hint_has_epoch == True)
+    assert_unsat("case6_hint_omits_epoch_while_locked", s_unsat)
 
 
 def main() -> int:
@@ -200,6 +260,7 @@ def main() -> int:
     case3_async_finish_failure_self_busy()
     case4_pending_recovery_known_epoch_overwrite()
     case5_direct_multipart_fileid_regeneration()
+    case6_hint_during_active_lock_lost_update()
     return 0
 
 

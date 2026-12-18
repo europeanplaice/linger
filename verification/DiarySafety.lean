@@ -342,6 +342,118 @@ theorem verified_create_targets_live_current_folder
     mayCreate s.folderId t.folderId folderValid := by
   exact ⟨(acquired_folder_stable_while_locked hLocked).symm, hValid⟩
 
+/--
+Under bounded client clock skew and server commit lag (`clockSkew + commitLag < safetyMargin`),
+a direct PATCH bounded by `directPatchBudget` commits strictly before the server lease expires.
+-/
+theorem direct_patch_finishes_within_lease_with_lag
+    (acquireSent serverGranted dispatch endTime clockSkew commitLag leaseDuration safetyMargin
+      minTimeout maxTimeout : Nat)
+    (hCausal : acquireSent ≤ serverGranted)
+    (hDispatch : acquireSent ≤ dispatch)
+    (hGuard : canDirectPatch acquireSent dispatch leaseDuration safetyMargin minTimeout true = true)
+    (hBounded : endTime ≤
+      dispatch + directPatchBudget acquireSent dispatch leaseDuration safetyMargin maxTimeout)
+    (hLag : clockSkew + commitLag < safetyMargin) :
+    endTime + clockSkew + commitLag < serverGranted + leaseDuration := by
+  have h := direct_patch_finishes_within_lease acquireSent serverGranted dispatch endTime
+    leaseDuration safetyMargin minTimeout maxTimeout hCausal hDispatch hGuard hBounded
+  omega
+
+/-- Combined Drive + DO state for epoch-fenced speculative GETs. -/
+structure EpochState where
+  folderEpoch : Nat
+  entryEpoch : Nat
+  lockActive : Bool
+  driveWrites : Nat
+  deriving DecidableEq, Repr
+
+/-- Effective write epoch exposed on quiescent `hint` and `acquire` replies. -/
+def effectiveEpoch (s : EpochState) : Nat :=
+  s.folderEpoch + s.entryEpoch
+
+/-- `hint` returns `some (effectiveEpoch s)` only when no write lock or pending work is active. -/
+def hintEpoch (s : EpochState) : Option Nat :=
+  if s.lockActive then none else some (effectiveEpoch s)
+
+/-- Transitions of the epoch-fenced write protocol. -/
+inductive EpochStep : EpochState → EpochState → Prop where
+  | acquire (s : EpochState) (hFree : s.lockActive = false) :
+      EpochStep s { s with entryEpoch := s.entryEpoch + 1, lockActive := true }
+  | driveCommit (s : EpochState) (hLocked : s.lockActive = true) :
+      EpochStep s { s with driveWrites := s.driveWrites + 1 }
+  | finishOrRelease (s : EpochState) (hLocked : s.lockActive = true) :
+      EpochStep s { s with lockActive := false }
+  | swapPointer (s : EpochState) (hFree : s.lockActive = false) :
+      EpochStep s { s with folderEpoch := s.folderEpoch + 1 }
+
+/-- Reflexive-transitive closure of `EpochStep`. -/
+inductive EpochLater : EpochState → EpochState → Prop where
+  | now (s : EpochState) : EpochLater s s
+  | step {s₁ s₂ s₃ : EpochState} : EpochLater s₁ s₂ → EpochStep s₂ s₃ → EpochLater s₁ s₃
+
+theorem effectiveEpoch_monotone {s t : EpochState} (h : EpochLater s t) :
+    effectiveEpoch s ≤ effectiveEpoch t := by
+  induction h with
+  | now => exact Nat.le_refl _
+  | step _ hStep ih =>
+    cases hStep <;> simp only [effectiveEpoch] at * <;> omega
+
+theorem swapPointer_strictly_advances_epoch {s t u : EpochState}
+    (hFree : s.lockActive = false)
+    (hSwap : t = { s with folderEpoch := s.folderEpoch + 1 })
+    (hLater : EpochLater t u) :
+    effectiveEpoch s < effectiveEpoch u := by
+  have hMono := effectiveEpoch_monotone hLater
+  subst hSwap
+  simp only [effectiveEpoch] at *
+  omega
+
+theorem hint_during_active_lock_omits_epoch (s : EpochState) (hLocked : s.lockActive = true) :
+    hintEpoch s = none := by
+  simp [hintEpoch, hLocked]
+
+/--
+Every `driveCommit` transition requires `lockActive = true` and leaves `driveWrites` incremented,
+so if `hint` returned `some k` at `s₀` (forcing `s₀.lockActive = false`) and a `driveCommit`
+occurred before a subsequent `acquire` at `s₂`, then `effectiveEpoch s₀ < effectiveEpoch s₂`.
+Hence `acquire` at `s₂` cannot see `prevEpoch = k` and must reject the stale speculative GET.
+-/
+theorem speculative_get_fenced_against_concurrent_write
+    {s₀ s₁ s₂ : EpochState} {k : Nat}
+    (hHint : hintEpoch s₀ = some k)
+    (hBefore : EpochLater s₀ s₁)
+    (hCommit : EpochStep s₁ { s₁ with driveWrites := s₁.driveWrites + 1 })
+    (hAfter : EpochLater { s₁ with driveWrites := s₁.driveWrites + 1 } s₂)
+    (hAcquire : s₂.lockActive = false) :
+    k < effectiveEpoch s₂ := by
+  have hFree₀ : s₀.lockActive = false := by
+    cases hLock : s₀.lockActive <;> simp [hintEpoch, hLock] at hHint
+    rfl
+  have hk : k = effectiveEpoch s₀ := by
+    simp [hintEpoch, hFree₀] at hHint
+    exact hHint.symm
+  have hLocked₁ : s₁.lockActive = true := by
+    cases hCommit <;> simp_all
+  have hStrict : effectiveEpoch s₀ < effectiveEpoch s₁ := by
+    clear hCommit hAfter hAcquire hHint hk
+    induction hBefore with
+    | now => simp [hFree₀] at hLocked₁
+    | step hPrefix hStep ih =>
+      cases hStep with
+      | acquire s hF =>
+        have hMono := effectiveEpoch_monotone hPrefix
+        simp only [effectiveEpoch] at *
+        omega
+      | driveCommit s hL => exact ih hL
+      | finishOrRelease => simp at hLocked₁
+      | swapPointer s hF => simp at hLocked₁
+  have hAfterMono : effectiveEpoch s₁ ≤ effectiveEpoch s₂ := by
+    have hM := effectiveEpoch_monotone hAfter
+    simp only [effectiveEpoch] at hM ⊢
+    exact hM
+  omega
+
 end DirectWrite
 
 namespace LocalEntry
@@ -542,6 +654,8 @@ end LocalFolder
 end DiarySafety
 
 #print axioms DiarySafety.Related.displayed_valid
+#print axioms DiarySafety.Related.relevance_bound
+#print axioms DiarySafety.Related.overlap_penalty
 
 #print axioms DiarySafety.Deletion.pre_keep_queue_cannot_dispatch
 #print axioms DiarySafety.Deletion.new_queue_may_dispatch
@@ -558,6 +672,11 @@ end DiarySafety
 #print axioms DiarySafety.DirectWrite.legacy_do_never_uses_direct_patch
 #print axioms DiarySafety.DirectWrite.acquired_folder_stable_while_locked
 #print axioms DiarySafety.DirectWrite.verified_create_targets_live_current_folder
+#print axioms DiarySafety.DirectWrite.direct_patch_finishes_within_lease_with_lag
+#print axioms DiarySafety.DirectWrite.effectiveEpoch_monotone
+#print axioms DiarySafety.DirectWrite.swapPointer_strictly_advances_epoch
+#print axioms DiarySafety.DirectWrite.hint_during_active_lock_omits_epoch
+#print axioms DiarySafety.DirectWrite.speculative_get_fenced_against_concurrent_write
 #print axioms DiarySafety.LocalEntry.stale_writer_rejected
 #print axioms DiarySafety.LocalEntry.deleted_entry_stays_deleted
 #print axioms DiarySafety.LocalEntry.duplicate_preserved
