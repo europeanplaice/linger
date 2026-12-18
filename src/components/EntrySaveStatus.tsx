@@ -192,7 +192,9 @@ export function SyncBadgesSlot({
           >
             <DriveBadgeIcon />
           </SyncBadge>
-          <span className="editor-drive-status" aria-hidden="true">{driveStatus}</span>
+          {driveBadgeStatus === 'synced' && driveStatus && (
+            <span className="editor-drive-status" aria-hidden="true">{driveStatus}</span>
+          )}
         </motion.span>
       )}
       {showLocalBadge && (

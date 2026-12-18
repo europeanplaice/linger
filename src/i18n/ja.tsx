@@ -400,7 +400,7 @@ export const ja: Dictionary = {
     savedOnDevice: 'この端末のみに保存',
     savedOnDeviceHint: 'この端末のブラウザー内にのみ暗号化して保存されています。Google Drive にはまだ保存されていません。',
     savingToDrive: 'Driveに保存中…',
-    savedLocally: '保存済み',
+    savedLocally: '端末に保存済み',
     driveBadgeSyncing: 'Google Drive に同期中…',
     driveBadgeFailed: 'Google Drive に同期できませんでした（クリックで再試行）',
     saveToDriveAction: 'Google Drive に保存',

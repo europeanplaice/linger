@@ -2880,9 +2880,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const hasPendingLocal = isDirty || keptLocal
   const driveSyncFailed = isOnline && status === t.entry.saveFailed && hasPendingLocal
   const savePhase = hasConflict ? 'conflict'
-    : isLocallyCommitted && driveSyncFailed ? 'error'
     : isLocallyCommitted && !isOnline ? 'offline'
-    : isLocallyCommitted ? 'saved'
+    : isLocallyCommitted ? 'local'
     : saving ? 'saving'
     : driveSyncFailed ? 'error'
     : isDirty && currentDraftState === 'failed' ? 'draft-error'
@@ -2902,12 +2901,12 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     : savePhase === 'error' ? t.entry.saveFailed
     : savePhase === 'draft-error' ? t.entry.offlineDraftFailed
     : savePhase === 'paused' ? t.entry.autoSavePaused
-    : savePhase === 'local' ? t.entry.savedOnDevice
+    : savePhase === 'local' ? (isLocallyCommitted ? t.entry.savedLocally : t.entry.savedOnDevice)
     : savePhase === 'waiting' ? t.entry.editing
-    : savePhase === 'saved' ? (localMode ? t.localFolder.savedToFolder : demoMode ? t.demo.saved : isLocallyCommitted ? t.entry.savedLocally : t.entry.driveStatus)
+    : savePhase === 'saved' ? (localMode ? t.localFolder.savedToFolder : demoMode ? t.demo.saved : t.entry.driveStatus)
     : ''
 
-  const saveStatusVisible = saveStatusText !== '' && (savePhase !== 'saved' || isLocallyCommitted || (demoMode && status === savedStatus))
+  const saveStatusVisible = saveStatusText !== '' && (savePhase !== 'saved' || (demoMode && status === savedStatus))
   const statusTone = status === t.entry.failedToRefresh
     || status === t.entry.deleteFailed
     || status === t.entry.saveFailed
@@ -2916,7 +2915,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const saveAction: 'save' | 'save-now' | 'retry' | null =
     !hasPendingLocal || hasConflict || saving || loading || loadFailed || editorLockUnavailable || (!isOnline && (autoSave || pendingOfflineSave))
       ? null
-      : savePhase === 'error' ? 'retry'
+      : savePhase === 'error' || (isLocallyCommitted && driveSyncFailed) ? 'retry'
       : savePhase === 'paused' ? 'save-now'
       : isLocallyCommitted ? null
       : autoSave ? null : 'save'
@@ -3451,7 +3450,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 showLocalBadge={showLocalBadge}
                 showS3Badge={showS3Badge}
                 driveBadgeLabel={driveBadgeLabel}
-                driveStatus={t.entry.driveStatus}
+                driveStatus={driveBadgeStatus === 'synced' ? t.entry.driveStatus : ''}
                 driveBadgeStatus={driveBadgeStatus}
                 driveBadgeDirection={driveBadgeStatus === 'pending' ? 'write' : undefined}
                 onDriveRetry={driveBadgeStatus === 'failed' ? handleExplicitSave : undefined}

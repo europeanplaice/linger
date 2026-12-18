@@ -412,7 +412,7 @@ export const en = {
     savedOnDevice: 'Saved on device only',
     savedOnDeviceHint: 'Encrypted and saved on this device only. Not saved to Google Drive yet.',
     savingToDrive: 'Saving to Drive…',
-    savedLocally: 'Saved',
+    savedLocally: 'Saved on device',
     driveBadgeSyncing: 'Syncing to Google Drive…',
     driveBadgeFailed: 'Could not sync to Google Drive (click to retry)',
     saveToDriveAction: 'Save to Google Drive',
