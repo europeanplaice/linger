@@ -3821,6 +3821,33 @@ test.describe('EntryEditor — save button appearance', () => {
     await expect(status).toHaveAttribute('data-phase', 'saved')
   })
 
+  test('mobile reveals and hides local save label when icon-only status is tapped', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 700 })
+    await page.addInitScript(() => localStorage.setItem('linger_language', 'ja'))
+    await loadHarness(page)
+    await renderEditor(page, {
+      token: 'tok',
+      autoSave: false,
+      milestones: [{ id: 'one', label: '記念日', date: '2026-05-01' }],
+    })
+    await page.locator('textarea.editor-textarea').fill('下書き')
+    const status = page.locator('.editor-save-status')
+    await expect(status).toHaveText('下書き保存済（未同期）')
+
+    const summary = status.locator('.editor-save-summary')
+    const toggle = status.locator('button.editor-save-status-inner')
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect((await summary.boundingBox())!.width).toBeLessThanOrEqual(2)
+
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect((await summary.boundingBox())!.width).toBeGreaterThan(20)
+
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect((await summary.boundingBox())!.width).toBeLessThanOrEqual(2)
+  })
+
   test('save button is hidden when clean and appears as a solid accent pill in the meta row when dirty (desktop)', async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 700 })
     await loadHarness(page)

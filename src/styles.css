@@ -4709,6 +4709,14 @@ dialog.milestone-form-dialog::backdrop {
   line-height: 1.4;
   font-weight: 600;
 }
+button.editor-save-status-inner {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  padding: 0;
+  cursor: default;
+}
 .editor-save-status--saving .editor-save-status-inner {
   color: var(--accent);
   animation: save-status-pulse 1.6s ease-in-out 0.25s infinite;
@@ -6654,7 +6662,10 @@ dialog.history-dialog::backdrop {
     background: transparent;
     border-color: transparent;
   }
-  .editor-meta-milestones ~ .editor-meta-end .editor-save-summary {
+  .editor-meta-milestones ~ .editor-meta-end button.editor-save-status-inner {
+    cursor: pointer;
+  }
+  .editor-meta-milestones ~ .editor-meta-end .editor-save-status-slot:not([data-expanded="true"]) .editor-save-summary {
     /* Keep the status text in the live region while showing only its icon. */
     position: absolute;
     width: 1px;
@@ -6663,7 +6674,7 @@ dialog.history-dialog::backdrop {
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .editor-meta-milestones ~ .editor-meta-end :is(.editor-save-status--local, .editor-save-status--offline) .editor-save-status-inner {
+  .editor-meta-milestones ~ .editor-meta-end :is(.editor-save-status--local, .editor-save-status--offline) .editor-save-status-slot:not([data-expanded="true"]) .editor-save-status-inner {
     padding: 0 0.35rem;
   }
   .editor-meta-milestone {

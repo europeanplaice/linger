@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { Check, Folder, MonitorSmartphone, TriangleAlert, CloudUpload } from 'lucide-react'
+import { Check, CloudOff, Folder, TriangleAlert, CloudUpload } from 'lucide-react'
 import type { S3EntrySyncStatus } from '../types'
 
 export const EASE_LINGER = [0.22, 0.72, 0.28, 1] as const
@@ -305,8 +305,31 @@ export function SaveStatusSlot({
 }: SaveStatusSlotProps) {
   const isPresent = useIsPresent()
   const slotRef = useRef<HTMLSpanElement>(null)
+  const [expanded, setExpanded] = useState(false)
   const isDeviceOnly = savePhase === 'local' || offlineSaved
   const canShowIconOnly = savePhase === 'waiting' || isDeviceOnly || savePhase === 'saving' || savePhase === 'saved'
+
+  useEffect(() => {
+    setExpanded(false)
+  }, [saveStatusText])
+
+  useEffect(() => {
+    if (!expanded) return
+    const handlePointerDown = (e: PointerEvent) => {
+      if (slotRef.current && !slotRef.current.contains(e.target as Node)) {
+        setExpanded(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [expanded])
 
   // Measure our distance from the trailing edge of .editor-meta-end while in flow
   // (where insetInlineEnd has no effect) so exiting freezes at the exact subpixel
@@ -322,36 +345,57 @@ export function SaveStatusSlot({
     const endOffset = isRtl ? elRect.left - endRect.left : endRect.right - elRect.right
     el.style.insetInlineEnd = `${endOffset}px`
     el.style.setProperty('--save-status-width', `${elRect.width}px`)
-  }, [isPresent, saveAction, saveStatusText])
+  }, [isPresent, saveAction, saveStatusText, expanded])
+
+  const innerProps = {
+    className: 'editor-save-status-inner',
+    initial: reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 },
+    animate: { opacity: 1, y: 0 },
+    exit: reducedMotion
+      ? { opacity: 0, transition: { duration: 0.08 } }
+      : { opacity: 0, y: -2, transition: { duration: 0.095, ease: 'easeOut' as const } },
+    transition: { duration: 0.2, ease: EASE_LINGER, delay: enterDelay },
+  }
+
+  const innerContent = (
+    <>
+      {savePhase === 'saving' ? (
+        <span className="editor-save-spinner" aria-hidden="true" />
+      ) : isDeviceOnly ? (
+        <CloudOff className="editor-save-device" size={15} strokeWidth={2} aria-hidden="true" />
+      ) : savePhase === 'saved' ? (
+        <Check className="editor-save-check" size={15} strokeWidth={2.4} aria-hidden="true" />
+      ) : savePhase === 'error' || savePhase === 'draft-error' ? (
+        <TriangleAlert size={15} aria-hidden="true" />
+      ) : (
+        <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
+      )}
+      {canShowIconOnly ? <span className="editor-save-summary">{saveStatusText}</span> : saveStatusText}
+    </>
+  )
 
   return (
     <span
       ref={slotRef}
       className={`editor-save-status-slot${!isPresent ? ' editor-save-status-slot--exiting' : ''}`}
+      data-expanded={expanded || undefined}
       aria-hidden={!isPresent || undefined}
     >
-      <motion.span
-        className="editor-save-status-inner"
-        initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
-        animate={{ opacity: 1, y: 0 }}
-        exit={reducedMotion
-          ? { opacity: 0, transition: { duration: 0.08 } }
-          : { opacity: 0, y: -2, transition: { duration: 0.095, ease: 'easeOut' } }}
-        transition={{ duration: 0.2, ease: EASE_LINGER, delay: enterDelay }}
-      >
-        {savePhase === 'saving' ? (
-          <span className="editor-save-spinner" aria-hidden="true" />
-        ) : isDeviceOnly ? (
-          <MonitorSmartphone className="editor-save-device" size={15} strokeWidth={2} aria-hidden="true" />
-        ) : savePhase === 'saved' ? (
-          <Check className="editor-save-check" size={15} strokeWidth={2.4} aria-hidden="true" />
-        ) : savePhase === 'error' || savePhase === 'draft-error' ? (
-          <TriangleAlert size={15} aria-hidden="true" />
-        ) : (
-          <span className={`editor-state-dot editor-save-dot--${savePhase}`} aria-hidden="true" />
-        )}
-        {canShowIconOnly ? <span className="editor-save-summary">{saveStatusText}</span> : saveStatusText}
-      </motion.span>
+      {canShowIconOnly ? (
+        <motion.button
+          type="button"
+          aria-expanded={expanded}
+          onPointerDown={preventFocusSteal}
+          onClick={() => setExpanded(prev => !prev)}
+          {...innerProps}
+        >
+          {innerContent}
+        </motion.button>
+      ) : (
+        <motion.span {...innerProps}>
+          {innerContent}
+        </motion.span>
+      )}
     </span>
   )
 }
