@@ -123,7 +123,14 @@ export interface Milestone {
   date: string   // YYYY-MM-DD
   showBadge?: boolean
   emoji?: string       // custom emoji, default 🎀
+  yearUnknown?: boolean // legacy monthDay, stored with placeholder year 2000
   recurring?: boolean  // false = one-time; true/undefined = yearly (shows Nth year)
+}
+
+export function editMilestone(a: Milestone, label: string, date: string, emoji?: string, recurring?: boolean): Milestone {
+  const next = { ...a, label, date, ...(emoji ? { emoji } : {}), ...(recurring !== undefined ? { recurring } : {}) }
+  if (a.date !== date) delete next.yearUnknown
+  return next
 }
 
 export const MAX_MILESTONES = 50
@@ -143,6 +150,7 @@ function hasValidMilestoneFields(v: unknown): v is {
     && typeof a.label === 'string'
     && (a.showBadge === undefined || typeof a.showBadge === 'boolean')
     && (a.emoji === undefined || typeof a.emoji === 'string')
+    && (a.yearUnknown === undefined || typeof a.yearUnknown === 'boolean')
     && (a.recurring === undefined || typeof a.recurring === 'boolean')
 }
 
@@ -163,6 +171,7 @@ export function isMilestone(v: unknown): v is Milestone {
 export function normalizeMilestone(v: unknown): Milestone | null {
   if (!hasValidMilestoneFields(v)) return null
   const candidate = v as {
+    yearUnknown?: boolean
     id: string
     label: string
     date?: unknown
@@ -176,6 +185,7 @@ export function normalizeMilestone(v: unknown): Milestone | null {
       id: candidate.id,
       label: candidate.label,
       date: candidate.date,
+      ...(candidate.yearUnknown && candidate.date.startsWith('2000-') ? { yearUnknown: true } : {}),
       ...(candidate.showBadge === undefined ? {} : { showBadge: candidate.showBadge }),
       ...(candidate.emoji === undefined ? {} : { emoji: candidate.emoji }),
       ...(candidate.recurring === undefined ? {} : { recurring: candidate.recurring }),
@@ -191,6 +201,7 @@ export function normalizeMilestone(v: unknown): Milestone | null {
     id: candidate.id,
     label: candidate.label,
     date: legacyDate,
+    yearUnknown: true,
     ...(candidate.showBadge === undefined ? {} : { showBadge: candidate.showBadge }),
     ...(candidate.emoji === undefined ? {} : { emoji: candidate.emoji }),
     ...(candidate.recurring === undefined ? {} : { recurring: candidate.recurring }),

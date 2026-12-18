@@ -1,6 +1,6 @@
 import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { MAX_MILESTONES, MAX_MILESTONE_BADGES, normalizeMilestones, type Milestone } from '../types'
+import { editMilestone, MAX_MILESTONES, MAX_MILESTONE_BADGES, normalizeMilestones, type Milestone } from '../types'
 import { loadMilestones, saveMilestones, TokenExpiredError } from '../api/driveMilestones'
 import { SecureLocalData } from '../lib/secureLocalData'
 import { LocalWriteConflictError } from '../lib/encryptedLocalStore'
@@ -233,7 +233,7 @@ export function useMilestones(authStatus: string, onTokenExpired: () => void, ow
   }, [mutate])
   const remove = useCallback((id: string) => mutate(current => current.filter(a => a.id !== id)), [mutate])
   const update = useCallback((id: string, label: string, date: string, emoji?: string, recurring?: boolean) => {
-    mutate(current => current.map(a => a.id === id ? { ...a, label, date, ...(emoji ? { emoji } : {}), ...(recurring !== undefined ? { recurring } : {}) } : a))
+    mutate(current => current.map(a => a.id === id ? editMilestone(a, label, date, emoji, recurring) : a))
   }, [mutate])
   const toggleBadge = useCallback((id: string) => {
     mutate(current => {

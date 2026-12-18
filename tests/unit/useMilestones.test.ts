@@ -47,7 +47,7 @@ test('does not expose or import unattributed old milestones until requested', as
   expect(localStorage.getItem('linger_milestones')).toBe(raw)
   act(() => hook.result.current.recoverLegacy())
   await waitFor(() => expect(localStorage.getItem('linger_milestones')).toBeNull())
-  expect(hook.result.current.milestones).toEqual([{ id: 'legacy', label: 'Birthday', date: '2000-05-10' }])
+  expect(hook.result.current.milestones).toEqual([{ id: 'legacy', label: 'Birthday', date: '2000-05-10', yearUnknown: true }])
   expect((await new SecureLocalData<{list: unknown[]}>('milestones').get('list'))?.list).toEqual(hook.result.current.milestones)
 })
 

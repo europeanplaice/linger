@@ -474,9 +474,9 @@ describe('date utils', () => {
     it('includes the year when dates share the same month and day', () => {
       expect(milestonesNearEntry('2026-05-10', [
         { id: 'future', label: 'Future', date: '2026-05-12' },
-        { id: 'past', label: 'Past', date: '2020-05-10' },
+        { id: 'past', label: 'Past', date: '2020-05-10', recurring: false },
       ])).toEqual([
-        { id: 'past', label: 'Past', date: '2020-05-10', distance: -2191 },
+        { id: 'past', label: 'Past', date: '2020-05-10', recurring: false, distance: -2191 },
         { id: 'future', label: 'Future', date: '2026-05-12', distance: 2 },
       ])
     })
@@ -487,22 +487,30 @@ describe('date utils', () => {
       ]
 
       expect(milestonesNearEntry('2026-01-01', milestones)).toEqual([
-        { id: 'birthday', label: 'Birthday', date: '2000-05-10', distance: -9367 },
+        { id: 'birthday', label: 'Birthday', date: '2026-05-10', distance: 129, nthYear: 26 },
       ])
       expect(milestonesNearEntry('2026-01-01', milestones, 7)).toEqual([])
+    })
+
+    it('uses the nearest valid anniversary across years and skips non-leap centuries', () => {
+      const badge = (entry: string, date: string) =>
+        milestonesNearEntry(entry, [{ id: 'a', label: 'A', date }])[0]
+      expect(badge('2025-12-31', '2020-01-01')).toMatchObject({ date: '2026-01-01', distance: 1, nthYear: 6 })
+      expect(badge('2100-02-28', '2000-02-29').date).toBe('2096-02-29')
+      expect(badge('2026-05-10', '2028-05-10').date).toBe('2028-05-10')
     })
 
     it('propagates emoji and computes nthYear correctly for recurring milestones', () => {
       const milestones = [
         { id: 'anniv1', label: 'Anniversary 1', date: '2024-05-10', emoji: '🎂', recurring: true },
         { id: 'anniv2', label: 'Anniversary 2', date: '2020-05-10', emoji: '💍', recurring: false },
-        { id: 'legacy', label: 'Legacy', date: '2000-05-10', emoji: '🕯️', recurring: true },
+        { id: 'legacy', label: 'Legacy', date: '2000-05-10', emoji: '🕯️', recurring: true, yearUnknown: true },
       ]
 
       expect(milestonesNearEntry('2026-05-10', milestones)).toEqual([
-        { id: 'legacy', label: 'Legacy', date: '2000-05-10', distance: -9496, emoji: '🕯️', recurring: true, nthYear: undefined },
         { id: 'anniv2', label: 'Anniversary 2', date: '2020-05-10', distance: -2191, emoji: '💍', recurring: false, nthYear: undefined },
-        { id: 'anniv1', label: 'Anniversary 1', date: '2024-05-10', distance: -730, emoji: '🎂', recurring: true, nthYear: 2 },
+        { id: 'anniv1', label: 'Anniversary 1', date: '2026-05-10', distance: 0, emoji: '🎂', recurring: true, nthYear: 2 },
+        { id: 'legacy', label: 'Legacy', date: '2026-05-10', distance: 0, emoji: '🕯️', recurring: true, nthYear: undefined },
       ])
     })
   })

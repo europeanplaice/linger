@@ -2658,7 +2658,7 @@ test.describe('EntryEditor — editor meta info', () => {
 
     const milestone = page.locator('.editor-meta-milestone')
     await expect(milestone).toHaveCount(1)
-    await expect(milestone).toHaveText('🎀 Birthday 9367d ago')
+    await expect(milestone).toHaveText('🎀 Birthday (Year 26) in 129d')
   })
 
   test('opens the milestone entry by click or keyboard', async ({ page }) => {
@@ -2670,14 +2670,14 @@ test.describe('EntryEditor — editor meta info', () => {
       ],
     })
 
-    const anniversary = page.getByRole('button', { name: 'Open Birthday entry for 2020-05-10' })
+    const anniversary = page.getByRole('button', { name: 'Open Birthday entry for 2026-05-10' })
     await anniversary.click()
     await anniversary.focus()
     await anniversary.press('Enter')
 
     expect(await page.evaluate(() => window.editorHarness.selectedDateCalls())).toEqual([
-      '2020-05-10',
-      '2020-05-10',
+      '2026-05-10',
+      '2026-05-10',
     ])
   })
 

@@ -17,7 +17,7 @@ import { SearchBar, type SearchBarHandle } from './SearchBar'
 import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal, loadRecollectionJourney } from './lazy'
 import { AppIcon } from './AppIcon'
 import { useI18n } from '../i18n'
-import { MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryExportResult, type LoadedDiaryEntry, type Milestone } from '../types'
+import { editMilestone, MAX_MILESTONE_BADGES, MAX_MILESTONES, type DiaryExportResult, type LoadedDiaryEntry, type Milestone } from '../types'
 import { dateFromHash, shiftDate, todayYmd, findAdjacentEntryDate } from '../utils/date'
 import { recollectionRandomCandidates } from '../utils/recollectionDates'
 import { recollectionHint } from '../utils/recollectionHint'
@@ -513,7 +513,7 @@ export function DemoApp({
     setMilestones(current =>
       current.map(a =>
         a.id === id
-          ? { ...a, label, date, ...(emoji ? { emoji } : {}), ...(recurring !== undefined ? { recurring } : {}) }
+          ? editMilestone(a, label, date, emoji, recurring)
           : a,
       ),
     )

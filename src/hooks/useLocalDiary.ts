@@ -19,6 +19,7 @@ import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
 import { buildIndex, findSimilar, sharedTokens, updateIndex, type TfIdfDoc, type TfIdfIndex } from '../utils/tfidf'
 import type { DiarySaveOptions, ImportResult, SearchResult } from './useDiary'
 import {
+  editMilestone,
   MAX_MILESTONE_BADGES,
   MAX_MILESTONES,
   type DiaryExportResult,
@@ -593,7 +594,7 @@ export function useLocalDiary({ handle, onExternalEntryChange, onPreferencesLoad
     persistMilestones(current =>
       current.map(a =>
         a.id === id
-          ? { ...a, label, date, ...(emoji ? { emoji } : {}), ...(recurring !== undefined ? { recurring } : {}) }
+          ? editMilestone(a, label, date, emoji, recurring)
           : a,
       ),
     )

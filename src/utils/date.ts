@@ -162,34 +162,45 @@ export function milestoneProximity(
   label: string,
   emoji?: string,
   recurring?: boolean,
+  yearUnknown = false,
 ): MilestoneProximity | null {
   const entry = parseYmd(entryDate)
   const milestone = parseYmd(milestoneDate)
   if (!entry || !milestone) return null
 
   const entryDay = civilDate(entry.y, entry.m, entry.d).getTime()
-  const milestoneDay = civilDate(milestone.y, milestone.m, milestone.d).getTime()
-  const distance = Math.round((milestoneDay - entryDay) / 86_400_000)
+  let occurrence = milestoneDate
+  let year = milestone.y
+  let distance = Math.round((civilDate(year, milestone.m, milestone.d).getTime() - entryDay) / 86_400_000)
 
-  let nthYear: number | undefined
-  if (recurring && milestone.y > 0 && milestone.y !== 2000) {
-    // For recurring milestones, calculate how many years since the event.
-    // milestone.y === 2000 means legacy data where year was unknown.
-    nthYear = entry.y - milestone.y
-    if (nthYear <= 0) nthYear = undefined
+  if (recurring !== false) {
+    // Feb 29 can span eight years across a non-leap century. Prefer the past on ties.
+    const radius = milestone.m === 2 && milestone.d === 29 ? 8 : 1
+    const first = Math.max(yearUnknown ? MIN_DIARY_YEAR : milestone.y, entry.y - radius)
+    const last = Math.min(MAX_DIARY_YEAR, entry.y + radius)
+    for (let y = first; y <= last; y++) {
+      const candidate = civilDate(y, milestone.m, milestone.d)
+      if (candidate.getUTCDate() !== milestone.d) continue
+      const delta = Math.round((candidate.getTime() - entryDay) / 86_400_000)
+      if (Math.abs(delta) < Math.abs(distance) || (Math.abs(delta) === Math.abs(distance) && delta < distance)) {
+        distance = delta
+        year = y
+        occurrence = ymd(y, milestone.m, milestone.d)
+      }
+    }
   }
-
-  return { id, label, date: milestoneDate, distance, emoji, recurring, nthYear }
+  const nthYear = recurring !== false && !yearUnknown && year > milestone.y ? year - milestone.y : undefined
+  return { id, label, date: occurrence, distance, emoji, recurring, nthYear }
 }
 
 export function milestonesNearEntry(
   entryDate: string,
-  milestones: ReadonlyArray<{ id: string; label: string; date: string; emoji?: string; recurring?: boolean }>,
+  milestones: ReadonlyArray<{ id: string; label: string; date: string; emoji?: string; recurring?: boolean; yearUnknown?: boolean }>,
   maxDistanceDays?: number,
 ): MilestoneProximity[] {
   const results: MilestoneProximity[] = []
   for (const a of milestones) {
-    const prox = milestoneProximity(entryDate, a.date, a.id, a.label, a.emoji, a.recurring)
+    const prox = milestoneProximity(entryDate, a.date, a.id, a.label, a.emoji, a.recurring, a.yearUnknown)
     if (prox && (maxDistanceDays === undefined || Math.abs(prox.distance) <= maxDistanceDays)) {
       results.push(prox)
     }
