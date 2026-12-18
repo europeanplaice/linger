@@ -260,14 +260,14 @@ test('a manual draft stays on this device and can be opened from another day aft
   await page.route('/api/**', route => route.fulfill({ status: 404, json: {} }))
   await installMockOAuthCredentials(page)
   const email = 'manual@example.com'
-  const uploads: string[] = []
+  const driveCommands: unknown[] = []
   await page.route('/auth/refresh', route => route.fulfill({ json: { accessToken: 'renewed', idToken: 'renewed-id', expiresAt: Date.now() + 3600000 } }))
   await page.route('/auth/session', route => route.fulfill({ json: { signedIn: true, email, googleSub: 'manual' } }))
   await page.route('/api/drive/folders?current=1', route => route.fulfill({ json: { folderId: 'folder-1' } }))
   await page.route('/api/drive/entry', route => route.fulfill({ json: { fileId: null } }))
   await mockGoogleDrive(page, { entries: [] })
   await page.route('/api/drive/upload', route => {
-    uploads.push(route.request().url())
+    driveCommands.push(route.request().postDataJSON())
     return route.fulfill({ status: 400 })
   })
   await page.goto(`${baseUrl}/#2026-05-01`)
@@ -284,7 +284,10 @@ test('a manual draft stays on this device and can be opened from another day aft
   await page.locator('.sidebar-status').getByRole('button', { name: '2026-05-01', exact: true }).click()
   await expect(editor).toHaveValue('Private unsaved edit')
   await expect(page.locator('.editor-save-status')).toHaveText('Draft saved (not synced)')
-  expect(uploads).toEqual([])
+  // The upload endpoint also handles read-only warm-up hints. Reject writes and extra fields.
+  for (const command of driveCommands) {
+    expect(command).toEqual({ action: 'hint', entryKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) })
+  }
 })
 
 test('reload requires fresh auth while preserving the cached draft', async ({ page }) => {
