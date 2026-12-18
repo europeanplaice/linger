@@ -1,4 +1,5 @@
 import { cleanup, render, screen } from '@testing-library/react'
+import { AnimatePresence } from 'motion/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SaveActionSlot, SaveStatusSlot, SyncBadgesSlot } from '../../src/components/EntrySaveStatus'
 
@@ -112,5 +113,44 @@ describe('EntrySaveStatus transitions', () => {
 
     expect(container.querySelector('svg.lucide-cloud-upload')).not.toBeNull()
     expect(container.querySelector('svg.lucide-folder')).toBeNull()
+  })
+
+  it('preserves own phase class on exiting SaveStatusSlot during local -> saving transition', () => {
+    const { container, rerender } = render(
+      <AnimatePresence>
+        <SaveStatusSlot
+          key="local"
+          savePhase="local"
+          saveStatusText="Draft saved (not synced)"
+          saveAction="save"
+          reducedMotion={false}
+          enterDelay={0}
+        />
+      </AnimatePresence>,
+    )
+
+    expect(container.querySelector('.editor-save-status-slot--local')).not.toBeNull()
+
+    rerender(
+      <AnimatePresence>
+        <SaveStatusSlot
+          key="saving"
+          savePhase="saving"
+          saveStatusText="Saving to Drive…"
+          saveAction={null}
+          reducedMotion={false}
+          enterDelay={0.08}
+        />
+      </AnimatePresence>,
+    )
+
+    const exitingSlot = container.querySelector('.editor-save-status-slot--exiting')
+    const enteringSlot = container.querySelector('.editor-save-status-slot--saving')
+    expect(exitingSlot).not.toBeNull()
+    expect(exitingSlot?.classList.contains('editor-save-status-slot--local')).toBe(true)
+    expect(exitingSlot?.getAttribute('data-phase')).toBe('local')
+    expect(enteringSlot).not.toBeNull()
+    expect(enteringSlot?.classList.contains('editor-save-status-slot--exiting')).toBe(false)
+    expect(enteringSlot?.getAttribute('data-phase')).toBe('saving')
   })
 })

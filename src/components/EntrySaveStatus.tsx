@@ -465,7 +465,8 @@ export function SaveStatusSlot({
   return (
     <span
       ref={slotRef}
-      className={`editor-save-status-slot${!isPresent ? ' editor-save-status-slot--exiting' : ''}`}
+      className={`editor-save-status-slot editor-save-status-slot--${savePhase}${!isPresent ? ' editor-save-status-slot--exiting' : ''}`}
+      data-phase={savePhase}
       data-expanded={expanded || undefined}
       aria-hidden={!isPresent || undefined}
     >

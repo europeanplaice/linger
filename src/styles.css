@@ -4717,7 +4717,7 @@ button.editor-save-status-inner {
   padding: 0;
   cursor: default;
 }
-.editor-save-status--saving .editor-save-status-inner {
+.editor-save-status-slot--saving .editor-save-status-inner {
   color: var(--accent);
   animation: save-status-pulse 1.6s ease-in-out 0.25s infinite;
 }
@@ -4728,15 +4728,15 @@ button.editor-save-status-inner {
 .editor-save-status-inner {
   color: var(--unsaved-text);
 }
-.editor-save-status--draft-error .editor-save-status-inner,
-.editor-save-status--error .editor-save-status-inner {
+.editor-save-status-slot--draft-error .editor-save-status-inner,
+.editor-save-status-slot--error .editor-save-status-inner {
   color: var(--danger);
 }
-.editor-save-status--saved .editor-save-status-inner {
+.editor-save-status-slot--saved .editor-save-status-inner {
   color: var(--deployment-success);
 }
-.editor-save-status--local .editor-save-status-inner,
-.editor-save-status--offline .editor-save-status-inner {
+.editor-save-status-slot--local .editor-save-status-inner,
+.editor-save-status-slot--offline .editor-save-status-inner {
   color: var(--unsaved-text);
   background: var(--unsaved-bg);
   border: 1px dashed var(--unsaved-border);
@@ -5077,7 +5077,7 @@ button.editor-save-status-inner {
   .editor-meta-badge--just-saved .editor-meta-badge-status--synced::after,
   .editor-meta-badge-status-svg,
   .editor-save-device-verified,
-  .editor-save-status--saving .editor-save-status-inner {
+  .editor-save-status-slot--saving .editor-save-status-inner {
     animation: none;
   }
   .editor-save-spinner {
@@ -6712,7 +6712,7 @@ dialog.history-dialog::backdrop {
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .editor-meta-milestones ~ .editor-meta-end :is(.editor-save-status--local, .editor-save-status--offline) .editor-save-status-slot:not([data-expanded="true"]) .editor-save-status-inner {
+  .editor-meta-milestones ~ .editor-meta-end .editor-save-status-slot:is(.editor-save-status-slot--local, .editor-save-status-slot--offline):not([data-expanded="true"]) .editor-save-status-inner {
     padding: 0 0.35rem;
   }
   .editor-meta-milestone {
