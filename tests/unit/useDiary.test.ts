@@ -425,3 +425,35 @@ describe('useDiary search ranking', () => {
     setActiveAccount(null)
   })
 })
+
+describe('search cache consistency', () => {
+  it.each(['late response', 'new revision', 'replacement file', 'same revision'])('handles %s', async scenario => {
+    const date = '2020-04-01'
+    const late = scenario === 'late response'
+    const matches = scenario === 'same revision'
+    const original = meta(date)
+    const latest = matches ? original : scenario === 'replacement file' ? meta(date, '1', 'replacement') : meta(date, '2')
+    const fresh = { entry: entryObj(date, 'new'), meta: latest }
+    const hit = late ? { entry: entryObj(date, 'old'), meta: original } : fresh
+    vi.mocked(driveEntries.listEntries).mockResolvedValueOnce([original])
+    const { result } = renderUseDiary()
+    await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+    vi.mocked(driveEntries.searchEntries).mockResolvedValueOnce([hit.meta])
+    let finish!: () => void
+    vi.mocked(driveEntries.getEntryByDate).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(hit)
+    }))
+    const pending = result.current.search(hit.entry.content)
+    await waitFor(() => expect(finish).toBeDefined())
+    if (late) {
+      vi.mocked(driveEntries.getEntryByDate).mockResolvedValueOnce(fresh)
+      await act(async () => { expect(await result.current.getContent(date, { forceNetwork: true })).toEqual(fresh) })
+    }
+    await act(async () => { finish(); await pending })
+    const fetch = vi.mocked(driveEntries.getEntryByDate)
+    fetch.mockClear()
+    if (!late && !matches) fetch.mockResolvedValueOnce(fresh)
+    await act(async () => { expect(await result.current.getContent(date)).toEqual(fresh) })
+    expect(fetch).toHaveBeenCalledTimes(late || matches ? 0 : 1)
+  })
+})

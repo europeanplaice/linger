@@ -233,3 +233,10 @@ it('applies independent choices and preserves clean edits, including deletion ve
   expect(review.hunks).toEqual([{ local: 'L', remote: 'R' }, { local: '', remote: 'X' }])
   expect(review.text).toBe('Edited\nA\nR\nC\nE')
 })
+
+it('does not duplicate a replayed append or discard a partial line match', () => {
+  const once = mergeConflictTexts('朝\n昼', '朝\n夜', '朝')
+  expect(once.text).toBe('朝\n夜\n昼')
+  expect(mergeConflictTexts('朝\n昼', once.text, '朝').text).toBe(once.text)
+  expect(mergeConflictTexts('朝\n昼', '朝\n真昼', '朝').text).toBe('朝\n真昼\n昼')
+})

@@ -368,3 +368,13 @@ describe('search quality improvements', () => {
     expect(snippet).toContain('読書')
   })
 })
+
+it('keeps both terms when context or sentence snapping would clip the last hit', () => {
+  for (let gap = 85; gap < 120; gap++) {
+    const text = 'あ'.repeat(24) + '。' + 'あ'.repeat(35) + '猫' + 'い'.repeat(gap - 1) + '犬'
+    const snippet = extractBestSnippet(text, ['猫', '犬'])
+    expect(snippet).toContain('猫')
+    expect(snippet).toContain('犬')
+    expect(snippet.length).toBeLessThanOrEqual(120)
+  }
+})

@@ -412,8 +412,13 @@ function mergeAppends(local: string, remote: string, base: string): string | nul
   while (shared < localLines.length && localLines[shared] === remoteLines[shared]) shared++
   if (shared === localLines.length) return remote
   if (shared === remoteLines.length) return local
+  // Replaying a merged append leaves the entire local remainder at EOF.
+  // Compare whole lines after the shared prefix, including repeated lines.
+  const tail = localLines.slice(shared)
+  const offset = remoteLines.length - tail.length
+  if (offset >= shared && tail.every((line, i) => line === remoteLines[offset + i])) return remote
   const join = remote.endsWith('\n') ? '' : '\n'
-  return remote + join + localLines.slice(shared).join('\n')
+  return remote + join + tail.join('\n')
 }
 
 export type ConflictChoice = 'local' | 'remote' | 'both'

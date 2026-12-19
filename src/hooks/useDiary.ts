@@ -1202,9 +1202,13 @@ export function useDiary(
           const text = loaded.entry.content
           const snippet = localMatchSnippet(text, terms) ?? headSnippet(text)
           updateCache(prev => {
+            // A search hit is not an authoritative list refresh. Only fill
+            // an empty slot for the exact file revision we just read.
+            const ex = prev.get(date)
+            if (!ex || ex.content || !loaded.meta.version || ex.meta.id !== loaded.meta.id ||
+                ex.meta.version !== loaded.meta.version) return prev
             const next = new Map(prev)
-            const ex = next.get(date)
-            if (ex) next.set(date, { ...ex, content: loaded.entry, snippet })
+            next.set(date, { ...ex, content: loaded.entry, snippet })
             return next
           })
           found.set(date, { snippet, text })

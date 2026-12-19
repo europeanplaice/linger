@@ -497,41 +497,37 @@ export function extractBestSnippet(content: string, queryTerms: string[], maxLen
     return sliceSnippet(0)
   }
 
-  let bestStart = Math.max(0, ranges[0].start - 35)
+  // Score complete matches first. Spend only the remaining space on context.
+  let first = 0
+  let last = 0
+  let left = 0
   let bestDistinct = 0
-  let bestTotal = 0
-
-  for (let i = 0; i < ranges.length; i++) {
-    const candidateStart = Math.max(0, ranges[i].start - 35)
-    const candidateEnd = candidateStart + maxLen
-    const seen = new Set<number>()
-    let total = 0
-    for (let j = i; j < ranges.length && ranges[j].start < candidateEnd; j++) {
-      seen.add(ranges[j].termIdx)
-      total++
+  const counts = new Map<number, number>()
+  for (const [right, hit] of ranges.entries()) {
+    counts.set(hit.termIdx, (counts.get(hit.termIdx) ?? 0) + 1)
+    while (left <= right && hit.end - ranges[left].start > maxLen) {
+      const term = ranges[left++].termIdx
+      const count = counts.get(term)!
+      if (count === 1) counts.delete(term)
+      else counts.set(term, count - 1)
     }
-    if (seen.size > bestDistinct || (seen.size === bestDistinct && total > bestTotal)) {
-      bestDistinct = seen.size
-      bestTotal = total
-      bestStart = candidateStart
+    if (counts.size > bestDistinct || (counts.size === bestDistinct && right - left > last - first)) {
+      bestDistinct = counts.size
+      first = left
+      last = right
     }
   }
 
-  // Snap start to a nearby sentence/line boundary if it keeps the first match visible
+  const firstStart = ranges[first].start
+  const earliest = Math.max(0, ranges[last].end - maxLen)
+  let bestStart = Math.min(firstStart, Math.max(earliest, firstStart - 35))
+  // Snapping must preserve both ends of the selected group.
   if (bestStart > 0) {
-    const firstInWindow = ranges.find(r => r.start >= bestStart)
-    if (firstInWindow) {
-      const searchFrom = Math.max(0, bestStart - 15)
-      const searchTo = Math.min(firstInWindow.start, bestStart + 15)
-      for (let i = searchTo; i >= searchFrom; i--) {
-        const ch = content[i]
-        if (ch === '\n' || ch === '。') {
-          const snapped = i + 1
-          if (firstInWindow.end - snapped <= maxLen - 10) {
-            bestStart = snapped
-          }
-          break
-        }
+    const searchFrom = Math.max(0, earliest - 1, bestStart - 15)
+    for (let i = Math.min(firstStart - 1, bestStart + 15); i >= searchFrom; i--) {
+      if (content[i] === '\n' || content[i] === '。') {
+        bestStart = i + 1
+        break
       }
     }
   }

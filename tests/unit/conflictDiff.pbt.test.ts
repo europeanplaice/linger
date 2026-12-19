@@ -161,7 +161,10 @@ describe('conflictDiff property tests', () => {
           expect(merged.text.startsWith(prefix)).toBe(true)
 
           const appendedLines = merged.text.slice(prefix.length).split('\n')
-          expect(appendedLines).toEqual([...sharedExtra, ...remoteOnly, ...localOnly])
+          const alreadyMerged = remoteOnly.length >= localOnly.length &&
+            remoteOnly.slice(-localOnly.length).join('\n') === localOnly.join('\n')
+          expect(appendedLines).toEqual([...sharedExtra, ...remoteOnly, ...(alreadyMerged ? [] : localOnly)])
+          expect(mergeConflictTexts(local, merged.text, base).text).toBe(merged.text)
         },
       ),
       pbtParams(150),
