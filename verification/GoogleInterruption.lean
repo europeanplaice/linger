@@ -74,7 +74,7 @@ theorem staleResultIgnored (rev ticks : Nat) :
     let stopped := cancel ⟨rev, .waiting ticks⟩
     complete rev stopped = stopped ∧
     complete rev (retry stopped) = retry stopped := by
-  simp [cancel, complete, retry]
-  omega
+  have stale : rev ≠ rev + 1 + 1 := by omega
+  simp [cancel, complete, retry, stale]
 
 end GoogleInterruption

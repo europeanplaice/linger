@@ -1,0 +1,43 @@
+name: Formal verification
+on:
+  pull_request:
+  push:
+    branches: [main, staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lean:
+    name: Lean proofs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install pinned Lean distribution
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=$(sed 's|^leanprover/lean4:v||' "$GITHUB_WORKSPACE/lean-toolchain")
+          archive="lean-$version-linux.tar.zst"
+          curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v$version/$archive" -o lean.tar.zst
+          echo 'dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1  lean.tar.zst' | sha256sum --check
+          tar --zstd -xf lean.tar.zst
+          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
+      - run: bash verification/check-lean.sh
+
+  z3:
+    name: Z3 models
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/z3-env"
+          source "$RUNNER_TEMP/z3-env/bin/activate"
+          python3 -m pip install -r verification/requirements.txt
+          bash verification/check-z3.sh
