@@ -651,7 +651,7 @@ test.describe('EntryEditor — date header', () => {
       timeDisplay: 'none',
       syncDisplay: 'none',
       role: 'status',
-      ariaLive: 'polite',
+      ariaLive: 'off', // Opening an existing entry is not a save event.
       ancestorHidden: false,
     })
 
@@ -660,6 +660,14 @@ test.describe('EntryEditor — date header', () => {
 
     const headerBorderBottomWidth = await page.locator('.editor-header').evaluate(el => getComputedStyle(el).borderBottomWidth)
     expect(headerBorderBottomWidth).toBe('1px')
+
+    // Editing reactivates announcements even while mobile metadata is collapsed.
+    await textarea.fill('edited content')
+    const status = page.locator('.editor-save-status')
+    await expect(status).toHaveAttribute('data-phase', 'waiting')
+    await expect(status).toHaveAttribute('aria-live', 'polite')
+    await textarea.fill('saved content')
+    await expect(status).toHaveAttribute('aria-live', 'off')
 
     // Focusing a readonly textarea does not collapse meta or footer
     await textarea.blur()
@@ -997,6 +1005,7 @@ test.describe('EntryEditor — auto-save', () => {
     await expect(save).toHaveText('Saved to Drive')
     await expect(save).toHaveAttribute('data-phase', 'saved')
     await expect(save).toHaveClass(/sr-only/)
+    await expect(save).toHaveAttribute('aria-live', 'polite')
     const driveBadge = page.getByLabel('Saved to Google Drive')
     await expect(driveBadge).toBeVisible()
     await expect(driveBadge).toHaveClass(/editor-meta-badge--just-saved/)
