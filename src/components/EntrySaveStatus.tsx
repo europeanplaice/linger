@@ -49,7 +49,7 @@ function S3BadgeIcon() {
 }
 
 interface SyncBadgeProps {
-  status: SyncBadgeStatus
+  status: SyncBadgeStatus | 'loading'
   title: string
   label: string
   onClick?: () => void
@@ -62,7 +62,7 @@ interface SyncBadgeProps {
 
 function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, reducedMotion, children }: SyncBadgeProps) {
   const Badge = onClick ? 'button' : 'div'
-  const statusIconKey = resolveSyncBadgeStatusIcon(status, direction)
+  const statusIconKey = status === 'loading' ? null : resolveSyncBadgeStatusIcon(status, direction)
   const iconTransition = { duration: reducedMotion ? 0 : 0.14, ease: 'easeOut' as const }
   const statusIconTransition = { duration: reducedMotion ? 0 : 0.12, ease: 'easeOut' as const }
   return (
@@ -100,48 +100,50 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
             </motion.span>
           )}
         </AnimatePresence>
-        <span className={`editor-meta-badge-status editor-meta-badge-status--${status}${direction ? ` editor-meta-badge-status--${direction}` : ''}`}>
-          <AnimatePresence mode="wait" initial={false}>
-            {statusIconKey === 'read' || statusIconKey === 'write' ? (
-              <motion.svg
-                key={statusIconKey}
-                aria-hidden="true"
-                viewBox="0 0 10 10"
-                className="editor-meta-badge-status-svg"
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
-                transition={statusIconTransition}
-              >
-                <path d={statusIconKey === 'read' ? 'M5 2v6M2.5 5.5L5 8l2.5-2.5' : 'M5 8V2M2.5 4.5L5 2l2.5 2.5'} fill="none" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-              </motion.svg>
-            ) : statusIconKey === 'synced' ? (
-              <motion.svg
-                key="synced"
-                viewBox="0 0 10 10"
-                className="editor-meta-badge-status-svg"
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
-                transition={statusIconTransition}
-              >
-                <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
-              </motion.svg>
-            ) : statusIconKey === 'failed' ? (
-              <motion.svg
-                key="failed"
-                viewBox="0 0 10 10"
-                className="editor-meta-badge-status-svg"
-                initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
-                transition={statusIconTransition}
-              >
-                <path d="M3 3L7 7M7 3L3 7" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round"/>
-              </motion.svg>
-            ) : null}
-          </AnimatePresence>
-        </span>
+        {status !== 'loading' && (
+          <span className={`editor-meta-badge-status editor-meta-badge-status--${status}${direction ? ` editor-meta-badge-status--${direction}` : ''}`}>
+            <AnimatePresence mode="wait" initial={false}>
+              {statusIconKey === 'read' || statusIconKey === 'write' ? (
+                <motion.svg
+                  key={statusIconKey}
+                  aria-hidden="true"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d={statusIconKey === 'read' ? 'M5 2v6M2.5 5.5L5 8l2.5-2.5' : 'M5 8V2M2.5 4.5L5 2l2.5 2.5'} fill="none" stroke="#fff" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                </motion.svg>
+              ) : statusIconKey === 'synced' ? (
+                <motion.svg
+                  key="synced"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+                </motion.svg>
+              ) : statusIconKey === 'failed' ? (
+                <motion.svg
+                  key="failed"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d="M3 3L7 7M7 3L3 7" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round"/>
+                </motion.svg>
+              ) : null}
+            </AnimatePresence>
+          </span>
+        )}
       </span>
     </Badge>
   )
@@ -154,7 +156,7 @@ interface SyncBadgesSlotProps {
   showS3Badge: boolean
   driveBadgeLabel: string
   driveStatus: string
-  driveBadgeStatus?: 'synced' | 'pending' | 'failed'
+  driveBadgeStatus?: 'loading' | 'synced' | 'pending' | 'failed'
   driveBadgeDirection?: 'write'
   onDriveRetry?: () => void
   localBadgeLabel?: string
@@ -230,7 +232,7 @@ export function SyncBadgesSlot({
             >
               <DriveBadgeIcon />
             </SyncBadge>
-            <AnimatePresence initial={false}>
+            <AnimatePresence initial={false} key={driveBadgeStatus === 'loading' ? 'loading' : 'label'}>
               {driveBadgeStatus === 'synced' && driveStatus && (
                 <motion.span
                   key="drive-status"

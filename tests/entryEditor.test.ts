@@ -4537,6 +4537,68 @@ test.describe('EntryEditor — swipe day navigation', () => {
     }, steps)
   }
 
+  test('holds only the Drive logo until a draft is checked without a date list', async ({ page }) => {
+    await loadHarness(page)
+    await seedDraft(page, { date: '2026-05-02', content: 'local draft', baseVersion: '2', baseContent: 'Second', savedAt: Date.now() })
+    await page.evaluate(() => {
+      const h = window.editorHarness
+      h.render({ date: '2026-05-01', initialContent: 'First', version: '1', token: 'tok', autoSave: false })
+      h.setContentForDate('2026-05-02', 'Second', '2')
+      h.blockGetContent('2026-05-02')
+    })
+    const slot = page.locator('.editor-meta-drive-slot')
+    await expect(slot).toHaveCSS('opacity', '1')
+    await expect(slot.locator('.editor-meta-badge-status--synced')).toBeVisible()
+    const logo = await slot.locator('.editor-meta-badge-icon-slot svg').elementHandle()
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('.entry-skeleton')).toBeVisible()
+    await expect(slot.locator('[aria-label="Loading entry"]')).toBeVisible()
+    await expect(slot.locator('.editor-meta-badge-status, .editor-drive-status')).toHaveCount(0)
+    expect(await logo!.evaluate(el => el.isConnected)).toBe(true)
+    await page.evaluate(() => window.editorHarness.unblockGetContent())
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('local draft')
+    await expect(slot).toHaveCount(0)
+  })
+
+  test('keeps the Drive icon mounted and opaque across slow saved-day navigation', async ({ page }) => {
+    await loadHarness(page)
+    await page.evaluate(() => {
+      const h = window.editorHarness
+      h.render({
+        date: '2026-05-01', initialContent: 'First', version: '1',
+        knownDates: ['2026-05-01', '2026-05-02'], diaryListLoaded: true, getContentDelayMs: 400,
+      })
+      h.setContentForDate('2026-05-02', 'Second', '2')
+    })
+    const drive = page.locator('.editor-meta-drive-slot')
+    await expect(drive).toHaveCSS('opacity', '1')
+    const monitor = await drive.evaluateHandle(slot => {
+      const icon = slot.querySelector('svg')!
+      let id: number
+      let stable = true
+      const sample = () => {
+        stable &&= icon.isConnected && getComputedStyle(slot).opacity === '1' &&
+          !slot.closest('[data-exiting]')
+        id = requestAnimationFrame(sample)
+      }
+      sample()
+      return () => { cancelAnimationFrame(id); return stable }
+    })
+    for (const [date, body] of [['2026-05-02', 'Second'], ['2026-05-01', 'First']]) {
+      await page.evaluate(day => window.editorHarness.setDate(day), date)
+      await expect(page.locator('textarea.editor-textarea')).toHaveValue(body)
+      await expect(drive).toHaveCSS('opacity', '1')
+    }
+    // Reverse direction before the second day finishes loading.
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('.entry-skeleton')).toBeVisible()
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-01'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('First')
+    expect(await monitor.evaluate(stop => stop())).toBe(true)
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-03'))
+    await expect(drive).toHaveCount(0)
+  })
+
   for (const [width, s3BackupEnabled] of [[350, true], [390, false]] as const) {
     test(`keeps Drive anchored while swiping across related, unrelated and empty days (${width}px)`, async ({ page }) => {
       await page.setViewportSize({ width, height: 844 })

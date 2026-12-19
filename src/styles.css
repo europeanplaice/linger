@@ -6654,6 +6654,12 @@ dialog.history-dialog::backdrop {
   }
   /* Anchor Drive to the first row's trailing edge, even while a second
      row of memories appears or the saved label is hidden. */
+  .editor-meta-drive-slot:has(.editor-meta-badge--loading),
+  .editor-meta-drive-slot:has(.editor-meta-badge--synced) {
+    width: auto;
+    padding: 0 0.12rem 0 0.35rem;
+    border: 1px solid transparent;
+  }
   .editor-meta-sync .editor-meta-drive-slot:has(.editor-drive-status) {
     flex-direction: row-reverse;
     padding: 0 0.12rem 0 0.35rem;
@@ -6670,6 +6676,8 @@ dialog.history-dialog::backdrop {
     .editor-drive-status {
       display: none;
     }
+    .editor-meta-drive-slot:has(.editor-meta-badge--loading),
+    .editor-meta-drive-slot:has(.editor-meta-badge--synced),
     .editor-meta-sync .editor-meta-drive-slot:has(.editor-drive-status) {
       width: 28px;
       padding: 0;

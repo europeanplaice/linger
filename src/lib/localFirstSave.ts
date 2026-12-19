@@ -32,6 +32,15 @@ export function resolveDriveSyncBadgeState(input: DriveBadgeInput): DriveSyncBad
   return 'pending'
 }
 
+// A listing cannot establish whether a draft exists. While the body or
+// draft is unresolved, retain only the logo, never the previous check.
+export function driveBadgeForFrame(
+  wasSynced: boolean, waiting: boolean, ready: DriveSyncBadgeState | null,
+) {
+  if (waiting) return wasSynced ? 'loading' : null
+  return ready === 'conflict' ? null : ready
+}
+
 /**
  * Policy A: Warn on tab close (`beforeunload`) only when there are edits not yet
  * committed to encrypted local storage, or an unresolved conflict.

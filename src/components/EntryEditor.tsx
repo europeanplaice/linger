@@ -23,7 +23,7 @@ import { useI18n } from '../i18n'
 import { preserveConflict } from '../lib/conflictBackup'
 import { useConflictBackup } from '../hooks/useConflictBackup'
 import { EASE_LINGER, SKELETON_DELAY_MS, preventFocusSteal, SpinnerIcon, SyncBadgesSlot, SaveActionSlot, SaveStatusSlot } from './EntrySaveStatus'
-import { resolveDriveSyncBadgeState } from '../lib/localFirstSave'
+import { driveBadgeForFrame, resolveDriveSyncBadgeState } from '../lib/localFirstSave'
 import { useEntryBackupStatus } from '../hooks/useEntryBackupStatus'
 import { useSaveProgress } from '../hooks/useSaveProgress'
 import { useEvent, useLatestRef } from '../hooks/useEvent'
@@ -2940,7 +2940,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // save action, visible status (saving/error/offline/paused/conflict), or
   // offline indicator needs attention.
   const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline || status === savedStatus
-  const showDriveBadge = !demoMode && !localMode && (!hasPendingLocal || isLocallyCommitted) && !loading && !loadFailed && (baseVersion !== null || isLocallyCommitted)
+  const driveBadgeReady = !demoMode && !localMode && (!hasPendingLocal || isLocallyCommitted) && !loading && !loadFailed && (baseVersion !== null || isLocallyCommitted)
   const driveBadgeResolvedState = resolveDriveSyncBadgeState({
     localCommitted: isLocallyCommitted,
     driveSyncing: saving,
@@ -2949,11 +2949,18 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     syncFailed: driveSyncFailed,
     isOnline,
   })
-  const driveBadgeStatus: 'synced' | 'pending' | 'failed' =
-    driveBadgeResolvedState === 'failed' ? 'failed'
-      : driveBadgeResolvedState === 'pending' ? 'pending'
-      : 'synced'
-  const driveBadgeLabel = driveBadgeStatus === 'failed' ? t.entry.driveBadgeFailed
+  const [wasDriveSynced, setWasDriveSynced] = useState(false)
+  const driveBadgeStatus = driveBadgeForFrame(
+    wasDriveSynced && !demoMode && !localMode && !loadFailed,
+    showLoading,
+    driveBadgeReady ? driveBadgeResolvedState : null,
+  )
+  useLayoutEffect(() => {
+    if (driveBadgeStatus !== 'loading') setWasDriveSynced(driveBadgeStatus === 'synced')
+  }, [driveBadgeStatus])
+  const showDriveBadge = driveBadgeStatus !== null
+  const driveBadgeLabel = driveBadgeStatus === 'loading' ? t.entry.loadingEntry
+    : driveBadgeStatus === 'failed' ? t.entry.driveBadgeFailed
     : driveBadgeStatus === 'pending' ? t.entry.driveBadgeSyncing
     : t.entry.driveBadge
   const showLocalBadge = localMode && !hasPendingLocal && !loading && !loadFailed && baseVersion !== null
@@ -3480,7 +3487,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 showS3Badge={showS3Badge}
                 driveBadgeLabel={driveBadgeLabel}
                 driveStatus={driveBadgeStatus === 'synced' && syncedLabelVisible ? t.entry.driveStatus : ''}
-                driveBadgeStatus={driveBadgeStatus}
+                driveBadgeStatus={driveBadgeStatus ?? undefined}
                 driveBadgeDirection={driveBadgeStatus === 'pending' ? 'write' : undefined}
                 onDriveRetry={driveBadgeStatus === 'failed' ? handleExplicitSave : undefined}
                 localBadgeLabel={t.localFolder.savedBadge}

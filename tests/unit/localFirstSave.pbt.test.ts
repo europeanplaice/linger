@@ -4,6 +4,7 @@ import {
   DRIVE_KEEPALIVE_MAX_BYTES,
   matchesDraftCas,
   resolveDriveSyncBadgeState,
+  driveBadgeForFrame,
   shouldUseKeepaliveForSave,
   shouldWarnBeforeUnload,
 } from '../../src/lib/localFirstSave'
@@ -250,4 +251,24 @@ describe('local-first save formal model invariants (Lean 4 + Z3 + fast-check)', 
       pbtParams(100),
     )
   })
+})
+
+it('carries only the logo through arbitrary navigation and draft reads', () => {
+  const state = fc.constantFrom(...[null, 'synced', 'pending', 'failed', 'conflict'] as const)
+  fc.assert(fc.property(fc.array(fc.record({
+    waiting: fc.boolean(), state,
+  }), { minLength: 1, maxLength: 60 }), frames => {
+    let prev = false
+    let lastConfirmed = false
+    for (const frame of frames) {
+      const result = driveBadgeForFrame(prev, frame.waiting, frame.state)
+      if (frame.waiting) {
+        expect(result).toBe(lastConfirmed ? 'loading' : null)
+      } else {
+        lastConfirmed = frame.state === 'synced'
+        expect(result).toBe(frame.state === 'conflict' ? null : frame.state)
+      }
+      if (result !== 'loading') prev = result === 'synced'
+    }
+  }), pbtParams(200))
 })
