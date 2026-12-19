@@ -109,7 +109,7 @@ describe('recollectionDatesToPrefetch', () => {
   })
 
   describe('periodic', () => {
-    it('includes entries near each active periodic target', () => {
+    it('keeps the fourth match available for random selection', () => {
       // Diary age ~1 year → tier [week, month1, month6, year1]
       const weekAgo   = '2026-05-15'  // 7 days, tol 3
       const monthAgo  = '2026-04-22'  // 1 month, tol 10
@@ -122,7 +122,8 @@ describe('recollectionDatesToPrefetch', () => {
       expect(result).toContain(weekAgo)
       expect(result).toContain(monthAgo)
       expect(result).toContain(sixMonths)
-      expect(result).toContain(oneYear)
+      expect(result).not.toContain(oneYear)
+      expect(recollectionRandomCandidates([weekAgo, monthAgo, sixMonths, oneYear], TODAY)).toEqual([oneYear])
     })
 
     it('accepts nearest entry within tolerance', () => {
@@ -205,5 +206,20 @@ describe('recollectionRandomCandidates', () => {
     const result = recollectionRandomCandidates([a, b], TODAY)
     expect(result).toContain(a)
     expect(result).toContain(b)
+  })
+})
+
+describe('recollection boundaries', () => {
+  it('starts a dense window only in a recorded month', () => {
+    const dates = ['2021-03-01', '2022-02-01', '2022-03-01', '2022-04-01', '2022-05-01', '2026-06-08']
+    expect(recollectionDatesToPrefetch(dates, '2026-06-15')).toEqual(['2026-06-08'])
+    expect(buildPeriodicSpecs([...dates, '2021-06-01'], '2026-06-15').map(s => s.kind)).toContain('year5')
+  })
+
+  it('ignores future entries even in the sparse diary percentile', () => {
+    const past = ['2020-01-01', '2026-05-21']
+    const future = Array.from({ length: 8 }, (_, i) => '2026-05-' + (23 + i))
+    expect(buildPeriodicSpecs([...past, ...future], TODAY)).toEqual(buildPeriodicSpecs(past, TODAY))
+    expect(recollectionRandomCandidates([...past, TODAY, ...future], TODAY)).toEqual(past)
   })
 })

@@ -3,8 +3,8 @@ import { CalendarDays, Clock3, Compass, Sparkles } from 'lucide-react'
 import { motion } from 'motion/react'
 import { haptics } from '../utils/haptics'
 import { useI18n } from '../i18n'
-import { todayYmd, parseYmd, diaryDateLabel, weekdayLabel, sameMonthDayInPastYears, nearestWithDistance } from '../utils/date'
-import { buildPeriodicSpecs } from '../utils/recollectionDates'
+import { todayYmd, parseYmd, diaryDateLabel, weekdayLabel } from '../utils/date'
+import { selectRecollections } from '../utils/recollectionDates'
 import type { PeriodicKind } from '../utils/recollectionDates'
 import { weightedOrder } from '../utils/serendipityWeights'
 import { loadSeen, recordSeen } from '../utils/serendipitySeen'
@@ -43,7 +43,9 @@ export function RecollectionJourney({ dates, getContent, serendipityPrefetch, on
   const { t, locale } = useI18n()
   const today = todayYmd()
 
-  const onThisDay = useMemo(() => sameMonthDayInPastYears(dates, today), [dates, today])
+  const { onThisDay, periodic: matches, randomCandidates } = useMemo(
+    () => selectRecollections(dates, today), [dates, today]
+  )
 
   const periodic = useMemo<PeriodicEntry[]>(() => {
     const labelFor = (kind: PeriodicKind, approx: boolean): string => {
@@ -58,31 +60,10 @@ export function RecollectionJourney({ dates, getContent, serendipityPrefetch, on
       }
     }
 
-    // Years already shown in On This Day — skip periodic specs for the same year
-    const onThisDayYears = new Set(
-      onThisDay.map(d => parseYmd(d)?.y).filter((y): y is number => y !== undefined)
-    )
-
-    const specs = buildPeriodicSpecs(dates, today)
-    const used = new Set<string>([today, ...onThisDay])
-    const out: PeriodicEntry[] = []
-
-    for (const s of specs) {
-      if (s.yearTarget !== undefined && onThisDayYears.has(s.yearTarget)) continue
-      const found = nearestWithDistance(dates, s.target, s.tol)
-      if (found && !used.has(found.date)) {
-        used.add(found.date)
-        out.push({ date: found.date, eyebrow: labelFor(s.kind, found.distance > 0) })
-      }
-    }
-
-    return out.slice(0, 3)
-  }, [dates, today, onThisDay, t])
-
-  const randomCandidates = useMemo(() => {
-    const exclude = new Set<string>([today, ...onThisDay, ...periodic.map(p => p.date)])
-    return dates.filter(d => !exclude.has(d))
-  }, [dates, today, onThisDay, periodic])
+    return matches.map(({ date, kind, distance }) => ({
+      date, eyebrow: labelFor(kind, distance > 0),
+    }))
+  }, [matches, t])
 
   const [randomQueue] = useState<string[]>(() => {
     const q = weightedOrder(randomCandidates, { today, recentlyShown: loadSeen() })

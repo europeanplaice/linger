@@ -5,7 +5,7 @@ import {
   addMonths,
   daysInMonth,
   sameMonthDayInPastYears,
-  nearestEntryWithin,
+  nearestWithDistance,
   shiftDate,
 } from './date'
 
@@ -38,23 +38,23 @@ function diaryAgeYears(dates: string[], today: string): number {
 
   // Convert each date to "months before today" (0 = this month, 1 = last month…)
   const filledMonths = new Set<number>()
+  const recordedMonths: number[] = []
   for (const d of dates) {
+    if (d > today) continue
     const p = parseYmd(d)
     if (!p) continue
     const ago = (ref.y - p.y) * 12 + (ref.m - p.m)
-    if (ago >= 0) filledMonths.add(ago)
+    recordedMonths.push(ago)
+    filledMonths.add(ago)
   }
   if (filledMonths.size === 0) return 0
-
-  let maxAgo = 0
-  for (const m of filledMonths) if (m > maxAgo) maxAgo = m
 
   const WINDOW = 12
   const THRESHOLD = 0.3
 
   // Scan from oldest to newest. The first start that passes is the oldest
   // month from which writing was dense enough — the "continuous start".
-  for (let start = maxAgo; start >= 0; start--) {
+  for (const start of [...filledMonths].sort((a, b) => b - a)) {
     let filled = 0
     for (let w = 0; w < WINDOW; w++) {
       if (filledMonths.has(start - w)) filled++
@@ -64,11 +64,8 @@ function diaryAgeYears(dates: string[], today: string): number {
 
   // Fallback: no window reached the density threshold (very sparse diary).
   // Use 10th-percentile oldest entry to avoid a single outlier inflating age.
-  const sorted = [...dates].sort()
-  const skip = Math.min(Math.floor(sorted.length * 0.1), sorted.length - 1)
-  const p = parseYmd(sorted[skip])
-  if (!p) return 0
-  return (ref.y - p.y) + (ref.m - p.m) / 12
+  recordedMonths.sort((a, b) => b - a)
+  return recordedMonths[Math.floor(recordedMonths.length / 10)] / 12
 }
 
 /**
@@ -107,35 +104,35 @@ export function buildPeriodicSpecs(dates: string[], today = todayYmd()): Periodi
   return [all.year1, all.year5, all.year10, all.year20]
 }
 
-/** Returns the deterministic dates that RecollectionJourney will display
- * (onThisDay + periodic). Used to prefetch content before the modal opens. */
-export function recollectionDatesToPrefetch(dates: string[], today = todayYmd()): string[] {
-  const ref = parseYmd(today)
-  if (!ref || dates.length === 0) return []
+/** Use the same selection for the journey, its hint and background reads. */
+export function selectRecollections(dates: string[], today = todayYmd()) {
+  const past = parseYmd(today) ? dates.filter(d => d < today && parseYmd(d)) : []
+  const onThisDay = sameMonthDayInPastYears(past, today)
+  const coveredYears = new Set(onThisDay.map(d => parseYmd(d)!.y))
+  const used = new Set(onThisDay)
+  const periodic: { date: string; kind: PeriodicKind; distance: number }[] = []
 
-  const onThisDay = sameMonthDayInPastYears(dates, today)
-  const onThisDayYears = new Set(
-    onThisDay.map(d => parseYmd(d)?.y).filter((y): y is number => y !== undefined)
-  )
-
-  const specs = buildPeriodicSpecs(dates, today)
-  const used = new Set<string>([today, ...onThisDay])
-  const periodic: string[] = []
-
-  for (const s of specs) {
-    if (s.yearTarget !== undefined && onThisDayYears.has(s.yearTarget)) continue
-    const found = nearestEntryWithin(dates, s.target, s.tol)
-    if (found && !used.has(found)) {
-      used.add(found)
-      periodic.push(found)
-    }
+  for (const spec of buildPeriodicSpecs(dates, today)) {
+    if (spec.yearTarget !== undefined && coveredYears.has(spec.yearTarget)) continue
+    const found = nearestWithDistance(past, spec.target, spec.tol)
+    if (!found || used.has(found.date)) continue
+    used.add(found.date)
+    periodic.push({ ...found, kind: spec.kind })
+    if (periodic.length === 3) break
   }
 
-  return [...new Set([...onThisDay, ...periodic])]
+  return {
+    onThisDay,
+    periodic,
+    deterministic: [...used],
+    randomCandidates: past.filter(d => !used.has(d)),
+  }
 }
 
-/** Returns dates eligible for the serendipity (random) slot. */
+export function recollectionDatesToPrefetch(dates: string[], today = todayYmd()): string[] {
+  return selectRecollections(dates, today).deterministic
+}
+
 export function recollectionRandomCandidates(dates: string[], today = todayYmd()): string[] {
-  const deterministic = new Set([today, ...recollectionDatesToPrefetch(dates, today)])
-  return dates.filter(d => !deterministic.has(d))
+  return selectRecollections(dates, today).randomCandidates
 }

@@ -103,6 +103,23 @@ test.describe('RecollectionJourney', () => {
     await expect(section).toContainText('A month ago')
   })
 
+  test('keeps the fourth match random and ignores a pinned future entry', async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2026, 5, 15, 12))
+    await loadHarness(page)
+    const fourth = '2025-06-14'
+    const future = '2026-06-16'
+    const dates = ['2026-06-08', '2026-05-15', '2025-12-15', fourth, future]
+    await render(page, {
+      dates,
+      contents: Object.fromEntries(dates.map(d => [d, 'Entry ' + d])),
+      serendipityPrefetch: [future, fourth],
+    })
+    const periodic = page.locator('.recollection-section', { hasText: 'A while ago' })
+    await expect(periodic.locator('.recollection-card')).toHaveCount(3)
+    const random = page.locator('.recollection-section', { hasText: 'A day, by chance' })
+    await expect(random).toContainText('Entry ' + fourth)
+  })
+
   test('shows empty state when there is nothing to surface', async ({ page }) => {
     await loadHarness(page)
     // Only today's entry → no past-year matches, no milestones, no random candidate.

@@ -42,7 +42,7 @@ import type { SearchBarHandle } from './SearchBar'
 import { SettingsModal, RecollectionJourney, KeyboardShortcutsModal, loadRecollectionJourney } from './lazy'
 import { AppIcon } from './AppIcon'
 import { dateFromHash, initialDiaryDate, todayYmd, shiftDate, findAdjacentEntryDate, ymd } from '../utils/date'
-import { recollectionDatesToPrefetch, recollectionRandomCandidates } from '../utils/recollectionDates'
+import { selectRecollections } from '../utils/recollectionDates'
 import { recollectionHint } from '../utils/recollectionHint'
 import { weightedOrder } from '../utils/serendipityWeights'
 import { loadSeen } from '../utils/serendipitySeen'
@@ -548,9 +548,9 @@ export function AuthenticatedApp({
   useEffect(() => {
     if (recollectionOpen) return
     if (!initialLoadComplete) return
-    const toFetch = recollectionDatesToPrefetch(diaryDatesRef.current)
-    const candidates = recollectionRandomCandidates(diaryDatesRef.current)
-    const shuffled = weightedOrder(candidates, { today: todayYmd(), recentlyShown: loadSeen() })
+    const today = todayYmd()
+    const { deterministic: toFetch, randomCandidates } = selectRecollections(diaryDatesRef.current, today)
+    const shuffled = weightedOrder(randomCandidates, { today, recentlyShown: loadSeen() })
     const prefetch = shuffled.slice(0, 2) as [string, string] | [string] | []
     setSerendipityPrefetch(prefetch)
     const allToFetch = [...toFetch, ...prefetch]

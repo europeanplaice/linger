@@ -44,7 +44,7 @@ describe('recollectionDates and recollectionHint property tests', () => {
     )
   })
 
-  it('prefetch dates and random candidates form a disjoint partition of non-today input dates', () => {
+  it('prefetch dates and random candidates form a disjoint partition of past input dates', () => {
     fc.assert(
       fc.property(fc.uniqueArray(validYmdArb, { maxLength: 60 }), validYmdArb, (dates, today) => {
         const prefetch = recollectionDatesToPrefetch(dates, today)
@@ -62,14 +62,15 @@ describe('recollectionDates and recollectionHint property tests', () => {
         const onThisDay = sameMonthDayInPastYears(dates, today)
         expect(prefetch.slice(0, onThisDay.length)).toEqual(onThisDay)
 
-        // Disjoint from random candidates, and together they cover all dates except today
+        // Disjoint from random candidates, and together they cover all past dates
+        expect(prefetch.length - onThisDay.length).toBeLessThanOrEqual(3)
         const prefetchSet = new Set(prefetch)
         for (const d of random) {
           expect(d).not.toBe(today)
           expect(prefetchSet.has(d)).toBe(false)
         }
         const union = new Set([...prefetch, ...random])
-        const expectedOthers = new Set(dates.filter(d => d !== today))
+        const expectedOthers = new Set(dates.filter(d => d < today))
         expect(union).toEqual(expectedOthers)
       }),
       pbtParams(200),
