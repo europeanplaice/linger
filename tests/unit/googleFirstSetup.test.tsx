@@ -38,7 +38,7 @@ describe('Google-first registration', () => {
     act(() => result.current.beginSetup())
     await waitFor(() => expect(result.current.setupEmail).toBe('person@example.com'))
     await act(async () => result.current.setupPasskey())
-    expect(mocks.start).toHaveBeenCalledWith({ setup: true, selectAccount: true })
+    expect(mocks.start).toHaveBeenCalledWith({ setup: true, selectAccount: true, signal: expect.any(AbortSignal) })
     expect(mocks.register).toHaveBeenCalledWith(expect.any(AbortSignal), 'person@example.com', expect.any(Function), false, undefined, undefined)
     expect(mocks.refresh).toHaveBeenCalledWith(true)
     expect(result.current.status).toBe('signedIn')
