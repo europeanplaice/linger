@@ -91,6 +91,8 @@ describe('EntrySaveStatus transitions', () => {
     )
 
     expect(container.querySelector('.editor-save-device')).not.toBeNull()
+    expect(container.querySelector('.editor-save-device-icon--desktop.lucide-monitor')).not.toBeNull()
+    expect(container.querySelector('.editor-save-device-icon--mobile.lucide-smartphone')).not.toBeNull()
     expect(container.querySelector('.editor-save-device-verified')).not.toBeNull()
     expect(screen.getByText('Draft saved (not synced)')).toBeTruthy()
   })
