@@ -234,4 +234,78 @@ describe('EntryEditor S3 status polling', () => {
     expect(signals[1]?.aborted).toBe(false)
     expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
   })
+
+  it('restarts the initial entry S3 check when s3BackupEnabled transitions from null to true after an unverified startup check', async () => {
+    vi.mocked(getS3EntryStatus)
+      .mockRejectedValueOnce(new Error('cold start failure'))
+      .mockRejectedValueOnce(new Error('cold start failure'))
+      .mockRejectedValueOnce(new Error('cold start failure'))
+      .mockRejectedValueOnce(new Error('cold start failure'))
+      .mockRejectedValueOnce(new Error('cold start failure'))
+      .mockRejectedValueOnce(new Error('cold start failure'))
+      .mockRejectedValueOnce(new Error('cold start failure'))
+      .mockResolvedValueOnce({ status: 'synced' })
+
+    const { rerender, container } = await act(async () => renderEditor({ s3BackupEnabled: null }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(27_000) })
+
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(7)
+    expect(container.querySelector('.editor-meta-s3-slot')).toBeNull()
+
+    await act(async () => {
+      rerender(
+        <I18nProvider initialLanguage="en">
+          <EntryEditor
+            date={date}
+            getContent={async () => ({
+              entry: { date, content: 'saved content' },
+              meta: { id: 'file-1', name: `diary-${date}.md`, version: '1' },
+            })}
+            onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+            autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+            pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+            reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+            onExpired={noop} s3BackupEnabled
+          />
+        </I18nProvider>,
+      )
+    })
+
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(8)
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+  })
+
+  it('shows the checking AWS badge immediately when s3BackupEnabled turns true during an in-flight initial check', async () => {
+    const pendingStatus = deferred<{ status: 'synced' }>()
+    vi.mocked(getS3EntryStatus).mockReturnValueOnce(pendingStatus.promise)
+    const { rerender, container } = await act(async () => renderEditor({ s3BackupEnabled: null }))
+
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('.editor-meta-s3-slot')).toBeNull()
+
+    await act(async () => {
+      rerender(
+        <I18nProvider initialLanguage="en">
+          <EntryEditor
+            date={date}
+            getContent={async () => ({
+              entry: { date, content: 'saved content' },
+              meta: { id: 'file-1', name: `diary-${date}.md`, version: '1' },
+            })}
+            onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+            autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+            pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+            reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+            onExpired={noop} s3BackupEnabled
+          />
+        </I18nProvider>,
+      )
+    })
+
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(1)
+    expect(screen.getByTitle('Checking AWS backup status…')).toBeTruthy()
+
+    await act(async () => { pendingStatus.resolve({ status: 'synced' }) })
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+  })
 })

@@ -16,12 +16,14 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
   const fileIdRef = useRef<string | null>(null)
   const [s3Issue, setS3Issue] = useState<S3Failure>()
   const [s3Status, setS3Status] = useState<Exclude<S3EntrySyncStatus, 'disabled'> | null>(null)
+  const s3StatusRef = useLatestRef(s3Status)
   const [s3PollDirection, setS3PollDirection] = useState<'read' | 'write'>('read')
   const s3BackupEnabledRef = useLatestRef(s3BackupEnabled)
   const s3AvailabilityRef = useRef<'unknown' | 'enabled' | 'disabled'>(
     s3BackupEnabled === true ? 'enabled' : s3BackupEnabled === false ? 'disabled' : 'unknown',
   )
   const s3PollTokenRef = useRef(0)
+  const pollActiveRef = useRef(false)
   const pollControllerRef = useRef<AbortController | null>(null)
   const syncedCacheRef = useRef(new Map<string, number>())
   const s3AutoRetryKeyRef = useRef<string | null>(null)
@@ -39,6 +41,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     clearTimeout(timer.current)
     pollControllerRef.current?.abort()
     pollControllerRef.current = null
+    pollActiveRef.current = false
     s3PollTokenRef.current++
   }, [])
   useEffect(() => invalidate, [invalidate])
@@ -77,6 +80,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     const pollId = s3PollTokenRef.current
     const controller = new AbortController()
     pollControllerRef.current = controller
+    pollActiveRef.current = true
     setS3PollDirection(since || opts.write ? 'write' : 'read')
     // Only show the checking badge eagerly once S3 is confirmed enabled; while
     // availability is still unknown, wait for the first non-'disabled' response so
@@ -99,11 +103,15 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
         })
         gotRealAnswer = true
       } catch (err) {
-        if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return
+        if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          if (s3PollTokenRef.current === pollId) pollActiveRef.current = false
+          return
+        }
         result = { status: 'pending' }
       }
       if (s3PollTokenRef.current !== pollId) return
       if (result.status === 'disabled') {
+        pollActiveRef.current = false
         s3AvailabilityRef.current = 'disabled'
         syncedCacheRef.current.clear()
         setS3Status(null)
@@ -144,19 +152,25 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
       }
 
       if (effectiveStatus === 'unverified' && s3AvailabilityRef.current !== 'enabled' && s3BackupEnabledRef.current === null) {
+        pollActiveRef.current = false
         return
       }
       if (effectiveStatus !== 'pending' || s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
         setS3Issue(isS3Failure(result.error) ? result.error : undefined)
         setS3Status(effectiveStatus)
       }
-      if (!retry) return
+      if (!retry) {
+        pollActiveRef.current = false
+        return
+      }
       if (result.status === 'backfilling') {
         const delays = S3_BACKFILL_POLL_DELAYS_MS
         const index = document.hidden ? delays.length - 1 : Math.min(backfillAttempt++, delays.length - 1)
         timer.current = setTimeout(() => { void attempt(i) }, delays[index])
       } else if (result.status === 'pending' && !exhausted) {
         timer.current = setTimeout(() => { void attempt(i + 1) }, S3_POLL_DELAYS_MS[i])
+      } else {
+        pollActiveRef.current = false
       }
     }
     void attempt(0)
@@ -176,13 +190,17 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
       syncedCacheRef.current.clear()
       resetBackup()
     } else if (s3BackupEnabled === true) {
-      const wasDisabled = s3AvailabilityRef.current === 'disabled'
+      const wasEnabled = s3AvailabilityRef.current === 'enabled'
       s3AvailabilityRef.current = 'enabled'
-      if (wasDisabled && baseVersionRef.current) {
-        pollS3Status(currentDateRef.current, baseVersionRef.current)
+      if (baseVersionRef.current) {
+        if (!pollActiveRef.current && (!wasEnabled || s3StatusRef.current === null)) {
+          pollS3Status(currentDateRef.current, baseVersionRef.current, '', { fileId: fileIdRef.current })
+        } else if (!wasEnabled && s3StatusRef.current === null) {
+          setS3Status('pending')
+        }
       }
     }
-  }, [s3BackupEnabled, pollS3Status, resetBackup, baseVersionRef, currentDateRef])
+  }, [s3BackupEnabled, pollS3Status, resetBackup, baseVersionRef, currentDateRef, s3StatusRef])
 
   const handleS3Retry = useCallback(async () => {
     if (s3Retrying) return
