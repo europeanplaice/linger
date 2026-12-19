@@ -147,9 +147,11 @@ export interface HeadObjectResult {
 // Shared by headObjectVersion (below) and putObjectIfNewer's update path, which
 // also needs the etag so its If-Match PUT can be atomic. Same miss/error
 // semantics as headObjectVersion: only a 404 means "no object".
-export async function headObject(creds: AssumedCredentials, bucket: string, region: string, key: string): Promise<HeadObjectResult | null> {
+export async function headObject(creds: AssumedCredentials, bucket: string, region: string, key: string, signal?: AbortSignal): Promise<HeadObjectResult | null> {
   const client = s3Client(creds, region)
-  const head = await client.fetch(objectUrl(bucket, region, key), { method: 'HEAD', ...privateRequest, signal: AbortSignal.timeout(S3_FETCH_TIMEOUT_MS) })
+  const timeout = AbortSignal.timeout(S3_FETCH_TIMEOUT_MS)
+  const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+  const head = await client.fetch(objectUrl(bucket, region, key), { method: 'HEAD', ...privateRequest, signal: combinedSignal })
   if (head.status === 404) return null
   if (!head.ok) {
     throw await s3ResponseError('HeadObject', head)

@@ -19,6 +19,35 @@ type Transfer = { repairOnly?: boolean; id: string; dates: string[]; config: S3S
 const diaryName = /^diary-(\d{4}-\d{2}-\d{2})\.txt$/
 const datePattern = /^\d{4}-\d{2}-\d{2}$/
 const json = { 'Content-Type': 'application/json' }
+const S3_SETTINGS_CACHE_TTL_MS = 60_000
+const S3_STATUS_CACHE_TTL_MS = 60_000
+
+type AccountSnapshot = ReturnType<typeof getAccountSnapshot>
+const settingsCache = new WeakMap<AccountSnapshot, { data: S3Settings | null; expiresAt: number }>()
+const settingsInflight = new WeakMap<AccountSnapshot, Promise<S3Settings | null>>()
+const statusCache = new WeakMap<AccountSnapshot, Map<string, number>>()
+
+function statusCacheKey(date: string, fileId: string, version: string) {
+  return JSON.stringify([date, fileId, version])
+}
+
+function invalidateSettingsCache(account: AccountSnapshot) {
+  settingsCache.delete(account)
+  settingsInflight.delete(account)
+}
+
+function invalidateStatusCache(account: AccountSnapshot, date?: string) {
+  if (!date) {
+    statusCache.delete(account)
+    return
+  }
+  const cache = statusCache.get(account)
+  if (!cache) return
+  const prefix = JSON.stringify([date]).slice(0, -1) + ','
+  for (const key of cache.keys()) {
+    if (key.startsWith(prefix)) cache.delete(key)
+  }
+}
 
 function entryKey(date: string) {
   if (!datePattern.test(date)) throw new Error('Invalid backup date')
@@ -44,11 +73,32 @@ export async function loadS3Settings(): Promise<S3Settings | null> {
   return (await apiFetch<S3Settings | null>('/api/s3/settings')).data
 }
 
+async function loadCachedS3Settings(): Promise<S3Settings | null> {
+  const account = getAccountSnapshot()
+  const cached = settingsCache.get(account)
+  if (cached && cached.expiresAt > Date.now()) return cached.data
+  const inflight = settingsInflight.get(account)
+  if (inflight) return inflight
+  const pending = loadS3Settings().then(data => {
+    if (getAccountSnapshot() === account && settingsInflight.get(account) === pending) {
+      settingsCache.set(account, { data, expiresAt: Date.now() + S3_SETTINGS_CACHE_TTL_MS })
+    }
+    return data
+  }).finally(() => {
+    if (settingsInflight.get(account) === pending) settingsInflight.delete(account)
+  })
+  settingsInflight.set(account, pending)
+  return pending
+}
+
 export async function saveS3Settings({ enabled, roleArn, bucket, region }: S3Settings): Promise<void> {
+  const account = getAccountSnapshot()
   await apiFetch('/api/s3/settings', {
     method: 'PUT', headers: { ...json, 'X-Request-ID': crypto.randomUUID() },
     body: JSON.stringify({ enabled, roleArn, bucket, region }),
   })
+  invalidateSettingsCache(account)
+  invalidateStatusCache(account)
 }
 
 export async function testS3Settings(target: Target): Promise<S3TestResult> {
@@ -87,15 +137,19 @@ export async function precheckS3Settings(target: Target): Promise<S3PrecheckResu
 }
 
 export async function retryS3Backfill(): Promise<void> {
+  const account = getAccountSnapshot()
   await apiFetch('/api/s3/backfill-retry', { method: 'POST', headers: { 'X-Request-ID': crypto.randomUUID() } })
+  invalidateSettingsCache(account)
 }
 
 export async function resyncS3Backfill(): Promise<void> {
+  const account = getAccountSnapshot()
   await apiFetch('/api/s3/resync', { method: 'POST', headers: { 'X-Request-ID': crypto.randomUUID() } })
+  invalidateSettingsCache(account)
 }
 
-async function currentEntry(date: string, allowHint = true) {
-  const meta = await checkEntryMetadata(date, undefined, undefined, undefined, allowHint)
+async function currentEntry(date: string, allowHint = true, signal?: AbortSignal) {
+  const meta = await checkEntryMetadata(date, undefined, undefined, signal, allowHint)
   if (meta === 'not-modified') throw new Error('Missing Drive metadata')
   return meta
 }
@@ -213,10 +267,19 @@ export async function retryS3EntrySync(date: string, remove = false, fileId?: st
   // A date alone cannot authorize a deletion, even for callers outside the queue.
   if (remove && (typeof fileId !== 'string' || !fileId.trim())) return
   entryKey(date)
-  if (remove) return transfer(date, undefined, true, fileId)
+  const account = getAccountSnapshot()
+  invalidateStatusCache(account, date)
+  invalidateSettingsCache(account)
+  if (remove) {
+    try {
+      return await transfer(date, undefined, true, fileId)
+    } finally {
+      invalidateStatusCache(account, date)
+      invalidateSettingsCache(account)
+    }
+  }
   // The editor may request a status retry while an upload is still running.
   // Join that upload, but never skip a queued edit with its own file identity.
-  const account = getAccountSnapshot()
   let saves = activeSaves.get(account)
   if (!saves) activeSaves.set(account, saves = new Map())
   const active = saves.get(date)
@@ -226,6 +289,8 @@ export async function retryS3EntrySync(date: string, remove = false, fileId?: st
   try {
     await pending
   } finally {
+    invalidateStatusCache(account, date)
+    invalidateSettingsCache(account)
     if (saves.get(date) === pending) saves.delete(date)
   }
 }
@@ -237,40 +302,124 @@ function isTransientLookupError(error: unknown): boolean {
   return reason === 'network' || reason === 'timeout' || reason === 'throttled'
 }
 
-const activeChecks = new WeakMap<ReturnType<typeof getAccountSnapshot>, Map<string, Promise<S3EntryStatusResult>>>()
+interface ActiveCheck {
+  promise: Promise<S3EntryStatusResult>
+  controller: AbortController
+  refs: number
+}
 
-export async function getS3EntryStatus(date: string, version: string, since: string, fileId?: string): Promise<S3EntryStatusResult> {
+const activeChecks = new WeakMap<AccountSnapshot, Map<string, ActiveCheck>>()
+
+function readStatusCache(account: AccountSnapshot, date: string, fileId: string, version: string): boolean {
+  const cache = statusCache.get(account)
+  if (!cache) return false
+  const key = statusCacheKey(date, fileId, version)
+  const expiresAt = cache.get(key)
+  if (expiresAt === undefined) return false
+  if (expiresAt <= Date.now()) {
+    cache.delete(key)
+    return false
+  }
+  return true
+}
+
+function writeStatusCache(account: AccountSnapshot, date: string, fileId: string, version: string) {
+  let cache = statusCache.get(account)
+  if (!cache) statusCache.set(account, cache = new Map())
+  cache.set(statusCacheKey(date, fileId, version), Date.now() + S3_STATUS_CACHE_TTL_MS)
+}
+
+function awaitWithSignal(entry: ActiveCheck, signal?: AbortSignal): Promise<S3EntryStatusResult> {
+  if (!signal) return entry.promise
+  if (signal.aborted) {
+    entry.refs--
+    if (entry.refs === 0) entry.controller.abort(signal.reason)
+    return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise<S3EntryStatusResult>((resolve, reject) => {
+    const onAbort = () => {
+      entry.refs--
+      if (entry.refs === 0) entry.controller.abort(signal.reason)
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    entry.promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      err => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
+export async function getS3EntryStatus(
+  date: string,
+  version: string,
+  since: string,
+  fileId?: string,
+  opts?: { signal?: AbortSignal; bypassCache?: boolean },
+): Promise<S3EntryStatusResult> {
   const account = getAccountSnapshot()
+  if (!opts?.bypassCache && !since && fileId !== undefined && readStatusCache(account, date, fileId, version)) {
+    return { status: 'synced' }
+  }
+  if (opts?.signal?.aborted) {
+    throw opts.signal.reason ?? new DOMException('Aborted', 'AbortError')
+  }
   let checks = activeChecks.get(account)
   if (!checks) activeChecks.set(account, checks = new Map())
   const key = JSON.stringify([date, version, since, fileId])
-  const active = checks.get(key)
-  if (active) return active
-  const pending = checkEntryStatus(date, version, since, fileId)
-  checks.set(key, pending)
-  try {
-    return await pending
-  } finally {
-    checks.delete(key)
+  let active = checks.get(key)
+  if (active) {
+    active.refs++
+  } else {
+    const controller = new AbortController()
+    const promise = checkEntryStatus(date, version, since, fileId, controller.signal).then(result => {
+      if (result.status === 'synced' && fileId !== undefined && getAccountSnapshot() === account) {
+        writeStatusCache(account, date, fileId, version)
+      } else if (result.status === 'disabled' && getAccountSnapshot() === account) {
+        invalidateStatusCache(account)
+      }
+      return result
+    })
+    active = { promise, controller, refs: 1 }
+    checks.set(key, active)
+    promise.finally(() => {
+      if (checks.get(key) === active) checks.delete(key)
+    }).catch(() => {})
   }
+  return awaitWithSignal(active, opts?.signal)
 }
 
-async function checkEntryStatus(date: string, version: string, since: string, fileId?: string): Promise<S3EntryStatusResult> {
+async function checkEntryStatus(
+  date: string,
+  version: string,
+  since: string,
+  fileId?: string,
+  signal?: AbortSignal,
+): Promise<S3EntryStatusResult> {
   const key = entryKey(date)
   const { assertCurrent } = accountRequest()
-  const settings = await loadS3Settings()
+  const settings = await loadCachedS3Settings()
+  signal?.throwIfAborted()
   if (!settings?.enabled) return { status: 'disabled' }
   let driveError: unknown = null
   try {
     const creds = await credentials(settings, assertCurrent)
+    signal?.throwIfAborted()
     const [head, meta] = await Promise.all([
-      headObject(creds, settings.bucket, settings.region, key),
-      currentEntry(date).catch(error => {
+      headObject(creds, settings.bucket, settings.region, key, signal),
+      currentEntry(date, true, signal).catch(error => {
         driveError = error
         return null
       }),
     ])
     assertCurrent()
+    signal?.throwIfAborted()
     if (driveError && (driveError instanceof TokenExpiredError || (driveError instanceof DOMException && driveError.name === 'AbortError'))) {
       throw driveError
     }
@@ -317,6 +466,7 @@ export async function restoreS3Entry(date: string): Promise<S3RestoreResult> {
     if (await currentEntry(date)) return { ok: false, error: 'Entry already exists' }
     assertCurrent()
     // A null base rejects a concurrent create inside DiaryWriter's save queue.
+    invalidateStatusCache(getAccountSnapshot(), date)
     await saveEntry(date, { date, content }, { baseVersion: null })
     assertCurrent()
     await retryS3EntrySync(date).catch(() => {})
@@ -407,11 +557,14 @@ export async function repairS3Backup(report: BackupCheck) {
   const dates = [...report.missing, ...report.stale]
   if (!dates.length) return
   const { target, folderId } = report.scope
+  const account = getAccountSnapshot()
   await verifyScope(report.scope)
   await apiFetch('/api/s3/resync', {
     method: 'POST', headers: { ...json, 'X-Request-ID': crypto.randomUUID() },
     body: JSON.stringify({ dates, expected: { bucket: target.bucket, region: target.region, roleArn: target.roleArn, folderId } }),
   })
+  invalidateSettingsCache(account)
+  for (const d of dates) invalidateStatusCache(account, d)
 }
 
 export interface BackupDay {

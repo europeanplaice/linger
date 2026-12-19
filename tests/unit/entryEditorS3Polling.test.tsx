@@ -163,4 +163,75 @@ describe('EntryEditor S3 status polling', () => {
     await act(async () => { secondStatus.resolve({ status: 'synced' }) })
     expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
   })
+
+  it('reuses a freshly verified synced status when revisiting an entry within TTL and rechecks after expiry', async () => {
+    const entries: Record<string, LoadedDiaryEntry> = {
+      '2026-05-01': { entry: { date: '2026-05-01', content: 'first' }, meta: { id: 'file-1', name: 'diary-2026-05-01.md', version: '1' } },
+      '2026-05-02': { entry: { date: '2026-05-02', content: 'second' }, meta: { id: 'file-2', name: 'diary-2026-05-02.md', version: '2' } },
+    }
+    vi.mocked(getS3EntryStatus).mockResolvedValue({ status: 'synced' })
+    const makeEditor = (d: string) => (
+      <I18nProvider initialLanguage="en">
+        <EntryEditor
+          date={d}
+          getContent={async () => entries[d]}
+          onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+          autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+          pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+          reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+          onExpired={noop} s3BackupEnabled
+        />
+      </I18nProvider>
+    )
+    const { rerender } = await act(async () => render(makeEditor('2026-05-01')))
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(1)
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+
+    await act(async () => { rerender(makeEditor('2026-05-02')) })
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(2)
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+
+    // Revisiting 2026-05-01 within TTL keeps synced with 0 extra requests.
+    await act(async () => { rerender(makeEditor('2026-05-01')) })
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(2)
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+
+    // After TTL expires, revisiting revalidates against S3/Drive.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_001) })
+    await act(async () => { rerender(makeEditor('2026-05-02')) })
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(3)
+  })
+
+  it('aborts an in-flight S3 status check when navigating to another entry', async () => {
+    const signals: AbortSignal[] = []
+    const firstPending = deferred<{ status: 'synced' }>()
+    vi.mocked(getS3EntryStatus).mockImplementation((_d, _v, _s, _f, opts) => {
+      if (opts?.signal) signals.push(opts.signal)
+      return signals.length === 1 ? firstPending.promise : Promise.resolve({ status: 'synced' })
+    })
+    const entries: Record<string, LoadedDiaryEntry> = {
+      '2026-05-01': { entry: { date: '2026-05-01', content: 'first' }, meta: { id: 'file-1', name: 'diary-2026-05-01.md', version: '1' } },
+      '2026-05-02': { entry: { date: '2026-05-02', content: 'second' }, meta: { id: 'file-2', name: 'diary-2026-05-02.md', version: '2' } },
+    }
+    const makeEditor = (d: string) => (
+      <I18nProvider initialLanguage="en">
+        <EntryEditor
+          date={d}
+          getContent={async () => entries[d]}
+          onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+          autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+          pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+          reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+          onExpired={noop} s3BackupEnabled
+        />
+      </I18nProvider>
+    )
+    const { rerender } = await act(async () => render(makeEditor('2026-05-01')))
+    expect(signals[0]?.aborted).toBe(false)
+
+    await act(async () => { rerender(makeEditor('2026-05-02')) })
+    expect(signals[0]?.aborted).toBe(true)
+    expect(signals[1]?.aborted).toBe(false)
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+  })
 })
