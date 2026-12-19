@@ -2,7 +2,7 @@ name: Formal verification
 on:
   pull_request:
   push:
-    branches: [main, staging, codex/formal-verification]
+    branches: [main, staging]
   workflow_dispatch:
 
 permissions:
