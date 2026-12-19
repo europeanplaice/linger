@@ -1000,6 +1000,11 @@ test.describe('EntryEditor — auto-save', () => {
     const driveBadge = page.getByLabel('Saved to Google Drive')
     await expect(driveBadge).toBeVisible()
     await expect(driveBadge).toHaveClass(/editor-meta-badge--just-saved/)
+    const label = page.locator('.editor-drive-status')
+    await expect(label).toHaveText('Saved to Drive')
+    await page.clock.fastForward(2001)
+    await expect(label).toHaveCount(0)
+    await expect(driveBadge).toBeVisible()
   })
 
   test('keeps save errors visible while editing and retries the latest content', async ({ page }) => {
@@ -4560,6 +4565,20 @@ test.describe('EntryEditor — swipe day navigation', () => {
     await expect(slot).toHaveCount(0)
   })
 
+  test('does not carry a recent Drive confirmation to another saved day', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-05-01', initialContent: 'First', version: '1', autoSave: false })
+    await page.evaluate(() => window.editorHarness.setContentForDate('2026-05-02', 'Second', '2'))
+    await page.fill('textarea.editor-textarea', 'First edited')
+    await page.locator('button.btn-save').click()
+    await expect(page.locator('.editor-drive-status')).toHaveText('Saved to Drive')
+    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('Second')
+    await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
+    await expect(page.locator('.editor-drive-status')).toHaveCount(0)
+    await expect(page.locator('.editor-save-status')).toHaveAttribute('aria-live', 'off')
+  })
+
   test('keeps the Drive icon mounted and opaque across slow saved-day navigation', async ({ page }) => {
     await loadHarness(page)
     await page.evaluate(() => {
@@ -4572,6 +4591,7 @@ test.describe('EntryEditor — swipe day navigation', () => {
     })
     const drive = page.locator('.editor-meta-drive-slot')
     await expect(drive).toHaveCSS('opacity', '1')
+    await expect(drive.locator('.editor-drive-status')).toHaveCount(0)
     const monitor = await drive.evaluateHandle(slot => {
       const icon = slot.querySelector('svg')!
       let id: number
@@ -4587,6 +4607,7 @@ test.describe('EntryEditor — swipe day navigation', () => {
     for (const [date, body] of [['2026-05-02', 'Second'], ['2026-05-01', 'First']]) {
       await page.evaluate(day => window.editorHarness.setDate(day), date)
       await expect(page.locator('textarea.editor-textarea')).toHaveValue(body)
+      await expect(drive.locator('.editor-drive-status')).toHaveCount(0)
       await expect(drive).toHaveCSS('opacity', '1')
     }
     // Reverse direction before the second day finishes loading.

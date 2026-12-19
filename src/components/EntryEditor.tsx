@@ -262,7 +262,8 @@ function EntrySlidePane({
 }
 
 const SAVED_STATUS_VISIBLE_MS = 1600
-const SYNCED_LABEL_VISIBLE_MS = 2500
+const DRIVE_LABEL_VISIBLE_MS = 2000
+const LOCAL_LABEL_VISIBLE_MS = 2500
 const SAVED_STATUS_EXIT_MS = 220
 
 
@@ -338,8 +339,9 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   // Briefly true right after a save completes so the Drive badge plays a single
   // confirmation pulse rather than popping in flatly (off on plain entry loads).
   const [justSaved, setJustSaved] = useState(false)
-  const [syncedLabelVisible, setSyncedLabelVisible] = useState(true)
-  const [syncedLabelTrigger, setSyncedLabelTrigger] = useState(0)
+  const [localLabelVisible, setLocalLabelVisible] = useState(true)
+  const [localLabelTrigger, setLocalLabelTrigger] = useState(0)
+  const [saveConfirmation, setSaveConfirmation] = useState<{ date: string } | null>(null)
   const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [pathCopied, setPathCopied] = useState(false)
   const pathCopiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -368,16 +370,20 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       }, 1600)
     } catch { /* ignore clipboard errors */ }
   }, [localFilePath])
-  const triggerJustSaved = useCallback(() => {
+  const triggerJustSaved = useCallback((savedDate: string) => {
     setJustSaved(true)
-    setSyncedLabelVisible(true)
-    setSyncedLabelTrigger(n => n + 1)
+    if (localMode) {
+      setLocalLabelVisible(true)
+      setLocalLabelTrigger(n => n + 1)
+    } else if (!demoMode) {
+      setSaveConfirmation({ date: savedDate })
+    }
     if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current)
     justSavedTimerRef.current = setTimeout(() => {
       justSavedTimerRef.current = null
       setJustSaved(false)
     }, 950)
-  }, [])
+  }, [localMode, demoMode])
   const [failedAutoNavDate, setFailedAutoNavDate] = useState<string | null>(null)
   // Pauses automatic Drive saves after the user clicks "Keep local" on a conflict
   // so auto-save doesn't immediately re-send the stale baseVersion and re-open
@@ -1219,9 +1225,10 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
 
     if (currentText === previousSavedText || currentText === content) {
       setText(content)
+      triggerJustSaved(date)
       setStatus(t.session.saveRestored)
     }
-  }, [date, reauthSaveResult, notifySavedShare, t.session.saveRestored, setBaseVersionValue, setFileIdValue, setSavedTextValue, setText, resetS3ForVersion])
+  }, [date, reauthSaveResult, triggerJustSaved, notifySavedShare, t.session.saveRestored, setBaseVersionValue, setFileIdValue, setSavedTextValue, setText, resetS3ForVersion])
 
   const displayedReauthFailure = useRef<ReauthSaveFailure | null>(null)
   useEffect(() => {
@@ -1329,7 +1336,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       clearedConflictRef.current = false
       laggingLocalBaseRef.current = false
       setKeptLocalValue(false)
-      triggerJustSaved()
+      triggerJustSaved(forDate)
     }
     // Captured only once the Drive save itself has resolved — the mirror is
     // scheduled server-side after that response, so starting the clock any
@@ -2039,7 +2046,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         draftMayExistRef.current = false
       }
       setStatus(savedStatus)
-      triggerJustSaved()
+      triggerJustSaved(date)
       // Same rationale as save() above: this is a genuine write, so give the
       // mirror it schedules server-side the same since-scoped pending grace
       // window instead of resetS3ForVersion's default since-less check, and
@@ -2966,19 +2973,30 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const showLocalBadge = localMode && !hasPendingLocal && !loading && !loadFailed && baseVersion !== null
   const showS3Badge = !hasPendingLocal && !loading && !loadFailed && baseVersion !== null && Boolean(s3Status)
   const hasSyncBadges = showDriveBadge || showLocalBadge || showS3Badge
-  const showSyncedBadge = (showDriveBadge && driveBadgeStatus === 'synced') || showLocalBadge
-
+  // A synced badge also appears on reads. Only a completed write earns a Drive label.
+  const showDriveConfirmation = driveBadgeStatus === 'synced' && savePhase === 'saved'
+    && saveConfirmation?.date === date
   useEffect(() => {
-    if (!showSyncedBadge) {
-      setSyncedLabelVisible(false)
+    if (!saveConfirmation) return
+    if (saveConfirmation.date !== date) {
+      setSaveConfirmation(null)
       return
     }
-    setSyncedLabelVisible(true)
-    const timer = window.setTimeout(() => {
-      setSyncedLabelVisible(false)
-    }, SYNCED_LABEL_VISIBLE_MS)
+    const timer = window.setTimeout(() => setSaveConfirmation(null), DRIVE_LABEL_VISIBLE_MS)
     return () => window.clearTimeout(timer)
-  }, [showSyncedBadge, date, syncedLabelTrigger])
+  }, [date, saveConfirmation])
+
+  useEffect(() => {
+    if (!showLocalBadge) {
+      setLocalLabelVisible(false)
+      return
+    }
+    setLocalLabelVisible(true)
+    const timer = window.setTimeout(() => {
+      setLocalLabelVisible(false)
+    }, LOCAL_LABEL_VISIBLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [showLocalBadge, date, localLabelTrigger])
   const statusEnterDelay = reducedMotion
     ? 0
     : savePhase === 'saving'
@@ -3033,6 +3051,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               const attemptStartedAt = result.meta.modifiedTime ?? new Date().toISOString()
               lastSaveAtRef.current = { date, at: attemptStartedAt }
               resetS3ForVersion(date, newVersion, attemptStartedAt)
+              triggerJustSaved(date)
               setShowHistoryModal(false)
             }}
             onClose={() => setShowHistoryModal(false)}
@@ -3445,7 +3464,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               data-phase={savePhase}
               title={savePhase === 'offline' ? saveStatusText : savePhase === 'local' ? t.entry.savedOnDeviceHint : undefined}
               role="status"
-              aria-live="polite"
+              aria-live={savePhase === 'saved' && !localMode && !demoMode && !showDriveConfirmation ? 'off' : 'polite'}
             >
               {saveStatusVisible ? (
                 <AnimatePresence>
@@ -3486,12 +3505,12 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 showLocalBadge={showLocalBadge}
                 showS3Badge={showS3Badge}
                 driveBadgeLabel={driveBadgeLabel}
-                driveStatus={driveBadgeStatus === 'synced' && syncedLabelVisible ? t.entry.driveStatus : ''}
+                driveStatus={showDriveConfirmation ? t.entry.driveStatus : ''}
                 driveBadgeStatus={driveBadgeStatus ?? undefined}
                 driveBadgeDirection={driveBadgeStatus === 'pending' ? 'write' : undefined}
                 onDriveRetry={driveBadgeStatus === 'failed' ? handleExplicitSave : undefined}
                 localBadgeLabel={t.localFolder.savedBadge}
-                localStatus={syncedLabelVisible ? t.localFolder.savedToFolder : ''}
+                localStatus={localLabelVisible ? t.localFolder.savedToFolder : ''}
                 justSaved={justSaved}
                 s3Status={s3Status}
                 s3BadgeLabel={s3BadgeLabel}
