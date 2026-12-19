@@ -49,9 +49,10 @@ function updatePasskeyAccountName(userId: string | null, email: string | null): 
   } catch { /* A provider may reject the optional update synchronously. */ }
 }
 
-interface GoogleSignInOptions { selectAccount?: boolean; setup?: boolean; renew?: boolean }
+interface GoogleSignInOptions { signal?: AbortSignal; selectAccount?: boolean; setup?: boolean; renew?: boolean }
 
 function googlePopup(options: GoogleSignInOptions, retirePrevious = false): Promise<SessionInfo | null> {
+  options.signal?.throwIfAborted()
   const generation = retirePrevious ? signInGeneration : ++signInGeneration
   cancelPendingSignIn?.(new Error('Google sign-in was superseded'))
   cancelPendingSignIn = null
@@ -83,11 +84,12 @@ function googlePopup(options: GoogleSignInOptions, retirePrevious = false): Prom
     const finish = (error?: Error, info?: SessionInfo | null) => {
       if (finished) return
       finished = true
+      options.signal?.removeEventListener('abort', onAbort)
       window.removeEventListener('message', onMessage)
       channel?.close()
       window.clearInterval(closeCheck)
       window.clearTimeout(timeout)
-      if (!popup.closed) popup.close()
+      try { if (!popup.closed) popup.close() } catch { /* A cross-origin popup may prevent closing. */ }
       if (cancelPendingSignIn === cancel) cancelPendingSignIn = null
       if (error) {
         if (!retirePrevious && generation === signInGeneration) {
@@ -101,7 +103,9 @@ function googlePopup(options: GoogleSignInOptions, retirePrevious = false): Prom
     }
     const cancel = (error: Error) => finish(error)
 
+    const onAbort = () => cancel(new DOMException('Google sign-in cancelled', 'AbortError'))
     const handleMessage = (data: unknown, requireChannelId = false) => {
+      if (finished || generation !== signInGeneration) return
       const message = data as { type?: unknown; credential?: unknown; channelId?: unknown; result?: unknown }
       if (retirePrevious) {
         if (message?.type !== 'linger-recovery-verified' || message.channelId !== channelId) return
@@ -165,6 +169,7 @@ function googlePopup(options: GoogleSignInOptions, retirePrevious = false): Prom
     }, 250)
     const timeout = window.setTimeout(() => finish(new Error('Google sign-in timed out')), 5 * 60_000)
     cancelPendingSignIn = cancel
+    options.signal?.addEventListener('abort', onAbort, { once: true })
   })
 }
 

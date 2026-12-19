@@ -130,6 +130,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
     onBeginSetup(recovery)
   }
   const progress = phase === 'google' ? t.login.googleConnecting : phase === 'create' ? t.login.passkeyCreating : phase === 'verify' ? t.login.passkeyVerifying : phase === 'restore' ? t.login.googleRestoring : t.login.passkeyWorking
+  const connectingGoogle = busy && phase === 'google'
   const showDrivePrivacy = setup && !recovery && !setupEmail
   const currentStep = !setupEmail ? 0 : phase === 'verify' ? 2 : 1
   const showLocalFolderOption = !restoringSession && !staticPreview && localFolderSupported && !setup && !localGuide && Boolean(onOpenLocalFolder)
@@ -367,8 +368,10 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
                   {setupEmail ? (recovery ? t.login.passkeyRecoveryCreate : t.login.passkeySetup) : t.login.passkeyConnectGoogle}
                 </button>
                 {setupEmail && <button className="btn-use-another-account" type="button" disabled={busy} onClick={connectGoogle}>{t.login.passkeyChooseGoogle}</button>}
-                <button className="btn-use-another-account" type="button" disabled={staticPreview || busy} onClick={() => changeView('welcome')}>
-                  {t.login.passkeyBackToSignIn}
+                <button className="btn-use-another-account" type="button"
+                  disabled={staticPreview || (busy && !connectingGoogle)}
+                  onClick={connectingGoogle ? onCancelSetup : () => changeView('welcome')}>
+                  {connectingGoogle ? t.common.cancel : t.login.passkeyBackToSignIn}
                 </button>
               </> : preferPasskey ? <>
                 <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || verificationFailed}

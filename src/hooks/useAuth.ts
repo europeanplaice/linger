@@ -453,7 +453,10 @@ export function useAuth(startupDate?: string, options?: { skipInitialCheck?: boo
     setVaultError(null)
     setSetupEmail(null)
     setVaultPhase('google')
-    void startSignIn({ setup: true, selectAccount: true }).then(async info => {
+    const controller = new AbortController()
+    vaultOperation.current?.abort()
+    vaultOperation.current = controller
+    void startSignIn({ setup: true, selectAccount: true, signal: controller.signal }).then(async info => {
       if (revision !== authRevision.current) return
       if (!info.email) throw new Error('Google did not return an email address')
       const registered = !recovery && await hasRegisteredPasskey(info.email)
@@ -467,11 +470,18 @@ export function useAuth(startupDate?: string, options?: { skipInitialCheck?: boo
       setSetupEmail(info.email)
     }).catch(error => {
       if (revision === authRevision.current) setVaultError(authFeedbackCode(error))
-    }).finally(() => { if (revision === authRevision.current) { setVaultBusy(false); setVaultPhase(null) } })
+    }).finally(() => {
+      if (vaultOperation.current === controller) vaultOperation.current = null
+      if (revision === authRevision.current) { setVaultBusy(false); setVaultPhase(null) }
+    })
   }, [])
 
   const cancelSetup = useCallback(() => {
     authRevision.current++
+    vaultOperation.current?.abort()
+    vaultOperation.current = null
+    setVaultBusy(false)
+    setVaultPhase(null)
     clearOAuthCredentials()
     clearPendingGoogleCredential()
     setSetupEmail(null)
