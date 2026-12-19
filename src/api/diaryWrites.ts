@@ -663,14 +663,16 @@ async function currentFile(date: string, hint?: string, fileId?: string, signal?
 function buildMultipart(
   meta: object,
   body: string,
+  bodyBytes: number,
+  encoder: TextEncoder,
   bodyMimeType = 'text/plain; charset=UTF-8',
-): { contentType: string; data: string } {
+): { contentType: string; data: string; byteLength: number } {
   const metaJson = JSON.stringify(meta)
   let boundary: string
   do {
     boundary = `linger_boundary_${crypto.randomUUID().replace(/-/g, '')}`
   } while (metaJson.includes(boundary) || body.includes(boundary))
-  const data = [
+  const prefix = [
     `--${boundary}`,
     'Content-Type: application/json; charset=UTF-8',
     '',
@@ -678,10 +680,12 @@ function buildMultipart(
     `--${boundary}`,
     `Content-Type: ${bodyMimeType}`,
     '',
-    body,
-    `--${boundary}--`,
+    '',
   ].join('\r\n')
-  return { contentType: `multipart/related; boundary=${boundary}`, data }
+  const suffix = `\r\n--${boundary}--`
+  const data = `${prefix}${body}${suffix}`
+  const byteLength = encoder.encode(prefix).byteLength + bodyBytes + suffix.length
+  return { contentType: `multipart/related; boundary=${boundary}`, data, byteLength }
 }
 
 async function begin(
@@ -702,7 +706,8 @@ async function begin(
 export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId: SaveEntryOptions | string = {}): Promise<DriveFileMeta> {
   const options = typeof optionsOrFileId === 'string' ? { fileId: optionsOrFileId } : optionsOrFileId
   const { signal, keepalive } = options
-  const bytes = new TextEncoder().encode(entry.content).byteLength
+  const encoder = new TextEncoder()
+  const bytes = encoder.encode(entry.content).byteLength
   if (entry.content.length > 500_000 || bytes > ENTRY_BYTES) throw new DriveHttpError(413, 'Entry is too large')
   const vault = diaryCrypto()
   for (let folderAttempt = 0; ; folderAttempt++) {
@@ -793,11 +798,12 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
         const remainingAfterId = WRITE_LEASE_MS - DIRECT_PATCH_SAFETY_MARGIN_MS - Math.max(0, Date.now() - lock.acquiredAt)
         if (remainingAfterId >= DIRECT_PATCH_MIN_TIMEOUT_MS) {
           const postTimeoutMs = Math.min(DIRECT_PATCH_MAX_TIMEOUT_MS, remainingAfterId)
-          const { contentType, data } = buildMultipart(
+          const { contentType, data, byteLength: multipartBytes } = buildMultipart(
             { id: reservedFileId, name: `diary-${date}.txt`, mimeType: 'text/plain', parents: [folderId] },
             entry.content,
+            bytes,
+            encoder,
           )
-          const multipartBytes = new TextEncoder().encode(data).byteLength
           const url = `${UPLOAD}?uploadType=multipart&fields=${FIELDS}`
           pendingCreateIds.set(memKey, { folderId, fileId: reservedFileId })
           const response = await driveFetch(url, {

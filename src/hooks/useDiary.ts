@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError } from '../api/driveEntries'
 import { DeletionReviewRequired, getKnownDeletionGeneration, type DeletionReview } from '../api/diaryWrites'
-import { retryS3EntrySync } from '../api/s3Settings'
+import { rememberSavedEntryForS3, retryS3EntrySync } from '../api/s3Settings'
 import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
 import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch, updateCachedMeta } from '../lib/secureCache'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
@@ -264,11 +264,12 @@ export function useDiary(
   // Persist before releasing the recovery draft. The queue listener wakes
   // the same serialized processor used for retries, including in other tabs
   // sharing the account lock. Never race it with an independent first send.
-  const queueMirrorRef = useLatestRef(async (date: string, remove: boolean, fileId: string) => {
+  const queueMirrorRef = useLatestRef(async (date: string, remove: boolean, fileId: string, saved?: { version?: string; content: string }) => {
     const scope = getScope()
     if (!scope || s3BackupEnabled === undefined || (!remove && s3BackupEnabled === false)) return
     const account = getAccountSnapshot()
     const key = `s3:${remove}:${date}:${fileId}`
+    if (!remove && saved?.version) rememberSavedEntryForS3(date, fileId, saved.version, saved.content)
     try {
       await syncQueue.enqueue({ id: crypto.randomUUID(), type: remove ? 'S3_REMOVE' : 'S3_SAVE', date, fileId, timestamp: Date.now() })
       if (scope.active) resolveWrite(key)
@@ -940,7 +941,7 @@ export function useDiary(
           if (!checkpointResult.ok) reportDraftStorageError()
         }
         // Persist the S3 retry before releasing the recovery draft.
-        if (scope.active) await queueMirrorRef.current(date, false, meta.id)
+        if (scope.active) await queueMirrorRef.current(date, false, meta.id, { version: meta.version, content: entry.content })
         // A successful merge consumes the original checkpoint. Keep a newer
         // draft if the user typed during either request.
         await deleteDraft(date, email ?? undefined, content, checkpointTime).catch(reportDraftStorageError)

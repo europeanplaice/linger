@@ -21,11 +21,32 @@ const datePattern = /^\d{4}-\d{2}-\d{2}$/
 const json = { 'Content-Type': 'application/json' }
 const S3_SETTINGS_CACHE_TTL_MS = 60_000
 const S3_STATUS_CACHE_TTL_MS = 60_000
+const SAVED_CONTENT_CACHE_TTL_MS = 60_000
 
 type AccountSnapshot = ReturnType<typeof getAccountSnapshot>
+interface SavedEntrySnapshot { fileId: string; version: string; content: string; expiresAt: number }
 const settingsCache = new WeakMap<AccountSnapshot, { data: S3Settings | null; expiresAt: number }>()
 const settingsInflight = new WeakMap<AccountSnapshot, Promise<S3Settings | null>>()
 const statusCache = new WeakMap<AccountSnapshot, Map<string, number>>()
+const savedContentCache = new WeakMap<AccountSnapshot, Map<string, SavedEntrySnapshot>>()
+
+/** Stores recently saved entry text in memory only so immediate S3 backup skips re-downloading it from Drive. */
+export function rememberSavedEntryForS3(date: string, fileId: string, version: string, content: string): void {
+  if (!datePattern.test(date) || !fileId || !version) return
+  const account = getAccountSnapshot()
+  let cache = savedContentCache.get(account)
+  if (!cache) savedContentCache.set(account, cache = new Map())
+  cache.set(date, { fileId, version, content, expiresAt: Date.now() + SAVED_CONTENT_CACHE_TTL_MS })
+}
+
+function consumeSavedEntryForS3(account: AccountSnapshot, date: string, fileId: string, version?: string): string | null {
+  const cache = savedContentCache.get(account)
+  const saved = cache?.get(date)
+  if (!saved) return null
+  cache!.delete(date)
+  if (!version || saved.expiresAt <= Date.now() || saved.fileId !== fileId || saved.version !== version) return null
+  return saved.content
+}
 
 function statusCacheKey(date: string, fileId: string, version: string) {
   return JSON.stringify([date, fileId, version])
@@ -166,7 +187,7 @@ type VerifiedEntry = { date: string; fileId: string; version: string }
 
 // Revalidate the identity after each write. Only a confirmed deletion may
 // remove a backup. A missing file during a scan could be the last surviving copy.
-async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string, backfill = false): Promise<VerifiedEntry | null> {
+async function reconcile(account: AccountSnapshot, creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string, backfill = false): Promise<VerifiedEntry | null> {
   const key = entryKey(date)
   for (let attempt = 0; attempt < 3; attempt++) {
     creds.assertCurrent?.()
@@ -189,8 +210,16 @@ async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, 
     // for an unchanged entry. Conditional writes still guard both race paths.
     const state = classifyBackup(meta, head)
     if (state === 'conflict') throw new S3Error(409, 'Backup identity changed')
-    if (state === 'synced') return meta.version ? { date, fileId: meta.id, version: meta.version } : null
-    const loaded = await getEntryByDate(date, undefined, meta.id)
+    if (state === 'synced') {
+      savedContentCache.get(account)?.delete(date)
+      return meta.version ? { date, fileId: meta.id, version: meta.version } : null
+    }
+    const cachedContent = !backfill && getAccountSnapshot() === account
+      ? consumeSavedEntryForS3(account, date, meta.id, meta.version)
+      : null
+    const loaded = cachedContent !== null && meta.version
+      ? { meta, entry: { date, content: cachedContent } }
+      : await getEntryByDate(date, undefined, meta.id)
     creds.assertCurrent?.()
     if (!loaded || loaded === 'not-modified' || !loaded.meta.version || loaded.meta.id !== meta.id || loaded.meta.version !== meta.version) continue
     await putObjectIfNewer(creds, bucket, region, key, loaded.entry.content, loaded.meta.version, undefined, {
@@ -249,7 +278,7 @@ async function transfer(date?: string, progress?: BackfillProgress, remove = fal
     const creds = credsResult.value
     await Promise.all(data.dates.map(async (day, i) => {
       try {
-        verified[i] = await reconcile(creds, data.config, day, remove, fileId, !date)
+        verified[i] = await reconcile(account, creds, data.config, day, remove, fileId, !date)
         outcomes[i] = true
       } catch (reason) {
         reasons[i] = s3Failure(reason)
@@ -291,6 +320,7 @@ export async function retryS3EntrySync(date: string, remove = false, fileId?: st
   invalidateStatusCache(account, date)
   invalidateSettingsCache(account)
   if (remove) {
+    savedContentCache.get(account)?.delete(date)
     try {
       await transfer(date, undefined, true, fileId)
       return
