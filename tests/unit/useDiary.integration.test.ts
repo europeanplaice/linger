@@ -317,7 +317,8 @@ describe('useDiary HTTP and storage integration', () => {
     { local: 'Walk\nBreakfast\nShopping\nDinner', remote: 'Walk\nShopping\nDinner\nBreakfast' },
     { local: 'Walk\nShopping\nDinner', remote: 'Walk\nShopping\nDinner\nBreakfast' },
     { local: 'Walk\nShopping\nDinner\nBreakfast', remote: 'Walk\nShopping\nDinner' },
-  ])('preserves the draft without retrying a save after a line move conflicts (%j)', async ({ local, remote: remoteContent }) => {
+    { local: 'Breakfast\nWalk\nShopping\nDinner\nWater', remote: 'Breakfast\nWalk\nShopping\nDinner\nWalk\nWater' },
+  ])('preserves the draft without retrying an ambiguous merge (%j)', async ({ local, remote: remoteContent }) => {
     const { result } = await start([meta()])
     const base = 'Breakfast\nWalk\nShopping\nDinner'
     const remote = entry(date, '2', remoteContent)

@@ -234,9 +234,16 @@ it('applies independent choices and preserves clean edits, including deletion ve
   expect(review.text).toBe('Edited\nA\nR\nC\nE')
 })
 
-it('does not duplicate a replayed append or discard a partial line match', () => {
-  const once = mergeConflictTexts('朝\n昼', '朝\n夜', '朝')
-  expect(once.text).toBe('朝\n夜\n昼')
-  expect(mergeConflictTexts('朝\n昼', once.text, '朝').text).toBe(once.text)
-  expect(mergeConflictTexts('朝\n昼', '朝\n真昼', '朝').text).toBe('朝\n真昼\n昼')
+it('asks before discarding an independent append that looks like a retry', () => {
+  const base = '記録'
+  const local = '記録\n共通\n水を飲んだ'
+  const remote = '記録\n共通\n散歩した\n水を飲んだ'
+  const review = reviewConflict(local, remote, base)
+  expect(review.kind).toBe('combined')
+  expect(review.hunks).toEqual([{ local: '水を飲んだ', remote: '散歩した\n水を飲んだ' }])
+  expect(review.text).toBe(remote + '\n水を飲んだ')
+  expect(reviewConflict(local, remote, base, ['remote']).text).toBe(remote)
+  expect(reviewConflict(local, remote, base, ['local']).text).toBe(local)
+  expect(reviewConflict(remote, local, base).kind).toBe('combined')
+  expect(mergeConflictTexts('朝\n昼', '朝\n真昼', '朝')).toEqual({ text: '朝\n真昼\n昼', kind: 'auto-append' })
 })

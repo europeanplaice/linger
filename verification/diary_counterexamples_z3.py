@@ -69,11 +69,14 @@ check("adjusted window", fits + [z.Or(adjusted > a, adjusted < 0, b >= adjusted 
 l, r = z.Consts("tail prior", z.SeqSort(z.IntSort()))
 
 
-def append_once(prior):
-    return z.If(z.SuffixOf(l, prior), prior, z.Concat(prior, l))
+def needs_review(a, b):
+    return z.Or(z.And(z.Length(a) < z.Length(b), z.SuffixOf(a, b)),
+                z.And(z.Length(b) < z.Length(a), z.SuffixOf(b, a)))
 
 
-check("guarded replay", [z.Length(l) > 0, append_once(append_once(r)) != append_once(r)], z.unsat)
+joined = z.Concat(r, l)
+check("ambiguous append bypasses review", [z.Length(l) > 0, z.Length(r) > 0,
+      z.Or(z.Not(needs_review(l, joined)), z.Not(needs_review(joined, l)))], z.unsat)
 snapped = z.Int("snapped")
 check("safe sentence snap", fits + [snapped >= 0, snapped >= b + 1 - 120, snapped <= a,
                                     z.Or(snapped > a, b >= snapped + 120)], z.unsat)

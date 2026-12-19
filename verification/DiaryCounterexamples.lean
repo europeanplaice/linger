@@ -61,15 +61,24 @@ theorem safeFile (f g v : Nat) (c : Cache) (h : consistent c) :
   · simp [warmFile, e, h]
 
 -- After the common prefix, the local block is a list of complete lines.
-def appendOnce (localLines remote : List Nat) :=
-  if remote.drop (remote.length - localLines.length) = localLines then remote else remote ++ localLines
+def endsIn (xs ys : List Nat) : Bool :=
+  decide (xs.length > ys.length ∧ xs.drop (xs.length - ys.length) = ys)
 
-theorem replay (l r : List Nat) :
-    appendOnce l (appendOnce l r) = appendOnce l r := by
-  unfold appendOnce
-  split
-  · simp_all
-  · simp
+def autoWrite (l r : List Nat) : Option (List Nat) :=
+  if endsIn r l || endsIn l r then none else some (r ++ l)
+
+-- A retry and independent notes can have identical inputs. Neither may
+-- trigger a silent write. The UI offers the user both original versions.
+theorem ambiguous (l r : List Nat) (h : 0 < r.length) :
+    autoWrite l (r ++ l) = none ∧ autoWrite (r ++ l) l = none := by
+  have e : endsIn (r ++ l) l = true := by
+    simp [endsIn, h]
+  simp [autoWrite, e]
+
+theorem noDrop (l r out : List Nat) (h : autoWrite l r = some out) :
+    out = r ++ l := by
+  unfold autoWrite at h
+  split at h <;> simp_all
 
 -- For two one-unit hits, any snapped start inside the permitted interval works.
 theorem fullWindow (a b s : Nat) (lo : b+1-120 ≤ s) (hi : s ≤ a) :

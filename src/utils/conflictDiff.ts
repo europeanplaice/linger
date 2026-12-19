@@ -398,27 +398,37 @@ function preservesLineMoves(base: string[], local: string[], remote: string[], m
 }
 
 // Preserve the journal's ordering for concurrent additions on new lines at EOF.
-function mergeAppends(local: string, remote: string, base: string): string | null {
+function mergeAppends(
+  local: string, remote: string, base: string,
+  choose?: (hunk: ConflictHunk) => ConflictChoice,
+): MergeConflictResult | null {
   if (!base) return null
   const prefix = base.endsWith('\n') ? base : `${base}\n`
   if (!local.startsWith(prefix) || !remote.startsWith(prefix)) return null
   const localAdded = local.slice(prefix.length)
   const remoteAdded = remote.slice(prefix.length)
-  if (!localAdded) return remote
-  if (!remoteAdded) return local
+  if (!localAdded) return { text: remote, kind: 'auto-append' }
+  if (!remoteAdded) return { text: local, kind: 'auto-append' }
   const localLines = localAdded.split('\n')
   const remoteLines = remoteAdded.split('\n')
   let shared = 0
   while (shared < localLines.length && localLines[shared] === remoteLines[shared]) shared++
-  if (shared === localLines.length) return remote
-  if (shared === remoteLines.length) return local
-  // Replaying a merged append leaves the entire local remainder at EOF.
-  // Compare whole lines after the shared prefix, including repeated lines.
-  const tail = localLines.slice(shared)
-  const offset = remoteLines.length - tail.length
-  if (offset >= shared && tail.every((line, i) => line === remoteLines[offset + i])) return remote
-  const join = remote.endsWith('\n') ? '' : '\n'
-  return remote + join + tail.join('\n')
+  if (shared === localLines.length) return { text: remote, kind: 'auto-append' }
+  if (shared === remoteLines.length) return { text: local, kind: 'auto-append' }
+  const left = localLines.slice(shared)
+  const right = remoteLines.slice(shared)
+  const endsWithLines = (lines: string[], suffix: string[]) =>
+    lines.length > suffix.length && suffix.every((line, i) => line === lines[lines.length - suffix.length + i])
+
+  // Text alone cannot distinguish a replay from independent identical notes.
+  // Keep both in the preview and require review before writing either version.
+  const localTail = left.join('\n')
+  const both = remote + (remote.endsWith('\n') ? '' : '\n') + localTail
+  if (endsWithLines(right, left) || endsWithLines(left, right)) {
+    const choice = choose?.({ local: localTail, remote: right.join('\n') })
+    return { kind: 'combined', text: choice === 'local' ? local : choice === 'remote' ? remote : both }
+  }
+  return { kind: 'auto-append', text: both }
 }
 
 export type ConflictChoice = 'local' | 'remote' | 'both'
@@ -478,8 +488,8 @@ export function mergeConflictTexts(
   }
   if (base == null || !local || !remote) return wholeTextReview
 
-  const appends = mergeAppends(local, remote, base)
-  if (appends !== null) return { text: appends, kind: 'auto-append' }
+  const appends = mergeAppends(local, remote, base, choose)
+  if (appends !== null) return appends
 
   // Unlike the visual diff, the merge must preserve whitespace and line endings.
   const baseLines = base === '' ? [] : base.split('\n')

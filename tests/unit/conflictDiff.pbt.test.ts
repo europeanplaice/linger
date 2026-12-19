@@ -157,14 +157,14 @@ describe('conflictDiff property tests', () => {
           const remote = prefix + [...sharedExtra, ...remoteOnly].join('\n')
 
           const merged = mergeConflictTexts(local, remote, base)
-          expect(merged.kind).toBe('auto-append')
-          expect(merged.text.startsWith(prefix)).toBe(true)
-
-          const appendedLines = merged.text.slice(prefix.length).split('\n')
-          const alreadyMerged = remoteOnly.length >= localOnly.length &&
-            remoteOnly.slice(-localOnly.length).join('\n') === localOnly.join('\n')
-          expect(appendedLines).toEqual([...sharedExtra, ...remoteOnly, ...(alreadyMerged ? [] : localOnly)])
-          expect(mergeConflictTexts(local, merged.text, base).text).toBe(merged.text)
+          const l = localOnly.join('\n')
+          const r = remoteOnly.join('\n')
+          const ambiguous = r.endsWith('\n' + l) || l.endsWith('\n' + r)
+          expect(merged.kind).toBe(ambiguous ? 'combined' : 'auto-append')
+          expect(merged.text).toBe(prefix + [...sharedExtra, ...remoteOnly, ...localOnly].join('\n'))
+          const replay = reviewConflict(local, merged.text, base, ['remote'])
+          expect(replay.kind).toBe('combined')
+          expect(replay.text).toBe(merged.text)
         },
       ),
       pbtParams(150),
