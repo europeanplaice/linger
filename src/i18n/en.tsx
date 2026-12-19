@@ -464,6 +464,7 @@ export const en = {
     s3BadgeFailed: 'AWS backup failed — tap to retry',
     s3BadgeUnconfirmed: 'Not backed up yet — tap to retry',
     s3BadgeUnverified: 'Couldn’t check backup status — tap to check again',
+    s3BadgeConflict: 'Backup conflict — run Check integrity in Settings. Tap to check again.',
     s3BadgeRetrying: 'Retrying backup…',
     autoSave: 'Auto-save',
     moreOptions: 'More options',

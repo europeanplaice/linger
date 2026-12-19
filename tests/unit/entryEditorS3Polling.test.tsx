@@ -84,10 +84,13 @@ describe('EntryEditor S3 status polling', () => {
 
     expect(getS3EntryStatus).toHaveBeenCalledTimes(7)
     expect(screen.getByTitle('Couldn’t check backup status — tap to check again').classList.contains('editor-meta-badge--unverified')).toBe(true)
+    await act(async () => { screen.getByTitle('Couldn’t check backup status — tap to check again').click() })
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(8)
+    expect(retryS3EntrySync).not.toHaveBeenCalled()
     expect(retryS3EntrySync).not.toHaveBeenCalled()
   })
 
-  it('reports unconfirmed if a request succeeded before polling was exhausted', async () => {
+  it('stays unverified if a request succeeded before polling was exhausted', async () => {
     vi.mocked(getS3EntryStatus)
       .mockResolvedValueOnce({ status: 'pending' })
       .mockRejectedValue(new Error('offline'))
@@ -95,7 +98,7 @@ describe('EntryEditor S3 status polling', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(27_000) })
 
     expect(getS3EntryStatus).toHaveBeenCalledTimes(7)
-    expect(screen.getByTitle('Not backed up yet — tap to retry').classList.contains('editor-meta-badge--unconfirmed')).toBe(true)
+    expect(screen.getByTitle('Couldn’t check backup status — tap to check again').classList.contains('editor-meta-badge--unverified')).toBe(true)
     expect(retryS3EntrySync).not.toHaveBeenCalled()
   })
 

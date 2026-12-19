@@ -1,4 +1,4 @@
-import { driveDiaryName, type S3Failure } from './s3'
+import { driveDiaryName, isBackfillRunActive as checkActivity, type S3Failure } from './s3'
 import type { Env, SessionData } from './session'
 import { saveSession } from './session'
 import { ensureFolder, findJsonFile, readJsonFile, writeJsonFile, getEntryMeta, DriveError } from './drive'
@@ -39,12 +39,8 @@ export interface BackfillProgress {
   updatedAt?: string
 }
 
-const STALE_BACKFILL_MS = 10 * 60 * 1000
-
 export function isBackfillRunActive(progress: BackfillProgress | undefined): boolean {
-  if (!progress || progress.finishedAt) return false
-  if (!progress.updatedAt) return false
-  return Date.now() - Date.parse(progress.updatedAt) < STALE_BACKFILL_MS
+  return checkActivity(progress)
 }
 
 // The part of S3 backup state the user edits directly via Settings — stored in

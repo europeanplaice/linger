@@ -452,6 +452,7 @@ export const ja: Dictionary = {
     s3BadgeFailed: 'AWSバックアップに失敗 — タップで再試行',
     s3BadgeUnconfirmed: 'まだバックアップされていません — タップで再試行',
     s3BadgeUnverified: '状態を確認できませんでした — タップで再確認',
+    s3BadgeConflict: 'バックアップが競合しています。設定の「整合性を確認」を実行してください。タップで再確認します。',
     s3BadgeRetrying: 'バックアップを再試行中…',
     autoSave: '自動保存',
     moreOptions: 'その他の操作',

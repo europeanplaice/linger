@@ -4,6 +4,7 @@ import { S3Error } from '../../functions/_shared/s3'
 import { pbtParams, validYmdArb } from './_helpers/pbt'
 
 const mockState = vi.hoisted(() => ({
+  account: {},
   settings: null as Record<string, unknown> | null,
   driveMeta: null as { id: string; name: string; version?: string } | null,
   driveError: null as unknown,
@@ -14,7 +15,7 @@ const mockState = vi.hoisted(() => ({
 
 vi.mock('../../src/lib/accountSession', () => ({
   accountRequest: () => ({ assertCurrent: () => {} }),
-  getAccountSnapshot: () => ({ email: 'user@example.com' }),
+  getAccountSnapshot: () => mockState.account,
 }))
 
 vi.mock('../../src/lib/oauthCredentials', () => ({
@@ -70,8 +71,9 @@ vi.mock('../../src/api/s3Client', () => ({
   putObjectIfNewer: vi.fn(),
 }))
 
-import { DriveHttpError } from '../../src/api/driveEntries'
-import { getS3EntryStatus } from '../../src/api/s3Settings'
+import { apiFetch, resolveCurrentFolderId, DriveHttpError } from '../../src/api/driveEntries'
+import { headObject, putObjectIfNewer } from '../../src/api/s3Client'
+import { getS3EntryStatus, retryS3EntrySync } from '../../src/api/s3Settings'
 
 const fileIdArb = fc.stringMatching(/^[a-zA-Z0-9_-]{10,20}$/)
 const versionArb = fc.integer({ min: 1, max: 500 }).map(String)
@@ -147,7 +149,40 @@ describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
     )
   })
 
-  it('always returns synced when S3 has matching fileId & version >= loadedVersion, even if Drive lookup misses/errors or stale error exists', async () => {
+  it('protects foreign, newer and malformed objects during resync', async () => {
+    const date = '2026-05-01'
+    mockState.driveMeta = { id: 'B', version: '2', name: 'diary-' + date + '.txt' }
+    vi.mocked(resolveCurrentFolderId).mockResolvedValue('folder')
+    for (const [fileId, version] of [['A', '1'], ['B', '3'], ['B', '?']]) {
+      mockState.headResult = { fileId, version, etag: 'tag' }
+      vi.mocked(apiFetch).mockResolvedValueOnce({ accessToken: null, status: 200, data: {
+        id: 'job', config: buildSettings(date, 'none'), folderId: 'folder', dates: [date],
+      } }).mockResolvedValueOnce({ accessToken: null, status: 200, data: { ok: true } })
+      await expect(retryS3EntrySync(date)).rejects.toThrow('conflict')
+    }
+    expect(putObjectIfNewer).not.toHaveBeenCalled()
+  })
+
+  it('joins simultaneous checks and stops polling stale backfills', async () => {
+    const date = '2026-05-01'
+    mockState.driveMeta = { id: 'B', version: '2', name: 'entry' }
+    mockState.settings = buildSettings(date, 'backfilling')
+    vi.mocked(headObject).mockClear()
+    const check = () => getS3EntryStatus(date, '2', '', 'B')
+    expect(await Promise.all([check(), check()])).toEqual([{ status: 'unverified' }, { status: 'unverified' }])
+    expect(headObject).toHaveBeenCalledTimes(1)
+    const progress = { remaining: [date], failed: [], updatedAt: new Date(Date.now() - 600000).toISOString() }
+    mockState.settings.backfillProgress = progress
+    expect(await check()).toEqual({ status: 'unverified' })
+    progress.updatedAt = new Date().toISOString()
+    expect(await check()).toEqual({ status: 'backfilling' })
+    mockState.headResult = { fileId: 'B', version: '2', etag: 'tag' }
+    expect(await getS3EntryStatus(date, '2', '', 'A')).toEqual({ status: 'unverified' })
+    expect(await getS3EntryStatus(date, '1', '', 'B')).toEqual({ status: 'unverified' })
+    expect(await check()).toEqual({ status: 'synced' })
+  })
+
+  it('requires matching Drive and S3 versions even with recorded errors', async () => {
     await fc.assert(
       fc.asyncProperty(
         validYmdArb,
@@ -178,7 +213,9 @@ describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
             mockState.driveMeta = null
           }
 
-          await expect(getS3EntryStatus(date, loadedVersion, '', fileId)).resolves.toEqual({ status: 'synced' })
+          const result = getS3EntryStatus(date, loadedVersion, '', fileId)
+          if (typeof driveOutcome === 'object') await expect(result).rejects.toBe(driveOutcome.err)
+          else await expect(result).resolves.toMatchObject({ status: driveOutcome === 'ok' && !extraVer ? 'synced' : 'unverified' })
         },
       ),
       pbtParams(100),

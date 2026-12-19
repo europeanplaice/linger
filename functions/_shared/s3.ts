@@ -52,3 +52,11 @@ export function isS3Failure(value: unknown): value is S3Failure {
 }
 
 export const driveDiaryName = /^diary-(\d{4}-\d{2}-\d{2})\.(?:txt|md)$/
+
+const STALE_BACKFILL_MS = 10 * 60 * 1000
+
+export function isBackfillRunActive(progress: { finishedAt?: string; updatedAt?: string } | undefined): boolean {
+  if (!progress || progress.finishedAt) return false
+  if (!progress.updatedAt) return false
+  return Date.now() - Date.parse(progress.updatedAt) < STALE_BACKFILL_MS
+}

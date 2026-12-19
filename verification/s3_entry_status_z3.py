@@ -68,13 +68,16 @@ def naive_status(s3_present, s3_id, s3_ver, loaded_ver, has_since, s3_lookup, dr
 
 
 def hardened_status(
-    s3_present, s3_id, s3_ver, loaded_ver, has_loaded_id, loaded_id, has_since, s3_lookup, drive_meta, drive_id, rec
+    s3_present, s3_id, s3_ver, loaded_ver, has_loaded_id, loaded_id, drive_ver, has_since, s3_lookup, drive_meta, drive_id, rec
 ):
     fb = fallback_expr(has_since, rec)
-    has_effective_id = z3.Or(drive_meta == DRIVE_OK, has_loaded_id)
-    effective_id = z3.If(drive_meta == DRIVE_OK, drive_id, loaded_id)
-    is_synced = z3.And(s3_present, has_effective_id, s3_id == effective_id, s3_ver >= loaded_ver)
-    non_synced = z3.If(drive_meta == DRIVE_TRANSIENT_ERR, THROWN, fb)
+    current = z3.And(drive_meta == DRIVE_OK, drive_ver == loaded_ver,
+                     z3.Or(z3.Not(has_loaded_id), loaded_id == drive_id))
+    same_file = z3.And(s3_present, s3_id == drive_id)
+    is_synced = z3.And(current, same_file, s3_ver == drive_ver)
+    repairable = z3.Or(z3.Not(s3_present), z3.And(same_file, s3_ver < drive_ver))
+    non_synced = z3.If(drive_meta == DRIVE_TRANSIENT_ERR, THROWN,
+                       z3.If(z3.And(current, repairable), fb, ST_UNVERIFIED))
     return z3.If(
         s3_lookup == S3_TRANSIENT_ERR,
         THROWN,
@@ -120,6 +123,7 @@ def main() -> int:
     # ------------------------------------------------------------------
 
     # 1. Any transient S3/STS lookup error NEVER produces ST_FAILED (it throws -> retries -> unverified)
+    drive_ver = z3.Int("drive_ver")
     v1 = z3.Solver()
     s3_id, s3_ver, loaded_ver, loaded_id, drive_id = z3.Ints("s3_id s3_ver loaded_ver loaded_id drive_id")
     s3_present, has_loaded_id, has_since = z3.Bools("s3_present has_loaded_id has_since")
@@ -129,37 +133,38 @@ def main() -> int:
     v1.add(s3_lookup == S3_TRANSIENT_ERR)
     v1.add(
         hardened_status(
-            s3_present, s3_id, s3_ver, loaded_ver, has_loaded_id, loaded_id, has_since, s3_lookup, drive_meta, drive_id, rec
+            s3_present, s3_id, s3_ver, loaded_ver, has_loaded_id, loaded_id, drive_ver, has_since, s3_lookup, drive_meta, drive_id, rec
         )
         == ST_FAILED
     )
     assert_unsat("hardened_transient_s3_error_never_failed", v1)
 
-    # 2. Any Drive transient lookup error NEVER produces ST_FAILED (even without loaded_id, and with loaded_id it stays synced if S3 matches)
+    # 2. Any Drive transient lookup error NEVER produces ST_FAILED
     v2 = z3.Solver()
     v2.add(z3.Or(rec == REC_NONE, rec == REC_BACKFILL_FAILED, rec == REC_LAST_SYNC_ERROR, rec == REC_BACKFILLING))
     v2.add(s3_lookup == S3_OK, drive_meta == DRIVE_TRANSIENT_ERR)
     v2.add(
         hardened_status(
-            s3_present, s3_id, s3_ver, loaded_ver, has_loaded_id, loaded_id, has_since, s3_lookup, drive_meta, drive_id, rec
+            s3_present, s3_id, s3_ver, loaded_ver, has_loaded_id, loaded_id, drive_ver, has_since, s3_lookup, drive_meta, drive_id, rec
         )
         == ST_FAILED
     )
     assert_unsat("hardened_drive_transient_error_never_failed", v2)
 
-    # 3. Synced S3 object matching loaded_id is ALWAYS ST_SYNCED regardless of Drive miss/transient error or stale recorded failure
-    v3 = z3.Solver()
-    v3.add(s3_present == True, has_loaded_id == True, s3_id == loaded_id, drive_id == loaded_id, s3_ver >= loaded_ver)
-    v3.add(s3_lookup == S3_OK)
-    v3.add(z3.Or(drive_meta == DRIVE_OK, drive_meta == DRIVE_NOT_FOUND, drive_meta == DRIVE_TRANSIENT_ERR))
-    v3.add(z3.Or(rec == REC_NONE, rec == REC_BACKFILL_FAILED, rec == REC_LAST_SYNC_ERROR, rec == REC_BACKFILLING))
-    v3.add(
-        hardened_status(
-            s3_present, s3_id, s3_ver, loaded_ver, has_loaded_id, loaded_id, has_since, s3_lookup, drive_meta, drive_id, rec
-        )
-        != ST_SYNCED
+    status = hardened_status(
+        s3_present, s3_id, s3_ver, loaded_ver, has_loaded_id, loaded_id, drive_ver,
+        has_since, s3_lookup, drive_meta, drive_id, rec
     )
-    assert_unsat("hardened_synced_entry_with_loaded_id_always_synced", v3)
+    v3 = z3.Solver()
+    v3.add(s3_lookup == S3_OK, has_loaded_id)
+    v3.add((status == ST_SYNCED) != z3.And(
+        s3_present, drive_meta == DRIVE_OK, s3_id == loaded_id, drive_id == loaded_id,
+        s3_ver == loaded_ver, drive_ver == loaded_ver))
+    assert_unsat("synced_iff_three_way_match", v3)
+
+    v4 = z3.Solver()
+    v4.add(s3_present, z3.Or(s3_id != drive_id, s3_ver >= drive_ver), status == ST_UNCONFIRMED)
+    assert_unsat("no_auto_repair_of_foreign_or_non_older_object", v4)
 
     print("All Z3 S3 entry status edge cases extracted and all hardened invariants verified.")
     return 0

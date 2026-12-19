@@ -3364,7 +3364,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     // backfill was still working toward this date, and the editor gave up
     // polling after ~16.5s total (S3_POLL_DELAYS_MS: 1500+3000+5000+7000),
     // stranding the badge on a spinner forever. 'backfilling' now keeps the
-    // editor polling every 8s (S3_BACKFILL_POLL_INTERVAL_MS) indefinitely.
+    // editor polling with increasing delays while the worker is active.
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     let requestCount = 0
@@ -3381,13 +3381,11 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await expect.poll(() => requestCount).toBe(2)
     await expect(page.locator('.editor-meta-badge--backfilling')).toBeVisible()
 
-    await page.clock.fastForward(8000)
+    await page.clock.fastForward(15000)
     await expect.poll(() => requestCount).toBe(3)
-    // Total elapsed (16000ms) already exceeds the old bounded schedule's
-    // ~16.5s ceiling — still polling, still backfilling, badge unchanged.
     await expect(page.locator('.editor-meta-badge--backfilling')).toBeVisible()
 
-    await page.clock.fastForward(8000)
+    await page.clock.fastForward(30000)
     await expect(page.getByTitle('Backed up to AWS')).toBeVisible()
   })
 
@@ -3692,7 +3690,7 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     expect(resyncRequests).toBe(1)
   })
 
-  test('does not report a stale entry when unconfirmed only arises from client-side poll exhaustion, not a genuine server signal', async ({ page }) => {
+  test('does not report a stale entry on client-side poll exhaustion', async ({ page }) => {
     await page.clock.install({ time: 0 })
     await loadHarness(page)
     let requestCount = 0
@@ -3718,10 +3716,10 @@ test.describe('EntryEditor — Drive/S3 sync status badges', () => {
     await expect(page.locator('.editor-meta-badge--pending')).toBeVisible()
 
     // The 7th attempt (i=6) is where S3_POLL_DELAYS_MS's schedule is finally
-    // exhausted, synthesizing 'unconfirmed' locally for the badge.
+    // exhausted, synthesizing 'unverified' locally for the badge.
     await page.clock.fastForward(9000)
     await expect.poll(() => requestCount).toBe(7)
-    await expect(page.locator('.editor-meta-badge--unconfirmed')).toBeVisible()
+    await expect(page.locator('.editor-meta-badge--unverified')).toBeVisible()
   })
 })
 

@@ -7,7 +7,7 @@ import { useLatestRef } from './useEvent'
 
 // The last check must fall outside the 20-second grace period after a save.
 const S3_POLL_DELAYS_MS = [1000, 2000, 3000, 5000, 7000, 9000]
-const S3_BACKFILL_POLL_INTERVAL_MS = 8000
+const S3_BACKFILL_POLL_DELAYS_MS = [8000, 15000, 30000, 60000]
 
 export function useEntryBackupStatus(date: string, version: string | null, s3BackupEnabled?: boolean | null) {
   const currentDateRef = useLatestRef(date)
@@ -40,7 +40,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
   }, [invalidate])
 
   // A save carries its start time. An open checks the current version directly.
-  const pollS3Status = useCallback((forDate: string, version: string | null, since = '', opts: { retry?: boolean; staleDetect?: boolean; fileId?: string | null } = {}) => {
+  const pollS3Status = useCallback((forDate: string, version: string | null, since = '', opts: { write?: boolean; retry?: boolean; staleDetect?: boolean; fileId?: string | null } = {}) => {
     if (s3AvailabilityRef.current === 'disabled' || s3BackupEnabledRef.current === false || !version) return
     const retry = opts.retry ?? true
     const staleDetect = opts.staleDetect ?? true
@@ -48,7 +48,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     const targetFileId = opts.fileId ?? fileIdRef.current ?? undefined
     invalidate()
     const pollId = s3PollTokenRef.current
-    setS3PollDirection(since || !staleDetect ? 'write' : 'read')
+    setS3PollDirection(since || opts.write ? 'write' : 'read')
     // Only show the checking badge eagerly once S3 is confirmed enabled; while
     // availability is still unknown, wait for the first non-'disabled' response so
     // users without S3 configured never see a brief AWS icon flash.
@@ -56,6 +56,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
       setS3Status('pending')
     }
 
+    let backfillAttempt = 0
     let gotRealAnswer = false
     let retriedOpenUnconfirmedOnce = false
 
@@ -88,18 +89,18 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
 
       const exhausted = result.status === 'pending' && i >= S3_POLL_DELAYS_MS.length
       // A failed status lookup says nothing about the actual backup.
-      const effectiveStatus = exhausted ? (gotRealAnswer ? 'unconfirmed' : 'unverified') : result.status
+      const effectiveStatus = exhausted ? 'unverified' : result.status
 
       // A failed repair must leave a manual retry available, not start a loop.
-      if (effectiveStatus === 'unconfirmed' && (since || (staleDetect && result.status === 'unconfirmed'))) {
-        const autoRetryKey = `${forDate}|${version}`
+      if (result.status === 'unconfirmed' && staleDetect) {
+        const autoRetryKey = `${forDate}|${targetFileId}|${version}`
         if (s3AutoRetryKeyRef.current !== autoRetryKey) {
           s3AutoRetryKeyRef.current = autoRetryKey
           setS3PollDirection('write')
           setS3Status('pending')
           await retryS3EntrySync(forDate).catch(e => logClientError('s3_auto_retry', e))
           if (s3PollTokenRef.current !== pollId) return
-          pollS3Status(forDate, version, '', { staleDetect: false })
+          pollS3Status(forDate, version, '', { staleDetect: false, write: true })
           return
         }
       }
@@ -113,7 +114,9 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
       }
       if (!retry) return
       if (result.status === 'backfilling') {
-        timer.current = setTimeout(() => { void attempt(i) }, S3_BACKFILL_POLL_INTERVAL_MS)
+        const delays = S3_BACKFILL_POLL_DELAYS_MS
+        const index = document.hidden ? delays.length - 1 : Math.min(backfillAttempt++, delays.length - 1)
+        timer.current = setTimeout(() => { void attempt(i) }, delays[index])
       } else if (result.status === 'pending' && !exhausted) {
         timer.current = setTimeout(() => { void attempt(i + 1) }, S3_POLL_DELAYS_MS[i])
       }
@@ -147,16 +150,21 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     const token = s3PollTokenRef.current
     setS3Retrying(true)
     try {
-      await retryS3EntrySync(retryDate)
+      if (s3Status === 'failed') {
+        await retryS3EntrySync(retryDate)
+      } else if (s3Status === 'unconfirmed' && baseVersionRef.current) {
+        const check = await getS3EntryStatus(retryDate, baseVersionRef.current, '', fileIdRef.current ?? undefined)
+        if (token === s3PollTokenRef.current && check.status === 'unconfirmed') await retryS3EntrySync(retryDate)
+      }
     } catch (e) {
       logClientError('s3_retry', e)
     } finally {
       if (currentDateRef.current === retryDate) setS3Retrying(false)
     }
     if (token === s3PollTokenRef.current && currentDateRef.current === retryDate && baseVersionRef.current) {
-      pollS3Status(retryDate, baseVersionRef.current, '', { staleDetect: false })
+      pollS3Status(retryDate, baseVersionRef.current, '', { staleDetect: false, write: s3Status !== 'unverified' })
     }
-  }, [s3Retrying, pollS3Status, baseVersionRef, currentDateRef])
+  }, [s3Status, s3Retrying, pollS3Status, baseVersionRef, currentDateRef])
 
   return { s3Issue, s3Status, s3PollDirection, s3Retrying, resetBackup, pollS3Status, resetS3ForVersion, handleS3Retry }
 }

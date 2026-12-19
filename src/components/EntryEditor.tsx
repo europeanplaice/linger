@@ -526,7 +526,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   const s3BadgeLabel = s3Status === 'synced' ? t.entry.s3BadgeSynced
     : s3Status === 'failed' ? (s3Retrying ? t.entry.s3BadgeRetrying : s3Issue ? `${t.entry.s3BadgeFailed} ${t.settings.s3Issues[s3Issue]}` : t.entry.s3BadgeFailed)
     : s3Status === 'unconfirmed' ? (s3Retrying ? t.entry.s3BadgeRetrying : t.entry.s3BadgeUnconfirmed)
-    : s3Status === 'unverified' ? (s3Retrying ? t.entry.s3BadgeRetrying : t.entry.s3BadgeUnverified)
+    : s3Status === 'unverified' ? (s3Issue === 'conflict' ? t.entry.s3BadgeConflict : t.entry.s3BadgeUnverified)
     : s3Status === 'backfilling' || s3PollDirection === 'write' ? t.entry.s3BadgePending : t.entry.s3BadgeChecking
   const activeMilestones = useMemo(
     () => (milestones ?? []).filter(a => a.showBadge !== false),
@@ -3066,7 +3066,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               setPendingOfflineSave(false)
               const attemptStartedAt = result.meta.modifiedTime ?? new Date().toISOString()
               lastSaveAtRef.current = { date, at: attemptStartedAt }
-              resetS3ForVersion(date, newVersion, attemptStartedAt)
+              resetS3ForVersion(date, newVersion, attemptStartedAt, result.meta.id)
               triggerJustSaved(date)
               setShowHistoryModal(false)
             }}

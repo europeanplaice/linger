@@ -1,4 +1,4 @@
-import { driveDiaryName, S3Error, type S3Failure } from '../../functions/_shared/s3'
+import { isBackfillRunActive, driveDiaryName, S3Error, type S3Failure } from '../../functions/_shared/s3'
 import { s3Failure, S3TransferBusyError, S3TransferError } from './s3Errors'
 import type { BackfillProgress, S3Settings, S3EntryStatusResult } from '../types'
 import { accountRequest, getAccountSnapshot } from '../lib/accountSession'
@@ -100,9 +100,17 @@ async function currentEntry(date: string, allowHint = true) {
   return meta
 }
 
+function classifyBackup(file: { id: string; version?: string }, head: Awaited<ReturnType<typeof headObject>>) {
+  if (!file.id || !file.version || !/^\d+$/.test(file.version)) return 'conflict'
+  if (!head) return 'missing'
+  if (head.fileId !== file.id || !head.version || !/^\d+$/.test(head.version)) return 'conflict'
+  if (head.version === file.version) return 'synced'
+  return isAtLeast(head.version, file.version) ? 'conflict' : 'stale'
+}
+
 // Revalidate the identity after each write. Only a confirmed deletion may
 // remove a backup. A missing file during a scan could be the last surviving copy.
-async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string, backfill = false, repairOnly = false) {
+async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string, backfill = false) {
   const key = entryKey(date)
   for (let attempt = 0; attempt < 3; attempt++) {
     creds.assertCurrent?.()
@@ -123,16 +131,14 @@ async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, 
     }
     // Only compare versions within a single Drive file. No body is needed
     // for an unchanged entry. Conditional writes still guard both race paths.
-    if (repairOnly && head && (head.fileId !== meta.id || !head.version || !/^\d+$/.test(head.version) ||
-        !meta.version || (head.version !== meta.version && isAtLeast(head.version, meta.version)))) {
-      throw new S3Error(409, 'Backup identity changed')
-    }
-    if (meta.version && head?.fileId === meta.id && head.version && isAtLeast(head.version, meta.version)) return
+    const state = classifyBackup(meta, head)
+    if (state === 'conflict') throw new S3Error(409, 'Backup identity changed')
+    if (state === 'synced') return
     const loaded = await getEntryByDate(date, undefined, meta.id)
     creds.assertCurrent?.()
-    if (!loaded || loaded === 'not-modified' || !loaded.meta.version || loaded.meta.id !== meta.id) continue
+    if (!loaded || loaded === 'not-modified' || !loaded.meta.version || loaded.meta.id !== meta.id || loaded.meta.version !== meta.version) continue
     await putObjectIfNewer(creds, bucket, region, key, loaded.entry.content, loaded.meta.version, undefined, {
-      fileId: meta.id, repairOnly, expectExisting: !!head, initialHead: head ?? undefined,
+      fileId: meta.id, repairOnly: true, expectExisting: !!head, initialHead: head ?? undefined,
     })
     creds.assertCurrent?.()
     const after = await currentEntry(date, !backfill)
@@ -177,7 +183,7 @@ async function transfer(date?: string, progress?: BackfillProgress, remove = fal
     const creds = await credentials(data.config, guard)
     await Promise.all(data.dates.map(async (day, i) => {
       try {
-        await reconcile(creds, data.config, day, remove, fileId, !date, data.repairOnly)
+        await reconcile(creds, data.config, day, remove, fileId, !date)
         outcomes[i] = true
       } catch (reason) {
         reasons[i] = s3Failure(reason)
@@ -231,13 +237,30 @@ function isTransientLookupError(error: unknown): boolean {
   return reason === 'network' || reason === 'timeout' || reason === 'throttled'
 }
 
+const activeChecks = new WeakMap<ReturnType<typeof getAccountSnapshot>, Map<string, Promise<S3EntryStatusResult>>>()
+
 export async function getS3EntryStatus(date: string, version: string, since: string, fileId?: string): Promise<S3EntryStatusResult> {
+  const account = getAccountSnapshot()
+  let checks = activeChecks.get(account)
+  if (!checks) activeChecks.set(account, checks = new Map())
+  const key = JSON.stringify([date, version, since, fileId])
+  const active = checks.get(key)
+  if (active) return active
+  const pending = checkEntryStatus(date, version, since, fileId)
+  checks.set(key, pending)
+  try {
+    return await pending
+  } finally {
+    checks.delete(key)
+  }
+}
+
+async function checkEntryStatus(date: string, version: string, since: string, fileId?: string): Promise<S3EntryStatusResult> {
   const key = entryKey(date)
   const { assertCurrent } = accountRequest()
   const settings = await loadS3Settings()
   if (!settings?.enabled) return { status: 'disabled' }
   let driveError: unknown = null
-  let synced = false
   try {
     const creds = await credentials(settings, assertCurrent)
     const [head, meta] = await Promise.all([
@@ -251,19 +274,22 @@ export async function getS3EntryStatus(date: string, version: string, since: str
     if (driveError && (driveError instanceof TokenExpiredError || (driveError instanceof DOMException && driveError.name === 'AbortError'))) {
       throw driveError
     }
-    const metaId = meta?.id ?? fileId ?? null
-    if (metaId && head?.fileId === metaId && head.version && isAtLeast(head.version, version)) {
-      synced = true
+    if (!driveError) {
+      if (!meta || (fileId !== undefined && fileId !== meta.id) || version !== meta.version) return { status: 'unverified' }
+      const state = classifyBackup(meta, head)
+      if (state === 'conflict') return { status: 'unverified', error: 'conflict' }
+      if (state === 'synced') return { status: 'synced' }
     }
   } catch (error) {
     if (isTransientLookupError(error)) throw error
     return { status: 'failed', error: failure(error).error }
   }
-  if (synced) return { status: 'synced' }
   if (driveError) throw driveError
   const progress = settings.backfillProgress
   if (progress?.failed.includes(date)) return { status: 'failed', error: progress.reasons?.[date] ?? settings.lastSyncError }
-  if (progress && !progress.finishedAt && progress.remaining?.includes(date)) return { status: 'backfilling' }
+  if (progress && !progress.finishedAt && progress.remaining?.includes(date)) {
+    return { status: isBackfillRunActive(progress) ? 'backfilling' : 'unverified' }
+  }
   if (settings.lastSyncError && settings.lastSyncErrorDate === date && (!since || (settings.lastSyncErrorAt ?? '') >= since)) {
     return { status: 'failed', error: settings.lastSyncError }
   }
@@ -365,11 +391,9 @@ export async function checkS3Backup(target: Target, signal?: AbortSignal, onProg
         return
       }
       const head = await headObject(creds, bucket, region, entryKey(date))
-      if (!head) report.missing.push(date)
-      else if (head.fileId !== file.id || !head.version || !/^\d+$/.test(head.version)) report.conflicts.push(date)
-      else if (head.version === file.version) report.synced++
-      else if (isAtLeast(head.version, file.version)) report.conflicts.push(date)
-      else report.stale.push(date)
+      const state = classifyBackup(file, head)
+      if (state === 'synced') report.synced++
+      else report[state === 'conflict' ? 'conflicts' : state].push(date)
     }))
     onProgress?.(Math.min(i + 6, rows.length), rows.length)
   }
