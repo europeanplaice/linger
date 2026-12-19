@@ -109,6 +109,8 @@ export function useRevisions({ fileId, date, baseVersion, text, savedText, isDir
   useEffect(() => { onExpiredRef.current = onExpired }, [onExpired])
 
   useEffect(() => {
+    // History can contain only a device backup after the Drive file was deleted.
+    if (!fileId) return
     let cancelled = false
     contentCacheRef.current = new Map()
     setListLoading(true)

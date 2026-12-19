@@ -5510,7 +5510,13 @@ button.editor-save-status-inner {
   color: var(--card-bg);
   border-color: var(--text);
 }
-.conflict-backup summary { color: var(--text-muted); }
+.history-dialog .conflict-backup {
+  flex: 0 0 auto;
+  padding: 0.75rem 1rem;
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+}
+.conflict-backup summary { color: var(--text-muted); cursor: pointer; }
 .conflict-backup .notice-action { margin-bottom: 0.5rem; }
 .conflict-comparison summary { cursor: pointer; padding: 0.5rem 0; }
 .conflict-comparison-grid {

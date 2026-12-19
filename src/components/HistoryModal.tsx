@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { motion } from 'motion/react'
+import type { ConflictBackup } from '../lib/conflictBackup'
 import type { LoadedDiaryEntry } from '../types'
 import { useRevisions } from '../hooks/useRevisions'
 import { formatRevisionTime } from '../utils/date'
@@ -8,6 +9,9 @@ import { useI18n } from '../i18n'
 interface Props {
   date: string
   fileId: string
+  backup?: ConflictBackup | null
+  onCompareBackup?: (content: string) => void
+  onForgetBackup?: () => void
   baseVersion: string | null
   text: string
   savedText: string
@@ -21,7 +25,7 @@ interface Props {
   onExpired: () => void
 }
 
-export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDirty, autoSave, showUnsavedInAutoSave, readOnly = false, onSave, onRestored, onClose, onExpired }: Props) {
+export function HistoryModal({ date, fileId, backup, onCompareBackup, onForgetBackup, baseVersion, text, savedText, isDirty, autoSave, showUnsavedInAutoSave, readOnly = false, onSave, onRestored, onClose, onExpired }: Props) {
   const { t, locale, writing } = useI18n()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const {
@@ -83,7 +87,25 @@ export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDir
         <h3 id="history-title">{t.history.title}</h3>
         <button className="history-modal-close" onClick={onClose} aria-label={t.common.close}>×</button>
       </div>
-      <div className="history-modal-body">
+      {backup && (
+        <details className="conflict-comparison conflict-backup">
+          <summary>{t.entry.backup} · {new Date(backup.savedAt).toLocaleString(locale)}</summary>
+          <div className="conflict-comparison-grid">
+            {[backup.local, backup.remote].map((content, index) => content !== null && (
+              <div key={index}>
+                <strong>{index ? t.entry.backupRemote : t.entry.yourVersion}</strong>
+                <pre dir="auto">{content || t.entry.emptyVersion}</pre>
+                <button type="button" className="notice-action"
+                  disabled={readOnly || restoring || text === content || !onCompareBackup}
+                  onClick={() => onCompareBackup?.(content)}>{t.entry.restoreCopy}</button>
+              </div>
+            ))}
+          </div>
+          <button type="button" className="notice-action" disabled={restoring || !onForgetBackup}
+            onClick={onForgetBackup}>{t.entry.forgetBackup}</button>
+        </details>
+      )}
+      {fileId && <div className="history-modal-body">
         <div className="history-revision-list">
           {listLoading && Array.from({ length: 5 }, (_, i) => (
             <div key={i} className="history-skeleton-row" aria-hidden="true" />
@@ -153,7 +175,7 @@ export function HistoryModal({ date, fileId, baseVersion, text, savedText, isDir
             </button>
           </div>
         </div>
-      </div>
+      </div>}
     </motion.dialog>
   )
 }

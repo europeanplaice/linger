@@ -840,6 +840,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     setIsComposing(false)
     setPendingOfflineSave(false)
     resetBackup()
+    setShowHistoryModal(false)
     setDiscardedText(null)
     discardedShareAppend.current = undefined
     clearConflictUndo()
@@ -1871,6 +1872,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       entry: { date, content: savedTextRef.current },
       meta: { id: fileIdRef.current, name: '', version: baseVersionRef.current ?? undefined },
     } : null
+    setShowHistoryModal(false)
     setText(content)
     setConflictRemote(remote)
     setHasConflict(true)
@@ -2488,6 +2490,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     void save(false)
   }, [save, setAutoSavePausedValue, setKeptLocalValue])
 
+  const historyFileId = isSignedIn ? fileIdRef.current : null
+  const historyBackup = !hasConflict && !loading && !loadFailed && !isDirty && !discardedConflict ? backup : null
   const openHistory = useCallback(() => {
     setShowMoreMenu(false)
     if (!autoSave || !isDirty || !isOnline || autoSavePausedRef.current || hasConflictRef.current || status === t.entry.saveFailed) {
@@ -3018,18 +3022,25 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   return (
     <>
     <AnimatePresence>
-      {showHistoryModal && fileIdRef.current && isSignedIn && (
+      {showHistoryModal && (historyFileId || historyBackup) && (
         <Suspense fallback={null}>
           <HistoryModal
             date={date}
-            fileId={fileIdRef.current}
+            fileId={historyFileId ?? ''}
+            backup={historyBackup}
+            onCompareBackup={restoreBackup}
+            onForgetBackup={() => {
+              void forget().then(() => {
+                if (!historyFileId) setShowHistoryModal(false)
+              }).catch(() => setDraftWriteFailed(true))
+            }}
             baseVersion={baseVersion}
             text={text}
             savedText={savedText}
             isDirty={isDirty}
             autoSave={autoSave}
             showUnsavedInAutoSave={!isOnline || status === t.entry.saveFailed || autoSavePaused || hasConflict}
-            readOnly={editorLockUnavailable}
+            readOnly={editorLockUnavailable || saving}
             onSave={onSave}
             onRestored={(result) => {
               cancelPendingDraftWrite()
@@ -3311,7 +3322,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                         {t.common.discard}
                       </button>
                     )}
-                    {isSignedIn && fileIdRef.current && (
+                    {(historyFileId || historyBackup) && (
                       <button type="button" className="more-menu-item" onPointerDown={preventFocusSteal} onClick={openHistory}>
                         <Clock3 className="btn-icon" aria-hidden="true" size={15} strokeWidth={2} />
                         {t.entry.history}
@@ -3668,21 +3679,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           </motion.div>
         )}
       </AnimatePresence>
-      {backup && !hasConflict && !loading && !loadFailed && !isDirty && !discardedConflict && (
-        <details className="conflict-comparison conflict-backup">
-          <summary>{t.entry.backup} · {new Date(backup.savedAt).toLocaleString(locale)}</summary>
-          <div className="conflict-comparison-grid">
-            {([backup.local, backup.remote]).map((content, index) => content !== null && (
-              <div key={index}>
-                <strong>{index ? t.entry.backupRemote : t.entry.yourVersion}</strong>
-                <pre dir="auto">{content || t.entry.emptyVersion}</pre>
-                <button type="button" className="notice-action" disabled={editorLockUnavailable || saving || text === content} onClick={() => restoreBackup(content)}>{t.entry.restoreCopy}</button>
-              </div>
-            ))}
-          </div>
-          <button type="button" className="notice-action" onClick={() => void forget().catch(() => setDraftWriteFailed(true))}>{t.entry.forgetBackup}</button>
-        </details>
-      )}
+
       <AnimatePresence>
         {hasConflict && (
           <motion.div

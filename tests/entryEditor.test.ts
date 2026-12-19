@@ -1296,7 +1296,7 @@ test.describe('EntryEditor — conflict resolution', () => {
     await expect.poll(() => page.evaluate(() => window.editorHarness.saveCalls())).toHaveLength(1)
   })
 
-  test('keeps an encrypted backup across reload and can defer a restored conflict', async ({ page }) => {
+  async function restoreConflictFromHistory(page: import('@playwright/test').Page) {
     await loadHarness(page)
     await renderEditor(page, { initialContent: 'base', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
     const textarea = page.locator('textarea.editor-textarea')
@@ -1308,9 +1308,70 @@ test.describe('EntryEditor — conflict resolution', () => {
     await page.reload()
     await page.waitForFunction(() => Boolean(window.editorHarness))
     await renderEditor(page, { initialContent: 'remote content', version: '99', autoSave: true, token: 'tok' })
-    await page.locator('.conflict-backup summary').click()
+    await expect(textarea).toHaveValue('remote content')
+    await expect(page.locator('.conflict-backup')).toHaveCount(0)
+    await page.getByRole('button', { name: 'More options' }).click()
+    await page.getByRole('button', { name: 'History', exact: true }).click()
+    await page.locator('.history-dialog .conflict-backup summary').click()
     await page.locator('.conflict-backup').getByRole('button', { name: 'Restore and compare' }).first().click()
     await expect(textarea).toHaveValue('my draft')
+    await expect(page.locator('.history-dialog')).toHaveCount(0)
+    await expect(page.locator('.conflict-panel')).toBeVisible()
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toEqual([])
+  }
+
+  test('keeps backup in History after overwrite without reopening the conflict', async ({ page }) => {
+    await restoreConflictFromHistory(page)
+    await page.getByRole('button', { name: 'Overwrite' }).click()
+    await expect(page.locator('.conflict-panel')).toHaveCount(0)
+    await expect(page.getByLabel('Saved to Google Drive')).toBeVisible()
+    await expect(page.locator('.conflict-backup')).toHaveCount(0)
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toMatchObject([
+      { content: 'my draft', baseVersion: '99', force: false },
+    ])
+    await page.getByRole('button', { name: 'More options' }).click()
+    await page.getByRole('button', { name: 'History', exact: true }).click()
+    await page.locator('.conflict-backup summary').click()
+    await expect(page.locator('.conflict-backup pre')).toHaveText(['my draft', 'remote content'])
+    await page.getByRole('button', { name: 'Delete this backup' }).click()
+    await expect(page.locator('.conflict-backup')).toHaveCount(0)
+  })
+
+  test('shows a real new conflict if Drive changes after backup comparison', async ({ page }) => {
+    await restoreConflictFromHistory(page)
+    await page.evaluate(() => {
+      window.editorHarness.setConflictRemote('newer edit', '100')
+      window.editorHarness.setSaveReject('conflict')
+    })
+    await page.getByRole('button', { name: 'Overwrite' }).click()
+    await expect(page.locator('.conflict-review pre').nth(1)).toContainText('newer edit')
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('my draft')
+  })
+
+  test('opens device history even when the Drive file was deleted', async ({ page }) => {
+    await loadHarness(page)
+    await renderEditor(page, { initialContent: 'base', version: '1', saveReject: 'conflict', autoSave: false, token: 'tok' })
+    await page.evaluate(() => window.editorHarness.setConflictRemote(null, null))
+    await page.fill('textarea.editor-textarea', 'recover me')
+    await page.locator('button.btn-save').click()
+    await page.getByRole('button', { name: 'Clear local' }).click()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('')
+    await expect.poll(() => getDrafts(page)).toEqual([])
+    await page.reload()
+    await page.waitForFunction(() => Boolean(window.editorHarness))
+    await renderEditor(page, { initialContent: '', version: null, token: 'tok' })
+    await page.getByRole('button', { name: 'More options' }).click()
+    await page.getByRole('button', { name: 'History', exact: true }).click()
+    await page.locator('.conflict-backup summary').click()
+    await expect(page.locator('.history-revision-list')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Restore and compare' }).click()
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('recover me')
+    await expect(page.locator('.conflict-panel')).toBeVisible()
+    expect(await page.evaluate(() => window.editorHarness.saveCalls())).toEqual([])
+  })
+
+  test('keeps an encrypted backup across reload and can defer a restored conflict', async ({ page }) => {
+    await restoreConflictFromHistory(page)
     await page.evaluate(() => window.editorHarness.setPendingNavDate('2026-05-02'))
     await page.getByRole('button', { name: 'Resolve later and switch' }).click()
     await expect.poll(() => page.evaluate(() => window.editorHarness.pendingNavigateCalls())).toEqual([{ date: '2026-05-02' }])
