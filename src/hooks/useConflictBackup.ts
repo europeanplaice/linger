@@ -20,9 +20,21 @@ export function useConflictBackup(owner: string | null, date: string) {
 
   const backup = record?.owner === owner && record.date === date ? record.value : null
   async function forget() {
-    if (!owner || !backup) return
-    const removed = await conflictBackups(owner).remove(date, current => current.savedAt === backup.savedAt)
-    if (removed) setRecord(current => current === record ? null : current)
+    if (!owner || !backup) return false
+    const store = conflictBackups(owner)
+    // Two tabs can preserve different pairs in the same millisecond.
+    const removed = await store.remove(date, current =>
+      current.savedAt === backup.savedAt &&
+      current.local === backup.local &&
+      current.remote === backup.remote
+    )
+    // Refresh a stale view without retrying the deletion against the replacement.
+    const latest = removed ? null : await store.get(date)
+    setRecord(current => {
+      if (current !== record) return current
+      return latest ? { owner, date, value: latest } : null
+    })
+    return latest === null
   }
   return { backup, forget }
 }

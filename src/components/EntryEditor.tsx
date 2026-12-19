@@ -3030,8 +3030,8 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
             backup={historyBackup}
             onCompareBackup={restoreBackup}
             onForgetBackup={() => {
-              void forget().then(() => {
-                if (!historyFileId) setShowHistoryModal(false)
+              void forget().then(empty => {
+                if (empty && !historyFileId) setShowHistoryModal(false)
               }).catch(() => setDraftWriteFailed(true))
             }}
             baseVersion={baseVersion}
