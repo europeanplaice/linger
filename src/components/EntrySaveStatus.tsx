@@ -50,6 +50,7 @@ function S3BadgeIcon() {
 
 interface SyncBadgeProps {
   status: SyncBadgeStatus | 'loading'
+  holdCheck?: boolean
   title: string
   label: string
   onClick?: () => void
@@ -60,9 +61,10 @@ interface SyncBadgeProps {
   children: React.ReactNode
 }
 
-function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, reducedMotion, children }: SyncBadgeProps) {
+function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, direction, reducedMotion, children }: SyncBadgeProps) {
   const Badge = onClick ? 'button' : 'div'
-  const statusIconKey = status === 'loading' ? null : resolveSyncBadgeStatusIcon(status, direction)
+  const artwork = status === 'loading' && holdCheck ? 'synced' : status
+  const statusIconKey = artwork === 'loading' ? null : resolveSyncBadgeStatusIcon(artwork, direction)
   const iconTransition = { duration: reducedMotion ? 0 : 0.14, ease: 'easeOut' as const }
   const statusIconTransition = { duration: reducedMotion ? 0 : 0.12, ease: 'easeOut' as const }
   return (
@@ -100,8 +102,12 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
             </motion.span>
           )}
         </AnimatePresence>
-        {status !== 'loading' && (
-          <span className={`editor-meta-badge-status editor-meta-badge-status--${status}${direction ? ` editor-meta-badge-status--${direction}` : ''}`}>
+        {artwork !== 'loading' && (
+          <span
+            className={`editor-meta-badge-status editor-meta-badge-status--${artwork}${direction ? ` editor-meta-badge-status--${direction}` : ''}`}
+            aria-hidden="true"
+            style={status === 'loading' ? { opacity: 0, transitionDelay: `${SKELETON_DELAY_MS}ms` } : undefined}
+          >
             <AnimatePresence mode="wait" initial={false}>
               {statusIconKey === 'read' || statusIconKey === 'write' ? (
                 <motion.svg
@@ -152,6 +158,7 @@ function SyncBadge({ status, title, label, onClick, busy, justSaved, direction, 
 
 interface SyncBadgesSlotProps {
   showDriveBadge: boolean
+  holdDriveCheck?: boolean
   showLocalBadge?: boolean
   showS3Badge: boolean
   driveBadgeLabel: string
@@ -174,6 +181,7 @@ interface SyncBadgesSlotProps {
 
 export function SyncBadgesSlot({
   showDriveBadge,
+  holdDriveCheck,
   showLocalBadge = false,
   showS3Badge,
   driveBadgeLabel,
@@ -223,11 +231,12 @@ export function SyncBadgesSlot({
           >
             <SyncBadge
               status={driveBadgeStatus}
+              holdCheck={holdDriveCheck}
               title={driveBadgeLabel}
               label={driveBadgeLabel}
               onClick={driveBadgeStatus === 'failed' ? onDriveRetry : undefined}
               direction={driveBadgeStatus === 'pending' ? driveBadgeDirection : undefined}
-              justSaved={justSaved}
+              justSaved={justSaved && driveBadgeStatus === 'synced'}
               reducedMotion={reducedMotion}
             >
               <DriveBadgeIcon />

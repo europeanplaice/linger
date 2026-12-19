@@ -32,8 +32,8 @@ export function resolveDriveSyncBadgeState(input: DriveBadgeInput): DriveSyncBad
   return 'pending'
 }
 
-// A listing cannot establish whether a draft exists. While the body or
-// draft is unresolved, retain only the logo, never the previous check.
+// A listing cannot establish whether a draft exists. Keep the logical state
+// loading even if the UI briefly retains the outgoing artwork.
 export function driveBadgeForFrame(
   wasSynced: boolean, waiting: boolean, ready: DriveSyncBadgeState | null,
 ) {

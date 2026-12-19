@@ -5123,6 +5123,15 @@ button.editor-save-status-inner {
   color: var(--on-accent);
   animation: badge-icon-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
+/* A quick read cancels the outgoing check's delayed fade before it starts. */
+@media (prefers-reduced-motion: no-preference) {
+  .editor-meta-drive-slot .editor-meta-badge-status--synced {
+    transition: opacity 0.16s ease;
+  }
+}
+.editor-meta-drive-slot .editor-meta-badge-status--synced .editor-meta-badge-status-svg {
+  animation: none;
+}
 @keyframes badge-icon-in {
   from { opacity: 0; transform: scale(0.6); }
   to { opacity: 1; transform: scale(1); }

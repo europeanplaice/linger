@@ -4649,6 +4649,37 @@ test.describe('EntryEditor — swipe day navigation', () => {
     await expect(page.locator('.editor-save-status')).toHaveAttribute('aria-live', 'off')
   })
 
+  test('keeps the Drive check steady on quick saved-day switches without announcing a save', async ({ page }) => {
+    await page.clock.install()
+    await loadHarness(page)
+    await page.evaluate(() => {
+      const h = window.editorHarness
+      h.render({
+        date: '2026-05-01', initialContent: 'First', version: '1', s3BackupEnabled: false,
+        knownDates: ['2026-05-01', '2026-05-02'], diaryListLoaded: true,
+      })
+      h.setContentForDate('2026-05-02', 'Second', '2')
+    })
+    const drive = page.locator('.editor-meta-drive-slot')
+    const check = drive.locator('.editor-meta-badge-status svg')
+    await expect(check).toBeVisible()
+    const original = await check.elementHandle()
+    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
+    await page.evaluate(() => {
+      window.editorHarness.blockGetContent('2026-05-02')
+      window.editorHarness.setDate('2026-05-02')
+    })
+    await expect(drive.getByLabel('Loading entry')).toHaveCount(1)
+    await page.clock.runFor(32)
+    await expect(check).toBeVisible()
+    await expect(drive.locator('.editor-drive-status')).toHaveCount(0)
+    await page.evaluate(() => window.editorHarness.unblockGetContent())
+    await expect(page.locator('textarea.editor-textarea')).toHaveValue('Second')
+    await expect(drive.getByLabel('Saved to Google Drive')).toHaveCount(1)
+    expect(await original!.evaluate(icon => icon.isConnected)).toBe(true)
+    await expect(check).toHaveCSS('animation-name', 'none')
+  })
+
   test('keeps the Drive icon mounted and opaque across slow saved-day navigation', async ({ page }) => {
     await loadHarness(page)
     await page.evaluate(() => {
@@ -4680,10 +4711,17 @@ test.describe('EntryEditor — swipe day navigation', () => {
       await expect(drive.locator('.editor-drive-status')).toHaveCount(0)
       await expect(drive).toHaveCSS('opacity', '1')
     }
-    // Reverse direction before the second day finishes loading.
-    await page.evaluate(() => window.editorHarness.setDate('2026-05-02'))
+    // A slow read drops the old check even when the date is listed.
+    await page.evaluate(() => {
+      window.editorHarness.blockGetContent('2026-05-02')
+      window.editorHarness.setDate('2026-05-02')
+    })
     await expect(page.locator('.entry-skeleton')).toBeVisible()
-    await page.evaluate(() => window.editorHarness.setDate('2026-05-01'))
+    await expect(drive.locator('.editor-meta-badge-status')).toHaveCSS('opacity', '0')
+    await page.evaluate(() => {
+      window.editorHarness.setDate('2026-05-01')
+      window.editorHarness.unblockGetContent()
+    })
     await expect(page.locator('textarea.editor-textarea')).toHaveValue('First')
     expect(await monitor.evaluate(stop => stop())).toBe(true)
     await page.evaluate(() => window.editorHarness.setDate('2026-05-03'))

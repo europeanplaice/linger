@@ -2969,6 +2969,11 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   useLayoutEffect(() => {
     if (driveBadgeStatus !== 'loading') setWasDriveSynced(driveBadgeStatus === 'synced')
   }, [driveBadgeStatus])
+  // Let the outgoing check fade only if a known entry takes time to load.
+  // The new date's status and accessible label remain loading until verified.
+  const holdDriveCheck = driveBadgeStatus === 'loading' && knownDates?.has(date) === true
+    && startupCachedContent === undefined
+    && !hasPendingLocal && !hasConflict && !saving && !driveSyncFailed
   const showDriveBadge = driveBadgeStatus !== null
   const driveBadgeLabel = driveBadgeStatus === 'loading' ? t.entry.loadingEntry
     : driveBadgeStatus === 'failed' ? t.entry.driveBadgeFailed
@@ -3513,6 +3518,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               <SyncBadgesSlot
                 key="sync"
                 showDriveBadge={showDriveBadge}
+                holdDriveCheck={holdDriveCheck}
                 showLocalBadge={showLocalBadge}
                 showS3Badge={showS3Badge}
                 driveBadgeLabel={driveBadgeLabel}
