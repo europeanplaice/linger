@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   accountIdentity,
@@ -39,7 +39,7 @@ afterEach(() => {
 describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property tests', () => {
   it('diaryCrypto seal/open round-trips JSON values, enforces context AAD, and produces deterministic entryKeys', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         vaultKeyBytesArb,
         nonEmptyIdArb,
         nonEmptyIdArb,
@@ -80,7 +80,7 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
 
   it('diaryCrypto aborts when vault revision or active account changes mid-operation', async () => {
     await fc.assert(
-      fc.asyncProperty(vaultKeyBytesArb, nonEmptyIdArb, async (keyBytes, userId) => {
+      fc.property(vaultKeyBytesArb, nonEmptyIdArb, async (keyBytes, userId) => {
         setActiveAccount(`sub:${userId}`, false)
         await unlockVaultWithKey(userId, keyBytes)
         const crypto = diaryCrypto()
@@ -96,7 +96,7 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
 
   it('localDataCrypto encryptLocalData/decryptLocalData round-trips and enforces identity AAD & lookup domain separation', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         vaultKeyBytesArb,
         nonEmptyIdArb,
         nonEmptyIdArb,
@@ -131,7 +131,7 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
 
   it('handoffCrypto performs authenticated ECDH P-256 key exchange and binds to requestId/userId', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.uint8Array({ minLength: 1, maxLength: 64 }),
         fc.uuid(),
         fc.uuid(),
@@ -166,7 +166,7 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
 
   it('passkeyVault wraps/unwraps master keys, round-trips serialized payloads, and seals metadata', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         vaultKeyBytesArb,
         nonEmptyIdArb,
         nonEmptyIdArb,
@@ -200,8 +200,8 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
     )
   })
 
-  it('accountSession SHA-256 authEventAccountToken matches WebCrypto/Node SHA-256 for arbitrary strings', () => {
-    fc.assert(
+  it('accountSession SHA-256 authEventAccountToken matches WebCrypto/Node SHA-256 for arbitrary strings', async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 120 }), fc.string({ maxLength: 120 }), (acctA, acctB) => {
         const expectedHex = createHash('sha256').update(`linger-auth-event-v1:${acctA}`).digest('hex')
         const tokenA = authEventAccountToken(acctA)

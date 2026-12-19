@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, describe, expect, it } from 'vitest'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import type { DraftEntry } from '../../src/lib/diaryCache'
@@ -134,7 +134,7 @@ describe('secureDrafts concurrency and monotonicity property tests', () => {
     const opArb = makeOpArb(owner, fc.constant(DATE_A))
 
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(fc.array(opArb, { minLength: 1, maxLength: 4 }), { minLength: 1, maxLength: 5 }),
         async (batches) => {
           await unlockVaultWithKey(userId, new Uint8Array(32).fill(3))
@@ -170,7 +170,7 @@ describe('secureDrafts concurrency and monotonicity property tests', () => {
     const opArb = makeOpArb(owner, fc.constantFrom(DATE_A, DATE_B, DATE_C))
 
     await fc.assert(
-      fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 12 }), async (ops) => {
+      fc.property(fc.array(opArb, { minLength: 1, maxLength: 12 }), async (ops) => {
         await unlockVaultWithKey(userId, new Uint8Array(32).fill(9))
         setActiveAccount(`email:${owner}`, false, owner)
         await Promise.all([

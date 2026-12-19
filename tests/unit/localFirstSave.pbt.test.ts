@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   DRIVE_KEEPALIVE_MAX_BYTES,
@@ -136,7 +136,7 @@ function stepModel(s: ModelState, a: Action): ModelState {
 }
 
 describe('local-first save formal model invariants (Lean 4 + Z3 + fast-check)', () => {
-  it('preserves durability across arbitrary save, tab-close, keepalive, failure, and replay interleavings', () => {
+  it('preserves durability across arbitrary save, tab-close, keepalive, failure, and replay interleavings', async () => {
     const actionArb: fc.Arbitrary<Action> = fc.oneof(
       diaryTextArb.map(content => ({ type: 'commitLocal' as const, content })),
       fc.constant({ type: 'startAcquire' as const }),
@@ -150,7 +150,7 @@ describe('local-first save formal model invariants (Lean 4 + Z3 + fast-check)', 
       fc.constant({ type: 'replaySuccess' as const }),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(actionArb, { minLength: 1, maxLength: 60 }), actions => {
         let state: ModelState = {
           idb: null,
@@ -171,8 +171,8 @@ describe('local-first save formal model invariants (Lean 4 + Z3 + fast-check)', 
     )
   })
 
-  it('CAS draft deletion only matches exact (content, savedAt) pairs', () => {
-    fc.assert(
+  it('CAS draft deletion only matches exact (content, savedAt) pairs', async () => {
+    await fc.assert(
       fc.property(
         diaryTextArb,
         fc.integer({ min: 1, max: 10_000_000 }),
@@ -190,8 +190,8 @@ describe('local-first save formal model invariants (Lean 4 + Z3 + fast-check)', 
     )
   })
 
-  it('enables keepalive iff requested and content UTF-8 bytes <= 60_000', () => {
-    fc.assert(
+  it('enables keepalive iff requested and content UTF-8 bytes <= 60_000', async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(
           diaryTextArb,
@@ -208,8 +208,8 @@ describe('local-first save formal model invariants (Lean 4 + Z3 + fast-check)', 
     )
   })
 
-  it('resolves Drive badge state without ever reporting synced when Drive is not synced', () => {
-    fc.assert(
+  it('resolves Drive badge state without ever reporting synced when Drive is not synced', async () => {
+    await fc.assert(
       fc.property(
         fc.boolean(),
         fc.boolean(),
@@ -241,8 +241,8 @@ describe('local-first save formal model invariants (Lean 4 + Z3 + fast-check)', 
     )
   })
 
-  it('Policy A beforeunload warns iff uncommitted local edits or conflict exist', () => {
-    fc.assert(
+  it('Policy A beforeunload warns iff uncommitted local edits or conflict exist', async () => {
+    await fc.assert(
       fc.property(fc.boolean(), fc.boolean(), (hasUncommittedLocalEdits, hasConflict) => {
         expect(shouldWarnBeforeUnload({ hasUncommittedLocalEdits, hasConflict })).toBe(
           hasUncommittedLocalEdits || hasConflict,
@@ -253,9 +253,9 @@ describe('local-first save formal model invariants (Lean 4 + Z3 + fast-check)', 
   })
 })
 
-it('carries only the logo through arbitrary navigation and draft reads', () => {
+it('carries only the logo through arbitrary navigation and draft reads', async () => {
   const state = fc.constantFrom(...[null, 'synced', 'pending', 'failed', 'conflict'] as const)
-  fc.assert(fc.property(fc.array(fc.record({
+  await fc.assert(fc.property(fc.array(fc.record({
     waiting: fc.boolean(), state,
   }), { minLength: 1, maxLength: 60 }), frames => {
     let prev = false

@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { deleteDraft, getAllDrafts, getDraft } from '../../src/lib/draftStorage'
@@ -13,12 +13,12 @@ const mockDeleteEntry = vi.fn()
 const mockRetryS3EntrySync = vi.fn()
 
 vi.mock('../../src/api/driveEntries', async original => ({
-  ...await original<typeof import('../../src/api/driveEntries')>(),
+  ...(await original<typeof import('../../src/api/driveEntries')>()),
   deleteEntry: (...args: unknown[]) => mockDeleteEntry(...args),
 }))
 
 vi.mock('../../src/api/s3Settings', async original => ({
-  ...await original<typeof import('../../src/api/s3Settings')>(),
+  ...(await original<typeof import('../../src/api/s3Settings')>()),
   retryS3EntrySync: (...args: unknown[]) => mockRetryS3EntrySync(...args),
 }))
 
@@ -109,7 +109,7 @@ describe('SyncQueueManager & replaySyncQueue property tests', () => {
     )
 
     await fc.assert(
-      fc.asyncProperty(fc.array(actionArb, { maxLength: 12 }), async (actions) => {
+      fc.property(fc.array(actionArb, { maxLength: 12 }), async (actions) => {
         const manager = new SyncQueueManager(OWNER)
         await manager.clear()
         const model = new Map<string, QueueItem>()
@@ -167,7 +167,7 @@ describe('SyncQueueManager & replaySyncQueue property tests', () => {
       })
 
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         uniqueSaveAndOpsArb,
         fc.constantFrom<DeleteFailure>('ok', 'expired', 'transient', 'conflict', 'review'),
         async (items, deleteMode) => {

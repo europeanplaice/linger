@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { exportPortableHtml, generateDiaryCardHtml, type DiaryExportEntry } from '../../src/utils/portableExport'
 import { diaryTextArb, pbtParams, validYmdArb } from './_helpers/pbt'
@@ -20,8 +20,8 @@ const optionsArb = fc.record(
 )
 
 describe('portableExport property tests', () => {
-  it('round-trips arbitrary entries losslessly through the JSON script tag without breaking CSP', () => {
-    fc.assert(
+  it('round-trips arbitrary entries losslessly through the JSON script tag without breaking CSP', async () => {
+    await fc.assert(
       fc.property(fc.array(entryArb, { maxLength: 20 }), optionsArb, (entries, options) => {
         const html = exportPortableHtml(entries, options)
 
@@ -52,8 +52,8 @@ describe('portableExport property tests', () => {
     )
   })
 
-  it('escapes raw HTML tags in generateDiaryCardHtml for arbitrary entry text', () => {
-    fc.assert(
+  it('escapes raw HTML tags in generateDiaryCardHtml for arbitrary entry text', async () => {
+    await fc.assert(
       fc.property(entryArb, (entry) => {
         const card = generateDiaryCardHtml(entry)
         expect(card).not.toMatch(/<script/i)

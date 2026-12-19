@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { highlightText } from '../../src/utils/highlight'
 import { diaryTextArb, pbtParams } from './_helpers/pbt'
@@ -20,8 +20,8 @@ const textWithDerivedTokensArb = diaryTextArb.chain((text) => {
 })
 
 describe('highlightText property tests', () => {
-  it('losslessly reconstructs the original text and merges adjacent highlights', () => {
-    fc.assert(
+  it('losslessly reconstructs the original text and merges adjacent highlights', async () => {
+    await fc.assert(
       fc.property(
         textWithDerivedTokensArb,
         ({ text, tokens }) => {

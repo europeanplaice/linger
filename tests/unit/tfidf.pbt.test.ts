@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   buildIndex,
@@ -35,24 +35,24 @@ describe('tfidf property tests', () => {
     ])
   })
 
-  it('maps matches after composed characters back to the original text', () => {
-    fc.assert(fc.property(fc.constantFrom('x', 'y', 'z'), suffix => {
+  it('maps matches after composed characters back to the original text', async () => {
+    await fc.assert(fc.property(fc.constantFrom('x', 'y', 'z'), suffix => {
       const text = `か\u3099${suffix}`
       const ranges = findNormalizedMatchRanges(text, [suffix])
       expect(ranges).toEqual([{ start: 2, end: 3, termIdx: 0 }])
     }))
   })
 
-  it('does not split supplementary characters at either snippet boundary', () => {
-    fc.assert(fc.property(fc.constantFrom('😀', '🐈', '𠮷'), character => {
+  it('does not split supplementary characters at either snippet boundary', async () => {
+    await fc.assert(fc.property(fc.constantFrom('😀', '🐈', '𠮷'), character => {
       expect(extractBestSnippet(`x${'a'.repeat(118)}${character}b`, ['x']))
         .toBe(`x${'a'.repeat(118)}`)
       expect(extractBestSnippet(`${'a'.repeat(34)}${character}${'a'.repeat(34)}x`, ['x']))
         .toBe(`${'a'.repeat(34)}x`)
     }))
   })
-  it('tokenize never throws and emits only non-empty tokens', () => {
-    fc.assert(
+  it('tokenize never throws and emits only non-empty tokens', async () => {
+    await fc.assert(
       fc.property(diaryTextArb, (text) => {
         const tokens = tokenize(text)
         for (const token of tokens) {
@@ -63,8 +63,8 @@ describe('tfidf property tests', () => {
     )
   })
 
-  it('updateIndex stays equivalent to rebuilding the index from scratch', () => {
-    fc.assert(
+  it('updateIndex stays equivalent to rebuilding the index from scratch', async () => {
+    await fc.assert(
       fc.property(
         fc.array(docArb, { maxLength: 10 }),
         fc.array(docArb, { minLength: 1, maxLength: 10 }),
@@ -102,8 +102,8 @@ describe('tfidf property tests', () => {
     )
   })
 
-  it('findNormalizedMatchRanges returns sorted, non-overlapping in-bounds ranges and extractBestSnippet respects bounds', () => {
-    fc.assert(
+  it('findNormalizedMatchRanges returns sorted, non-overlapping in-bounds ranges and extractBestSnippet respects bounds', async () => {
+    await fc.assert(
       fc.property(
         diaryTextArb,
         fc.array(diaryTextArb, { maxLength: 6 }),

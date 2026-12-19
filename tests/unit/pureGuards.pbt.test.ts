@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { describeError, isAtLeast, isS3Failure, S3Error, safeProviderCode } from '../../functions/_shared/s3'
 import { DriveHttpError, SaveConflictError, TokenExpiredError } from '../../src/api/driveEntries'
@@ -20,8 +20,8 @@ const SAFE_ERROR_CODES = new Set([
 ])
 
 describe('pure guards and sanitizers property tests', () => {
-  it('folderNameForOrigin never treats lookalike domains such as localhost.example.com as dev', () => {
-    fc.assert(
+  it('folderNameForOrigin never treats lookalike domains such as localhost.example.com as dev', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom('localhost', '127.0.0.1', '[::1]'),
         fc.constantFrom('example.com', 'linger.app', 'my-domain.org'),
@@ -43,7 +43,7 @@ describe('pure guards and sanitizers property tests', () => {
       pbtParams(60),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ maxLength: 80 }), (arbitrary) => {
         const result = folderNameForOrigin(arbitrary)
         expect(['linger_diary', 'linger_diary_dev', 'linger_diary_staging']).toContain(result)
@@ -52,8 +52,8 @@ describe('pure guards and sanitizers property tests', () => {
     )
   })
 
-  it('describeError and safeProviderCode never leak arbitrary error text or diary content', () => {
-    fc.assert(
+  it('describeError and safeProviderCode never leak arbitrary error text or diary content', async () => {
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 160 }),
         fc.integer({ min: 100, max: 599 }),
@@ -77,8 +77,8 @@ describe('pure guards and sanitizers property tests', () => {
     )
   })
 
-  it('isAtLeast compares arbitrary non-negative integer strings numerically (not lexicographically)', () => {
-    fc.assert(
+  it('isAtLeast compares arbitrary non-negative integer strings numerically (not lexicographically)', async () => {
+    await fc.assert(
       fc.property(
         fc.bigInt({ min: 0n, max: 10n ** 30n }),
         fc.bigInt({ min: 0n, max: 10n ** 30n }),
@@ -89,7 +89,7 @@ describe('pure guards and sanitizers property tests', () => {
       pbtParams(200),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 30 }).filter(s => {
           try { BigInt(s); return false } catch { return true }
@@ -103,7 +103,7 @@ describe('pure guards and sanitizers property tests', () => {
     )
   })
 
-  it('s3Failure always returns a valid S3Failure code for arbitrary errors', () => {
+  it('s3Failure always returns a valid S3Failure code for arbitrary errors', async () => {
     const errorArb = fc.oneof(
       fc.anything(),
       fc.constant(new ResponseTooLargeError()),
@@ -119,7 +119,7 @@ describe('pure guards and sanitizers property tests', () => {
         .map(([status, busy]) => new DriveHttpError(status, 'err', busy)),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(errorArb, (err) => {
         expect(isS3Failure(s3Failure(err))).toBe(true)
       }),
@@ -127,8 +127,8 @@ describe('pure guards and sanitizers property tests', () => {
     )
   })
 
-  it('holidays helpers select localName iff country matches primary language regardless of BCP-47 casing/region', () => {
-    fc.assert(
+  it('holidays helpers select localName iff country matches primary language regardless of BCP-47 casing/region', async () => {
+    await fc.assert(
       fc.property(
         fc.string({ minLength: 1, maxLength: 30 }),
         fc.string({ minLength: 1, maxLength: 30 }),

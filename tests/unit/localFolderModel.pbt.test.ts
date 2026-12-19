@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   entryFilenameForDate,
@@ -56,7 +56,7 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
     })
 
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         corruptJsonArb,
         fc.array(milestoneArb, { maxLength: 5 }),
         themeArb,
@@ -89,7 +89,7 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
 
   it('preserves concurrent disjoint preference edits under arbitrary interleaving', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.scheduler(),
         themeArb,
         fontArb,
@@ -120,8 +120,8 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
     )
   })
 
-  it('detects same-millisecond content changes and never clobbers dirty entries during refresh', () => {
-    fc.assert(
+  it('detects same-millisecond content changes and never clobbers dirty entries during refresh', async () => {
+    await fc.assert(
       fc.property(
         fc.boolean(),
         fc.option(fileSigArb, { nil: undefined }),
@@ -149,7 +149,7 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
     )
 
     // Explicit Z3 witness: same mtime, different size or version must trigger reload.
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 2_000_000_000_000 }),
         fc.integer({ min: 0, max: 10000 }),
@@ -167,8 +167,8 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
     )
   })
 
-  it('guarantees a recovery/progress action when not actively saving, including not-found + dirty', () => {
-    fc.assert(
+  it('guarantees a recovery/progress action when not actively saving, including not-found + dirty', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom<'permission' | 'not-found' | null>(null, 'permission', 'not-found'),
         fc.boolean(),
@@ -196,7 +196,7 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
 
   it('isolates concurrent diary saves across distinct folders for the same date', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.scheduler(),
         validYmdArb,
         diaryTextArb,

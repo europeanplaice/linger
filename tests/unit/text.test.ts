@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import { excerpt } from '../../src/utils/text'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 
 describe('excerpt', () => {
-  it('does not split a surrogate pair at the truncation boundary', () => {
-    fc.assert(fc.property(
+  it('does not split a surrogate pair at the truncation boundary', async () => {
+    await fc.assert(fc.property(
       fc.integer({ min: 2, max: 200 }),
       fc.constantFrom('😀', '🐈', '𠮷'),
       (max, character) => {

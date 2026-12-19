@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createElement, type ComponentProps, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -29,7 +29,7 @@ vi.mock('../../src/lib/draftStorage', async importOriginal => {
 })
 
 vi.mock('motion/react', async importOriginal => ({
-  ...await importOriginal<typeof import('motion/react')>(),
+  ...(await importOriginal<typeof import('motion/react')>()),
   AnimatePresence: ({ children }: { children: ReactNode }) => children,
 }))
 
@@ -95,7 +95,7 @@ type ConflictResolutionOp = 'keepLocal' | 'mergeBoth' | 'overwriteSuccess' | 'ov
 describe('EntryEditor conflict & discard-navigation state-machine property tests', () => {
   it('never leaves an auto-replayable or stale conflicted draft across conflict resolution sequences (Lean EditorFixes)', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.boolean(),
         fc.array(
           fc.constantFrom<ConflictResolutionOp>('keepLocal', 'mergeBoth', 'overwriteSuccess', 'overwriteConflict'),
@@ -311,7 +311,7 @@ describe('EntryEditor conflict & discard-navigation state-machine property tests
 
   it('handles discard-on-navigation interleavings without losing post-discard edits or cancelled drafts (Lean DiscardNav)', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom<'clean' | 'editDuringDiscard' | 'cancelDuringDiscard'>(
           'clean',
           'editDuringDiscard',

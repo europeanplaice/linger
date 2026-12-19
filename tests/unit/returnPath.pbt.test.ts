@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { sanitizeReturnPath } from '../../functions/_shared/returnPath'
 import { pbtParams } from './_helpers/pbt'
@@ -19,8 +19,8 @@ const adversarialPathArb = fc.oneof(
 )
 
 describe('returnPath property tests', () => {
-  it('never throws and always resolves to a single-slash path on the same origin', () => {
-    fc.assert(
+  it('never throws and always resolves to a single-slash path on the same origin', async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(fc.anything(), adversarialPathArb),
         sessionDomainArb,
@@ -38,8 +38,8 @@ describe('returnPath property tests', () => {
     )
   })
 
-  it('rejects any string not starting with a single slash or containing protocol-relative bypasses', () => {
-    fc.assert(
+  it('rejects any string not starting with a single slash or containing protocol-relative bypasses', async () => {
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 80 }).filter(s => !s.startsWith('/') || s.startsWith('//')),
         sessionDomainArb,
@@ -51,8 +51,8 @@ describe('returnPath property tests', () => {
     )
   })
 
-  it('is idempotent on its own output', () => {
-    fc.assert(
+  it('is idempotent on its own output', async () => {
+    await fc.assert(
       fc.property(adversarialPathArb, sessionDomainArb, (value, domain) => {
         const once = sanitizeReturnPath(value, domain)
         const twice = sanitizeReturnPath(once, domain)

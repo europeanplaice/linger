@@ -1,5 +1,5 @@
 import { cleanup, renderHook } from '@testing-library/react'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { shouldWarmEntryWrite, useWriteWarmup, type WriteWarmupEligibility } from '../../src/hooks/useWriteWarmup'
 import { pbtParams } from './_helpers/pbt'
@@ -41,8 +41,8 @@ afterEach(() => {
 })
 
 describe('useWriteWarmup (PBT)', () => {
-  it('warms on eligible dirty streaks regardless of autoSave or IME composition and aborts on transitions', () => {
-    fc.assert(
+  it('warms on eligible dirty streaks regardless of autoSave or IME composition and aborts on transitions', async () => {
+    await fc.assert(
       fc.property(fc.array(stateArb, { minLength: 1, maxLength: 18 }), states => {
         const calls: Array<{ fileId: string | undefined; signal: AbortSignal; date: string | undefined }> = []
         const prepare = vi.fn(async (fileId?: string, signal?: AbortSignal, date?: string) => {

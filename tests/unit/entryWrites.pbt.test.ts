@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { canLeaveDiary, matchesDeleteTarget, needsVersionCheck, withDiaryLock } from '../../src/lib/entryWrites'
 import { pbtParams } from './_helpers/pbt'
@@ -7,8 +7,8 @@ const token = fc.string({ minLength: 1, maxLength: 32 })
 const version = fc.oneof(token, fc.constantFrom('', undefined, null))
 
 describe('shared diary write rules', () => {
-  it('permits leaving only after edits and pending writes have cleared', () => {
-    fc.assert(fc.property(fc.array(fc.constantFrom('edit', 'discard', 'start', 'finish')), events => {
+  it('permits leaving only after edits and pending writes have cleared', async () => {
+    await fc.assert(fc.property(fc.array(fc.constantFrom('edit', 'discard', 'start', 'finish')), events => {
       let dirty = false
       let pending = 0
       for (const event of events) {
@@ -21,8 +21,8 @@ describe('shared diary write rules', () => {
     }), pbtParams(100))
   })
 
-  it('allows creates, matching updates and explicit overrides without conflict resolution', () => {
-    fc.assert(fc.property(token, version, version, fc.boolean(), (id, disk, base, force) => {
+  it('allows creates, matching updates and explicit overrides without conflict resolution', async () => {
+    await fc.assert(fc.property(token, version, version, fc.boolean(), (id, disk, base, force) => {
       expect(needsVersionCheck(null, base, force)).toBe(!force && base != null)
       const current = { id, version: disk }
       expect(needsVersionCheck(current, base, force)).toBe(!(force || (Boolean(disk) && disk === base)))
@@ -31,8 +31,8 @@ describe('shared diary write rules', () => {
     }), pbtParams(300))
   })
 
-  it('rejects changing either part of a verified deletion target or dropping its version', () => {
-    fc.assert(fc.property(token, token, (id, version) => {
+  it('rejects changing either part of a verified deletion target or dropping its version', async () => {
+    await fc.assert(fc.property(token, token, (id, version) => {
       const current = { id, version }
       expect(matchesDeleteTarget(current, id, version)).toBe(true)
       expect(matchesDeleteTarget(current, id + '!', version)).toBe(false)
@@ -44,7 +44,7 @@ describe('shared diary write rules', () => {
   })
 
   it('serializes same-key callbacks exactly once and releases after rejection', async () => {
-    await fc.assert(fc.asyncProperty(fc.scheduler(), fc.array(fc.boolean(), { minLength: 2, maxLength: 10 }),
+    await fc.assert(fc.property(fc.scheduler(), fc.array(fc.boolean(), { minLength: 2, maxLength: 10 }),
       async (scheduler, failures) => {
         let active = 0
         let peak = 0

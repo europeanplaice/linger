@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearFileIdPool,
@@ -270,7 +270,7 @@ function createRttFakeBackend(options: { directFinish?: boolean; rollover?: bool
     interveneConcurrentCreate: async (content: string) => {
       epoch += 1
       drive = { id: `file-rtt-${String(nextId++).padStart(6, '0')}`, version: 1, content, folderId, trashed: false }
-      hint = await diaryCrypto().seal('hint:' + await diaryCrypto().entryKey(DATE), drive.id)
+      hint = await diaryCrypto().seal('hint:' + (await diaryCrypto().entryKey(DATE)), drive.id)
     },
     setTrashCurrentFolderOnce: (v: boolean) => { trashCurrentFolderOnce = v },
     getHint: () => hint,
@@ -289,7 +289,7 @@ function createRttFakeBackend(options: { directFinish?: boolean; rollover?: bool
       })
       lock = { lease: crypto.randomUUID(), until: 0, pending }
     },
-  }
+  };
 }
 
 describe('DriveSaveRttModel property-based tests', () => {
@@ -315,7 +315,7 @@ describe('DriveSaveRttModel property-based tests', () => {
   it('overlaps acquire || GET on warm uncontended updates and always rejects stale speculative GET on any intervention', async () => {
     type Intervention = 'none' | 'writerFinish' | 'writerReleaseAfterPatch' | 'externalEdit' | 'externalTrash' | 'swapFolder'
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom<Intervention>('none', 'writerFinish', 'writerReleaseAfterPatch', 'externalEdit', 'externalTrash', 'swapFolder'),
         diaryTextArb,
         diaryTextArb,
@@ -383,7 +383,7 @@ describe('DriveSaveRttModel property-based tests', () => {
 
   it('uses 1-RTT direct multipart POST for creates within lease budget, respects 60KB keepalive, and falls back when legacy/near-expiry', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.boolean(),
         fc.integer({ min: 0, max: WRITE_LEASE_MS - 1 }),
         fc.boolean(),
@@ -432,7 +432,7 @@ describe('DriveSaveRttModel property-based tests', () => {
 
   it('returns receipt immediately on asyncFinish, serializes same-tab saves, and falls back to release on failed finish (0 self-429)', async () => {
     await fc.assert(
-      fc.asyncProperty(fc.boolean(), diaryTextArb, diaryTextArb, async (failFirstFinish, text1, text2) => {
+      fc.property(fc.boolean(), diaryTextArb, diaryTextArb, async (failFirstFinish, text1, text2) => {
         fc.pre(text1 !== text2)
         clearCachedFolderId()
         clearFileIdPool()
@@ -488,7 +488,7 @@ describe('DriveSaveRttModel property-based tests', () => {
 
   it('rejects pre-recovery speculative GET whenever acquire observes and drains pending work', async () => {
     await fc.assert(
-      fc.asyncProperty(diaryTextArb, async nextText => {
+      fc.property(diaryTextArb, async nextText => {
         clearCachedFolderId()
         clearFileIdPool()
         const backend = createRttFakeBackend()
@@ -626,7 +626,7 @@ describe('DriveSaveRttModel property-based tests', () => {
 
   it('Proposal 1: prepareEntryWrite(fileId, undefined, DATE) warms knownEpochs so first update is 2 RTT', async () => {
     await fc.assert(
-      fc.asyncProperty(diaryTextArb, diaryTextArb, async (initialText, nextText) => {
+      fc.property(diaryTextArb, diaryTextArb, async (initialText, nextText) => {
         fc.pre(initialText !== nextText)
         clearCachedFolderId()
         clearFileIdPool()
@@ -661,7 +661,7 @@ describe('DriveSaveRttModel property-based tests', () => {
   it('Proposal 2: overlaps acquire || findEntryMetaDirect || verifyFolder on warm creates and fences concurrent creates / folder swaps / trashed folders', async () => {
     type CreateScenario = 'clean' | 'concurrentCreate' | 'swapFolder' | 'trashedFolder'
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom<CreateScenario>('clean', 'concurrentCreate', 'swapFolder', 'trashedFolder'),
         diaryTextArb,
         async (scenario, text) => {
@@ -713,7 +713,7 @@ describe('DriveSaveRttModel property-based tests', () => {
   it('Proposal 3: uses atomic rollover for back-to-back asyncFinish saves across all interleavings with 0 self-429 and preserves newer hints', async () => {
     type Interleaving = 'finishInFlight' | 'finishAlreadyLanded' | 'otherDeviceBetween' | 'legacyNoRollover'
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom<Interleaving>('finishInFlight', 'finishAlreadyLanded', 'otherDeviceBetween', 'legacyNoRollover'),
         diaryTextArb,
         diaryTextArb,
@@ -791,7 +791,7 @@ describe('DriveSaveRttModel property-based tests', () => {
 
   it('Proposal 4a: skips both alt=media download and redundant post-verify GET on local SHA-256 match', async () => {
     await fc.assert(
-      fc.asyncProperty(diaryTextArb, diaryTextArb, async (initialText, nextText) => {
+      fc.property(diaryTextArb, diaryTextArb, async (initialText, nextText) => {
         fc.pre(initialText !== nextText)
         clearCachedFolderId()
         clearFileIdPool()

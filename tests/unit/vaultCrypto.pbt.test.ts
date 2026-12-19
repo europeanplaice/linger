@@ -1,5 +1,5 @@
 // @vitest-environment node
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   decodeVaultBytes,
@@ -15,11 +15,11 @@ const nonEmptyIdArb = fc.string({ minLength: 1, maxLength: 40 })
 const jsonSafeArb = fc.jsonValue().map(v => JSON.parse(JSON.stringify(v)))
 
 describe('vaultCrypto property tests', () => {
-  it('encodeVaultBytes / decodeVaultBytes round-trips arbitrary non-empty byte arrays and rejects empty/invalid strings', () => {
+  it('encodeVaultBytes / decodeVaultBytes round-trips arbitrary non-empty byte arrays and rejects empty/invalid strings', async () => {
     expect(encodeVaultBytes(new Uint8Array(0))).toBe('')
     expect(() => decodeVaultBytes('')).toThrow()
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.uint8Array({ minLength: 1, maxLength: 128 }), (bytes) => {
         const encoded = encodeVaultBytes(bytes)
         expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/)
@@ -28,7 +28,7 @@ describe('vaultCrypto property tests', () => {
       pbtParams(200),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ maxLength: 64 }).filter(s => /[^A-Za-z0-9_-]/.test(s)), (bad) => {
         expect(() => decodeVaultBytes(bad)).toThrow()
       }),
@@ -36,15 +36,15 @@ describe('vaultCrypto property tests', () => {
     )
   })
 
-  it('validVaultKey accepts only 32-byte base64url keys', () => {
-    fc.assert(
+  it('validVaultKey accepts only 32-byte base64url keys', async () => {
+    await fc.assert(
       fc.property(vaultKeyBytesArb, (keyBytes) => {
         expect(validVaultKey(encodeVaultBytes(keyBytes))).toBe(true)
       }),
       pbtParams(100),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.uint8Array({ minLength: 0, maxLength: 64 }).filter(b => b.length !== 32), (wrongLen) => {
         expect(validVaultKey(encodeVaultBytes(wrongLen))).toBe(false)
       }),
@@ -54,7 +54,7 @@ describe('vaultCrypto property tests', () => {
 
   it('sealVaultValue / openVaultValue round-trips JSON values and enforces AAD & ciphertext integrity', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         vaultKeyBytesArb,
         vaultKeyBytesArb,
         nonEmptyIdArb,
@@ -86,7 +86,7 @@ describe('vaultCrypto property tests', () => {
 
   it('vaultLookupKey is deterministic and domain-separated by user and purpose', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         vaultKeyBytesArb,
         nonEmptyIdArb,
         nonEmptyIdArb,

@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { resolveDriveSyncBadgeState } from '../../src/lib/localFirstSave'
 import {
@@ -35,8 +35,8 @@ const savePhaseArb = fc.constantFrom(
 )
 
 describe('saveStatusPresentation property-based tests', () => {
-  it('resolveSyncBadgeStatusIcon is mutually exclusive and respects terminal precedence', () => {
-    fc.assert(
+  it('resolveSyncBadgeStatusIcon is mutually exclusive and respects terminal precedence', async () => {
+    await fc.assert(
       fc.property(syncStatusArb, directionArb, (status, direction) => {
         const icon = resolveSyncBadgeStatusIcon(status, direction)
         expect(['synced', 'failed', 'read', 'write', null]).toContain(icon)
@@ -55,8 +55,8 @@ describe('saveStatusPresentation property-based tests', () => {
     )
   })
 
-  it('resolveSaveStatusIconKind distinguishes offline pending vs offline saved within the same phase', () => {
-    fc.assert(
+  it('resolveSaveStatusIconKind distinguishes offline pending vs offline saved within the same phase', async () => {
+    await fc.assert(
       fc.property(savePhaseArb, fc.boolean(), (phase, offlineSaved) => {
         const kind = resolveSaveStatusIconKind(phase, offlineSaved)
         if (phase === 'saving') {
@@ -78,8 +78,8 @@ describe('saveStatusPresentation property-based tests', () => {
     expect(resolveSaveStatusIconKind('offline', true)).toBe('device')
   })
 
-  it('resolveSaveActionIconKind selects folder in localMode and cloud otherwise only for save action', () => {
-    fc.assert(
+  it('resolveSaveActionIconKind selects folder in localMode and cloud otherwise only for save action', async () => {
+    await fc.assert(
       fc.property(
         fc.constantFrom<'save' | 'save-now' | 'retry'>('save', 'save-now', 'retry'),
         fc.boolean(),
@@ -96,7 +96,7 @@ describe('saveStatusPresentation property-based tests', () => {
     )
   })
 
-  it('Drive and Local badges are never simultaneously visible and badge transitions always update icon keys', () => {
+  it('Drive and Local badges are never simultaneously visible and badge transitions always update icon keys', async () => {
     const stateArb = fc.record({
       demoMode: fc.boolean(),
       localMode: fc.boolean(),
@@ -112,7 +112,7 @@ describe('saveStatusPresentation property-based tests', () => {
       syncFailed: fc.boolean(),
     })
 
-    fc.assert(
+    await fc.assert(
       fc.property(stateArb, state => {
         const hasPendingLocal = state.isDirty || state.keptLocal
         const showDriveBadge =

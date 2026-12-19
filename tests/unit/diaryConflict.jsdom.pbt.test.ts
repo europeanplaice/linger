@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDiary, EntryConflictError, QueuedDeletionError } from '../../src/hooks/useDiary'
@@ -15,7 +15,7 @@ import * as s3Settings from '../../src/api/s3Settings'
 import { clearOAuthCredentials, setOAuthCredentials } from '../../src/lib/oauthCredentials'
 
 vi.mock('../../src/api/driveEntries', async original => ({
-  ...await original<typeof import('../../src/api/driveEntries')>(),
+  ...(await original<typeof import('../../src/api/driveEntries')>()),
   listEntries: vi.fn(),
   getEntryByDate: vi.fn(),
   deleteEntry: vi.fn(),
@@ -24,7 +24,7 @@ vi.mock('../../src/api/driveEntries', async original => ({
 }))
 vi.mock('../../src/utils/tabSync', () => ({ broadcastMessage: vi.fn() }))
 vi.mock('../../src/api/s3Settings', async original => ({
-  ...await original<typeof import('../../src/api/s3Settings')>(),
+  ...(await original<typeof import('../../src/api/s3Settings')>()),
   retryS3EntrySync: vi.fn(),
 }))
 
@@ -82,7 +82,7 @@ describe('useDiary conflict, offline deletion, and draft-replay property tests',
 
   it('never replays a pre-deletion draft while REMOVE is retrying or after it succeeds, and preserves synced deletionGeneration offline', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.integer({ min: 1, max: 5 }),
         fc.boolean(),
         fc.boolean(),
@@ -200,7 +200,7 @@ describe('useDiary conflict, offline deletion, and draft-replay property tests',
 
   it('preserves existing drafts on skipDraftCheckpoint conflict and marks conflicted on preserveConflict', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.boolean(),
         fc.boolean(),
         fc.string({ minLength: 1, maxLength: 30 }),

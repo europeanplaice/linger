@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { readBoundedJson, readBoundedText } from '../../functions/_shared/requestBody'
 import { readLimitedBytes, readLimitedText, ResponseTooLargeError } from '../../src/api/limitedResponse'
@@ -36,7 +36,7 @@ const jsonSafeArb = fc.jsonValue().map(v => JSON.parse(JSON.stringify(v)))
 describe('bounded stream reading property tests', () => {
   it('readBoundedText is invariant under arbitrary chunk boundaries and enforces maxBytes', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         utf8TextArb,
         fc.array(fc.integer({ min: 0, max: 1200 }), { maxLength: 30 }),
         async (text, splitPoints) => {
@@ -64,7 +64,7 @@ describe('bounded stream reading property tests', () => {
 
   it('readBoundedText rejects invalid UTF-8 sequences across arbitrary chunk splits', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.uint8Array({ minLength: 1, maxLength: 60 }),
         fc.integer({ min: 0, max: 59 }),
         fc.array(fc.integer({ min: 0, max: 64 }), { maxLength: 12 }),
@@ -90,7 +90,7 @@ describe('bounded stream reading property tests', () => {
 
   it('readBoundedJson round-trips arbitrary JSON values across arbitrary chunk splits', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         jsonSafeArb,
         fc.array(fc.integer({ min: 0, max: 500 }), { maxLength: 20 }),
         async (value, splitPoints) => {
@@ -109,7 +109,7 @@ describe('bounded stream reading property tests', () => {
 
   it('readLimitedBytes / readLimitedText is chunk-invariant and throws ResponseTooLargeError when exceeding limit', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.uint8Array({ maxLength: 5000 }),
         fc.array(fc.integer({ min: 0, max: 5000 }), { maxLength: 40 }),
         async (bytes, splitPoints) => {
@@ -130,7 +130,7 @@ describe('bounded stream reading property tests', () => {
     )
 
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         utf8TextArb,
         fc.array(fc.integer({ min: 0, max: 1200 }), { maxLength: 25 }),
         async (text, splitPoints) => {

@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { localMatchSnippet, rankSearchResults } from '../../src/utils/diarySearch'
 import { diaryTextArb, pbtParams, validYmdArb } from './_helpers/pbt'
@@ -6,8 +6,8 @@ import { diaryTextArb, pbtParams, validYmdArb } from './_helpers/pbt'
 const nonEmptyTermArb = fc.string({ minLength: 1, maxLength: 16 }).filter(s => s.trim().length > 0)
 
 describe('diarySearch property tests', () => {
-  it('localMatchSnippet returns non-null iff every term matches NFKC case-insensitively', () => {
-    fc.assert(
+  it('localMatchSnippet returns non-null iff every term matches NFKC case-insensitively', async () => {
+    await fc.assert(
       fc.property(
         diaryTextArb,
         fc.array(nonEmptyTermArb, { maxLength: 6 }),
@@ -27,8 +27,8 @@ describe('diarySearch property tests', () => {
     )
   })
 
-  it('rankSearchResults caps at 30 items, preserves totalCount, and breaks ties by descending date', () => {
-    fc.assert(
+  it('rankSearchResults caps at 30 items, preserves totalCount, and breaks ties by descending date', async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(validYmdArb, { maxLength: 50 }).chain(dates =>
           fc.tuple(

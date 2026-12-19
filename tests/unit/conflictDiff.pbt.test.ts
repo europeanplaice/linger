@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   diffConflictDetailed,
@@ -17,8 +17,8 @@ const multilineArb = fc
 const inlineTextArb = fc.string({ maxLength: 120 })
 
 describe('conflictDiff property tests', () => {
-  it('preserves ordered matching and marks changes in large texts with duplicate lines', () => {
-    fc.assert(fc.property(
+  it('preserves ordered matching and marks changes in large texts with duplicate lines', async () => {
+    await fc.assert(fc.property(
       fc.integer({ min: 1, max: 499 }),
       (count) => {
         const local = ['start', ...Array(count).fill('a'), ...Array(500 - count).fill('b'), 'end']
@@ -43,8 +43,8 @@ describe('conflictDiff property tests', () => {
     expect(diff.localLines[0].changed).toBe(false)
     expect(diff.localLines[500].changed).toBe(false)
   })
-  it('diffConflictLines preserves both inputs and matches unchanged lines 1-to-1', () => {
-    fc.assert(
+  it('diffConflictLines preserves both inputs and matches unchanged lines 1-to-1', async () => {
+    await fc.assert(
       fc.property(multilineArb, multilineArb, (local, remote) => {
         const diff = diffConflictLines(local, remote)
         const expectedLocal = local === '' ? [] : local.replace(/\r\n/g, '\n').split('\n')
@@ -60,8 +60,8 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('diffConflictLines reports zero changes when texts match up to CRLF normalization', () => {
-    fc.assert(
+  it('diffConflictLines reports zero changes when texts match up to CRLF normalization', async () => {
+    await fc.assert(
       fc.property(multilineArb, (text) => {
         const lf = text.replace(/\r/g, '')
         const crlf = lf.replace(/\n/g, '\r\n')
@@ -72,8 +72,8 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('diffConflictDetailed inline segments always reconstruct line text and alternate changed flags', () => {
-    fc.assert(
+  it('diffConflictDetailed inline segments always reconstruct line text and alternate changed flags', async () => {
+    await fc.assert(
       fc.property(inlineTextArb, inlineTextArb, (local, remote) => {
         const diff = diffConflictDetailed(local, remote)
         for (const side of [diff.localLines, diff.remoteLines]) {
@@ -92,8 +92,8 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('mergeConflictTexts satisfies identity and one-sided-edit laws', () => {
-    fc.assert(
+  it('mergeConflictTexts satisfies identity and one-sided-edit laws', async () => {
+    await fc.assert(
       fc.property(multilineArb, multilineArb, fc.option(multilineArb, { nil: null }), (a, b, base) => {
         expect(mergeConflictTexts(a, a, base)).toEqual({ text: a, kind: 'three-way' })
         expect(mergeConflictTexts(a, b, b)).toEqual({ text: a, kind: 'three-way' })
@@ -102,8 +102,8 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('mergeConflictTexts is commutative whenever both sides yield a clean three-way merge', () => {
-    fc.assert(
+  it('mergeConflictTexts is commutative whenever both sides yield a clean three-way merge', async () => {
+    await fc.assert(
       fc.property(multilineArb, multilineArb, multilineArb, (base, local, remote) => {
         const lr = mergeConflictTexts(local, remote, base)
         const rl = mergeConflictTexts(remote, local, base)
@@ -114,9 +114,9 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('reviewConflict records hunks consistently and never throws for any choice sequence', () => {
+  it('reviewConflict records hunks consistently and never throws for any choice sequence', async () => {
     const choiceArb = fc.constantFrom<ConflictChoice>('local', 'remote', 'both')
-    fc.assert(
+    await fc.assert(
       fc.property(
         multilineArb,
         multilineArb,
@@ -138,13 +138,13 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('auto-merges concurrent EOF line appends while deduplicating shared appended prefix', () => {
+  it('auto-merges concurrent EOF line appends while deduplicating shared appended prefix', async () => {
     const appendLineArb = fc.constantFrom('朝の散歩', '昼のコーヒー☕', '夜の読書', '買い物メモ', 'extra line')
     const baseArb = fc
       .array(fc.constantFrom('base-1', 'base-2', '日記本文', '今日のできごと'), { minLength: 1, maxLength: 5 })
       .chain(lines => fc.boolean().map(trailingNl => lines.join('\n') + (trailingNl ? '\n' : '')))
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         baseArb,
         fc.array(appendLineArb, { maxLength: 4 }),
@@ -171,7 +171,7 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('cleanly three-way merges disjoint line edits and remains commutative on unique-line bases', () => {
+  it('cleanly three-way merges disjoint line edits and remains commutative on unique-line bases', async () => {
     const lineTagArb = fc.constantFrom('alpha', 'beta', '今日', '☕', 'line')
     const uniqueBaseArb = fc
       .integer({ min: 4, max: 10 })
@@ -187,7 +187,7 @@ describe('conflictDiff property tests', () => {
         ).filter(([, i, j]) => Math.abs(i - j) >= 2),
       )
 
-    fc.assert(
+    await fc.assert(
       fc.property(uniqueBaseArb, ([tags, i, j, opA, opB, payloadA, payloadB]) => {
         const baseLines = tags.map((tag, idx) => `${idx}:${tag}`)
         const applyEdit = (lines: string[], idx: number, op: 'insert' | 'delete' | 'replace', payload: string) => {
@@ -212,8 +212,8 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('never silently drops or restores a line moved on one side and deleted on the other', () => {
-    fc.assert(
+  it('never silently drops or restores a line moved on one side and deleted on the other', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 4, max: 9 }),
         fc.integer({ min: 0, max: 8 }),
@@ -242,8 +242,8 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('flags competing moves of the same line to distinct positions for review', () => {
-    fc.assert(
+  it('flags competing moves of the same line to distinct positions for review', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 5, max: 10 }),
         fc.integer({ min: 0, max: 9 }),
@@ -271,11 +271,11 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('merges disjoint grapheme edits within a single line and defers touching/overlapping edits', () => {
+  it('merges disjoint grapheme edits within a single line and defers touching/overlapping edits', async () => {
     const graphemeTokenArb = fc.constantFrom('あ', 'い', 'う', '日', '記', '☕', '👩🏽‍💻', '👍🏽', 'A', 'B', 'C', '1', '2')
     const replacementArb = fc.constantFrom('Ｘ', 'Ｙ', '絵', '🍵', 'Z')
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(graphemeTokenArb, { minLength: 5, maxLength: 9 }),
         fc.integer({ min: 1, max: 3 }),
@@ -316,9 +316,9 @@ describe('conflictDiff property tests', () => {
     )
   })
 
-  it('reviewConflict applies uniform local/remote choices consistently across all hunks', () => {
+  it('reviewConflict applies uniform local/remote choices consistently across all hunks', async () => {
     const choiceArb = fc.constantFrom<ConflictChoice>('local', 'remote', 'both')
-    fc.assert(
+    await fc.assert(
       fc.property(
         multilineArb,
         multilineArb,
@@ -349,7 +349,7 @@ describe('conflictDiff property tests', () => {
 
     // Edit-derived multi-hunk conflicts: verify each hunk choice selects its exact side
     // while keeping non-conflicting three-way edits intact.
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 6, max: 10 }),
         fc.stringMatching(/^[a-zA-Z0-9]{1,8}$/),

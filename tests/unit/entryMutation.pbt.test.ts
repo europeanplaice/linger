@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as drive from '../../functions/_shared/drive'
 import { removeDiaryEntry, saveDiaryEntry } from '../../functions/_shared/entryMutation'
@@ -94,7 +94,7 @@ beforeEach(() => {
 describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () => {
   it('saveDiaryEntry never overwrites conflicting remote entries unless force=true or baseContent matches', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         remoteFileArb,
         textArb,
@@ -166,7 +166,7 @@ describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () 
 
   it('saveDiaryEntry handles concurrent 412 DriveConflictError without losing differing remote edits', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         fileIdArb,
         textArb,
@@ -198,7 +198,7 @@ describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () 
 
   it('saveDiaryEntry rejects invalid dates, bad fileIds, and unauthenticated sessions without calling Drive', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.oneof(
           fc.constant('invalid-date'),
           fc.constant('2026-05-1'),
@@ -215,7 +215,7 @@ describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () 
     )
 
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         fc.string({ maxLength: 25 }).filter(s => !/^[a-zA-Z0-9_-]{10,200}$/.test(s)),
         async (date, badFileId) => {
@@ -230,7 +230,7 @@ describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () 
 
   it('removeDiaryEntry enforces precondition headers and exact id+version match before trashing', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         remoteFileArb,
         fc.option(fileIdArb, { nil: undefined }),

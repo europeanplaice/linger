@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   isMilestone,
@@ -50,8 +50,8 @@ const mixedItemArb = fc.oneof(
 )
 
 describe('milestones normalization property tests', () => {
-  it('normalizeMilestone never throws and produces only values accepted by isMilestone', () => {
-    fc.assert(
+  it('normalizeMilestone never throws and produces only values accepted by isMilestone', async () => {
+    await fc.assert(
       fc.property(mixedItemArb, (input) => {
         const normalized = normalizeMilestone(input)
         if (normalized !== null) {
@@ -63,8 +63,8 @@ describe('milestones normalization property tests', () => {
     )
   })
 
-  it('normalizeMilestone upgrades valid legacy monthDay records (including 02-29) onto leap year 2000', () => {
-    fc.assert(
+  it('normalizeMilestone upgrades valid legacy monthDay records (including 02-29) onto leap year 2000', async () => {
+    await fc.assert(
       fc.property(legacyMilestoneRecordArb, (legacy) => {
         const normalized = normalizeMilestone(legacy)
         expect(normalized).not.toBeNull()
@@ -75,8 +75,8 @@ describe('milestones normalization property tests', () => {
     )
   })
 
-  it('normalizeMilestones enforces item and badge caps, validity, and idempotency', () => {
-    fc.assert(
+  it('normalizeMilestones enforces item and badge caps, validity, and idempotency', async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(fc.array(mixedItemArb, { maxLength: 90 }), fc.anything()),
         (input) => {
@@ -98,8 +98,8 @@ describe('milestones normalization property tests', () => {
     )
   })
 
-  it('caps enabled badges at MAX_MILESTONE_BADGES even when >5 valid items omit showBadge or set true', () => {
-    fc.assert(
+  it('caps enabled badges at MAX_MILESTONE_BADGES even when >5 valid items omit showBadge or set true', async () => {
+    await fc.assert(
       fc.property(fc.array(validMilestoneRecordArb, { minLength: 0, maxLength: 75 }), (items) => {
         const result = normalizeMilestones(items)
         expect(result.length).toBe(Math.min(items.length, MAX_MILESTONES))

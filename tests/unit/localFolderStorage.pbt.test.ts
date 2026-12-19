@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   deleteLocalEntry,
@@ -84,8 +84,8 @@ const opArb: fc.Arbitrary<Op> = fc.oneof(
 )
 
 describe('localFolderStorage property-based tests', () => {
-  it('round-trips valid diary filenames and rejects malformed or non-calendar filenames', () => {
-    fc.assert(
+  it('round-trips valid diary filenames and rejects malformed or non-calendar filenames', async () => {
+    await fc.assert(
       fc.property(validYmdArb, date => {
         expect(isValidYmd(date)).toBe(true)
         const filename = entryFilenameForDate(date)
@@ -94,7 +94,7 @@ describe('localFolderStorage property-based tests', () => {
       pbtParams(200),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.oneof(
           fc.string({ maxLength: 40 }),
@@ -120,8 +120,8 @@ describe('localFolderStorage property-based tests', () => {
     )
   })
 
-  it('sanitizes arbitrary preference objects idempotently and matches Drive parsePreferences on shared fields', () => {
-    fc.assert(
+  it('sanitizes arbitrary preference objects idempotently and matches Drive parsePreferences on shared fields', async () => {
+    await fc.assert(
       fc.property(
         fc.dictionary(
           fc.oneof(
@@ -144,7 +144,7 @@ describe('localFolderStorage property-based tests', () => {
       pbtParams(200),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(fc.constant(null), fc.array(fc.anything()), fc.string(), fc.integer(), fc.boolean()), invalid => {
         expect(() => parseLocalPreferences(invalid)).toThrow()
       }),
@@ -163,7 +163,7 @@ describe('localFolderStorage property-based tests', () => {
     })
 
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(milestoneArb, { maxLength: 12 }),
         validLocalPreferencesArb,
         async (milestones, prefs) => {
@@ -183,7 +183,7 @@ describe('localFolderStorage property-based tests', () => {
 
   it('preserves conflict safety, .txt/.md consistency, and permission boundaries across random operation sequences', async () => {
     await fc.assert(
-      fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 25 }), async ops => {
+      fc.property(fc.array(opArb, { minLength: 1, maxLength: 25 }), async ops => {
         const mock = createMockDirectoryHandle('pbt-diary')
         // Track what the client believes the version is per date.
         const clientVersion = new Map<string, string | null>()
@@ -316,7 +316,7 @@ describe('localFolderStorage property-based tests', () => {
 
 describe('local entry write invariants', () => {
   it('only the first save or delete can commit against a shared snapshot', async () => {
-    await fc.assert(fc.asyncProperty(fc.scheduler(), validYmdArb, diaryTextArb,
+    await fc.assert(fc.property(fc.scheduler(), validYmdArb, diaryTextArb,
       async (scheduler, date, text) => {
         const { handle } = createMockDirectoryHandle()
         const { meta } = await saveLocalEntry(handle, date, text, null)
@@ -348,7 +348,7 @@ describe('local entry write invariants', () => {
 
   it('round-trips through the UTF-8 byte limit and rejects overflow without mutation', async () => {
     const limit = 5 * 1024 * 1024
-    await fc.assert(fc.asyncProperty(fc.string({ unit: 'binary', maxLength: 64 }), async suffix => {
+    await fc.assert(fc.property(fc.string({ unit: 'binary', maxLength: 64 }), async suffix => {
       const date = SAMPLE_DATES[0]
       const { handle, files } = createMockDirectoryHandle()
       const filename = entryFilenameForDate(date)
@@ -413,8 +413,8 @@ describe('isFileSystemAccessSupported mobile/desktop invariants', () => {
     }),
   )
 
-  it('matches showDirectoryPicker presence on desktop and always disables on mobile', () => {
-    fc.assert(
+  it('matches showDirectoryPicker presence on desktop and always disables on mobile', async () => {
+    await fc.assert(
       fc.property(
         fc.boolean(),
         fc.oneof(

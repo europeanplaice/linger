@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 import { renderHook } from '@testing-library/react'
@@ -203,9 +203,9 @@ describe('useSwipeNav', () => {
     expect(onSwipeRight).not.toHaveBeenCalled()
   })
 
-  it('recovers from a small diagonal start when movement becomes horizontal', () => {
+  it('recovers from a small diagonal start when movement becomes horizontal', async () => {
     render({ preventNativeScrollOnSwipe: true, withDrag: true })
-    fc.assert(fc.property(
+    await fc.assert(fc.property(
       fc.constantFrom(-1, 1), fc.integer({ min: 8, max: 14 }),
       fc.integer({ min: -10, max: 10 }), fc.integer({ min: 80, max: 150 }),
       (sign, x, y, distance) => {

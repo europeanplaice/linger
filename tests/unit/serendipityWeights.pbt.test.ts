@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { serendipityWeight, weightedOrder, WEIGHTS } from '../../src/utils/serendipityWeights'
 import { pbtParams, validYmdArb } from './_helpers/pbt'
@@ -6,8 +6,8 @@ import { pbtParams, validYmdArb } from './_helpers/pbt'
 const DAY_MS = 86_400_000
 
 describe('serendipityWeights property tests', () => {
-  it('serendipityWeight always returns a finite positive number', () => {
-    fc.assert(
+  it('serendipityWeight always returns a finite positive number', async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(validYmdArb, fc.constantFrom('invalid', '', '2026-02-29')),
         validYmdArb,
@@ -29,8 +29,8 @@ describe('serendipityWeights property tests', () => {
     )
   })
 
-  it('respects empty-content penalty, recency recovery monotonicity, and age preference on same season', () => {
-    fc.assert(
+  it('respects empty-content penalty, recency recovery monotonicity, and age preference on same season', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1975, max: 2050 }),
         fc.integer({ min: 1975, max: 2050 }),
@@ -76,8 +76,8 @@ describe('serendipityWeights property tests', () => {
     )
   })
 
-  it('weightedOrder always returns an exact permutation of candidates even at extreme rng outputs', () => {
-    fc.assert(
+  it('weightedOrder always returns an exact permutation of candidates even at extreme rng outputs', async () => {
+    await fc.assert(
       fc.property(
         fc.array(validYmdArb, { maxLength: 40 }),
         validYmdArb,

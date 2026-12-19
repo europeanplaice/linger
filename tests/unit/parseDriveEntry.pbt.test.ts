@@ -1,11 +1,11 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { parseDriveEntry } from '../../src/utils/parseDriveEntry'
 import { diaryTextArb, pbtParams, validYmdArb } from './_helpers/pbt'
 
 describe('parseDriveEntry property tests', () => {
-  it('never throws on arbitrary text and date strings', () => {
-    fc.assert(
+  it('never throws on arbitrary text and date strings', async () => {
+    await fc.assert(
       fc.property(diaryTextArb, fc.string({ maxLength: 30 }), (text, date) => {
         const parsed = parseDriveEntry(text, date)
         expect(typeof parsed.date).toBe('string')
@@ -15,8 +15,8 @@ describe('parseDriveEntry property tests', () => {
     )
   })
 
-  it('strips legacy frontmatter and recovers exact body and fallback date', () => {
-    fc.assert(
+  it('strips legacy frontmatter and recovers exact body and fallback date', async () => {
+    await fc.assert(
       fc.property(
         validYmdArb,
         fc.option(validYmdArb, { nil: '' }),
@@ -33,8 +33,8 @@ describe('parseDriveEntry property tests', () => {
     )
   })
 
-  it('leaves plain text without valid date frontmatter untouched', () => {
-    fc.assert(
+  it('leaves plain text without valid date frontmatter untouched', async () => {
+    await fc.assert(
       fc.property(
         diaryTextArb.filter(t => !/^---\r?\n[\s\S]*?\r?\n---\r?\n/.test(t)),
         validYmdArb,

@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { S3Error } from '../../functions/_shared/s3'
 import { pbtParams, validYmdArb } from './_helpers/pbt'
@@ -127,7 +127,7 @@ beforeEach(() => {
 describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
   it('never returns failed on transient STS or S3 lookup errors (throws so polling retries / becomes unverified)', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         fileIdArb,
         versionArb,
@@ -184,7 +184,7 @@ describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
 
   it('requires matching Drive and S3 versions even with recorded errors', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         fileIdArb,
         fc.integer({ min: 1, max: 200 }),
@@ -224,7 +224,7 @@ describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
 
   it('never returns failed when Drive metadata lookup fails transiently and S3 is absent or stale', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         fileIdArb,
         versionArb,
@@ -247,7 +247,7 @@ describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
 
   it('still reports failed on definitive S3 permission, bucket, or identity errors', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         fileIdArb,
         versionArb,

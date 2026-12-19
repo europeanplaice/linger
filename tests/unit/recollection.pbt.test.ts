@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { parseYmd, sameMonthDayInPastYears } from '../../src/utils/date'
 import {
@@ -15,8 +15,8 @@ const mixedDatesArb = fc.array(
 )
 
 describe('recollectionDates and recollectionHint property tests', () => {
-  it('buildPeriodicSpecs returns well-formed unique-kind specs for valid today and [] for invalid today', () => {
-    fc.assert(
+  it('buildPeriodicSpecs returns well-formed unique-kind specs for valid today and [] for invalid today', async () => {
+    await fc.assert(
       fc.property(fc.array(validYmdArb, { maxLength: 60 }), validYmdArb, (dates, today) => {
         const specs = buildPeriodicSpecs(dates, today)
         expect(specs.length).toBeGreaterThanOrEqual(3)
@@ -31,7 +31,7 @@ describe('recollectionDates and recollectionHint property tests', () => {
       pbtParams(150),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(validYmdArb, { maxLength: 10 }),
         fc.constantFrom('', '2026-02-29', 'not-a-date', '2026-13-01'),
@@ -44,8 +44,8 @@ describe('recollectionDates and recollectionHint property tests', () => {
     )
   })
 
-  it('prefetch dates and random candidates form a disjoint partition of past input dates', () => {
-    fc.assert(
+  it('prefetch dates and random candidates form a disjoint partition of past input dates', async () => {
+    await fc.assert(
       fc.property(fc.uniqueArray(validYmdArb, { maxLength: 60 }), validYmdArb, (dates, today) => {
         const prefetch = recollectionDatesToPrefetch(dates, today)
         const random = recollectionRandomCandidates(dates, today)
@@ -77,8 +77,8 @@ describe('recollectionDates and recollectionHint property tests', () => {
     )
   })
 
-  it('recollectionHint never throws on mixed valid/invalid dates and matches onThisDay / prefetch counts', () => {
-    fc.assert(
+  it('recollectionHint never throws on mixed valid/invalid dates and matches onThisDay / prefetch counts', async () => {
+    await fc.assert(
       fc.property(mixedDatesArb, validYmdArb, (dates, today) => {
         const hint = recollectionHint(dates, today)
         const onThisDay = sameMonthDayInPastYears(dates, today)

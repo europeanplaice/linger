@@ -1,5 +1,5 @@
 // @vitest-environment node
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   DEVICE_UNLOCK_COOKIE,
@@ -42,8 +42,8 @@ const testEnv = {
 } as unknown as Env
 
 describe('authCookies and pending refresh token property tests', () => {
-  it('makeDeviceUnlockCookie / parseDeviceUnlockCookie round-trips with arbitrary surrounding cookies', () => {
-    fc.assert(
+  it('makeDeviceUnlockCookie / parseDeviceUnlockCookie round-trips with arbitrary surrounding cookies', async () => {
+    await fc.assert(
       fc.property(
         uuidArb,
         vaultKeyBytesArb,
@@ -67,8 +67,8 @@ describe('authCookies and pending refresh token property tests', () => {
     )
   })
 
-  it('parseDeviceUnlockCookie never throws on arbitrary Cookie headers and rejects malformed formats', () => {
-    fc.assert(
+  it('parseDeviceUnlockCookie never throws on arbitrary Cookie headers and rejects malformed formats', async () => {
+    await fc.assert(
       fc.property(fc.string({ maxLength: 200 }), (rawCookie) => {
         const req = new Request('https://example.com/auth/passkey/device-unlock', {
           headers: { Cookie: rawCookie },
@@ -83,8 +83,8 @@ describe('authCookies and pending refresh token property tests', () => {
     )
   })
 
-  it('makeOAuthStateCookie / makeOAuthPkceCookie round-trip with valid UUIDv4 state and reject non-UUIDv4 state', () => {
-    fc.assert(
+  it('makeOAuthStateCookie / makeOAuthPkceCookie round-trip with valid UUIDv4 state and reject non-UUIDv4 state', async () => {
+    await fc.assert(
       fc.property(
         fc.uuid({ version: 4 }),
         fc.stringMatching(/^[A-Za-z0-9._~-]{43,128}$/),
@@ -104,7 +104,7 @@ describe('authCookies and pending refresh token property tests', () => {
       pbtParams(100),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string({ maxLength: 50 }).filter(
           s => !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s),
@@ -120,7 +120,7 @@ describe('authCookies and pending refresh token property tests', () => {
 
   it('sealPendingRefreshToken / openPendingRefreshToken round-trips, binds to googleSub, and rejects tampering', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.string({ minLength: 1, maxLength: 120 }),
         fc.string({ minLength: 1, maxLength: 60 }),
         fc.string({ minLength: 1, maxLength: 60 }),

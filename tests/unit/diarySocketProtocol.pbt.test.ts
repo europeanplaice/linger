@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   BULK_ID_RE,
@@ -47,11 +47,11 @@ const validMessageArb: fc.Arbitrary<DiarySocketClientMessage> = fc.oneof(
 )
 
 describe('diarySocketProtocol parseSocketClientMessage property tests', () => {
-  it('never throws on arbitrary strings and enforces byte/format invariants on accepted messages', () => {
+  it('never throws on arbitrary strings and enforces byte/format invariants on accepted messages', async () => {
     expect(parseSocketClientMessage('ping')).toBeNull()
     expect(parseSocketClientMessage('')).toBeNull()
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ maxLength: MAX_WS_CLIENT_MESSAGE_BYTES + 80 }), (raw) => {
         const parsed = parseSocketClientMessage(raw)
         if (parsed === null) return
@@ -86,8 +86,8 @@ describe('diarySocketProtocol parseSocketClientMessage property tests', () => {
     )
   })
 
-  it('round-trips all valid DiarySocketClientMessage payloads and rejects oversized payloads', () => {
-    fc.assert(
+  it('round-trips all valid DiarySocketClientMessage payloads and rejects oversized payloads', async () => {
+    await fc.assert(
       fc.property(validMessageArb, (msg) => {
         const raw = JSON.stringify(msg)
         if (raw.length <= MAX_WS_CLIENT_MESSAGE_BYTES) {
@@ -99,7 +99,7 @@ describe('diarySocketProtocol parseSocketClientMessage property tests', () => {
       pbtParams(200),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ minLength: MAX_WS_CLIENT_MESSAGE_BYTES + 1, maxLength: MAX_WS_CLIENT_MESSAGE_BYTES + 100 }), (oversized) => {
         expect(parseSocketClientMessage(oversized)).toBeNull()
       }),
@@ -139,11 +139,11 @@ const validWriteCommandArb: fc.Arbitrary<WriteCommand> = fc.oneof(
 )
 
 describe('diarySocketProtocol parseSocketWriteRpc property tests', () => {
-  it('never throws on arbitrary strings and enforces size/format invariants', () => {
+  it('never throws on arbitrary strings and enforces size/format invariants', async () => {
     expect(parseSocketWriteRpc('')).toBeNull()
     expect(parseSocketWriteRpc('ping')).toBeNull()
 
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ maxLength: MAX_WS_WRITE_RPC_BYTES + 80 }), (raw) => {
         const parsed = parseSocketWriteRpc(raw)
         if (parsed === null) return
@@ -158,8 +158,8 @@ describe('diarySocketProtocol parseSocketWriteRpc property tests', () => {
     )
   })
 
-  it('round-trips valid WRITE_CMD frames including rollover and rejects oversized or extra-key frames', () => {
-    fc.assert(
+  it('round-trips valid WRITE_CMD frames including rollover and rejects oversized or extra-key frames', async () => {
+    await fc.assert(
       fc.property(leaseArb, validWriteCommandArb, (id, command) => {
         const frame = { type: 'WRITE_CMD', id, command }
         const raw = JSON.stringify(frame)
@@ -171,7 +171,7 @@ describe('diarySocketProtocol parseSocketWriteRpc property tests', () => {
       pbtParams(200),
     )
 
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.string({ minLength: MAX_WS_WRITE_RPC_BYTES + 1, maxLength: MAX_WS_WRITE_RPC_BYTES + 64 }),
         (oversized) => {

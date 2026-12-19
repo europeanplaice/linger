@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import {
   addMonths,
@@ -33,8 +33,8 @@ describe('date utils property tests', () => {
     expect(diaryDateLabel('2011-12-30', true, 'long', 'en-US')).toContain('December 30')
     expect(consecutiveWeekStreak(['2011-12-23', '2011-12-30'])).toBe(2)
   })
-  it('parseYmd(ymd(y, m, d)) round-trips for all valid dates', () => {
-    fc.assert(
+  it('parseYmd(ymd(y, m, d)) round-trips for all valid dates', async () => {
+    await fc.assert(
       fc.property(validDatePartsArb, ({ year, month, day }) => {
         const formatted = ymd(year, month, day)
         expect(formatted).toMatch(/^\d{4}-\d{2}-\d{2}$/)
@@ -43,8 +43,8 @@ describe('date utils property tests', () => {
     )
   })
 
-  it('parseYmd rejects out-of-range months and days', () => {
-    fc.assert(
+  it('parseYmd rejects out-of-range months and days', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1900, max: 2200 }),
         fc.integer({ min: 0, max: 99 }),
@@ -59,8 +59,8 @@ describe('date utils property tests', () => {
     )
   })
 
-  it('shiftDate is invertible across arbitrary day offsets', () => {
-    fc.assert(
+  it('shiftDate is invertible across arbitrary day offsets', async () => {
+    await fc.assert(
       fc.property(validYmdArb, fc.integer({ min: -20_000, max: 20_000 }), (date, delta) => {
         const shifted = shiftDate(date, delta)
         expect(parseYmd(shifted)).not.toBeNull()
@@ -69,8 +69,8 @@ describe('date utils property tests', () => {
     )
   })
 
-  it('addMonths is invertible and always returns month in 1..12', () => {
-    fc.assert(
+  it('addMonths is invertible and always returns month in 1..12', async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1900, max: 2200 }),
         fc.integer({ min: 1, max: 12 }),
@@ -85,8 +85,8 @@ describe('date utils property tests', () => {
     )
   })
 
-  it('findAdjacentEntryDates matches sorted/deduped reference oracle', () => {
-    fc.assert(
+  it('findAdjacentEntryDates matches sorted/deduped reference oracle', async () => {
+    await fc.assert(
       fc.property(
         fc.array(validYmdArb, { maxLength: 30 }),
         validYmdArb,
@@ -110,8 +110,8 @@ describe('date utils property tests', () => {
     )
   })
 
-  it('consecutive streaks are bounded and invariant to input permutation', () => {
-    fc.assert(
+  it('consecutive streaks are bounded and invariant to input permutation', async () => {
+    await fc.assert(
       fc.property(fc.array(validYmdArb, { maxLength: 30 }), (dates) => {
         const uniqueCount = new Set(dates).size
         const reversed = [...dates].reverse()
@@ -130,8 +130,8 @@ describe('date utils property tests', () => {
     )
   })
 
-  it('nearestWithDistance respects maxDistanceDays and breaks ties toward earlier dates', () => {
-    fc.assert(
+  it('nearestWithDistance respects maxDistanceDays and breaks ties toward earlier dates', async () => {
+    await fc.assert(
       fc.property(
         fc.array(validYmdArb, { maxLength: 20 }),
         validYmdArb,

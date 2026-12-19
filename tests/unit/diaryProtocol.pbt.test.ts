@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { ENTRY_KEY, parseCommand, SEALED, type WriteCommand } from '../../src/lib/diaryProtocol'
 
@@ -55,8 +55,8 @@ const validCommandArb: fc.Arbitrary<WriteCommand> = fc.oneof(
 )
 
 describe('diaryProtocol property tests', () => {
-  it('never throws on arbitrary unknown inputs and validates returned structure', () => {
-    fc.assert(
+  it('never throws on arbitrary unknown inputs and validates returned structure', async () => {
+    await fc.assert(
       fc.property(fc.anything(), (value) => {
         const parsed = parseCommand(value)
         if (parsed === null) return
@@ -81,16 +81,16 @@ describe('diaryProtocol property tests', () => {
     )
   })
 
-  it('round-trips all valid WriteCommand shapes', () => {
-    fc.assert(
+  it('round-trips all valid WriteCommand shapes', async () => {
+    await fc.assert(
       fc.property(validCommandArb, (cmd) => {
         expect(parseCommand(cmd)).toEqual(cmd)
       }),
     )
   })
 
-  it('rejects valid commands if any unexpected key is attached', () => {
-    fc.assert(
+  it('rejects valid commands if any unexpected key is attached', async () => {
+    await fc.assert(
       fc.property(
         validCommandArb,
         fc.string({ minLength: 1 }).filter(k => !['action', 'entryKey', 'lease', 'pending', 'newKey', 'hint', 'event', 'keep'].includes(k)),

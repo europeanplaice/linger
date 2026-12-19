@@ -1,4 +1,4 @@
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import JSZip from 'jszip'
 import { describe, expect, it } from 'vitest'
 import { ArchiveTooLargeError, DEFAULT_ZIP_LIMITS, parseZip } from '../../src/components/ImportButton'
@@ -36,7 +36,7 @@ async function buildZipFile(files: { path: string; content: string }[]): Promise
 describe('ImportButton parseZip property tests', () => {
   it('round-trips arbitrary .txt and frontmattered .md entries regardless of directory nesting', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         uniqueDatesArb.chain(dates =>
           fc.tuple(
             fc.constant(dates),
@@ -79,7 +79,7 @@ describe('ImportButton parseZip property tests', () => {
 
   it('always prefers milestones.json over legacy anniversaries.json regardless of archive order', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.array(milestoneInputArb, { minLength: 1, maxLength: 8 }),
         fc.array(milestoneInputArb, { minLength: 1, maxLength: 8 }),
         fc.boolean(),
@@ -107,7 +107,7 @@ describe('ImportButton parseZip property tests', () => {
 
   it('rejects duplicate dates (even across .txt/.md or subdirectories) and invalid calendar dates', async () => {
     await fc.assert(
-      fc.asyncProperty(validYmdArb, diaryTextArb, diaryTextArb, async (date, c1, c2) => {
+      fc.property(validYmdArb, diaryTextArb, diaryTextArb, async (date, c1, c2) => {
         const dupFile = await buildZipFile([
           { path: `a/diary-${date}.txt`, content: c1 },
           { path: `b/diary-${date}.md`, content: c2 },
@@ -118,7 +118,7 @@ describe('ImportButton parseZip property tests', () => {
     )
 
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         fc.constantFrom('2025-02-29', '2026-04-31', '2026-13-01', '2026-00-10', '2026-06-00'),
         fc.string({ maxLength: 40 }),
         async (badDate, content) => {
@@ -132,7 +132,7 @@ describe('ImportButton parseZip property tests', () => {
 
   it('enforces maxEntryChars, maxTotalExtractedChars, and maxZipFiles bounds', async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         validYmdArb,
         fc.integer({ min: 10, max: 60 }),
         async (date, limit) => {
