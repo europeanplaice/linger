@@ -162,9 +162,11 @@ function classifyBackup(file: { id: string; version?: string }, head: Awaited<Re
   return isAtLeast(head.version, file.version) ? 'conflict' : 'stale'
 }
 
+type VerifiedEntry = { date: string; fileId: string; version: string }
+
 // Revalidate the identity after each write. Only a confirmed deletion may
 // remove a backup. A missing file during a scan could be the last surviving copy.
-async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string, backfill = false) {
+async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, date: string, remove: boolean, deletedFileId?: string, backfill = false): Promise<VerifiedEntry | null> {
   const key = entryKey(date)
   for (let attempt = 0; attempt < 3; attempt++) {
     creds.assertCurrent?.()
@@ -172,22 +174,22 @@ async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, 
     creds.assertCurrent?.()
     if (!meta) {
       if (!remove) throw new S3Error(404, 'Missing Drive entry')
-      if (!head) return
+      if (!head) return null
       // A delayed retry may now point at a different target or a newer file.
-      if (!deletedFileId || head.fileId !== deletedFileId) return
+      if (!deletedFileId || head.fileId !== deletedFileId) return null
       if (!head.etag) throw new Error('Missing ETag')
       creds.assertCurrent?.()
       if (await currentEntry(date)) continue
       await deleteObject(creds, bucket, region, key, head.etag)
       creds.assertCurrent?.()
       if (await currentEntry(date)) continue
-      return
+      return null
     }
     // Only compare versions within a single Drive file. No body is needed
     // for an unchanged entry. Conditional writes still guard both race paths.
     const state = classifyBackup(meta, head)
     if (state === 'conflict') throw new S3Error(409, 'Backup identity changed')
-    if (state === 'synced') return
+    if (state === 'synced') return meta.version ? { date, fileId: meta.id, version: meta.version } : null
     const loaded = await getEntryByDate(date, undefined, meta.id)
     creds.assertCurrent?.()
     if (!loaded || loaded === 'not-modified' || !loaded.meta.version || loaded.meta.id !== meta.id || loaded.meta.version !== meta.version) continue
@@ -196,12 +198,15 @@ async function reconcile(creds: AssumedCredentials, { bucket, region }: Target, 
     })
     creds.assertCurrent?.()
     const after = await currentEntry(date, !backfill)
-    if (after?.id === meta.id && after.version === loaded.meta.version) return
+    if (after?.id === meta.id && after.version === loaded.meta.version) {
+      return { date, fileId: meta.id, version: loaded.meta.version }
+    }
   }
   throw new S3Error(409, 'Drive changed during backup')
 }
 
-async function transfer(date?: string, progress?: BackfillProgress, remove = false, fileId?: string): Promise<void> {
+async function transfer(date?: string, progress?: BackfillProgress, remove = false, fileId?: string): Promise<VerifiedEntry[]> {
+  const account = getAccountSnapshot()
   const { assertCurrent } = accountRequest()
   const path = date ? 'entry-resync' : 'backfill-continue'
   const started = Date.now()
@@ -216,7 +221,7 @@ async function transfer(date?: string, progress?: BackfillProgress, remove = fal
     throw new S3TransferBusyError('Another S3 transfer is in progress')
   }
   if (!data || !('id' in data)) {
-    if (data && (data.disabled || (!date && data.ok))) return
+    if (data && (data.disabled || (!date && data.ok))) return []
     throw new Error('S3 transfer unavailable')
   }
   if (!data.config.enabled || !data.dates.length || data.dates.length > 6 || (date && (data.dates.length !== 1 || data.dates[0] !== date))) {
@@ -231,13 +236,20 @@ async function transfer(date?: string, progress?: BackfillProgress, remove = fal
   let error: unknown
   const outcomes = data.dates.map(() => false)
   const reasons: (S3Failure | null)[] = data.dates.map(() => null)
+  const verified: (VerifiedEntry | null)[] = data.dates.map(() => null)
   try {
     guard()
-    if (await resolveCurrentFolderId(undefined, true, true) !== data.folderId) throw new S3Error(409, 'Backup folder changed')
-    const creds = await credentials(data.config, guard)
+    const [folderResult, credsResult] = await Promise.allSettled([
+      resolveCurrentFolderId(undefined, true, true),
+      credentials(data.config, guard),
+    ])
+    if (folderResult.status === 'rejected') throw folderResult.reason
+    if (folderResult.value !== data.folderId) throw new S3Error(409, 'Backup folder changed')
+    if (credsResult.status === 'rejected') throw credsResult.reason
+    const creds = credsResult.value
     await Promise.all(data.dates.map(async (day, i) => {
       try {
-        await reconcile(creds, data.config, day, remove, fileId, !date)
+        verified[i] = await reconcile(creds, data.config, day, remove, fileId, !date)
         outcomes[i] = true
       } catch (reason) {
         reasons[i] = s3Failure(reason)
@@ -255,6 +267,14 @@ async function transfer(date?: string, progress?: BackfillProgress, remove = fal
   if (!result.data?.ok) throw new Error('S3 transfer acknowledgement failed')
   if (error instanceof TokenExpiredError) throw error
   if (date && !outcomes[0]) throw new S3TransferError(reasons[0] ?? 'unknown')
+  const confirmed = verified.filter((entry): entry is VerifiedEntry => entry !== null)
+  if (getAccountSnapshot() === account) {
+    for (const entry of confirmed) {
+      invalidateStatusCache(account, entry.date)
+      writeStatusCache(account, entry.date, entry.fileId, entry.version)
+    }
+  }
+  return confirmed
 }
 
 export async function continueS3Backfill(progress: BackfillProgress): Promise<void> {
@@ -272,7 +292,8 @@ export async function retryS3EntrySync(date: string, remove = false, fileId?: st
   invalidateSettingsCache(account)
   if (remove) {
     try {
-      return await transfer(date, undefined, true, fileId)
+      await transfer(date, undefined, true, fileId)
+      return
     } finally {
       invalidateStatusCache(account, date)
       invalidateSettingsCache(account)
@@ -284,12 +305,18 @@ export async function retryS3EntrySync(date: string, remove = false, fileId?: st
   if (!saves) activeSaves.set(account, saves = new Map())
   const active = saves.get(date)
   if (!fileId && active) return active
-  const pending = transfer(date)
+  let verified: VerifiedEntry | undefined
+  const pending = transfer(date).then(entries => {
+    verified = entries.find(entry => entry.date === date)
+  })
   saves.set(date, pending)
   try {
     await pending
   } finally {
     invalidateStatusCache(account, date)
+    if (verified && getAccountSnapshot() === account) {
+      writeStatusCache(account, verified.date, verified.fileId, verified.version)
+    }
     invalidateSettingsCache(account)
     if (saves.get(date) === pending) saves.delete(date)
   }

@@ -414,53 +414,43 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           ...(keep?.generation ? { deletionGeneration: keep.generation } : {}),
         }
       }
-      const lock = await storage.get<Lock>(key)
-      if (command.action === 'rollover' && lock && lock.lease === command.lease && lock.handle === handle && !lock.pending) {
-        const canApplyPrev = lock.until > Date.now()
-        const newLease = crypto.randomUUID()
-        const [hint, keep, folder, epoch, folderEpoch] = await Promise.all([
-          storage.get<string>(hintKey),
-          storage.get<KeptDeletion>(generationKey),
-          storage.get<string>('folder'),
-          storage.get<number>(epochKey),
-          storage.get<number>(FOLDER_EPOCH_KEY),
-        ])
+      if (command.action === 'acquire' || command.action === 'rollover') {
+        const rows = await storage.get([key, hintKey, generationKey, 'folder', epochKey, FOLDER_EPOCH_KEY])
+        const lock = rows.get(key) as Lock | undefined
+        const hint = rows.get(hintKey) as string | undefined
+        const keep = rows.get(generationKey) as KeptDeletion | undefined
+        const folder = rows.get('folder') as string | undefined
+        const epoch = rows.get(epochKey) as number | undefined
+        const folderEpoch = rows.get(FOLDER_EPOCH_KEY) as number | undefined
         const currentEntryEpoch = epoch ?? 0
         const effectiveEpoch = (folderEpoch ?? 0) + currentEntryEpoch
-        await storage.transaction(async txn => {
-          if (canApplyPrev) {
-            if (command.hint) await txn.put(hintKey, command.hint)
-            else await txn.delete(hintKey)
+        if (command.action === 'rollover' && lock && lock.lease === command.lease && lock.handle === handle && !lock.pending) {
+          const canApplyPrev = lock.until > Date.now()
+          const newLease = crypto.randomUUID()
+          await storage.transaction(async txn => {
+            if (canApplyPrev) {
+              if (command.hint) await txn.put(hintKey, command.hint)
+              else await txn.delete(hintKey)
+            }
+            await txn.put(epochKey, currentEntryEpoch + 1)
+            await txn.put(key, { lease: newLease, handle, until: Date.now() + WRITE_LEASE_MS } satisfies Lock)
+          })
+          if (canApplyPrev && command.event) this.ctx.waitUntil(this.broadcastSealed(command.event, handle))
+          return {
+            status: 'ok',
+            lease: newLease,
+            hint: canApplyPrev ? (command.hint ?? undefined) : hint,
+            folder: folder ?? null,
+            directFinish: true,
+            rollover: true,
+            writeEpoch: effectiveEpoch,
+            deletionGeneration: keep?.generation,
+            keptDeletion: keep?.receipt,
           }
-          await txn.put(epochKey, currentEntryEpoch + 1)
-          await txn.put(key, { lease: newLease, handle, until: Date.now() + WRITE_LEASE_MS } satisfies Lock)
-        })
-        if (canApplyPrev && command.event) this.ctx.waitUntil(this.broadcastSealed(command.event, handle))
-        return {
-          status: 'ok',
-          lease: newLease,
-          hint: canApplyPrev ? (command.hint ?? undefined) : hint,
-          folder: folder ?? null,
-          directFinish: true,
-          rollover: true,
-          writeEpoch: effectiveEpoch,
-          deletionGeneration: keep?.generation,
-          keptDeletion: keep?.receipt,
         }
-      }
-      if (command.action === 'acquire' || command.action === 'rollover') {
         if (lock && lock.until > Date.now()) return { status: 'busy' }
         if (!lock && (await this.liveLocks()).size >= 32) return { status: 'busy' }
         const lease = crypto.randomUUID()
-        const [hint, keep, folder, epoch, folderEpoch] = await Promise.all([
-          storage.get<string>(hintKey),
-          storage.get<KeptDeletion>(generationKey),
-          storage.get<string>('folder'),
-          storage.get<number>(epochKey),
-          storage.get<number>(FOLDER_EPOCH_KEY),
-        ])
-        const currentEntryEpoch = epoch ?? 0
-        const effectiveEpoch = (folderEpoch ?? 0) + currentEntryEpoch
         await storage.transaction(async txn => {
           await txn.put(epochKey, currentEntryEpoch + 1)
           await txn.put(key, { lease, handle, until: Date.now() + WRITE_LEASE_MS, pending: lock?.pending } satisfies Lock)
@@ -478,6 +468,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           keptDeletion: keep?.receipt,
         }
       }
+      const lock = await storage.get<Lock>(key)
       if (!lock || lock.lease !== command.lease || lock.handle !== handle) return { status: 'stale' }
       if (command.action === 'stage') {
         if (lock.until <= Date.now() || (lock.pending && lock.pending !== command.pending)) return { status: 'stale' }
