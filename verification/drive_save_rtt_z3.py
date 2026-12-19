@@ -533,6 +533,33 @@ def case11_file_id_pool_background_refill_and_warmup() -> None:
     assert_unsat("case11_warmup_predicate_strictly_enforces_safety_guards", s_unsat_warmup)
 
 
+def case12_legacy_pending_cleared_flag() -> None:
+    # Part A: Tying the skip flag to retired:v3 (instead of confirming upload:pending: is empty)
+    # can skip an unsettled legacy pending upload.
+    s_sat = z3.Solver()
+    retired_v3, has_legacy_pending, skip_list, skipped_unsettled = z3.Bools(
+        "retired_v3 has_legacy_pending skip_list skipped_unsettled"
+    )
+    s_sat.add(retired_v3 == True, has_legacy_pending == True)
+    s_sat.add(skip_list == retired_v3)
+    s_sat.add(skipped_unsettled == z3.And(skip_list, has_legacy_pending))
+    s_sat.add(skipped_unsettled == True)
+    assert_sat("case12_retired_v3_flag_skips_unsettled_legacy_pending", s_sat)
+
+    # Part B: Setting legacy_pending_cleared only when remaining == 0 (with no new
+    # upload:pending: writes ever created) guarantees no unsettled legacy upload is skipped.
+    s_unsat = z3.Solver()
+    remaining_after_check = z3.Int("remaining_after_check")
+    new_legacy_write = z3.Bool("new_legacy_write")
+    legacy_pending_cleared = z3.Bool("legacy_pending_cleared")
+    s_unsat.add(remaining_after_check >= 0)
+    s_unsat.add(new_legacy_write == False)
+    s_unsat.add(z3.Implies(legacy_pending_cleared, remaining_after_check == 0))
+    s_unsat.add(has_legacy_pending == z3.Or(remaining_after_check > 0, new_legacy_write))
+    s_unsat.add(z3.And(legacy_pending_cleared, has_legacy_pending))
+    assert_unsat("case12_cleared_flag_never_skips_unsettled_legacy_pending", s_unsat)
+
+
 def main() -> int:
     case1_swap_pointer_epoch_collision()
     case2_lease_budget_vs_commit_lag()
@@ -545,6 +572,7 @@ def main() -> int:
     case9_rollover_lease_isolation()
     case10_sha256_reget_and_ws_rpc_retry()
     case11_file_id_pool_background_refill_and_warmup()
+    case12_legacy_pending_cleared_flag()
     return 0
 
 

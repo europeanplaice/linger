@@ -18,6 +18,7 @@ interface KeptDeletion { generation: number; receipt: string }
 export interface Pointers { folder?: string; preferences?: string }
 
 const PENDING_UPLOAD_PREFIX = 'upload:pending:'
+const LEGACY_PENDING_CLEARED_KEY = 'legacy-pending-cleared:v1'
 const UPLOAD_RECEIPT_PREFIX = 'upload:receipt:'
 const FILE_ID_POOL_KEY = 'file-id-pool:v1'
 const WS_TICKET_PREFIX = 'ws-ticket:'
@@ -91,6 +92,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   private tail: Promise<unknown> = Promise.resolve()
   private socketTail: Promise<unknown> = Promise.resolve()
   private queued = 0
+  private legacyPendingCleared = false
 
   constructor(ctx: DurableObjectState, env: WorkflowEnv) {
     super(ctx, env)
@@ -362,18 +364,24 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       if (command.action === 'retire') {
         const key = PENDING_UPLOAD_PREFIX + command.entryKey
         if (await storage.get(key) !== command.pending) return { status: 'stale' }
+        let cleared = false
         await storage.transaction(async txn => {
+          cleared = false
           await txn.put(HINT + command.newKey, command.hint)
           await txn.delete(key)
+          const remaining = await txn.list({ prefix: PENDING_UPLOAD_PREFIX, limit: 1 })
+          if (remaining.size === 0) {
+            await txn.put(LEGACY_PENDING_CLEARED_KEY, true)
+            cleared = true
+          }
         })
+        if (cleared) this.legacyPendingCleared = true
         if (command.event) this.ctx.waitUntil(this.broadcastSealed(command.event, handle))
         return { status: 'ok' }
       }
       if (command.action === 'inspect' || command.action === 'acquire' || command.action === 'rollover') {
-        const old = await storage.list<string>({ prefix: PENDING_UPLOAD_PREFIX, limit: 1 })
-        for (const [key, pending] of old) {
-          return { status: 'legacy', entryKey: key.slice(PENDING_UPLOAD_PREFIX.length), pending }
-        }
+        const legacy = await this.findLegacyPending()
+        if (legacy) return { status: 'legacy', ...legacy }
         if (command.action === 'inspect') {
           const [locks, kept] = await Promise.all([
             this.liveLocks(),
@@ -502,6 +510,22 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     })
   }
 
+  private async findLegacyPending(): Promise<{ entryKey: string; pending: string } | null> {
+    if (this.legacyPendingCleared) return null
+    const storage = this.ctx.storage
+    if (await storage.get<boolean>(LEGACY_PENDING_CLEARED_KEY)) {
+      this.legacyPendingCleared = true
+      return null
+    }
+    const old = await storage.list<string>({ prefix: PENDING_UPLOAD_PREFIX, limit: 1 })
+    for (const [key, pending] of old) {
+      return { entryKey: key.slice(PENDING_UPLOAD_PREFIX.length), pending }
+    }
+    await storage.put(LEGACY_PENDING_CLEARED_KEY, true)
+    this.legacyPendingCleared = true
+    return null
+  }
+
   private async liveLocks() {
     const locks = await this.ctx.storage.list<Lock>({ prefix: LOCK })
     for (const [key, lock] of locks) {
@@ -542,7 +566,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         return true
       }
       if (expected.folder || selecting) {
-        if ((await this.liveLocks()).size || (await storage.list({ prefix: PENDING_UPLOAD_PREFIX, limit: 1 })).size) {
+        if ((await this.liveLocks()).size || (await this.findLegacyPending()) !== null) {
           throw new Error('Diary activity is in progress')
         }
         await this.env.S3_SYNC_INDEX.getByName(accountKey).resetAllData()
@@ -603,6 +627,8 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       }
       await this.clearPrefixes(['file:', 'create:', UPLOAD_RECEIPT_PREFIX, PENDING_UPLOAD_PREFIX, LOCK, HINT, DELETION_GENERATION, EPOCH])
       await this.ctx.storage.delete(['folder', PREFERENCE_WRITE_KEY, FILE_ID_POOL_KEY, FOLDER_EPOCH_KEY])
+      await this.ctx.storage.put(LEGACY_PENDING_CLEARED_KEY, true)
+      this.legacyPendingCleared = true
     })
   }
 
