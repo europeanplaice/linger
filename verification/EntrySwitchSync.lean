@@ -95,4 +95,27 @@ theorem permanent_cache_unsound_on_external_s3_delete :
   · simp [remoteSynced]
   · simp [remoteSynced]
 
+inductive Availability where
+  | unknown | disabled | enabled
+  deriving DecidableEq
+
+inductive RecoveryAction where
+  | none | showPending | restartPoll
+  deriving DecidableEq
+
+def startupEffect (avail : Availability) (hasVersion pollActive statusIsNull : Bool) : RecoveryAction :=
+  if !hasVersion then .none
+  else if !pollActive && (avail != .enabled || statusIsNull) then .restartPoll
+  else if avail != .enabled && statusIsNull then .showPending
+  else .none
+
+theorem startup_recovers_null_badge (avail : Availability) (pollActive : Bool)
+    (h : ¬(avail = .enabled ∧ pollActive = true)) :
+    startupEffect avail true pollActive true ≠ .none := by
+  cases avail <;> cases pollActive <;> simp [startupEffect] at h ⊢
+
+theorem startup_never_duplicates_active_poll (avail : Availability) (statusIsNull : Bool) :
+    startupEffect avail true true statusIsNull ≠ .restartPoll := by
+  cases avail <;> cases statusIsNull <;> simp [startupEffect]
+
 end EntrySwitchSync

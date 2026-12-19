@@ -60,6 +60,47 @@ def main() -> None:
     s6.add(synced0, unchanged, z.Not(synced1))
     assert_unsat("cache_sound_when_unmodified", s6)
 
+    # 7. Old startup bug (SAT counterexample):
+    # s3Availability is 'unknown', initial poll finished/aborted with s3Status = null,
+    # then s3BackupEnabled resolves null -> true. Only checking wasDisabled leaves badge hidden.
+    avail_unknown, avail_disabled, avail_enabled = z.Ints("avail_unknown avail_disabled avail_enabled")
+    avail = z.Int("avail")
+    poll_active, has_base_version, status_is_null = z.Bools("poll_active has_base_version status_is_null")
+    s3_enabled_prop = z.Bool("s3_enabled_prop")
+
+    s7 = z.Solver()
+    s7.add(avail_unknown == 0, avail_disabled == 1, avail_enabled == 2)
+    s7.add(avail == avail_unknown, has_base_version, status_is_null, z.Not(poll_active), s3_enabled_prop)
+    old_restarts = z.And(avail == avail_disabled, has_base_version)
+    s7.add(z.Not(old_restarts))
+    res7 = s7.check()
+    print(f"old_startup_bug_leaves_badge_hidden: {res7}")
+    if res7 != z.sat:
+        raise RuntimeError(f"Expected SAT counterexample, got {res7}")
+
+    # 8. Fixed startup recovery (UNSAT):
+    # When s3BackupEnabled turns true with baseVersion present and s3Status is null,
+    # either a poll restarts or the in-flight poll immediately shows 'pending'.
+    was_enabled = avail == avail_enabled
+    new_restarts = z.And(has_base_version, z.Not(poll_active), z.Or(z.Not(was_enabled), status_is_null))
+    new_shows_pending = z.And(has_base_version, poll_active, z.Not(was_enabled), status_is_null)
+    badge_recovers = z.Or(new_restarts, new_shows_pending, z.Not(status_is_null))
+
+    s8 = z.Solver()
+    s8.add(avail_unknown == 0, avail_disabled == 1, avail_enabled == 2)
+    s8.add(z.Or(avail == avail_unknown, avail == avail_disabled, avail == avail_enabled))
+    # pollS3Status sets s3Status = 'pending' eagerly whenever availability is already 'enabled'.
+    s8.add(z.Not(z.And(was_enabled, poll_active, status_is_null)))
+    s8.add(s3_enabled_prop, has_base_version)
+    s8.add(z.Not(badge_recovers))
+    assert_unsat("fixed_startup_never_leaves_null_badge_idle", s8)
+
+    # 9. Fixed startup never duplicates an already running poll (UNSAT).
+    s9 = z.Solver()
+    s9.add(avail_unknown == 0, avail_disabled == 1, avail_enabled == 2)
+    s9.add(poll_active, new_restarts)
+    assert_unsat("fixed_startup_never_duplicates_active_poll", s9)
+
     print("All Z3 entry-switch sync invariants verified.")
 
 
