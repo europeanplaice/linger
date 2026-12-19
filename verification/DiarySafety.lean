@@ -400,7 +400,7 @@ theorem effectiveEpoch_monotone {s t : EpochState} (h : EpochLater s t) :
     cases hStep <;> simp only [effectiveEpoch] at * <;> omega
 
 theorem swapPointer_strictly_advances_epoch {s t u : EpochState}
-    (hFree : s.lockActive = false)
+    (_hFree : s.lockActive = false)
     (hSwap : t = { s with folderEpoch := s.folderEpoch + 1 })
     (hLater : EpochLater t u) :
     effectiveEpoch s < effectiveEpoch u := by
@@ -425,7 +425,7 @@ theorem speculative_get_fenced_against_concurrent_write
     (hBefore : EpochLater s₀ s₁)
     (hCommit : EpochStep s₁ { s₁ with driveWrites := s₁.driveWrites + 1 })
     (hAfter : EpochLater { s₁ with driveWrites := s₁.driveWrites + 1 } s₂)
-    (hAcquire : s₂.lockActive = false) :
+    (_hAcquire : s₂.lockActive = false) :
     k < effectiveEpoch s₂ := by
   have hFree₀ : s₀.lockActive = false := by
     cases hLock : s₀.lockActive <;> simp [hintEpoch, hLock] at hHint
@@ -434,20 +434,23 @@ theorem speculative_get_fenced_against_concurrent_write
     simp [hintEpoch, hFree₀] at hHint
     exact hHint.symm
   have hLocked₁ : s₁.lockActive = true := by
-    cases hCommit <;> simp_all
+    have locked : ∀ t, EpochStep s₁ t → t.driveWrites = s₁.driveWrites + 1 → s₁.lockActive = true := by
+      intro t step writes
+      cases step <;> simp_all
+    exact locked _ hCommit rfl
   have hStrict : effectiveEpoch s₀ < effectiveEpoch s₁ := by
-    clear hCommit hAfter hAcquire hHint hk
+    clear hCommit hAfter _hAcquire hHint hk
     induction hBefore with
     | now => simp [hFree₀] at hLocked₁
     | step hPrefix hStep ih =>
       cases hStep with
-      | acquire s hF =>
+      | acquire _ =>
         have hMono := effectiveEpoch_monotone hPrefix
         simp only [effectiveEpoch] at *
         omega
-      | driveCommit s hL => exact ih hL
+      | driveCommit hL => exact ih hL
       | finishOrRelease => simp at hLocked₁
-      | swapPointer s hF => simp at hLocked₁
+      | swapPointer hF => simp [hF] at hLocked₁
   have hAfterMono : effectiveEpoch s₁ ≤ effectiveEpoch s₂ := by
     have hM := effectiveEpoch_monotone hAfter
     simp only [effectiveEpoch] at hM ⊢
