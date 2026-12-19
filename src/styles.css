@@ -601,6 +601,9 @@ html.session-restoring .landing {
   padding: clamp(1rem, 3vw, 1.75rem) 0;
   box-sizing: border-box;
 }
+#passkey-drive-privacy { display: grid; gap: .4rem; text-align: start; color: var(--text); }
+#passkey-drive-privacy h2 { margin: 0; font-size: 1rem; line-height: 1.5; text-wrap: balance; }
+#passkey-drive-privacy p { margin: 0; font-size: .9rem; color: inherit; }
 .passkey-gate-card p { line-height: 1.6; }
 .passkey-device-choice { display: flex; flex-direction: column; text-align: start; margin-top: 0.25rem; }
 .passkey-remember { display: inline-flex; align-items: center; gap: 0.55rem; align-self: flex-start; min-height: 44px; padding: 0.2rem 0; font-size: 0.85rem; color: var(--text-muted); cursor: pointer; text-align: start; }

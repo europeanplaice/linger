@@ -130,6 +130,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
     onBeginSetup(recovery)
   }
   const progress = phase === 'google' ? t.login.googleConnecting : phase === 'create' ? t.login.passkeyCreating : phase === 'verify' ? t.login.passkeyVerifying : phase === 'restore' ? t.login.googleRestoring : t.login.passkeyWorking
+  const showDrivePrivacy = setup && !recovery && !setupEmail
   const currentStep = !setupEmail ? 0 : phase === 'verify' ? 2 : 1
   const showLocalFolderOption = !restoringSession && !staticPreview && localFolderSupported && !setup && !localGuide && Boolean(onOpenLocalFolder)
   const showStorageTabs = showLocalFolderOption && !options
@@ -352,8 +353,15 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
             )}
             <div className="passkey-gate-actions passkey-gate-navigation">
               {setup ? <>
+                {showDrivePrivacy && (
+                  <div id="passkey-drive-privacy">
+                    <h2>{t.login.passkeyDrivePrivacyTitle}</h2>
+                    <p>{t.login.passkeyDrivePrivacy}</p>
+                    <p>{t.login.passkeyDriveScope}</p>
+                  </div>
+                )}
                 <button className="btn-signin-google passkey-primary" type="button" disabled={staticPreview || busy || (!!setupEmail && verificationFailed) || (!!setupEmail && !token) || (recovery && !!setupEmail && !recoveryConfirmed)}
-                  aria-describedby={setupEmail ? 'passkey-verify-help' : 'passkey-gate-description'}
+                  aria-describedby={setupEmail ? 'passkey-verify-help' : showDrivePrivacy ? 'passkey-gate-description passkey-drive-privacy' : 'passkey-gate-description'}
                   aria-busy={busy}
                   onClick={() => setupEmail ? (onSetup(0, recovery, token), setToken(''), pendingReset.current = true) : connectGoogle()}>
                   {setupEmail ? (recovery ? t.login.passkeyRecoveryCreate : t.login.passkeySetup) : t.login.passkeyConnectGoogle}
