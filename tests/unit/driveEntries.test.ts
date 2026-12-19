@@ -329,8 +329,10 @@ test.describe('driveEntries direct & coordinator API', () => {
     expect(fetchMock.calls).toHaveLength(4)
     expect(fetchMock.calls[0].url).toBe('/api/drive/upload')
     expect(fetchMock.calls[1].url).toContain('/files/' + id)
+    expect(fetchMock.calls[1].init?.cache).toBe('no-store')
     expect(fetchMock.calls[2].url).toContain('uploadType=media')
     expect(fetchMock.calls[2].init?.method).toBe('PATCH')
+    expect(fetchMock.calls[2].init?.cache).toBe('default')
     expect(fetchMock.calls[3].init?.body).toContain('"finish"')
   })
 

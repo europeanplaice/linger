@@ -52,7 +52,9 @@ export async function driveFetch(url: string, init: RequestInit = {}, options: D
       ...init,
       headers,
       credentials: 'omit',
-      cache: 'no-store',
+      // Allow preflight reuse only for direct media updates. Reads must stay fresh.
+      cache: init.method === 'PATCH' && target.pathname.startsWith('/upload/drive/v3/files/')
+        && target.searchParams.get('uploadType') === 'media' ? 'default' : 'no-store',
       redirect: 'error',
       referrerPolicy: 'no-referrer',
       ...(priority ? { priority } : {}),
