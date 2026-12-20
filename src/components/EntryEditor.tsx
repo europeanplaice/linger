@@ -3271,6 +3271,22 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           >»</motion.button>
         </div>
         <div className="editor-actions">
+          {!loading && !loadFailed && (savePhase === 'waiting' || savePhase === 'saving' || savePhase === 'saved' || savePhase === 'local') && (
+            <span
+              className={`editor-header-save-indicator editor-header-save-indicator--${savePhase}${justSaved && (savePhase === 'saved' || savePhase === 'local') ? ' is-just-saved' : ''}`}
+              data-phase={savePhase}
+              aria-hidden="true"
+              title={saveStatusText || undefined}
+            >
+              {savePhase === 'saving' ? (
+                <SpinnerIcon />
+              ) : savePhase === 'waiting' ? (
+                <span className="editor-header-save-dot" />
+              ) : (
+                <Check size={14} strokeWidth={2.5} />
+              )}
+            </span>
+          )}
           {canReturnToSearch && onReturnToSearch && (
             <button className="btn-search-return" type="button" onPointerDown={preventFocusSteal} onClick={onReturnToSearch} aria-label={t.search.returnToResults} title={t.search.returnToResults}>
               <Search className="btn-icon" size={15} aria-hidden="true" />

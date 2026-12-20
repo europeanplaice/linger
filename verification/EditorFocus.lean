@@ -151,4 +151,18 @@ theorem switch_or_dismiss_flushes_when_ready (intent : ControlIntent)
     shouldBlurFlush intent false true = true := by
   cases intent <;> simp_all [shouldBlurFlush, preventFocusSteal]
 
+-- 9. Inline header save indicator while mobile .editor-meta is collapsed.
+def headerSaveIndicatorVisible (st : State) (hasSaveFeedback : Bool) : Bool :=
+  st.focused && (!metaExpanded st) && hasSaveFeedback
+
+theorem save_feedback_always_visible (st : State) :
+    metaExpanded st = true ∨ headerSaveIndicatorVisible st true = true := by
+  cases st with
+  | mk f p => cases f <;> cases p <;> simp [metaExpanded, headerSaveIndicatorVisible]
+
+theorem header_indicator_excludes_meta (st : State) (fb : Bool) :
+    !(metaExpanded st && headerSaveIndicatorVisible st fb) = true := by
+  cases st with
+  | mk f p => cases f <;> cases p <;> cases fb <;> simp [metaExpanded, headerSaveIndicatorVisible]
+
 end EditorFocus

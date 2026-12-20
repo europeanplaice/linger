@@ -5237,6 +5237,9 @@ button.editor-save-status-inner {
   gap: 0.7rem;
   margin-inline-start: auto;
 }
+.editor-header-save-indicator {
+  display: none;
+}
 .editor-status {
   color: var(--text-muted);
   font-size: 0.82rem;
@@ -6924,6 +6927,49 @@ dialog.history-dialog::backdrop {
   .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-meta > :not(.editor-meta-end),
   .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-meta-end > :not(.editor-save-status) {
     display: none;
+  }
+  .editor-actions {
+    position: relative;
+  }
+  .editor-header-save-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.25rem;
+    height: 1.25rem;
+    position: absolute;
+    inset-inline-end: calc(100% + 0.15rem);
+    top: 50%;
+    transform: translateY(-50%);
+    opacity: 0;
+    pointer-events: none;
+    color: var(--accent);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .editor-header-save-indicator {
+      transition: opacity 0.16s ease, transform 0.16s ease;
+    }
+  }
+  .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-header-save-indicator {
+    opacity: 0.85;
+  }
+  .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-header-save-indicator.is-just-saved {
+    opacity: 1;
+    transform: translateY(-50%) scale(1.1);
+  }
+  .editor-header-save-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--unsaved-status);
+  }
+  .editor-header-save-indicator--saving .btn-saving-spinner {
+    width: 12px;
+    height: 12px;
+    margin: 0;
+    border-width: 1.5px;
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+    border-top-color: var(--accent);
   }
   .editor:has(.editor-textarea:focus:not([readonly])) .editor-footer > :not(.editor-notice) {
     display: none;

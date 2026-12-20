@@ -153,4 +153,17 @@ expect_unsat(
     "previous urgent session cannot leak into next calm focus session",
     z.And(p_prev, p_after_blur == False, p_next == u_next, z.Not(u_next), p_next),
 )
+
+# --- Part 5: Header mini save indicator completeness & mutual exclusion ---
+ind_focused, ind_pinned, has_fb = z.Bools("ind_focused ind_pinned has_fb")
+ind_meta_expanded = z.Or(z.Not(ind_focused), ind_pinned)
+ind_header_visible = z.And(ind_focused, z.Not(ind_meta_expanded), has_fb)
+expect_unsat(
+    "save feedback is never hidden in both meta and header indicator",
+    z.And(has_fb, z.Not(ind_meta_expanded), z.Not(ind_header_visible)),
+)
+expect_unsat(
+    "header indicator and expanded meta are never shown simultaneously",
+    z.And(ind_meta_expanded, ind_header_visible),
+)
 print("All Z3 checks passed.")
