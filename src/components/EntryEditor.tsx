@@ -726,8 +726,10 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
 
   // Restore the draft's original file identity, version, and text so that
   // a later save checks for changes since the draft was made.
+  const submittedRef = useRef<Pick<DraftEntry, 'date' | 'content' | 'baseFileId' | 'baseVersion' | 'operationId'> | null>(null)
   const applyDraft = useCallback((draft: DraftEntry) => {
     draftMayExistRef.current = true
+    submittedRef.current = draft
     laggingLocalBaseRef.current = true
     setKeptLocalValue(Boolean(draft.reviewPending && !draft.conflicted))
     setText(draft.content)
@@ -1428,6 +1430,12 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     const currentBaseVersion = baseVersionRef.current
     const currentBaseContent = baseContentRef.current
     const canUseLocalFirstCommit = !demoMode && !localMode && Boolean(draftOwner)
+    const previous = submittedRef.current
+    const operationId = canUseLocalFirstCommit
+      ? (previous?.date === date && previous.content === currentText && previous.baseVersion === currentBaseVersion &&
+          previous.baseFileId === currentFileId && previous.operationId) || crypto.randomUUID()
+      : undefined
+    submittedRef.current = { date, content: currentText, baseVersion: currentBaseVersion, baseFileId: currentFileId, operationId }
     savingContentRef.current = currentText
     savingRef.current = true
     setSaving(true)
@@ -1449,6 +1457,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
           try {
             await putDraft({
               owner: draftOwner,
+              operationId,
               date,
               content: currentText,
               baseFileId: currentFileId,
@@ -1476,6 +1485,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         }
         const saved = await onSaveRef.current(date, currentText, currentBaseVersion, undefined, currentBaseContent, {
           ...options,
+          ...(operationId ? { operationId } : {}),
           keepalive: options?.keepalive ?? canUseLocalFirstCommit,
           baseFileId: currentFileId,
           mergeOnConflict: true,

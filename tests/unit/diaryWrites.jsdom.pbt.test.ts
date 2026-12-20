@@ -29,6 +29,7 @@ const DATE = '2026-06-20'
 const FOLDER_ID = 'folder-123456'
 
 interface RemoteDriveFile {
+  appProperties?: Record<string, string>
   id: string
   version: number
   content: string
@@ -43,6 +44,7 @@ interface FakeCoordState {
 }
 
 interface UploadSession {
+  appProperties?: Record<string, string>
   fileId: string
   folderId: string
   committed: boolean
@@ -66,6 +68,7 @@ function createFakeBackend(options: { directFinish?: boolean; includeFolderInAcq
   let deleteDropNetwork = false
 
   const makeMeta = async (file: RemoteDriveFile) => ({
+    appProperties: file.appProperties,
     id: file.id,
     name: `diary-${DATE}.txt`,
     mimeType: 'text/plain',
@@ -189,7 +192,15 @@ function createFakeBackend(options: { directFinish?: boolean; includeFolderInAcq
       const sections = rawBody.split(`--${boundary}`)
       const metaPart = sections[1]?.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, '') ?? '{}'
       const bodyPart = sections[2]?.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, '') ?? ''
-      const metaObj = JSON.parse(metaPart) as { id?: string; parents?: string[] }
+      const metaObj = JSON.parse(metaPart) as { id?: string; parents?: string[]; appProperties?: Record<string, string> }
+      if (method === 'PATCH' && drive) {
+        drive = { ...drive, appProperties: metaObj.appProperties, version: drive.version + 1, content: bodyPart }
+        if (saveFault === 'dropAfterPut') {
+          saveFault = 'none'
+          throw new TypeError('lost acknowledgement')
+        }
+        return json(await makeMeta(drive))
+      }
       const fileId = metaObj.id!
       const folderId = metaObj.parents?.[0] ?? FOLDER_ID
       if (drive && drive.id === fileId) return new Response(null, { status: 409 })
@@ -197,7 +208,7 @@ function createFakeBackend(options: { directFinish?: boolean; includeFolderInAcq
         saveFault = 'none'
         return new Response('unavailable', { status: 503 })
       }
-      drive = { id: fileId, version: 1, content: bodyPart, folderId }
+      drive = { appProperties: metaObj.appProperties, id: fileId, version: 1, content: bodyPart, folderId }
       if (saveFault === 'dropAfterPut') {
         saveFault = 'none'
         throw new TypeError('network drop after multipart POST')
@@ -245,6 +256,7 @@ function createFakeBackend(options: { directFinish?: boolean; includeFolderInAcq
         } else {
           drive = { id: session.fileId, version: 1, content: bodyText, folderId: session.folderId }
         }
+        drive.appProperties = session.appProperties
         session.committed = true
         if (saveFault === 'dropAfterPut') {
           throw new TypeError('network drop after put')
@@ -255,12 +267,12 @@ function createFakeBackend(options: { directFinish?: boolean; includeFolderInAcq
       const path = new URL(url).pathname
       const parts = path.split('/')
       const maybeId = parts[parts.length - 1] !== 'files' ? parts[parts.length - 1] : undefined
-      const bodyObj = JSON.parse(String(init?.body ?? '{}')) as { id?: string; parents?: string[] }
+      const bodyObj = JSON.parse(String(init?.body ?? '{}')) as { id?: string; parents?: string[]; appProperties?: Record<string, string> }
       const fileId = maybeId ?? bodyObj.id!
       // Faithfully model Google Drive allowing POST into a trashed folder (200 OK).
       const folderId = bodyObj.parents?.[0] ?? drive?.folderId ?? coord.folderId ?? FOLDER_ID
       const sessionUrl = `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=up-${nextUpload++}`
-      uploads.set(sessionUrl, { fileId, folderId, committed: false })
+      uploads.set(sessionUrl, { appProperties: bodyObj.appProperties, fileId, folderId, committed: false })
       return new Response(null, { status: 200, headers: { Location: sessionUrl } })
     }
 
@@ -595,6 +607,26 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
       pbtParams(40),
     )
   }, 45_000)
+
+  it.each([true, false])('fences replay after another device writes (direct=%s)', async directFinish => {
+    const backend = createFakeBackend({ directFinish })
+    vi.stubGlobal('fetch', vi.fn(backend.fetchImpl))
+    const write = (content: string, operationId: string, baseVersion: string | null) =>
+      saveEntry(DATE, { date: DATE, content }, { operationId, baseVersion })
+    const first = crypto.randomUUID()
+    const a = await write('base', first, null)
+    expect((await write('base', first, null)).version).toBe(a.version)
+    const second = crypto.randomUUID()
+    if (directFinish) {
+      backend.setSaveFault('dropAfterPut')
+      await expect(write('A', second, a.version!)).rejects.toThrow()
+    }
+    const b = await write('A', second, a.version!)
+    expect(b.version).toBe('2')
+    await write('B', crypto.randomUUID(), b.version!)
+    await expect(write('A', second, a.version!)).rejects.toMatchObject({ replay: true })
+    expect(backend.getDrive()).toMatchObject({ version: 3, content: 'B' })
+  })
 
   it('uses 1-RTT direct media PATCH and 1-RTT direct multipart POST without stage on directFinish DO, with idempotent retry on drop', async () => {
     await fc.assert(

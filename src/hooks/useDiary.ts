@@ -7,6 +7,7 @@ import { DeletionReviewRequired, getKnownDeletionGeneration, type DeletionReview
 import { prefetchS3EntryStatuses, rememberSavedEntryForS3, retryS3EntrySync } from '../api/s3Settings'
 import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
 import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch, updateCachedMeta } from '../lib/secureCache'
+import { assignDraftOperation } from '../lib/secureDrafts'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
 import { LocalStorageAdapter } from '../lib/storageAdapter'
@@ -51,6 +52,7 @@ interface DiaryScope {
 }
 
 export interface DiarySaveOptions {
+  operationId?: string
   baseFileId?: string | null
   keepalive?: boolean
   mergeOnConflict?: boolean
@@ -113,7 +115,7 @@ export class QueuedDeletionError extends Error {
 import { EntryConflictError } from '../lib/diaryErrors'
 export { EntryConflictError }
 
-type PendingSave = { date: string; content: string; baseFileId: string | null; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number; preserveConflict?: boolean }
+type PendingSave = { operationId: string; date: string; content: string; baseFileId: string | null; baseVersion: string | null; baseContent?: string | null; draftSavedAt?: number; preserveConflict?: boolean }
 
 const SEARCH_REMOTE_FETCH_LIMIT = 30
 const MAX_IN_MEMORY_CONTENT = 16
@@ -861,6 +863,7 @@ export function useDiary(
     // Dispatch the checkpoint at call time, before this operation can wait behind
     // another save for the same date. Later typing checkpoints are therefore
     // ordered after this captured snapshot.
+    const operationId = options?.operationId ?? crypto.randomUUID()
     const checkpointTime = email !== null && !options?.skipDraftCheckpoint ? nextDraftCheckpointTime() : options?.draftSavedAt
     const checkpointDraft = email !== null && !options?.skipDraftCheckpoint && checkpointTime !== undefined
       ? {
@@ -870,6 +873,7 @@ export function useDiary(
           baseFileId,
           baseVersion,
           baseContent: baseContent ?? null,
+          operationId,
           savedAt: checkpointTime,
           recoveryOnly: false,
           ...(options?.preserveConflict ? { conflicted: true } : {}),
@@ -897,7 +901,7 @@ export function useDiary(
         }
         let fileId = baseFileId ?? undefined
         let version = baseVersion
-        const requestOptions = { signal: scope.controller.signal, keepalive: options?.keepalive }
+        const requestOptions = { operationId, signal: scope.controller.signal, keepalive: options?.keepalive }
         let meta: DriveFileMeta
         // Old drafts have no file identity. Confirm their base text before
         // associating them with a current file and using its version.
@@ -911,7 +915,7 @@ export function useDiary(
         try {
           meta = await saveEntry(date, entry, { ...requestOptions, fileId, baseVersion: version, baseContent, force, asyncFinish: true })
         } catch (error) {
-          if (!scope.active || !options?.mergeOnConflict || force || !(error instanceof SaveConflictError)) throw error
+          if (!scope.active || !options?.mergeOnConflict || force || !(error instanceof SaveConflictError) || error.replay) throw error
           const remote = error.remote
           if (!remote?.meta.version || (fileId && fileId !== remote.meta.id)) throw error
           const merged = mergeConflictTexts(content, remote.entry.content, baseContent)
@@ -949,7 +953,7 @@ export function useDiary(
       } catch (e) {
         if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
         if (e instanceof TokenExpiredError) {
-          pendingSaveRef.current = { date, content, baseFileId, baseVersion, baseContent, draftSavedAt: checkpointTime, preserveConflict: options?.preserveConflict }
+          pendingSaveRef.current = { operationId, date, content, baseFileId, baseVersion, baseContent, draftSavedAt: checkpointTime, preserveConflict: options?.preserveConflict }
           setPendingSaveDate(date)
           onExpiredRef.current()
           throw e
@@ -1074,8 +1078,11 @@ export function useDiary(
         // A sibling can revert to our stale cached text. Only the versioned save
         // can confirm the submitted draft before releasing its recovery checkpoint.
         try {
+          const operationId = latestDraft.operationId ?? crypto.randomUUID()
+          if (!latestDraft.operationId && !await assignDraftOperation(latestDraft, operationId)) continue
+          if (!scope.active) return
           await save(draft.date, draft.content, draft.baseVersion, false, draft.baseContent, {
-            baseFileId: draft.baseFileId ?? null, skipDraftCheckpoint: true, draftSavedAt: draft.savedAt, mergeOnConflict: true,
+            baseFileId: draft.baseFileId ?? null, skipDraftCheckpoint: true, operationId, draftSavedAt: draft.savedAt, mergeOnConflict: true,
           })
         } catch (e) {
           if (!scope.active) return
@@ -1250,7 +1257,7 @@ export function useDiary(
     pendingSaveRef.current = null
     setPendingSaveDate(null)
     return save(pending.date, pending.content, pending.baseVersion, false, pending.baseContent, {
-      baseFileId: pending.baseFileId, skipDraftCheckpoint: true, draftSavedAt: pending.draftSavedAt, preserveConflict: pending.preserveConflict,
+      baseFileId: pending.baseFileId, skipDraftCheckpoint: true, operationId: pending.operationId, draftSavedAt: pending.draftSavedAt, preserveConflict: pending.preserveConflict,
     })
   }, [save])
 

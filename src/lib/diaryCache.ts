@@ -16,6 +16,7 @@ export interface CachedEntry {
 
 // A local edit with its original Drive base for conflict detection.
 export interface DraftEntry {
+  operationId?: string
   owner?: string
   date: string
   content: string

@@ -157,9 +157,8 @@ describe('conflictDiff property tests', () => {
           const remote = prefix + [...sharedExtra, ...remoteOnly].join('\n')
 
           const merged = mergeConflictTexts(local, remote, base)
-          const l = localOnly.join('\n')
-          const r = remoteOnly.join('\n')
-          const ambiguous = r.endsWith('\n' + l) || l.endsWith('\n' + r)
+          const ambiguous = remoteOnly.some((_, i) => localOnly.every((v, j) => remoteOnly[i+j] === v)) ||
+            localOnly.some((_, i) => remoteOnly.every((v, j) => localOnly[i+j] === v))
           expect(merged.kind).toBe(ambiguous ? 'combined' : 'auto-append')
           expect(merged.text).toBe(prefix + [...sharedExtra, ...remoteOnly, ...localOnly].join('\n'))
           const replay = reviewConflict(local, merged.text, base, ['remote'])

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { getDraft, putDraft } from '../../src/lib/diaryCache'
 import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
-import { clearSecureDraftConflict, deleteSecureDraft, getAllSecureDrafts, getSecureDraft, markSecureDraftConflicted, putSecureDraft } from '../../src/lib/secureDrafts'
+import { assignDraftOperation, clearSecureDraftConflict, deleteSecureDraft, getAllSecureDrafts, getSecureDraft, markSecureDraftConflicted, putSecureDraft } from '../../src/lib/secureDrafts'
 import { nextDraftCheckpointTime } from '../../src/lib/draftStorage'
 
 afterEach(() => { clearVaultKey(); setActiveAccount(null); vi.restoreAllMocks() })
@@ -95,4 +95,18 @@ describe('secure drafts', () => {
     expect(cleared).toBe(true)
     expect(await getSecureDraft(owner, draft.date)).toEqual(draft)
   })
+})
+
+it('claims an offline draft once and preserves its operation only for the same snapshot', async () => {
+  const owner = crypto.randomUUID() + '@example.com'
+  unlock(owner, crypto.randomUUID())
+  const draft = { owner, date: '2026-06-20', content: 'offline', baseVersion: '1', baseContent: 'base', savedAt: 1 }
+  await putSecureDraft(draft)
+  const operationId = crypto.randomUUID()
+  expect(await assignDraftOperation(draft, operationId)).toBe(true)
+  expect(await assignDraftOperation(draft, crypto.randomUUID())).toBe(false)
+  await putSecureDraft({ ...draft, savedAt: 2 })
+  expect((await getSecureDraft(owner, draft.date))?.operationId).toBe(operationId)
+  await putSecureDraft({ ...draft, content: 'edited', savedAt: 3 })
+  expect((await getSecureDraft(owner, draft.date))?.operationId).toBeUndefined()
 })
