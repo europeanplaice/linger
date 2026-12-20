@@ -6894,9 +6894,17 @@ dialog.history-dialog::backdrop {
     border-color: var(--accent);
   }
   /* Reclaim vertical space while actively typing on mobile. Keep .editor-meta
-     visible in manual-save mode or whenever a save action, visible save status,
-     or offline state needs attention; collapse visually (rather than display: none)
-     so the sr-only aria-live save-status region remains exposed to screen readers. */
+     visible in manual-save mode or whenever latched open by an urgent signal
+     (save action/retry, offline, conflict); collapse visually (rather than
+     display: none) so the sr-only aria-live save-status region stays exposed. */
+  @media (prefers-reduced-motion: no-preference) {
+    .editor-header:has(+ .editor-meta) {
+      transition: padding-bottom 0.16s ease, border-color 0.16s ease;
+    }
+    .editor-meta {
+      transition: opacity 0.14s ease, padding 0.16s ease, min-height 0.16s ease, border-color 0.16s ease;
+    }
+  }
   .editor:not([data-keep-mobile-meta]):has(.editor-textarea:focus:not([readonly])) .editor-header:has(+ .editor-meta) {
     border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
     padding-bottom: 0.35rem;
@@ -6908,6 +6916,7 @@ dialog.history-dialog::backdrop {
     border-bottom: 0;
     height: 0;
     min-height: 0;
+    opacity: 0;
     overflow: hidden;
     padding: 0;
     pointer-events: none;

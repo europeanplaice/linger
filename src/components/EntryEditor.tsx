@@ -24,6 +24,15 @@ import { preserveConflict } from '../lib/conflictBackup'
 import { useConflictBackup } from '../hooks/useConflictBackup'
 import { EASE_LINGER, SKELETON_DELAY_MS, preventFocusSteal, SpinnerIcon, SyncBadgesSlot, SaveActionSlot, SaveStatusSlot } from './EntrySaveStatus'
 import { driveBadgeForFrame, resolveDriveSyncBadgeState } from '../lib/localFirstSave'
+import {
+  INITIAL_EDITOR_FOCUS_STATE,
+  shouldKeepMobileMetaVisible,
+  transitionEditorFocusIn,
+  transitionEditorFocusOut,
+  transitionEditorFocusTick,
+  type EditorFocusSignals,
+  type EditorFocusState,
+} from '../lib/editorFocus'
 import { useEntryBackupStatus } from '../hooks/useEntryBackupStatus'
 import { useSaveProgress } from '../hooks/useSaveProgress'
 import { useEvent, useLatestRef } from '../hooks/useEvent'
@@ -2946,11 +2955,21 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       : isLocallyCommitted ? null
       : autoSave ? null : 'save'
 
-  // Keep the mobile meta row visible while typing in manual-save mode (avoids
-  // vertical layout jumps as the Save button mounts/unmounts) and whenever a
-  // save action, visible status (saving/error/offline/paused/conflict), or
-  // offline indicator needs attention.
-  const keepMobileMetaVisible = !autoSave || saveAction !== null || saveStatusVisible || !isOnline || status === savedStatus
+  // Latch the mobile meta row open monotonically within a single focus session:
+  // routine auto-save status updates never bounce the row height while typing,
+  // while urgent signals (manual-save mode, save action/retry, offline, conflict)
+  // immediately reveal and pin it until the user blurs.
+  const [editorFocusState, setEditorFocusState] = useState<EditorFocusState>(INITIAL_EDITOR_FOCUS_STATE)
+  const urgentMetaSignals: EditorFocusSignals = useMemo(() => ({
+    autoSave,
+    saveAction: saveAction !== null,
+    isOnline,
+    hasConflict,
+  }), [autoSave, saveAction, isOnline, hasConflict])
+  useEffect(() => {
+    setEditorFocusState(prev => transitionEditorFocusTick(prev, urgentMetaSignals))
+  }, [urgentMetaSignals])
+  const keepMobileMetaVisible = shouldKeepMobileMetaVisible(editorFocusState, urgentMetaSignals)
   const driveBadgeReady = !demoMode && !localMode && (!hasPendingLocal || isLocallyCommitted) && !loading && !loadFailed && (baseVersion !== null || isLocallyCommitted)
   const driveBadgeResolvedState = resolveDriveSyncBadgeState({
     localCommitted: isLocallyCommitted,
@@ -3322,7 +3341,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                     transition={{ duration: 0.1 }}
                   >
                     {isDirty && !loading && !saving && !autoSave && !editorLockUnavailable && (
-                      <button type="button" className="more-menu-item more-menu-discard" onClick={() => { setShowMoreMenu(false); handleDiscardClick() }}>
+                      <button type="button" className="more-menu-item more-menu-discard" onPointerDown={preventFocusSteal} onClick={() => { setShowMoreMenu(false); handleDiscardClick() }}>
                         <DiscardIcon />
                         {t.common.discard}
                       </button>
@@ -3873,8 +3892,13 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                     setText(value)
                   }
                 }}
+                onFocus={e => {
+                  if (e.currentTarget.readOnly) return
+                  setEditorFocusState(transitionEditorFocusIn(urgentMetaSignals))
+                }}
                 onBlur={e => {
                   if (e.relatedTarget instanceof HTMLElement && e.relatedTarget.classList.contains('editor-save-retry')) return
+                  setEditorFocusState(transitionEditorFocusOut())
                   flushPendingAutoSave()
                   if (!autoSave && isDirty && !hasConflict && !editorLockUnavailable && draftOwner && !isComposingRef.current) {
                     if (draftWrite?.date === date && draftWrite.content === text && draftWrite.state === 'saved' && !draftWriteFailed) {
