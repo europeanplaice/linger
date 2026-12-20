@@ -274,9 +274,10 @@ test.describe('driveEntries direct & coordinator API', () => {
   const prepare = (url = uploadUrl) => jsonResponse({}, 200, { Location: url })
   const update = { fileId: id, baseVersion: '3' }
   const entry = { date: day, content: '日記' }
+  const idBatch = () => jsonResponse({ ids: [id, 'spare-id-1', 'spare-id-2'] })
 
   test('creates with a pre-generated ID via 1-RTT direct multipart POST when directFinish is enabled', async () => {
-    fetchMock.mock(await lease(), jsonResponse({ files: [] }), folderMeta(), jsonResponse({ ids: [id] }), jsonResponse(current), ok())
+    fetchMock.mock(idBatch(), await lease(), jsonResponse({ files: [] }), folderMeta(), jsonResponse(current), ok())
     expect(await saveEntry(day, entry)).toEqual(current)
     const calls = fetchMock.calls
     expect(calls[4].url).toContain('uploadType=multipart')
@@ -291,7 +292,7 @@ test.describe('driveEntries direct & coordinator API', () => {
   })
 
   test('creates with a pre-generated ID and stages ciphertext before sending text directly on legacy DO', async () => {
-    fetchMock.mock(legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
+    fetchMock.mock(idBatch(), legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), prepare(), ok(), jsonResponse(current), ok())
     expect(await saveEntry(day, entry)).toEqual(current)
     const calls = fetchMock.calls
     expect(JSON.parse(String(calls[5].init?.body))).toMatchObject({ id, parents: [FOLDER_ID], name: current.name })
@@ -349,6 +350,7 @@ test.describe('driveEntries direct & coordinator API', () => {
   test('recovers from a trashed folder on create instead of creating inside Trash', async () => {
     const trashedFolder = 'trashed-folder-1'
     fetchMock.mock(
+      idBatch(),
       await lease({ folder: await sealedFolder(trashedFolder) }),
       jsonResponse({ files: [] }),
       folderMeta(trashedFolder, true),
@@ -362,7 +364,6 @@ test.describe('driveEntries direct & coordinator API', () => {
       await lease({ folder: await sealedFolder(FOLDER_ID) }),
       folderMeta(FOLDER_ID, false),
       jsonResponse({ files: [] }),
-      jsonResponse({ ids: [id] }),
       jsonResponse(current),
       ok(),
     )
@@ -442,20 +443,20 @@ test.describe('driveEntries direct & coordinator API', () => {
   })
 
   test('rejects an unexpected session origin and relinquishes the lease', async () => {
-    fetchMock.mock(legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare('https://example.org/upload/drive/v3/files?upload_id=x'), ok())
+    fetchMock.mock(idBatch(), legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), prepare('https://example.org/upload/drive/v3/files?upload_id=x'), ok())
     await expect(saveEntry(day, entry)).rejects.toMatchObject({ status: 502 })
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT')).toBe(false)
     expect(fetchMock.calls.at(-1)?.init?.body).toContain('release')
   })
 
   test('confirms ambiguous upload results directly with Drive', async () => {
-    fetchMock.mock(legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), ok(), textResponse('lost', 503), jsonResponse(current), ok())
+    fetchMock.mock(idBatch(), legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), prepare(), ok(), textResponse('lost', 503), jsonResponse(current), ok())
     await expect(saveEntry(day, entry)).resolves.toEqual(current)
     expect(new Headers(fetchMock.calls[8].init?.headers).get('Content-Range')).toBe('bytes */6')
   })
 
   test.each([true, false])('keeps only small PUTs alive (%s)', async small => {
-    fetchMock.mock(legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), ok(), jsonResponse(current), ok())
+    fetchMock.mock(idBatch(), legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), prepare(), ok(), jsonResponse(current), ok())
     await saveEntry(day, { date: day, content: small ? 'small' : 'x'.repeat(65_000) })
     expect(fetchMock.calls[7].init?.keepalive).toBe(false)
     fetchMock.reset()
@@ -559,7 +560,7 @@ test.describe('driveEntries direct & coordinator API', () => {
   })
 
   test('does not send text when staging is fenced by another writer', async () => {
-    fetchMock.mock(legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), jsonResponse({ ids: [id] }), prepare(), jsonResponse({ status: 'stale' }, 409), ok())
+    fetchMock.mock(idBatch(), legacyLease(), jsonResponse({ folderId: FOLDER_ID }), folderMeta(), jsonResponse({ files: [] }), prepare(), jsonResponse({ status: 'stale' }, 409), ok())
     await expect(saveEntry(day, entry)).rejects.toMatchObject({ status: 409 })
     expect(fetchMock.calls.some(c => c.init?.method === 'PUT')).toBe(false)
   })

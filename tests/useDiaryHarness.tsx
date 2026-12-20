@@ -21,6 +21,7 @@ type QueuedResponse = { status: number; body: unknown; delayMs?: number }
 
 const fetchCalls: FetchCall[] = []
 const queue: QueuedResponse[] = []
+const issuedIds = new WeakSet<QueuedResponse>()
 const contentById = new Map<string, string>()
 const pendingReads = new Map<string, Promise<void>>()
 let writing: QueuedResponse | undefined
@@ -60,13 +61,20 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     if (command.action === 'finish' || command.action === 'release') writing = undefined
     return Response.json({ status: 'ok', lease: crypto.randomUUID() })
   }
+  if (parsedUrl.origin === 'https://www.googleapis.com' && parsedUrl.pathname === '/drive/v3/files/generateIds') {
+    // Prefetch can precede acquire. Only acquire consumes the queued save response.
+    const response = writing ?? queue[0]
+    const id = (response?.body as { id?: string } | undefined)?.id
+    if (!id || issuedIds.has(response)) return Response.json({ ids: [] })
+    issuedIds.add(response)
+    return Response.json({ ids: [id] })
+  }
   if (writing && parsedUrl.origin === 'https://www.googleapis.com') {
     const meta = writing.body as { id: string; conflict?: LoadedDiaryEntry; version: string }
     if (parsedUrl.pathname.startsWith('/upload/drive/')) {
       if (init?.method === 'PUT') return Response.json(meta)
       return new Response(null, { headers: { Location: mockUploadUrl('session') } })
     }
-    if (parsedUrl.pathname.endsWith('/generateIds')) return Response.json({ ids: [meta.id] })
     if (!parsedUrl.searchParams.has('alt') && !parsedUrl.pathname.endsWith('/folder-1')) {
       const list = parsedUrl.pathname.endsWith('/files')
       if (meta.conflict) {

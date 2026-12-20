@@ -126,6 +126,7 @@ export interface SaveEntryOptions {
   signal?: AbortSignal
   keepalive?: boolean
   asyncFinish?: boolean
+  beforeAcquire?: () => Promise<void>
 }
 
 function shouldRetry(status: number): boolean {
