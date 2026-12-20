@@ -133,31 +133,54 @@ describe('Google ID token verification with real RSA signatures', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('does not poison cached JWKS when a force-refresh fails and enforces the 60s cooldown', async () => {
+  it('does not poison cached JWKS when a force-refresh fails and enforces the bounded 60s refresh budget', async () => {
     await expect(verifyGoogleIdToken(await token(), clientId)).resolves.toMatchObject({ sub: 'account-a' })
-    fetchMock.mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
-    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-1' }), clientId)).rejects.toThrow('JWKS fetch failed')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    fetchMock.mockResolvedValue(new Response('unavailable', { status: 503 }))
+    for (let i = 1; i <= 4; i++) {
+      await expect(verifyGoogleIdToken(await token({}, { kid: `missing-${i}` }), clientId)).rejects.toThrow('JWKS fetch failed')
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(5)
 
     await expect(verifyGoogleIdToken(await token(), clientId)).resolves.toMatchObject({ sub: 'account-a' })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
 
-    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-2' }), clientId)).rejects.toThrow('key not found')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    // Budget exhausted: returns a transient cooldown error instead of hammering Google or returning 401.
+    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-5' }), clientId)).rejects.toMatchObject({
+      message: 'Google JWKS force refresh cooldown active',
+      transient: true,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(5)
   })
 
-  it('refreshes cached keys for a newly rotated kid', async () => {
+  it('refreshes cached keys for a newly rotated kid even after a single bogus kid', async () => {
     await verifyGoogleIdToken(await token(), clientId)
+    await expect(verifyGoogleIdToken(await token({}, { kid: 'bogus-kid' }), clientId)).rejects.toThrow('key not found')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
+    // Repeating the same bogus kid hits the per-kid negative cache without fetching.
+    await expect(verifyGoogleIdToken(await token({}, { kid: 'bogus-kid' }), clientId)).rejects.toThrow('key not found')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+
     fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({ keys: [{ ...publicJwk, kid: 'key-2' }] })))
     await expect(verifyGoogleIdToken(await token({}, { kid: 'key-2' }), clientId)).resolves.toMatchObject({ sub: 'account-a' })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
-  it('rejects a kid absent even after refreshing keys and honors the 60s cooldown', async () => {
+  it('negatively caches an absent kid and bounds distinct unknown-kid refreshes per 60s window', async () => {
+    for (let i = 1; i <= 4; i++) {
+      await expect(verifyGoogleIdToken(await token({}, { kid: `missing-${i}` }), clientId)).rejects.toThrow('key not found')
+    }
+    // 1 initial fetch + 4 force refreshes (all allowed within window budget)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    // Repeating an already-absent kid returns key not found without fetching
     await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-1' }), clientId)).rejects.toThrow('key not found')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-2' }), clientId)).rejects.toThrow('key not found')
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    // A 5th distinct unknown kid hits the transient cooldown error
+    await expect(verifyGoogleIdToken(await token({}, { kid: 'missing-5' }), clientId)).rejects.toMatchObject({
+      message: 'Google JWKS force refresh cooldown active',
+      transient: true,
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(5)
   })
 
   it('fails closed when the key endpoint is unavailable', async () => {

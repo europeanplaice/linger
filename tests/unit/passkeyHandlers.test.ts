@@ -566,6 +566,30 @@ describe('passkey handlers', () => {
     db.close()
   })
 
+  it('rejects an add-passkey challenge issued to a different session for the same user', async () => {
+    const { env, db, headers, userId, sessionId } = await createPasskeyTestEnv()
+    try {
+      await grant(db, sessionId, 'add')
+      const options = await addOptions(request('/auth/passkey/add/options', {}, headers), env)
+      const data = await options.json() as { prfSalt: string }
+      const otherSessionId = 'other-session-same-user'
+      await createPasskeySession(otherSessionId, userId, env)
+      const otherHeaders = {
+        ...headers,
+        Cookie: `linger_session=${otherSessionId}; ${challengeCookie(options)}`,
+      }
+      const result = await addVerify(request('/auth/passkey/add/verify', {
+        response: registrationResponse,
+        assertion: { ...assertionResponse, response: { ...assertionResponse.response, userHandle: base64url(userId) } },
+        wrappedMasterKey, prfSalt: data.prfSalt,
+      }, otherHeaders), env)
+      expect(result.status).toBe(400)
+      expect(db.prepare('SELECT COUNT(*) AS count FROM passkey_credentials').get()).toEqual({ count: 0 })
+    } finally {
+      db.close()
+    }
+  })
+
   it('lists credentials and deletes another credential while protecting current and final credentials', async () => {
     const { env, db, headers, userId, sessionId, key } = await createPasskeyTestEnv()
     const otherCredentialId = 'other-credential-id'
@@ -878,6 +902,93 @@ describe('passkey handlers', () => {
       const refreshRow = db.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').get(userId) as { envelope: string }
       expect(refreshRow.envelope).toBe(rotatedEnvelope)
       await expect(openVaultValue(legacyKey, userId, 'google-refresh-token', refreshRow.envelope)).resolves.toEqual({ token: 'rotated' })
+    } finally {
+      db.close()
+    }
+  })
+
+  it('does not partially update google_refresh_vault when passkey_users revision changes before batch commit', async () => {
+    const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
+    const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+    try {
+      db.prepare('UPDATE passkey_users SET key_domain_version = 1 WHERE id = ?').run(userId)
+      const originalEnvelope = await sealVaultValue(legacyKey, userId, 'google-refresh-token', { token: 'original' })
+      db.prepare('INSERT INTO google_refresh_vault (user_id, envelope, updated_at) VALUES (?, ?, ?)').run(userId, originalEnvelope, Date.now())
+
+      const originalPrepare = env.AUTH_DB!.prepare.bind(env.AUTH_DB)
+      let bumped = false
+      env.AUTH_DB = {
+        ...env.AUTH_DB,
+        prepare(sql: string) {
+          const statement = originalPrepare(sql)
+          if (!bumped && sql.includes('SELECT envelope FROM google_refresh_vault')) {
+            const mutable = statement as unknown as { first: (...args: unknown[]) => Promise<unknown> }
+            const readRow = mutable.first.bind(mutable)
+            mutable.first = async (...args: unknown[]) => {
+              const row = await readRow(...args)
+              bumped = true
+              db.prepare('UPDATE passkey_users SET revision = revision + 1 WHERE id = ?').run(userId)
+              return row
+            }
+          }
+          return statement
+        },
+      } as typeof env.AUTH_DB
+
+      const serverHeaders = { ...headers, 'X-Linger-Vault-Key': serverKey }
+      const migrated = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, serverHeaders), env)
+      expect(bumped).toBe(true)
+      expect(migrated.status).toBe(409)
+
+      const refreshRow = db.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').get(userId) as { envelope: string }
+      expect(refreshRow.envelope).toBe(originalEnvelope)
+      const userRow = db.prepare('SELECT key_domain_version FROM passkey_users WHERE id = ?').get(userId) as { key_domain_version: number }
+      expect(userRow.key_domain_version).toBe(1)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('does not commit vault key migration if the session is revoked before batch commit', async () => {
+    const { env, db, headers, userId, sessionId, key: legacyKey } = await createPasskeyTestEnv()
+    const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+    try {
+      db.prepare('UPDATE passkey_users SET key_domain_version = 1 WHERE id = ?').run(userId)
+      const originalEnvelope = await sealVaultValue(legacyKey, userId, 'google-refresh-token', { token: 'original' })
+      db.prepare('INSERT INTO google_refresh_vault (user_id, envelope, updated_at) VALUES (?, ?, ?)').run(userId, originalEnvelope, Date.now())
+
+      const originalPrepare = env.AUTH_DB!.prepare.bind(env.AUTH_DB)
+      const storageId = await sessionStorageId(sessionId)
+      let revoked = false
+      env.AUTH_DB = {
+        ...env.AUTH_DB,
+        prepare(sql: string) {
+          const statement = originalPrepare(sql)
+          if (!revoked && sql.includes('SELECT envelope FROM google_refresh_vault')) {
+            const mutable = statement as unknown as { first: (...args: unknown[]) => Promise<unknown> }
+            const readRow = mutable.first.bind(mutable)
+            mutable.first = async (...args: unknown[]) => {
+              const row = await readRow(...args)
+              revoked = true
+              db.prepare('UPDATE auth_sessions SET revoked = 1, user_id = NULL WHERE id = ?').run(storageId)
+              return row
+            }
+          }
+          return statement
+        },
+      } as typeof env.AUTH_DB
+
+      const serverHeaders = { ...headers, 'X-Linger-Vault-Key': serverKey }
+      const migrated = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, serverHeaders), env)
+      expect(revoked).toBe(true)
+      expect(migrated.status).toBe(401)
+
+      const refreshRow = db.prepare('SELECT envelope FROM google_refresh_vault WHERE user_id = ?').get(userId) as { envelope: string }
+      expect(refreshRow.envelope).toBe(originalEnvelope)
+      const userRow = db.prepare('SELECT key_domain_version FROM passkey_users WHERE id = ?').get(userId) as { key_domain_version: number }
+      expect(userRow.key_domain_version).toBe(1)
     } finally {
       db.close()
     }

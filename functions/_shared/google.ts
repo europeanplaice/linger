@@ -2,7 +2,9 @@ const GOOGLE_ISSUER = 'https://accounts.google.com'
 const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs'
 const JWKS_CACHE_TTL_SEC = 3600
 const JWKS_FORCE_REFRESH_COOLDOWN_MS = 60_000
+const JWKS_MAX_FORCE_REFRESHES_PER_WINDOW = 4
 const JWKS_COOLDOWN_KEY = 'https://jwks-cooldown.internal/google-id-token'
+const JWKS_MISSING_KID_PREFIX = 'https://jwks-missing-kid.internal/google-id-token/'
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000
 const ACCESS_TOKEN_CACHE_NAME = 'google-access-token-info'
 const ACCESS_TOKEN_CACHE_TTL_SEC = 30
@@ -126,20 +128,50 @@ function decodeJson<T>(input: string): T {
   return JSON.parse(new TextDecoder().decode(base64UrlToBytes(input))) as T
 }
 
+async function kidCacheKey(kid: string): Promise<Request> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(kid))
+  const hex = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+  return new Request(`${JWKS_MISSING_KID_PREFIX}${hex}`)
+}
+
+async function isKidNegativelyCached(cache: Cache, kid: string): Promise<boolean> {
+  try {
+    return Boolean(await cache.match(await kidCacheKey(kid)))
+  } catch {
+    return false
+  }
+}
+
+async function markKidMissing(cache: Cache, kid: string): Promise<void> {
+  try {
+    await cache.put(
+      await kidCacheKey(kid),
+      new Response('1', { headers: { 'Cache-Control': `public, max-age=${JWKS_FORCE_REFRESH_COOLDOWN_MS / 1000}` } }),
+    )
+  } catch { /* Ignore negative cache write failure. */ }
+}
+
 async function shouldAllowForceRefresh(cache: Cache): Promise<boolean> {
+  const now = Date.now()
+  let count = 0
+  let windowStart = now
   try {
     const cached = await cache.match(new Request(JWKS_COOLDOWN_KEY))
     if (cached) {
-      const data = await cached.json() as { forceRefreshedAt?: unknown } | null
-      if (typeof data?.forceRefreshedAt === 'number' && Date.now() - data.forceRefreshedAt < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
-        return false
+      const data = await cached.json() as { forceRefreshedAt?: unknown; count?: unknown } | null
+      if (typeof data?.forceRefreshedAt === 'number' && now - data.forceRefreshedAt < JWKS_FORCE_REFRESH_COOLDOWN_MS) {
+        windowStart = data.forceRefreshedAt
+        count = typeof data.count === 'number' && Number.isFinite(data.count) && data.count > 0 ? data.count : 1
+        if (count >= JWKS_MAX_FORCE_REFRESHES_PER_WINDOW) {
+          return false
+        }
       }
     }
   } catch { /* Proceed if cooldown cache read fails. */ }
   try {
     await cache.put(
       new Request(JWKS_COOLDOWN_KEY),
-      new Response(JSON.stringify({ forceRefreshedAt: Date.now() }), {
+      new Response(JSON.stringify({ forceRefreshedAt: windowStart, count: count + 1 }), {
         headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' },
       }),
     )
@@ -147,7 +179,7 @@ async function shouldAllowForceRefresh(cache: Cache): Promise<boolean> {
   return true
 }
 
-async function fetchJwks(forceRefresh = false): Promise<GoogleJwk[]> {
+async function fetchJwks(forceRefresh = false, missingKid?: string): Promise<GoogleJwk[]> {
   try {
     const request = new Request(GOOGLE_JWKS_URL)
     const cache = await caches.open('google-id-token-jwks')
@@ -157,8 +189,13 @@ async function fetchJwks(forceRefresh = false): Promise<GoogleJwk[]> {
         const cachedJson = await cached.json().catch(() => null) as { keys?: unknown } | null
         if (Array.isArray(cachedJson?.keys)) return cachedJson.keys as GoogleJwk[]
       }
-    } else if (!await shouldAllowForceRefresh(cache)) {
-      throw new GoogleIdTokenValidationError('Google JWKS force refresh cooldown active', false)
+    } else {
+      if (missingKid && await isKidNegativelyCached(cache, missingKid)) {
+        return []
+      }
+      if (!await shouldAllowForceRefresh(cache)) {
+        throw new GoogleIdTokenValidationError('Google JWKS force refresh cooldown active', true)
+      }
     }
 
     const response = await fetch(GOOGLE_JWKS_URL, { signal: AbortSignal.timeout(GOOGLE_FETCH_TIMEOUT_MS) })
@@ -173,6 +210,9 @@ async function fetchJwks(forceRefresh = false): Promise<GoogleJwk[]> {
         headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${JWKS_CACHE_TTL_SEC}` },
       }))
     } catch { /* A cache write failure must not reject a verified identity token. */ }
+    if (forceRefresh && missingKid && !keys.some(k => k.kid === missingKid)) {
+      await markKidMissing(cache, missingKid)
+    }
     return keys
   } catch (error) {
     if (error instanceof GoogleIdTokenValidationError) throw error
@@ -200,7 +240,7 @@ export async function verifyGoogleIdToken(token: string, clientId: string, expec
   let jwk = keys.find(key => key.kid === header.kid)
   if (!jwk) {
     try {
-      keys = await fetchJwks(true)
+      keys = await fetchJwks(true, header.kid)
       jwk = keys.find(key => key.kid === header.kid)
     } catch (error) {
       if (error instanceof GoogleIdTokenValidationError && error.transient) throw error

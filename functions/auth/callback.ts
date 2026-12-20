@@ -1,6 +1,6 @@
 import type { Env } from '../_shared/session'
 import { clearOAuthStateCookie, clearOAuthPkceCookie, clearPendingRefreshCookie, makePendingRefreshCookie, parseOAuthStateCookie, parseOAuthPkceCookie, sealPendingRefreshToken, jsonResponse } from '../_shared/session'
-import { authorizePasskeyRecovery, consumeOAuthState } from '../_shared/authStore'
+import { ACTIVE_SESSION, authorizePasskeyRecovery, consumeOAuthState } from '../_shared/authStore'
 import { verifyGoogleIdToken } from '../_shared/google'
 
 function base64url(bytes: Uint8Array): string {
@@ -130,7 +130,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     return consumedStateError({ error: 'Passkey session required' }, 401, secure, cookieState)
   }
   if (!stateRecord.setup) {
-    const active = await env.AUTH_DB!.prepare('SELECT user_id FROM auth_sessions WHERE id = ? AND user_id = ? AND revoked = 0 AND expires_at > ?')
+    const active = await env.AUTH_DB!.prepare(`SELECT s.user_id FROM auth_sessions s WHERE s.id = ? AND s.user_id = ? AND ${ACTIVE_SESSION}`)
       .bind(stateRecord.sessionHandle, stateRecord.userId, Date.now()).first()
     if (!active) return consumedStateError({ error: 'Passkey session expired' }, 401, secure, cookieState)
   }

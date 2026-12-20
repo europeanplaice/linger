@@ -10,7 +10,7 @@ import {
 } from '@simplewebauthn/server'
 import type { Env } from './session'
 import { makeSessionCookie, parseSessionId, SESSION_TTL, jsonResponse } from './session'
-import { checkAuthRateLimit, createPasskeySession, DEVICE_UNLOCK_CONFIRMATION_MS, getPasskeySessionInfo, getPasskeySessionUserId, sessionStorageId } from './authStore'
+import { ACTIVE_SESSION, checkAuthRateLimit, createPasskeySession, DEVICE_UNLOCK_CONFIRMATION_MS, getPasskeySessionInfo, getPasskeySessionUserId, sessionStorageId } from './authStore'
 import { openVaultValue, sealVaultValue, validVaultKey } from './vaultCrypto'
 import { isDeviceUnlockDuration } from './deviceUnlock'
 
@@ -523,7 +523,8 @@ export async function addOptions(request: Request, env: Env): Promise<Response> 
       rpID, userVerification: 'required', allowCredentials: [],
       extensions: { prf: { eval: { first: fromBase64url(PASSKEY_PRF_INPUT) } } },
     })
-    const cookie = await beginChallenge(env, 'add', userId, prfSalt, options.challenge, wrapOptions.challenge)
+    const cookie = await beginChallenge(env, 'add', userId, prfSalt, options.challenge, wrapOptions.challenge,
+      { sessionId: await sessionStorageId(sessionId!), days: 1 })
     return withChallengeCookie(jsonResponse({ options, wrapOptions, userId, prfInput: PASSKEY_PRF_INPUT, prfSalt }), cookie, env)
   } catch { return jsonResponse({ error: 'Passkey setup failed' }, 500) }
 }
@@ -545,7 +546,11 @@ export async function addVerify(
   if (!body || !validWebAuthnResponse(body.response) || !validWebAuthnResponse(body.assertion) ||
     !validWrappedKey(body.wrappedMasterKey) || !validHkdfSalt(body.prfSalt)) return withClearedChallengeCookie(jsonResponse({ error: 'Invalid passkey response' }, 400), env)
   const challenge = await consumeChallenge(request, env, 'add')
-  if (!challenge?.user_id || challenge.user_id !== userId || !challenge.prf_salt || challenge.prf_salt !== body.prfSalt) return withClearedChallengeCookie(jsonResponse({ error: 'Challenge expired' }, 400), env)
+  const sessionHandle = await sessionStorageId(browserSessionId!)
+  if (!challenge?.user_id || challenge.user_id !== userId || !challenge.prf_salt || challenge.prf_salt !== body.prfSalt ||
+    challenge.device_unlock_session_id !== sessionHandle) {
+    return withClearedChallengeCookie(jsonResponse({ error: 'Challenge expired' }, 400), env)
+  }
   try {
     const { origin, rpID } = relyingParty(request, env)
     const result = await verifyRegistrationResponse({
@@ -828,15 +833,16 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
     return jsonResponse({ ok: true, migrated: false })
   }
 
+  const sessionHandle = await sessionStorageId(sessionId!)
+  const now = Date.now()
+  const sessionGuard = `EXISTS (SELECT 1 FROM auth_sessions s WHERE s.id = ? AND s.user_id = ? AND ${ACTIVE_SESSION})`
+  const userVersionGuard = 'EXISTS (SELECT 1 FROM passkey_users u WHERE u.id = ? AND u.revision = ? AND u.key_domain_version = ?)'
+  const guardArgs = [sessionHandle, session.userId, now, session.userId, userRow.revision, userRow.key_domain_version]
+
   const statements: D1PreparedStatement[] = []
   const newAccountEnvelope = profileSealedWithLegacy
     ? await sealVaultValue(serverKey, session.userId, 'account-metadata', profile)
     : userRow.account_envelope
-  statements.push(
-    env.AUTH_DB.prepare(
-      'UPDATE passkey_users SET account_envelope = ?, revision = revision + 1, key_domain_version = 2 WHERE id = ? AND revision = ? AND key_domain_version = ?',
-    ).bind(newAccountEnvelope, session.userId, userRow.revision, userRow.key_domain_version),
-  )
 
   const refreshRow = await env.AUTH_DB.prepare(
     'SELECT envelope FROM google_refresh_vault WHERE user_id = ?',
@@ -845,12 +851,11 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
     try {
       const refreshValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, 'google-refresh-token', refreshRow.envelope)
       const newRefreshEnvelope = await sealVaultValue(serverKey, session.userId, 'google-refresh-token', refreshValue)
-      // Envelope-guarded so a token rotated between the read above and this
-      // batch (see the CAS in auth/refresh) is never overwritten with the
-      // stale resealed value; a 0-row match here is a successful no-op.
+      // Guarded by envelope, passkey_users revision/version, and live session
+      // so neither a rotated token nor a conflicting/revoked migration commits.
       statements.push(
-        env.AUTH_DB.prepare('UPDATE google_refresh_vault SET envelope = ? WHERE user_id = ? AND envelope = ?')
-          .bind(newRefreshEnvelope, session.userId, refreshRow.envelope),
+        env.AUTH_DB.prepare(`UPDATE google_refresh_vault SET envelope = ? WHERE user_id = ? AND envelope = ? AND ${sessionGuard} AND ${userVersionGuard}`)
+          .bind(newRefreshEnvelope, session.userId, refreshRow.envelope, ...guardArgs),
       )
     } catch {
       try {
@@ -859,11 +864,9 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
       } catch {
         // Unreadable under either key: drop the row so re-consent can
         // replace it instead of blocking migration (and login) forever.
-        // Guarded by the envelope that was read so a token rotated in the
-        // meantime is not deleted out from under the new value.
         statements.push(
-          env.AUTH_DB.prepare('DELETE FROM google_refresh_vault WHERE user_id = ? AND envelope = ?')
-            .bind(session.userId, refreshRow.envelope),
+          env.AUTH_DB.prepare(`DELETE FROM google_refresh_vault WHERE user_id = ? AND envelope = ? AND ${sessionGuard} AND ${userVersionGuard}`)
+            .bind(session.userId, refreshRow.envelope, ...guardArgs),
         )
       }
     }
@@ -878,8 +881,8 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
       const nameValue = await openVaultValue<unknown>(legacyVaultKey, session.userId, purpose, cred.name_envelope)
       const newNameEnvelope = await sealVaultValue(serverKey, session.userId, purpose, nameValue)
       statements.push(
-        env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = ? WHERE credential_id = ? AND user_id = ? AND name_envelope = ?')
-          .bind(newNameEnvelope, cred.credential_id, session.userId, cred.name_envelope),
+        env.AUTH_DB.prepare(`UPDATE passkey_credentials SET name_envelope = ? WHERE credential_id = ? AND user_id = ? AND name_envelope = ? AND ${sessionGuard} AND ${userVersionGuard}`)
+          .bind(newNameEnvelope, cred.credential_id, session.userId, cred.name_envelope, ...guardArgs),
       )
     } catch {
       try {
@@ -889,15 +892,27 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
         // A damaged label must not block migration; credential listing
         // already tolerates a missing name.
         statements.push(
-          env.AUTH_DB.prepare('UPDATE passkey_credentials SET name_envelope = NULL WHERE credential_id = ? AND user_id = ? AND name_envelope = ?')
-            .bind(cred.credential_id, session.userId, cred.name_envelope),
+          env.AUTH_DB.prepare(`UPDATE passkey_credentials SET name_envelope = NULL WHERE credential_id = ? AND user_id = ? AND name_envelope = ? AND ${sessionGuard} AND ${userVersionGuard}`)
+            .bind(cred.credential_id, session.userId, cred.name_envelope, ...guardArgs),
         )
       }
     }
   }
 
+  // Commit passkey_users last so all secondary statements observe the pre-migration
+  // revision/key_domain_version inside the single D1 transaction.
+  statements.push(
+    env.AUTH_DB.prepare(
+      `UPDATE passkey_users SET account_envelope = ?, revision = revision + 1, key_domain_version = 2 WHERE id = ? AND revision = ? AND key_domain_version = ? AND ${sessionGuard}`,
+    ).bind(newAccountEnvelope, session.userId, userRow.revision, userRow.key_domain_version, sessionHandle, session.userId, now),
+  )
+
   const results = await env.AUTH_DB.batch(statements)
-  if (!results[0]?.success || results[0].meta.changes !== 1) {
+  const userResult = results.at(-1)
+  if (!userResult?.success || userResult.meta.changes !== 1) {
+    if (!await getPasskeySessionInfo(sessionId!, env)) {
+      return jsonResponse({ error: 'Unauthorized' }, 401)
+    }
     // A concurrent login may have completed the migration first; if the
     // server key now opens the profile, this attempt is already satisfied.
     const current = await env.AUTH_DB.prepare(

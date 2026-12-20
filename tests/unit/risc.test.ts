@@ -73,7 +73,8 @@ const FAKE_JWKS = { keys: [{ kty: 'RSA', kid: 'key-1', n: 'fake-n', e: 'AQAB' }]
 
 function makeMockCache(cachedResponse: Response | null = null) {
   return {
-    match: vi.fn().mockResolvedValue(cachedResponse),
+    match: vi.fn().mockImplementation((req: Request) =>
+      Promise.resolve(req.url === 'https://accounts.google.com/o/oauth2/risc/jwks' ? cachedResponse : null)),
     put: vi.fn().mockResolvedValue(undefined),
   }
 }
@@ -370,7 +371,7 @@ describe('onRequestPost (RISC webhook)', () => {
     expect(cache.put.mock.calls.some(([req]) => (req as Request).url === 'https://accounts.google.com/o/oauth2/risc/jwks')).toBe(true)
   })
 
-  it('rate-limits JWKS force refreshes within the 60s cooldown window', async () => {
+  it('negatively caches repeated unknown kids and rate-limits force refreshes within the 60s window', async () => {
     mockCrypto(true)
     const entries = new Map<string, Response>()
     const cacheKey = (req: Request) => req.url.split('#')[0]
@@ -395,16 +396,27 @@ describe('onRequestPost (RISC webhook)', () => {
     vi.stubGlobal('fetch', fetchSpy)
 
     const jwt1 = makeJwt({ alg: 'RS256', kid: 'unknown-1', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
-    const jwt2 = makeJwt({ alg: 'RS256', kid: 'unknown-2', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
-
     expect((await postRisc(jwt1, makeEnv())).status).toBe(400)
-    const cooledDown = await postRisc(jwt2, makeEnv())
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    // Same unknown kid hits per-kid negative cache without another fetch or consuming budget.
+    expect((await postRisc(jwt1, makeEnv())).status).toBe(400)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+
+    for (let i = 2; i <= 4; i++) {
+      const jwt = makeJwt({ alg: 'RS256', kid: `unknown-${i}`, typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
+      expect((await postRisc(jwt, makeEnv())).status).toBe(400)
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
+
+    const jwt5 = makeJwt({ alg: 'RS256', kid: 'unknown-5', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
+    const cooledDown = await postRisc(jwt5, makeEnv())
     expect(cooledDown.status).toBe(503)
     expect(cooledDown.headers.get('Retry-After')).toBe('1')
-    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
   })
 
-  it('does not overwrite cached JWKS when a force-refresh fails and honors the 60s cooldown', async () => {
+  it('does not overwrite cached JWKS when a force-refresh fails and honors the 60s refresh budget', async () => {
     mockCrypto(true)
     const entries = new Map<string, Response>()
     const cacheKey = (req: Request) => req.url.split('#')[0]
@@ -420,23 +432,25 @@ describe('onRequestPost (RISC webhook)', () => {
         put: vi.fn(async (req: Request, res: Response) => { entries.set(cacheKey(req), res.clone()) }),
       }),
     })
-    const fetchSpy = vi.fn().mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+    const fetchSpy = vi.fn().mockImplementation(() => Promise.resolve(new Response('unavailable', { status: 503 })))
     vi.stubGlobal('fetch', fetchSpy)
 
-    const unknownJwt1 = makeJwt({ alg: 'RS256', kid: 'unknown-1', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
     const validJwt = makeJwt(VALID_HEADER, validPayload({ events: { 'unknown-event': {} } }))
-    const unknownJwt2 = makeJwt({ alg: 'RS256', kid: 'unknown-2', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
-
-    const first = await postRisc(unknownJwt1, makeEnv())
-    expect(first.status).toBe(503)
-    expect(first.headers.get('Retry-After')).toBe('1')
-    expect(fetchSpy).toHaveBeenCalledOnce()
+    for (let i = 1; i <= 4; i++) {
+      const unknownJwt = makeJwt({ alg: 'RS256', kid: `unknown-${i}`, typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
+      const resp = await postRisc(unknownJwt, makeEnv())
+      expect(resp.status).toBe(503)
+      expect(resp.headers.get('Retry-After')).toBe('1')
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
     expect((await postRisc(validJwt, makeEnv())).status).toBe(202)
-    expect(fetchSpy).toHaveBeenCalledOnce()
-    const second = await postRisc(unknownJwt2, makeEnv())
-    expect(second.status).toBe(503)
-    expect(second.headers.get('Retry-After')).toBe('1')
-    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
+
+    const unknownJwt5 = makeJwt({ alg: 'RS256', kid: 'unknown-5', typ: 'secevent+jwt' }, validPayload({ events: { 'unknown-event': {} } }))
+    const fifth = await postRisc(unknownJwt5, makeEnv())
+    expect(fifth.status).toBe(503)
+    expect(fifth.headers.get('Retry-After')).toBe('1')
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
   })
 
   it('accepts aud as an array containing the client ID', async () => {

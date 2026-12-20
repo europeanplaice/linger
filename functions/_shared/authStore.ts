@@ -21,7 +21,7 @@ const SESSION_SELECT = `SELECT s.user_id, s.revoked, s.expires_at, u.account_env
       SELECT 1 FROM passkey_credentials c WHERE c.credential_id = s.credential_id AND c.user_id = s.user_id
     ) THEN 1 ELSE 0 END AS credential_exists
   FROM auth_sessions s LEFT JOIN passkey_users u ON u.id = s.user_id WHERE s.id = ?`
-const ACTIVE_SESSION = `s.revoked = 0 AND s.expires_at > ? AND (
+export const ACTIVE_SESSION = `s.revoked = 0 AND s.expires_at > ? AND (
   s.credential_id IS NULL OR EXISTS (SELECT 1 FROM passkey_credentials c WHERE c.credential_id = s.credential_id AND c.user_id = s.user_id)
 )`
 

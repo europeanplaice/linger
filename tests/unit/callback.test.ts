@@ -273,6 +273,17 @@ describe('OAuth callback popup flow', () => {
     db.close()
   })
 
+  it('rejects a passkey session whose credential was deleted before token exchange', async () => {
+    const { env, db, sessionId } = await makeEnv()
+    await env.AUTH_DB!.prepare('UPDATE auth_sessions SET credential_id = ? WHERE id = ?')
+      .bind('deleted-cred', await sessionStorageId(sessionId)).run()
+    vi.stubGlobal('fetch', vi.fn())
+    const response = await onRequestGet({ request: callbackRequest({ code: 'abc', state: 'valid-state' }), env } as never)
+    expect(response.status).toBe(401)
+    expect(fetch).not.toHaveBeenCalled()
+    db.close()
+  })
+
   it('fails closed when Google token exchange or ID token verification fails', async () => {
     const first = await makeEnv()
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('private network details')))
