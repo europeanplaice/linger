@@ -6796,6 +6796,17 @@ dialog.history-dialog::backdrop {
     scroll-padding-bottom: calc(1rem + var(--mobile-save-action-space));
   }
 
+  /* Reserve space below the text so the end of an entry can always be scrolled
+     clear of the floating Today pill and its -6px ::after tap target
+     (0.75rem bottom offset + 2.1rem height + 0.75rem breathing room + 6px tap
+     target + 1px ResizeObserver rounding margin = 3.6rem + 7px). Using max()
+     keeps clearance when focused with a hardware/floating keyboard while adding
+     zero extra padding above a full virtual keyboard. */
+  .editor:has(.btn-today-fab) .editor-textarea {
+    padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
+    scroll-padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
+  }
+
   .editor-meta-time,
   .editor-save-status-inner {
     font-size: 0.8125rem;

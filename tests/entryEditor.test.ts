@@ -4359,6 +4359,42 @@ test.describe('EntryEditor — Today FAB', () => {
     await expect(page.locator('button.btn-today-fab')).toBeVisible()
   })
 
+  test('mobile editor textarea clears btn-today-fab and its tap target without double-padding above a virtual keyboard', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loadHarness(page)
+    const longEntry = Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of this journal entry.`).join('\n')
+    await renderEditor(page, { date: '2026-05-01', initialContent: longEntry, version: '1' })
+
+    const textarea = page.locator('textarea.editor-textarea')
+    const fab = page.locator('button.btn-today-fab')
+    await expect(fab).toBeVisible()
+
+    const measure = () => page.evaluate(() => {
+      const ta = document.querySelector('textarea.editor-textarea')!
+      const btn = document.querySelector('button.btn-today-fab')!
+      return {
+        paddingBottom: parseFloat(getComputedStyle(ta).paddingBottom),
+        tapOverlap: ta.getBoundingClientRect().bottom - (btn.getBoundingClientRect().top - 6),
+      }
+    })
+
+    const unfocused = await measure()
+    expect(unfocused.paddingBottom).toBeGreaterThanOrEqual(unfocused.tapOverlap)
+
+    // With no virtual keyboard (e.g. hardware or floating keyboard), the FAB
+    // remains exposed while focused, so bottom clearance must stay reserved.
+    await textarea.focus()
+    const focusedNoKb = await measure()
+    expect(focusedNoKb.paddingBottom).toBeGreaterThanOrEqual(focusedNoKb.tapOverlap)
+
+    // When a full virtual keyboard is open, max() collapses to 1rem + keyboard inset.
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '300px')
+    })
+    const withFullKb = await textarea.evaluate(el => parseFloat(getComputedStyle(el).paddingBottom))
+    expect(withFullKb).toBeCloseTo(316, 1)
+  })
+
   test('btn-today-fab click triggers onGoToToday', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 700 })
     await loadHarness(page)
