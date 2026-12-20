@@ -57,11 +57,34 @@ function invalidateSettingsCache(account: AccountSnapshot) {
   settingsInflight.delete(account)
 }
 
+const statusCacheEpoch = new WeakMap<AccountSnapshot, { all: number; dates: Map<string, number> }>()
+
+function getStatusEpochState(account: AccountSnapshot) {
+  let state = statusCacheEpoch.get(account)
+  if (!state) statusCacheEpoch.set(account, state = { all: 0, dates: new Map() })
+  return state
+}
+
+function captureStatusEpoch(account: AccountSnapshot, date: string) {
+  const state = getStatusEpochState(account)
+  return { all: state.all, date: state.dates.get(date) ?? 0 }
+}
+
+function isStatusEpochCurrent(account: AccountSnapshot, date: string, captured: { all: number; date: number }) {
+  const state = statusCacheEpoch.get(account)
+  if (!state) return captured.all === 0 && captured.date === 0
+  return state.all === captured.all && (state.dates.get(date) ?? 0) === captured.date
+}
+
 function invalidateStatusCache(account: AccountSnapshot, date?: string) {
+  const state = getStatusEpochState(account)
   if (!date) {
+    state.all++
+    state.dates.clear()
     statusCache.delete(account)
     return
   }
+  state.dates.set(date, (state.dates.get(date) ?? 0) + 1)
   const cache = statusCache.get(account)
   if (!cache) return
   const prefix = JSON.stringify([date]).slice(0, -1) + ','
@@ -435,8 +458,9 @@ export async function getS3EntryStatus(
     active.refs++
   } else {
     const controller = new AbortController()
+    const epoch = captureStatusEpoch(account, date)
     const promise = checkEntryStatus(date, version, since, fileId, controller.signal).then(result => {
-      if (result.status === 'synced' && fileId !== undefined && getAccountSnapshot() === account) {
+      if (result.status === 'synced' && fileId !== undefined && getAccountSnapshot() === account && isStatusEpochCurrent(account, date, epoch)) {
         writeStatusCache(account, date, fileId, version)
       } else if (result.status === 'disabled' && getAccountSnapshot() === account) {
         invalidateStatusCache(account)
@@ -450,6 +474,61 @@ export async function getS3EntryStatus(
     }).catch(() => {})
   }
   return awaitWithSignal(active, opts?.signal)
+}
+
+/** Returns true when a recent verified 'synced' status for this exact entry identity/version is cached in memory. */
+export function hasSyncedS3EntryStatus(date: string, fileId: string, version: string): boolean {
+  if (!datePattern.test(date) || !fileId || !version) return false
+  return readStatusCache(getAccountSnapshot(), date, fileId, version)
+}
+
+/**
+ * Best-effort, read-only status prefetch for adjacent entries.
+ * Shares a single short-lived STS credential exchange across the batch (never
+ * cached or persisted) and only records 'synced' hits in statusCache — never
+ * triggers repairs or retries.
+ */
+export async function prefetchS3EntryStatuses(
+  entries: ReadonlyArray<{ date: string; fileId: string; version: string }>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (entries.length === 0 || signal?.aborted) return
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+  const account = getAccountSnapshot()
+  const seen = new Set<string>()
+  const targets: Array<{ date: string; fileId: string; version: string; epoch: { all: number; date: number } }> = []
+  for (const entry of entries) {
+    if (!datePattern.test(entry.date) || !entry.fileId || !/^\d+$/.test(entry.version)) continue
+    if (seen.has(entry.date)) continue
+    seen.add(entry.date)
+    if (readStatusCache(account, entry.date, entry.fileId, entry.version)) continue
+    targets.push({ ...entry, epoch: captureStatusEpoch(account, entry.date) })
+  }
+  if (targets.length === 0) return
+  try {
+    const { assertCurrent } = accountRequest()
+    const settings = await loadCachedS3Settings()
+    if (signal?.aborted || getAccountSnapshot() !== account) return
+    if (!settings?.enabled) {
+      invalidateStatusCache(account)
+      return
+    }
+    const creds = await credentials(settings, assertCurrent)
+    if (signal?.aborted || getAccountSnapshot() !== account) return
+    await Promise.all(targets.map(async entry => {
+      try {
+        const head = await headObject(creds, settings.bucket, settings.region, entryKey(entry.date), signal)
+        if (signal?.aborted || getAccountSnapshot() !== account || !isStatusEpochCurrent(account, entry.date, entry.epoch)) return
+        if (classifyBackup({ id: entry.fileId, version: entry.version }, head) === 'synced') {
+          writeStatusCache(account, entry.date, entry.fileId, entry.version)
+        }
+      } catch {
+        // Ignore per-entry prefetch errors; opening the entry will run a full check.
+      }
+    }))
+  } catch {
+    // Ignore abort/offline/STS errors so background prefetch stays silent.
+  }
 }
 
 async function checkEntryStatus(

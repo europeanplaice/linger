@@ -2,7 +2,7 @@ import { logClientError } from '../lib/clientLog'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { S3EntrySyncStatus, S3EntryStatusResult } from '../types'
 import { isS3Failure, type S3Failure } from '../../functions/_shared/s3'
-import { getS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
+import { getS3EntryStatus, hasSyncedS3EntryStatus, retryS3EntrySync } from '../api/s3Settings'
 import { useLatestRef } from './useEvent'
 
 // The last check must fall outside the 20-second grace period after a save.
@@ -74,6 +74,12 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
           return
         }
         syncedCacheRef.current.delete(cacheKey)
+      }
+      if (targetFileId !== undefined && hasSyncedS3EntryStatus(forDate, targetFileId, version)) {
+        invalidate()
+        setS3Issue(undefined)
+        setS3Status('synced')
+        return
       }
     }
     invalidate()

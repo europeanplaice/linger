@@ -73,6 +73,8 @@ async function loadHarness(page: import('@playwright/test').Page) {
       }
       export class S3TransferBusyError extends Error {}
       export const rememberSavedEntryForS3 = () => {}
+      export const hasSyncedS3EntryStatus = () => false
+      export const prefetchS3EntryStatuses = async () => {}
       export const getS3EntryStatus = (date, version, since) => fixture('entry-status', { date, version, since })
       export const retryS3EntrySync = date => fixture('entry-resync', { date })
     `,

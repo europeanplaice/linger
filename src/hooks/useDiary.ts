@@ -4,7 +4,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import type { DiaryEntry, DiaryExportResult, DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEntry, deleteEntry, getChanges, TokenExpiredError, SaveConflictError } from '../api/driveEntries'
 import { DeletionReviewRequired, getKnownDeletionGeneration, type DeletionReview } from '../api/diaryWrites'
-import { rememberSavedEntryForS3, retryS3EntrySync } from '../api/s3Settings'
+import { prefetchS3EntryStatuses, rememberSavedEntryForS3, retryS3EntrySync } from '../api/s3Settings'
 import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
 import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch, updateCachedMeta } from '../lib/secureCache'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
@@ -1356,6 +1356,7 @@ export function useDiary(
   // Interleave both directions, skipping days with no entry.
   useEffect(() => {
     if (!isSignedIn || !selectedDate || !freshListLoaded) return
+    const controller = new AbortController()
     const id = setTimeout(() => {
       const prev = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'prev', NEIGHBOURS_PER_DIRECTION)
       const next = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'next', NEIGHBOURS_PER_DIRECTION)
@@ -1368,12 +1369,35 @@ export function useDiary(
       for (const d of [...neighbours].reverse()) {
         if (cacheRef.current.get(d)?.content) touchContentLru(d)
       }
+      const s3Targets = s3BackupEnabled === true
+        ? [prev[0], next[0]].filter((d): d is string => Boolean(d))
+        : []
+      const s3TargetSet = new Set(s3Targets)
+      const pendingS3Drive: Promise<unknown>[] = []
       for (const d of neighbours) {
-        if (!cacheRef.current.get(d)?.content) void getContentRef.current(d, { background: true }).catch(() => {})
+        if (!cacheRef.current.get(d)?.content) {
+          const p = getContentRef.current(d, { background: true }).catch(() => {})
+          if (s3TargetSet.has(d)) pendingS3Drive.push(p)
+        }
+      }
+      if (s3Targets.length > 0) {
+        void Promise.allSettled(pendingS3Drive).then(() => {
+          if (controller.signal.aborted) return
+          const entries = s3Targets.flatMap(d => {
+            const meta = cacheRef.current.get(d)?.meta
+            return meta?.id && meta.version ? [{ date: d, fileId: meta.id, version: meta.version }] : []
+          })
+          if (entries.length > 0) {
+            void prefetchS3EntryStatuses(entries, controller.signal)
+          }
+        })
       }
     }, 300)
-    return () => clearTimeout(id)
-  }, [isSignedIn, selectedDate, freshListLoaded, touchContentLru])
+    return () => {
+      clearTimeout(id)
+      controller.abort()
+    }
+  }, [isSignedIn, selectedDate, freshListLoaded, s3BackupEnabled, touchContentLru])
 
   const checkEntryFreshness = useCallback(async (date: string, knownVersion: string | null): Promise<boolean> => {
     const scope = getScope()

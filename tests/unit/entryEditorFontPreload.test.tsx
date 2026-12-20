@@ -11,6 +11,7 @@ vi.mock('../../src/fonts/preloadEntryFonts', () => ({
 }))
 vi.mock('../../src/api/s3Settings', () => ({
   getS3EntryStatus: vi.fn(),
+  hasSyncedS3EntryStatus: vi.fn(() => false),
   retryS3EntrySync: vi.fn(),
 }))
 

@@ -3,12 +3,13 @@ import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EntryEditor } from '../../src/components/EntryEditor'
 import { I18nProvider } from '../../src/i18n'
-import { getS3EntryStatus, retryS3EntrySync } from '../../src/api/s3Settings'
+import { getS3EntryStatus, hasSyncedS3EntryStatus, retryS3EntrySync } from '../../src/api/s3Settings'
 import { deferred } from '../helpers/deferred'
 import type { LoadedDiaryEntry } from '../../src/types'
 
 vi.mock('../../src/api/s3Settings', () => ({
   getS3EntryStatus: vi.fn(),
+  hasSyncedS3EntryStatus: vi.fn(() => false),
   retryS3EntrySync: vi.fn(),
 }))
 
@@ -306,6 +307,15 @@ describe('EntryEditor S3 status polling', () => {
     expect(screen.getByTitle('Checking AWS backup status…')).toBeTruthy()
 
     await act(async () => { pendingStatus.resolve({ status: 'synced' }) })
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+  })
+
+  it('shows Backed up to AWS immediately without calling getS3EntryStatus when prefetched status cache hits', async () => {
+    vi.mocked(hasSyncedS3EntryStatus).mockReturnValue(true)
+    await act(async () => { renderEditor({ s3BackupEnabled: true }) })
+
+    expect(hasSyncedS3EntryStatus).toHaveBeenCalledWith(date, 'file-1', '1')
+    expect(getS3EntryStatus).not.toHaveBeenCalled()
     expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
   })
 })

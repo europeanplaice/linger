@@ -72,8 +72,8 @@ vi.mock('../../src/api/s3Client', () => ({
 }))
 
 import { apiFetch, resolveCurrentFolderId, DriveHttpError } from '../../src/api/driveEntries'
-import { headObject, putObjectIfNewer } from '../../src/api/s3Client'
-import { getS3EntryStatus, retryS3EntrySync } from '../../src/api/s3Settings'
+import { assumeRoleWithWebIdentity, deleteObject, headObject, putObject, putObjectIfNewer } from '../../src/api/s3Client'
+import { getS3EntryStatus, hasSyncedS3EntryStatus, prefetchS3EntryStatuses, retryS3EntrySync, saveS3Settings } from '../../src/api/s3Settings'
 
 const fileIdArb = fc.stringMatching(/^[a-zA-Z0-9_-]{10,20}$/)
 const versionArb = fc.integer({ min: 1, max: 500 }).map(String)
@@ -264,6 +264,120 @@ describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
         },
       ),
       pbtParams(60),
+    )
+  })
+})
+
+describe('prefetchS3EntryStatuses invariants (Lean S3Prefetch / Z3 s3_prefetch_z3)', () => {
+  it('only caches synced on exact fileId+version HEAD match, never writes to S3, and shares one STS exchange per batch', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.uniqueArray(validYmdArb, { minLength: 1, maxLength: 3 }),
+        fileIdArb,
+        versionArb,
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        async (dates, fileId, version, present, sameId, sameVer) => {
+          mockState.account = {}
+          mockState.settings = buildSettings(dates[0], 'none')
+          mockState.stsError = null
+          mockState.headError = null
+          mockState.headResult = present
+            ? {
+                etag: '"e1"',
+                fileId: sameId ? fileId : `${fileId}-other`,
+                version: sameVer ? version : String(Number(version) + 1),
+              }
+            : null
+          vi.mocked(assumeRoleWithWebIdentity).mockClear()
+          vi.mocked(headObject).mockClear()
+          vi.mocked(putObject).mockClear()
+          vi.mocked(putObjectIfNewer).mockClear()
+          vi.mocked(deleteObject).mockClear()
+
+          const entries = dates.map(date => ({ date, fileId, version }))
+          await prefetchS3EntryStatuses(entries)
+
+          const shouldCache = present && sameId && sameVer
+          expect(assumeRoleWithWebIdentity).toHaveBeenCalledTimes(1)
+          expect(headObject).toHaveBeenCalledTimes(dates.length)
+          expect(putObject).not.toHaveBeenCalled()
+          expect(putObjectIfNewer).not.toHaveBeenCalled()
+          expect(deleteObject).not.toHaveBeenCalled()
+
+          for (const date of dates) {
+            expect(hasSyncedS3EntryStatus(date, fileId, version)).toBe(shouldCache)
+            // Recreated fileId or different version must never hit cache
+            expect(hasSyncedS3EntryStatus(date, `${fileId}-new`, version)).toBe(false)
+            expect(hasSyncedS3EntryStatus(date, fileId, String(Number(version) + 1))).toBe(false)
+          }
+
+          if (shouldCache) {
+            vi.mocked(assumeRoleWithWebIdentity).mockClear()
+            vi.mocked(headObject).mockClear()
+            await prefetchS3EntryStatuses(entries)
+            expect(assumeRoleWithWebIdentity).not.toHaveBeenCalled()
+            expect(headObject).not.toHaveBeenCalled()
+          }
+        },
+      ),
+      pbtParams(60),
+    )
+  })
+
+  it('rejects stale in-flight prefetch writes after date or full invalidation and isolates accounts', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        validYmdArb,
+        fileIdArb,
+        versionArb,
+        fc.constantFrom('date', 'all', 'account', 'abort') as fc.Arbitrary<'date' | 'all' | 'account' | 'abort'>,
+        async (date, fileId, version, interruption) => {
+          const initialAccount = {}
+          mockState.account = initialAccount
+          mockState.settings = buildSettings(date, 'none')
+          mockState.stsError = null
+          mockState.headError = null
+
+          let resolveHead!: (value: { etag: string; fileId: string; version: string } | null) => void
+          const pendingHead = new Promise<{ etag: string; fileId: string; version: string } | null>(resolve => {
+            resolveHead = resolve
+          })
+          vi.mocked(headObject).mockImplementationOnce(() => pendingHead)
+
+          const controller = new AbortController()
+          const prefetch = prefetchS3EntryStatuses([{ date, fileId, version }], controller.signal)
+          await vi.waitFor(() => expect(headObject).toHaveBeenCalledTimes(1))
+
+          if (interruption === 'all') {
+            await saveS3Settings({
+              enabled: true,
+              roleArn: 'arn:aws:iam::123456789012:role/linger',
+              bucket: 'linger-other-bucket',
+              region: 'us-east-1',
+            })
+          } else if (interruption === 'date') {
+            vi.mocked(apiFetch).mockResolvedValueOnce({ status: 409, data: { error: 'Backup destination changed' }, accessToken: null })
+            await retryS3EntrySync(date).catch(() => {})
+          } else if (interruption === 'account') {
+            mockState.account = {}
+          } else {
+            controller.abort()
+          }
+
+          resolveHead({ etag: '"e1"', fileId, version })
+          await prefetch
+
+          expect(hasSyncedS3EntryStatus(date, fileId, version)).toBe(false)
+          if (interruption === 'account') {
+            mockState.account = initialAccount
+            expect(hasSyncedS3EntryStatus(date, fileId, version)).toBe(false)
+          }
+          vi.mocked(headObject).mockClear()
+        },
+      ),
+      pbtParams(40),
     )
   })
 })

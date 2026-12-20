@@ -34,6 +34,7 @@ vi.mock('motion/react', async importOriginal => ({
 
 vi.mock('../../src/api/s3Settings', () => ({
   getS3EntryStatus: vi.fn().mockResolvedValue({ status: 'disabled' }),
+  hasSyncedS3EntryStatus: vi.fn(() => false),
   retryS3EntrySync: vi.fn(),
 }))
 
