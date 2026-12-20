@@ -6155,6 +6155,37 @@ dialog.session-expired-dialog::backdrop {
   }
 }
 
+/* Keep the reading measure centered while letting the scroll container (and
+   its scrollbar) reach the right edge of .main on desktop. */
+@media (min-width: 641px) {
+  .editor {
+    --editor-content-width: 616px;
+    max-width: none;
+    padding-inline: 0;
+  }
+
+  .editor > :not(.editor-scroll-wrap):not(dialog):not(.sr-only) {
+    width: 100%;
+    max-width: calc(var(--editor-content-width) + 4rem);
+    margin-inline: auto;
+  }
+
+  .editor > :not(.editor-scroll-wrap):not(dialog):not(.sr-only):not(.editor-notice):not(.notice) {
+    padding-inline: 2rem;
+  }
+
+  .editor > .editor-notice,
+  .editor > .notice {
+    max-width: var(--editor-content-width);
+  }
+
+  .editor-textarea,
+  .entry-skeleton,
+  .entry-load-error {
+    padding-inline: max(2rem, calc((100% - var(--editor-content-width)) / 2));
+  }
+}
+
 .editor-textarea-exiting {
   white-space: pre-wrap;
   overflow-wrap: break-word;
