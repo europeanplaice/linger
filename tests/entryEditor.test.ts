@@ -755,8 +755,12 @@ test.describe('EntryEditor — date header', () => {
     await expect(page.locator('.editor-meta-offline')).toBeVisible()
     expect(await header.evaluate(el => getComputedStyle(el).borderBottomWidth)).toBe('0px')
 
-    // Back online while clean collapses meta; save error restores meta and Retry while still focused
+    // Back online keeps meta pinned while still focused (no mid-focus collapse bounce);
+    // blurring and refocusing while clean resets the latch and collapses meta.
     await page.evaluate(() => window.editorHarness.setOnline(true))
+    await expect(meta).toBeVisible()
+    await textarea.blur()
+    await textarea.focus()
     await expect(meta).toBeHidden()
 
     await textarea.fill('edited content')
