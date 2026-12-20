@@ -312,6 +312,82 @@ describe('DriveSaveRttModel property-based tests', () => {
     setActiveAccount(null, false, null)
   })
 
+  it('starts cold ID generation before acquire and preserves same-version writes', async () => {
+    const backend = createRttFakeBackend()
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(input))
+      return backend.fetchImpl(input, init)
+    })
+    const entry = { date: DATE, content: '同じ本文' }
+    const created = await saveEntry(DATE, entry, { baseVersion: null })
+    expect(calls.filter(url => url.includes('/generateIds'))).toHaveLength(1)
+    expect(calls.findIndex(url => url.includes('/generateIds'))).toBeLessThan(calls.indexOf('/api/drive/upload'))
+    calls.length = 0
+    const saved = await saveEntry(DATE, entry, { fileId: created.id, baseVersion: created.version, baseContent: entry.content })
+    expect(saved.version).not.toBe(created.version)
+    expect(calls.some(url => url.includes('uploadType=media'))).toBe(true)
+  })
+
+  it('derives the entry key during a pending draft but does not fetch IDs if it fails', async () => {
+    const sign = vi.spyOn(crypto.subtle, 'sign')
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    await expect(saveEntry(DATE, { date: DATE, content: 'draft' }, {
+      baseVersion: null,
+      beforeAcquire: async () => {
+        expect(sign).toHaveBeenCalled()
+        expect(fetch).not.toHaveBeenCalled()
+        throw new Error('checkpoint failed')
+      },
+    })).rejects.toThrow('checkpoint failed')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('issues no Drive requests before a failed draft checkpoint', async () => {
+    const backend = createRttFakeBackend()
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(input))
+      return backend.fetchImpl(input, init)
+    })
+    await resolveCurrentFolderId()
+    const created = await saveEntry(DATE, { date: DATE, content: 'old' }, { baseVersion: null })
+    await getEntryFileIdHint(DATE)
+    calls.length = 0
+    await expect(saveEntry(DATE, { date: DATE, content: 'new' }, {
+      fileId: created.id, baseVersion: created.version,
+      beforeAcquire: async () => {
+        expect(calls).toHaveLength(0)
+        throw new Error('draft failed')
+      },
+    })).rejects.toThrow('draft failed')
+    expect(calls).toEqual([])
+    expect(backend.getDrive()?.content).toBe('old')
+  })
+
+  it.each(['old', 'mine'])('detects an external edit during checkpoint for %s', async content => {
+    const backend = createRttFakeBackend()
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(String(input))
+      return backend.fetchImpl(input, init)
+    })
+    await resolveCurrentFolderId()
+    const created = await saveEntry(DATE, { date: DATE, content: 'old' }, { baseVersion: null })
+    await getEntryFileIdHint(DATE)
+    calls.length = 0
+    await expect(saveEntry(DATE, { date: DATE, content }, {
+      fileId: created.id, baseVersion: created.version, baseContent: 'old',
+      beforeAcquire: async () => {
+        await new Promise(resolve => setTimeout(resolve, 10))
+        expect(calls).toHaveLength(0)
+        backend.interveneExternalEdit('external')
+      },
+    })).rejects.toBeInstanceOf(SaveConflictError)
+    expect(backend.getDrive()?.content).toBe('external')
+  })
+
   it('overlaps acquire || GET on warm uncontended updates and always rejects stale speculative GET on any intervention', async () => {
     type Intervention = 'none' | 'writerFinish' | 'writerReleaseAfterPatch' | 'externalEdit' | 'externalTrash' | 'swapFolder'
     await fc.assert(

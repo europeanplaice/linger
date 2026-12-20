@@ -895,17 +895,21 @@ export function useDiary(
         // async IndexedDB/WebCrypto I/O or the browser may unload before the
         // request is dispatched; the checkpoint still runs concurrently and is
         // awaited before cleanup below if the page stays alive.
-        if (!options?.keepalive) {
+        const waitForDraft = async () => {
           const checkpointResult = await checkpoint
           if (!checkpointResult.ok) throw checkpointResult.error ?? new Error('Could not save recovery draft')
         }
+        // Overlap entry key derivation with IndexedDB, keeping Drive reads behind the checkpoint.
+        const legacyDraft = options?.baseFileId === null && baseVersion !== null && !force
+        const beforeAcquire = !options?.keepalive && checkpointDraft && !legacyDraft ? waitForDraft : undefined
+        if (!options?.keepalive && !beforeAcquire) await waitForDraft()
         let fileId = baseFileId ?? undefined
         let version = baseVersion
         const requestOptions = { operationId, signal: scope.controller.signal, keepalive: options?.keepalive }
         let meta: DriveFileMeta
         // Old drafts have no file identity. Confirm their base text before
         // associating them with a current file and using its version.
-        if (options?.baseFileId === null && baseVersion !== null && !force) {
+        if (legacyDraft) {
           const remote = await getContent(date, { forceNetwork: true, skipSaveWait: true })
           if (!scope.active) throw new DOMException('Diary session changed', 'AbortError')
           if (!remote?.meta.version || remote.entry.content !== baseContent) throw new SaveConflictError(remote)
@@ -913,7 +917,7 @@ export function useDiary(
           version = remote.meta.version
         }
         try {
-          meta = await saveEntry(date, entry, { ...requestOptions, fileId, baseVersion: version, baseContent, force, asyncFinish: true })
+          meta = await saveEntry(date, entry, { ...requestOptions, ...(beforeAcquire && { beforeAcquire }), fileId, baseVersion: version, baseContent, force, asyncFinish: true })
         } catch (error) {
           if (!scope.active || !options?.mergeOnConflict || force || !(error instanceof SaveConflictError) || error.replay) throw error
           const remote = error.remote

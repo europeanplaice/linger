@@ -570,11 +570,22 @@ export async function prepareEntryWrite(fileId?: string, signal?: AbortSignal, d
 
 async function startWrite(
   vault: Vault, date: string, signal: AbortSignal | undefined,
-  options: { trash?: Trash; deletionAttempt?: DeletionAttempt; saveFileId?: string; verifyFolder?: boolean },
+  options: { trash?: Trash; deletionAttempt?: DeletionAttempt; saveFileId?: string; verifyFolder?: boolean; warmIds?: boolean; beforeAcquire?: () => Promise<void> },
 ) {
   const { trash, deletionAttempt, saveFileId, verifyFolder: forceVerify = Boolean(trash) } = options
   const key = await vault.entryKey(date)
   const memKey = generationMemoryKey(key)
+  // Drive may have taken its snapshot before a delayed response.
+  // Complete the draft before issuing any speculative metadata read.
+  if (options.beforeAcquire) {
+    await options.beforeAcquire()
+    signal?.throwIfAborted()
+    vault.assertCurrent()
+  }
+  // Share the in-flight fetch with takePooledFileId. Never consume a retry ID here.
+  if (options.warmIds && !pendingCreateIds.has(memKey) && !getSessionPool(fileIdPoolKey())) {
+    void prefetchFileIds(signal).catch(() => {})
+  }
   for (let attempt = 0; ; attempt++) {
     const pendingFinish = sameTabPendingFinishes.get(memKey)
     let rolloverPrev: { lease: string; hint: string | null; event: string | null } | undefined
@@ -714,6 +725,8 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   for (let folderAttempt = 0; ; folderAttempt++) {
     const { lock, folderId, lookup, createLookup, verifiedFolder, entryKey } = await startWrite(vault, date, signal, {
       saveFileId: options.fileId,
+      warmIds: folderAttempt === 0 && !options.fileId && options.baseVersion == null && !keepalive,
+      beforeAcquire: folderAttempt === 0 ? options.beforeAcquire : undefined,
       verifyFolder: folderAttempt > 0,
     })
     const memKey = generationMemoryKey(entryKey)
