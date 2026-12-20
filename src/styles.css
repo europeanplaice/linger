@@ -6144,6 +6144,17 @@ dialog.session-expired-dialog::backdrop {
   text-rendering: optimizeLegibility;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .editor-textarea {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--text-muted) 26%, transparent) transparent;
+  }
+
+  .editor-textarea:hover {
+    scrollbar-color: color-mix(in srgb, var(--text-muted) 50%, transparent) transparent;
+  }
+}
+
 .editor-textarea-exiting {
   white-space: pre-wrap;
   overflow-wrap: break-word;

@@ -800,7 +800,10 @@ test.describe('EntryEditor — date header', () => {
     const longEntry = Array.from({ length: 80 }, (_, i) => `line ${i + 1}`).join('\n')
     await textarea.fill(longEntry)
     await textarea.evaluate(el => { el.scrollTop = 0 })
-    await expect(textarea).toHaveCSS('scrollbar-width', 'auto')
+    const expectedScrollbarWidth = await page.evaluate(() =>
+      window.matchMedia('(hover: hover) and (pointer: fine)').matches ? 'thin' : 'auto',
+    )
+    await expect(textarea).toHaveCSS('scrollbar-width', expectedScrollbarWidth)
     await expect.poll(readShadows).toEqual(['0', '1'])
 
     await textarea.evaluate(el => { el.scrollTop = el.scrollHeight })
