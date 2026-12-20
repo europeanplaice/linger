@@ -366,22 +366,33 @@ describe('useMobileSidebar', () => {
     expect(backSpy).not.toHaveBeenCalled()
   })
 
-  it('blurs focused editable editor textarea on mobile back instead of showing the exit prompt', () => {
+  it('pushes editorFocus marker on focus, blurs on 1st back while keeping exitGuard, and warns on 2nd back', () => {
     const textarea = document.createElement('textarea')
     textarea.className = 'editor-textarea'
     textarea.value = 'writing'
     document.body.appendChild(textarea)
-    textarea.focus()
-    window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
 
     const { result } = renderHook(() => useMobileSidebar('2026-12-01'))
+    act(() => {
+      textarea.focus()
+    })
+    expect(window.history.state).toEqual({ grassPufferEditorFocus: true })
+
+    // 1st back pops editorFocus onto exitGuard and blurs without showing the exit prompt.
+    act(() => {
+      window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { grassPufferExitGuard: true } }))
+    })
+    expect(document.activeElement).not.toBe(textarea)
+    expect(result.current.exitPromptOpen).toBe(false)
+    expect(window.history.state).toEqual({ grassPufferExitGuard: true })
+
+    // 2nd back consumes exitGuard and shows the exit warning instead of exiting silently.
     act(() => {
       window.history.replaceState(null, '', '/#2026-11-30')
       window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
     })
-
-    expect(document.activeElement).not.toBe(textarea)
-    expect(result.current.exitPromptOpen).toBe(false)
+    expect(result.current.exitPromptOpen).toBe(true)
     expect(window.location.hash).toBe('#2026-12-01')
     textarea.remove()
   })
@@ -391,19 +402,18 @@ describe('useMobileSidebar', () => {
     textarea.className = 'editor-textarea'
     textarea.value = 'にほ'
     document.body.appendChild(textarea)
-    textarea.focus()
-    window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
 
     const { result } = renderHook(() => useMobileSidebar('2026-12-01'))
     act(() => {
+      textarea.focus()
       window.dispatchEvent(new Event('compositionstart'))
-      window.history.replaceState(null, '', '/#2026-11-30')
-      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+      window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { grassPufferExitGuard: true } }))
     })
 
     expect(document.activeElement).toBe(textarea)
     expect(result.current.exitPromptOpen).toBe(false)
-    expect(window.location.hash).toBe('#2026-12-01')
+    expect(window.history.state).toEqual({ grassPufferExitGuard: true })
 
     act(() => {
       window.dispatchEvent(new Event('compositionend'))
@@ -427,6 +437,41 @@ describe('useMobileSidebar', () => {
 
     expect(result.current.exitPromptOpen).toBe(true)
     expect(window.location.hash).toBe('#2026-12-01')
+    textarea.remove()
+  })
+
+  it('replaces editorFocus marker with sidebar marker when opening sidebar while editing', () => {
+    const textarea = document.createElement('textarea')
+    textarea.className = 'editor-textarea'
+    textarea.value = 'writing'
+    document.body.appendChild(textarea)
+
+    const { result } = renderHook(() => useMobileSidebar('2026-12-01'))
+    act(() => {
+      textarea.focus()
+    })
+    expect(window.history.state).toEqual({ grassPufferEditorFocus: true })
+
+    act(() => {
+      result.current.openSidebar()
+    })
+    expect(result.current.sidebarOpen).toBe(true)
+    expect(window.history.state).toEqual({ grassPufferSidebar: true })
+    expect(document.activeElement).not.toBe(textarea)
+
+    // 1st back closes sidebar onto exitGuard, 2nd back shows exit prompt.
+    act(() => {
+      window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { grassPufferExitGuard: true } }))
+    })
+    expect(result.current.sidebarOpen).toBe(false)
+    expect(result.current.exitPromptOpen).toBe(false)
+
+    act(() => {
+      window.history.replaceState(null, '', '/#2026-12-01')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+    })
+    expect(result.current.exitPromptOpen).toBe(true)
     textarea.remove()
   })
 })

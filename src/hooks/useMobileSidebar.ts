@@ -10,6 +10,7 @@ const EXIT_CONFIRM_TIMEOUT_MS = 2500
 export interface SidebarHistoryState {
   grassPufferSidebar?: boolean
   grassPufferExitGuard?: boolean
+  grassPufferEditorFocus?: boolean
 }
 
 export function isMobileLayout(): boolean {
@@ -46,12 +47,22 @@ function isEditorTextareaFocused(): boolean {
     && !active.readOnly
 }
 
+function isEditableEditorTextarea(target: EventTarget | null): target is HTMLTextAreaElement {
+  return target instanceof HTMLTextAreaElement
+    && target.classList.contains('editor-textarea')
+    && !target.readOnly
+}
+
 function hasSidebarHistoryState(): boolean {
   return Boolean((history.state as SidebarHistoryState | null)?.grassPufferSidebar)
 }
 
 function hasExitGuardState(): boolean {
   return Boolean((history.state as SidebarHistoryState | null)?.grassPufferExitGuard)
+}
+
+function hasEditorFocusHistoryState(): boolean {
+  return Boolean((history.state as SidebarHistoryState | null)?.grassPufferEditorFocus)
 }
 
 function canPopHistoryEntry(): boolean {
@@ -99,6 +110,8 @@ export function useMobileSidebar(currentDate: string) {
   const pendingDateHashRef = useRef<string | null>(null)
   const reopenAfterPopRef = useRef(false)
   const exitGuardActiveRef = useRef(hasExitGuardState())
+  const editorFocusMarkerActiveRef = useRef(hasEditorFocusHistoryState())
+  const pendingEditorFocusPopRef = useRef(false)
   const exitConfirmPendingRef = useRef(false)
   const exitConfirmTimerRef = useRef<number | null>(null)
   const isComposingRef = useRef(false)
@@ -114,9 +127,10 @@ export function useMobileSidebar(currentDate: string) {
 
   const armExitGuard = useCallback(() => {
     if (!isMobileLayout() || !hasActiveUserActivation()) return
-    if (exitConfirmPendingRef.current || pendingSidebarPopRef.current || sidebarOpenRef.current) return
-    if (hasExitGuardState() || hasSidebarHistoryState()) {
+    if (exitConfirmPendingRef.current || pendingSidebarPopRef.current || pendingEditorFocusPopRef.current || sidebarOpenRef.current) return
+    if (hasExitGuardState() || hasSidebarHistoryState() || hasEditorFocusHistoryState()) {
       exitGuardActiveRef.current = hasExitGuardState()
+      editorFocusMarkerActiveRef.current = hasEditorFocusHistoryState()
       return
     }
     history.pushState({ grassPufferExitGuard: true } as SidebarHistoryState, '')
@@ -186,12 +200,39 @@ export function useMobileSidebar(currentDate: string) {
     const onCompositionStart = () => { isComposingRef.current = true }
     const onCompositionEnd = () => { isComposingRef.current = false }
 
+    const onFocusIn = (e: FocusEvent) => {
+      if (!isMobileLayout() || !hasActiveUserActivation()) return
+      if (sidebarOpenRef.current || exitConfirmPendingRef.current || pendingSidebarPopRef.current || pendingEditorFocusPopRef.current) return
+      if (!isEditableEditorTextarea(e.target)) return
+      armExitGuard()
+      if (!hasEditorFocusHistoryState() && !hasSidebarHistoryState()) {
+        history.pushState({ grassPufferEditorFocus: true } as SidebarHistoryState, '')
+        editorFocusMarkerActiveRef.current = true
+      }
+    }
+
+    const onFocusOut = (e: FocusEvent) => {
+      if (!isEditableEditorTextarea(e.target)) return
+      if (isEditableEditorTextarea(e.relatedTarget)) return
+      if (!hasEditorFocusHistoryState() || pendingEditorFocusPopRef.current || pendingSidebarPopRef.current) return
+      if (canPopHistoryEntry()) {
+        pendingEditorFocusPopRef.current = true
+        history.back()
+      } else {
+        history.replaceState({ grassPufferExitGuard: true } as SidebarHistoryState, '', '#' + currentDateRef.current)
+        editorFocusMarkerActiveRef.current = false
+        exitGuardActiveRef.current = true
+      }
+    }
+
     window.addEventListener('pointerdown', onPointerDown, { capture: true })
     window.addEventListener('pointerup', onUserActivation, { capture: true })
     window.addEventListener('touchend', onUserActivation, { capture: true })
     window.addEventListener('keydown', onUserActivation, { capture: true })
     window.addEventListener('compositionstart', onCompositionStart, { capture: true })
     window.addEventListener('compositionend', onCompositionEnd, { capture: true })
+    window.addEventListener('focusin', onFocusIn, { capture: true })
+    window.addEventListener('focusout', onFocusOut, { capture: true })
     window.addEventListener('hashchange', onHashChange)
     mediaQuery?.addEventListener?.('change', onViewportChange)
     return () => {
@@ -201,6 +242,8 @@ export function useMobileSidebar(currentDate: string) {
       window.removeEventListener('keydown', onUserActivation, { capture: true })
       window.removeEventListener('compositionstart', onCompositionStart, { capture: true })
       window.removeEventListener('compositionend', onCompositionEnd, { capture: true })
+      window.removeEventListener('focusin', onFocusIn, { capture: true })
+      window.removeEventListener('focusout', onFocusOut, { capture: true })
       window.removeEventListener('hashchange', onHashChange)
       mediaQuery?.removeEventListener?.('change', onViewportChange)
     }
@@ -210,7 +253,18 @@ export function useMobileSidebar(currentDate: string) {
     const handlePopState = (event: PopStateEvent) => {
       const state = event.state as SidebarHistoryState | null
       const hadExitGuard = exitGuardActiveRef.current
+      const hadEditorFocus = editorFocusMarkerActiveRef.current
       exitGuardActiveRef.current = Boolean(state?.grassPufferExitGuard)
+      editorFocusMarkerActiveRef.current = Boolean(state?.grassPufferEditorFocus)
+
+      if (pendingEditorFocusPopRef.current) {
+        pendingEditorFocusPopRef.current = false
+        if (dateFromHash() !== currentDateRef.current) {
+          history.replaceState(history.state, '', '#' + currentDateRef.current)
+          exitGuardActiveRef.current = hasExitGuardState()
+        }
+        return
+      }
 
       if (pendingSidebarPopRef.current) {
         pendingSidebarPopRef.current = false
@@ -245,6 +299,31 @@ export function useMobileSidebar(currentDate: string) {
         setSidebarOpen(false)
         history.replaceState(null, '', '#' + currentDateRef.current)
         exitGuardActiveRef.current = false
+        editorFocusMarkerActiveRef.current = false
+        return
+      }
+
+      if (hadEditorFocus && !state?.grassPufferEditorFocus && isMobileLayout()) {
+        // First back while editing pops only the editorFocus marker and leaves
+        // the underlying exitGuard intact for the next back press.
+        if (dateFromHash() !== currentDateRef.current) {
+          history.replaceState(history.state, '', '#' + currentDateRef.current)
+          exitGuardActiveRef.current = hasExitGuardState()
+        }
+        clearExitPrompt()
+        if (isEditorTextareaFocused() && !isComposingRef.current) {
+          dismissActiveTextCursor()
+        }
+        return
+      }
+
+      if (state?.grassPufferEditorFocus) {
+        // Browser forward landed on a leftover editorFocus marker; clear it to
+        // exitGuard so the next back press warns before leaving.
+        clearExitPrompt()
+        history.replaceState({ grassPufferExitGuard: true } as SidebarHistoryState, '', '#' + currentDateRef.current)
+        editorFocusMarkerActiveRef.current = false
+        exitGuardActiveRef.current = true
         return
       }
 
@@ -261,10 +340,6 @@ export function useMobileSidebar(currentDate: string) {
       if (hadExitGuard && !state?.grassPufferExitGuard && isMobileLayout()) {
         history.replaceState(history.state, '', '#' + currentDateRef.current)
         clearExitPrompt()
-        if (isEditorTextareaFocused()) {
-          if (!isComposingRef.current) dismissActiveTextCursor()
-          return
-        }
         exitConfirmPendingRef.current = true
         setExitPromptOpen(true)
         exitConfirmTimerRef.current = window.setTimeout(() => {
@@ -285,6 +360,13 @@ export function useMobileSidebar(currentDate: string) {
       sidebarOpenRef.current = true
       setSidebarOpen(true)
       reopenAfterPopRef.current = true
+      return
+    }
+    if (hasEditorFocusHistoryState()) {
+      editorFocusMarkerActiveRef.current = false
+      sidebarOpenRef.current = true
+      setSidebarOpen(true)
+      history.replaceState({ grassPufferSidebar: true } as SidebarHistoryState, '')
       return
     }
     armExitGuard()
