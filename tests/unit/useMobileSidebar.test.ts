@@ -365,4 +365,68 @@ describe('useMobileSidebar', () => {
 
     expect(backSpy).not.toHaveBeenCalled()
   })
+
+  it('blurs focused editable editor textarea on mobile back instead of showing the exit prompt', () => {
+    const textarea = document.createElement('textarea')
+    textarea.className = 'editor-textarea'
+    textarea.value = 'writing'
+    document.body.appendChild(textarea)
+    textarea.focus()
+    window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
+
+    const { result } = renderHook(() => useMobileSidebar('2026-12-01'))
+    act(() => {
+      window.history.replaceState(null, '', '/#2026-11-30')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+    })
+
+    expect(document.activeElement).not.toBe(textarea)
+    expect(result.current.exitPromptOpen).toBe(false)
+    expect(window.location.hash).toBe('#2026-12-01')
+    textarea.remove()
+  })
+
+  it('does not blur editor textarea on mobile back while IME composition is active', () => {
+    const textarea = document.createElement('textarea')
+    textarea.className = 'editor-textarea'
+    textarea.value = 'にほ'
+    document.body.appendChild(textarea)
+    textarea.focus()
+    window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
+
+    const { result } = renderHook(() => useMobileSidebar('2026-12-01'))
+    act(() => {
+      window.dispatchEvent(new Event('compositionstart'))
+      window.history.replaceState(null, '', '/#2026-11-30')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+    })
+
+    expect(document.activeElement).toBe(textarea)
+    expect(result.current.exitPromptOpen).toBe(false)
+    expect(window.location.hash).toBe('#2026-12-01')
+
+    act(() => {
+      window.dispatchEvent(new Event('compositionend'))
+    })
+    textarea.remove()
+  })
+
+  it('shows exit prompt on mobile back when focused editor textarea is readOnly', () => {
+    const textarea = document.createElement('textarea')
+    textarea.className = 'editor-textarea'
+    textarea.readOnly = true
+    document.body.appendChild(textarea)
+    textarea.focus()
+    window.history.replaceState({ grassPufferExitGuard: true }, '', '/#2026-12-01')
+
+    const { result } = renderHook(() => useMobileSidebar('2026-12-01'))
+    act(() => {
+      window.history.replaceState(null, '', '/#2026-11-30')
+      window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+    })
+
+    expect(result.current.exitPromptOpen).toBe(true)
+    expect(window.location.hash).toBe('#2026-12-01')
+    textarea.remove()
+  })
 })

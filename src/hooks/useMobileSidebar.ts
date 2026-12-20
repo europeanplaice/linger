@@ -39,6 +39,13 @@ function dismissActiveTextCursor() {
   window.getSelection()?.removeAllRanges()
 }
 
+function isEditorTextareaFocused(): boolean {
+  const active = document.activeElement
+  return active instanceof HTMLTextAreaElement
+    && active.classList.contains('editor-textarea')
+    && !active.readOnly
+}
+
 function hasSidebarHistoryState(): boolean {
   return Boolean((history.state as SidebarHistoryState | null)?.grassPufferSidebar)
 }
@@ -94,6 +101,7 @@ export function useMobileSidebar(currentDate: string) {
   const exitGuardActiveRef = useRef(hasExitGuardState())
   const exitConfirmPendingRef = useRef(false)
   const exitConfirmTimerRef = useRef<number | null>(null)
+  const isComposingRef = useRef(false)
 
   const clearExitPrompt = useCallback(() => {
     if (exitConfirmTimerRef.current !== null) {
@@ -175,10 +183,15 @@ export function useMobileSidebar(currentDate: string) {
       if (!isMobileLayout()) clearExitPrompt()
     }
 
+    const onCompositionStart = () => { isComposingRef.current = true }
+    const onCompositionEnd = () => { isComposingRef.current = false }
+
     window.addEventListener('pointerdown', onPointerDown, { capture: true })
     window.addEventListener('pointerup', onUserActivation, { capture: true })
     window.addEventListener('touchend', onUserActivation, { capture: true })
     window.addEventListener('keydown', onUserActivation, { capture: true })
+    window.addEventListener('compositionstart', onCompositionStart, { capture: true })
+    window.addEventListener('compositionend', onCompositionEnd, { capture: true })
     window.addEventListener('hashchange', onHashChange)
     mediaQuery?.addEventListener?.('change', onViewportChange)
     return () => {
@@ -186,6 +199,8 @@ export function useMobileSidebar(currentDate: string) {
       window.removeEventListener('pointerup', onUserActivation, { capture: true })
       window.removeEventListener('touchend', onUserActivation, { capture: true })
       window.removeEventListener('keydown', onUserActivation, { capture: true })
+      window.removeEventListener('compositionstart', onCompositionStart, { capture: true })
+      window.removeEventListener('compositionend', onCompositionEnd, { capture: true })
       window.removeEventListener('hashchange', onHashChange)
       mediaQuery?.removeEventListener?.('change', onViewportChange)
     }
@@ -246,6 +261,10 @@ export function useMobileSidebar(currentDate: string) {
       if (hadExitGuard && !state?.grassPufferExitGuard && isMobileLayout()) {
         history.replaceState(history.state, '', '#' + currentDateRef.current)
         clearExitPrompt()
+        if (isEditorTextareaFocused()) {
+          if (!isComposingRef.current) dismissActiveTextCursor()
+          return
+        }
         exitConfirmPendingRef.current = true
         setExitPromptOpen(true)
         exitConfirmTimerRef.current = window.setTimeout(() => {
