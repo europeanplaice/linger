@@ -5913,7 +5913,7 @@ dialog.session-expired-dialog::backdrop {
 }
 
 .editor-scroll-wrap {
-  --editor-scroll-shadow: color-mix(in srgb, var(--text) 12%, transparent);
+  --editor-scroll-fade: var(--bg);
   position: relative;
   isolation: isolate;
   flex: 1;
@@ -6098,22 +6098,22 @@ dialog.session-expired-dialog::backdrop {
   left: 0;
   right: 0;
   pointer-events: none;
-  /* Paint behind the text and native scrollbar, including overlay scrollbars. */
-  z-index: -1;
+  /* Fade text smoothly into the editor background at scroll edges. */
+  z-index: 1;
   opacity: 0;
   transition: opacity 0.2s ease;
 }
 
 .editor-scroll-wrap::before {
   top: 0;
-  height: 12px;
-  background: linear-gradient(to bottom, var(--editor-scroll-shadow), transparent);
+  height: 16px;
+  background: linear-gradient(to bottom, var(--editor-scroll-fade), transparent);
 }
 
 .editor-scroll-wrap::after {
   bottom: 0;
-  height: 16px;
-  background: linear-gradient(to top, var(--editor-scroll-shadow), transparent);
+  height: 24px;
+  background: linear-gradient(to top, var(--editor-scroll-fade), transparent);
 }
 
 .editor-scroll-wrap:not(.scroll-at-top)::before {
