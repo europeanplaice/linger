@@ -6171,6 +6171,7 @@ dialog.session-expired-dialog::backdrop {
   }
 
   .editor-textarea,
+  .startup-entry-preview > p,
   .entry-skeleton,
   .entry-load-error {
     padding-inline: max(2rem, calc((100% - var(--editor-content-width)) / 2));
