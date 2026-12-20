@@ -341,14 +341,19 @@ describe('prefetchS3EntryStatuses invariants (Lean S3Prefetch / Z3 s3_prefetch_z
           mockState.headError = null
 
           let resolveHead!: (value: { etag: string; fileId: string; version: string } | null) => void
+          let markHeadStarted!: () => void
+          const headStarted = new Promise<void>(resolve => { markHeadStarted = resolve })
           const pendingHead = new Promise<{ etag: string; fileId: string; version: string } | null>(resolve => {
             resolveHead = resolve
           })
-          vi.mocked(headObject).mockImplementationOnce(() => pendingHead)
+          vi.mocked(headObject).mockImplementationOnce(() => {
+            markHeadStarted()
+            return pendingHead
+          })
 
           const controller = new AbortController()
           const prefetch = prefetchS3EntryStatuses([{ date, fileId, version }], controller.signal)
-          await vi.waitFor(() => expect(headObject).toHaveBeenCalledTimes(1))
+          await headStarted
 
           if (interruption === 'all') {
             await saveS3Settings({
