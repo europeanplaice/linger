@@ -4,6 +4,7 @@ import { renderHook, act, waitFor } from '@testing-library/react'
 import { useDiary } from '../../src/hooks/useDiary'
 import * as driveEntries from '../../src/api/driveEntries'
 import * as diaryCache from '../../src/lib/secureCache'
+import { assignDraftOperation } from '../../src/lib/secureDrafts'
 import * as draftStorage from '../../src/lib/draftStorage'
 import { announceAccount, AUTH_EVENT_KEY, invalidateAccount, setActiveAccount } from '../../src/lib/accountSession'
 import type { DiaryEntry, DriveFileMeta, LoadedDiaryEntry } from '../../src/types'
@@ -34,6 +35,8 @@ vi.mock('../../src/lib/secureCache', () => ({
   putDraft: vi.fn().mockResolvedValue(undefined),
   deleteDraft: vi.fn().mockResolvedValue(undefined),
 }))
+
+vi.mock('../../src/lib/secureDrafts', () => ({ assignDraftOperation: vi.fn() }))
 
 vi.mock('../../src/lib/draftStorage', () => ({
   nextDraftCheckpointTime: () => Date.now(),
@@ -329,7 +332,7 @@ describe('useDiary search ranking', () => {
   it('resumes draft retry polling when coming back online after an offline poll exit', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
-    let drafts = [{
+    let drafts: import('../../src/lib/diaryCache').DraftEntry[] = [{
       owner: 'user@example.com',
       date: '2024-02-01',
       content: 'offline edit',
@@ -338,6 +341,11 @@ describe('useDiary search ranking', () => {
       baseContent: null,
       savedAt: 1,
     }]
+    vi.mocked(assignDraftOperation).mockImplementationOnce(async (draft, operationId) => {
+      if (draft !== drafts[0]) return false
+      drafts = [{ ...drafts[0], operationId }]
+      return true
+    })
     vi.mocked(draftStorage.getAllDrafts).mockImplementation(async () => drafts)
     vi.mocked(draftStorage.getDraft).mockImplementation(async (date) => drafts.find(d => d.date === date))
     vi.mocked(driveEntries.saveEntry)
@@ -363,6 +371,12 @@ describe('useDiary search ranking', () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
       await waitFor(() => expect(driveEntries.saveEntry).toHaveBeenCalledTimes(2))
+      expect(assignDraftOperation).toHaveBeenCalledTimes(1)
+      const id = vi.mocked(assignDraftOperation).mock.calls[0][1]
+      expect(id).toBeTruthy()
+      for (const [, , options] of vi.mocked(driveEntries.saveEntry).mock.calls) {
+        expect(options).toMatchObject({ operationId: id })
+      }
       unmount()
     } finally {
       onLineSpy.mockRestore()
