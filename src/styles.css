@@ -6165,18 +6165,9 @@ dialog.session-expired-dialog::backdrop {
   }
 
   .editor > :not(.editor-scroll-wrap):not(dialog):not(.sr-only) {
-    width: 100%;
-    max-width: calc(var(--editor-content-width) + 4rem);
-    margin-inline: auto;
-  }
-
-  .editor > :not(.editor-scroll-wrap):not(dialog):not(.sr-only):not(.editor-notice):not(.notice) {
-    padding-inline: 2rem;
-  }
-
-  .editor > .editor-notice,
-  .editor > .notice {
+    width: min(100% - 4rem, var(--editor-content-width));
     max-width: var(--editor-content-width);
+    margin-inline: auto;
   }
 
   .editor-textarea,
