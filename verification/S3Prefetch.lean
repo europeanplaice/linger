@@ -97,6 +97,10 @@ theorem write_or_bypass_never_hits_cache
     (s : CacheState) (hasSince isWrite bypassCache allowRetry : Bool) (k : EntryKey)
     (h : hasSince = true ∨ isWrite = true ∨ bypassCache = true ∨ allowRetry = false) :
     pollFastHit s hasSince isWrite bypassCache allowRetry k = false := by
-  rcases h with h1 | h2 | h3 | h4 <;> simp [pollFastHit, h1, h2, h3, h4]
+  rcases h with h1 | h2 | h3 | h4
+  · simp [pollFastHit, h1]
+  · simp [pollFastHit, h2]
+  · simp [pollFastHit, h3]
+  · simp [pollFastHit, h4]
 
 end S3Prefetch
