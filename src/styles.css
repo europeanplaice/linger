@@ -4527,6 +4527,7 @@ dialog.milestone-form-dialog::backdrop {
   overflow: hidden;
 }
 .startup-entry-preview {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -4534,9 +4535,24 @@ dialog.milestone-form-dialog::backdrop {
   min-height: 0;
 }
 .startup-entry-preview > p {
+  position: absolute;
+  inset-block-end: 0.75rem;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
   margin: 0;
+  max-width: min(calc(100% - 2rem), 616px);
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   color: var(--text-muted);
   font-size: 0.85rem;
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
 }
 .restoring-search {
   background-image: linear-gradient(90deg, transparent, var(--skeleton-overlay), transparent);
@@ -6164,14 +6180,13 @@ dialog.session-expired-dialog::backdrop {
     padding-inline: 0;
   }
 
-  .editor > :not(.editor-scroll-wrap):not(dialog):not(.sr-only) {
+  .editor > :not(.editor-scroll-wrap):not(.restoring-editor-body):not(dialog):not(.sr-only) {
     width: min(100% - 4rem, var(--editor-content-width));
     max-width: var(--editor-content-width);
     margin-inline: auto;
   }
 
   .editor-textarea,
-  .startup-entry-preview > p,
   .entry-skeleton,
   .entry-load-error {
     padding-inline: max(2rem, calc((100% - var(--editor-content-width)) / 2));
@@ -6588,13 +6603,12 @@ dialog.history-dialog::backdrop {
     touch-action: pan-y pinch-zoom;
   }
 
-  .editor > :not(.editor-scroll-wrap):not(dialog):not(.sr-only) {
+  .editor > :not(.editor-scroll-wrap):not(.restoring-editor-body):not(dialog):not(.sr-only) {
     width: calc(100% - 2rem);
     margin-inline: auto;
   }
 
   .editor-textarea,
-  .startup-entry-preview > p,
   .entry-skeleton,
   .entry-load-error {
     padding-inline: 1rem;
