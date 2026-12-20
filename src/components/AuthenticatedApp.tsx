@@ -22,6 +22,7 @@ import { readStoredAutoSave } from '../hooks/useAutoSave'
 import { useOnline } from '../hooks/useOnline'
 import { useTabSync } from '../hooks/useTabSync'
 import { broadcastMessage } from '../utils/tabSync'
+import { useEditingPresence } from '../hooks/useEditingPresence'
 import { useDiarySocket } from '../hooks/useDiarySocket'
 import { useLatestRef } from '../hooks/useEvent'
 import { useS3Backfill } from '../hooks/useS3Backfill'
@@ -435,14 +436,7 @@ export function AuthenticatedApp({
     }
   }, [socket.connected])
 
-  useEffect(() => {
-    if (!socket.connected) return
-    const publish = () => socket.send({ type: 'EDITING_STATE', date: editorDirty ? selectedDate : null })
-    publish()
-    if (!editorDirty) return
-    const timer = setInterval(publish, 45_000)
-    return () => clearInterval(timer)
-  }, [socket.connected, socket.send, editorDirty, selectedDate])
+  useEditingPresence(socket.connected, socket.send, editorDirty, selectedDate)
 
   useEffect(() => {
     if (!isSignedIn || tokenExpired) return

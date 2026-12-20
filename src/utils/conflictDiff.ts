@@ -417,14 +417,14 @@ function mergeAppends(
   if (shared === remoteLines.length) return { text: local, kind: 'auto-append' }
   const left = localLines.slice(shared)
   const right = remoteLines.slice(shared)
-  const endsWithLines = (lines: string[], suffix: string[]) =>
-    lines.length > suffix.length && suffix.every((line, i) => line === lines[lines.length - suffix.length + i])
+  const containsBlock = (lines: string[], block: string[]) =>
+    lines.length > block.length && ('\n' + lines.join('\n') + '\n').includes('\n' + block.join('\n') + '\n')
 
   // Text alone cannot distinguish a replay from independent identical notes.
   // Keep both in the preview and require review before writing either version.
   const localTail = left.join('\n')
   const both = remote + (remote.endsWith('\n') ? '' : '\n') + localTail
-  if (endsWithLines(right, left) || endsWithLines(left, right)) {
+  if (containsBlock(right, left) || containsBlock(left, right)) {
     const choice = choose?.({ local: localTail, remote: right.join('\n') })
     return { kind: 'combined', text: choice === 'local' ? local : choice === 'remote' ? remote : both }
   }

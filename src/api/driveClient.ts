@@ -107,14 +107,18 @@ export class DriveHttpError extends Error {
 export class SaveConflictError extends Error {
   remote: LoadedDiaryEntry | null
 
-  constructor(remote: LoadedDiaryEntry | null) {
+  readonly replay: boolean
+
+  constructor(remote: LoadedDiaryEntry | null, replay = false) {
     super('Entry was changed on another device')
     this.name = 'SaveConflictError'
     this.remote = remote
+    this.replay = replay
   }
 }
 
 export interface SaveEntryOptions {
+  operationId?: string
   fileId?: string
   baseVersion?: string | null
   baseContent?: string | null

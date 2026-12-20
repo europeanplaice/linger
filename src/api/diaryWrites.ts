@@ -1,3 +1,4 @@
+import { outsideHistory, saveOperation } from '../lib/saveOperations'
 import { matchesDeleteTarget, needsVersionCheck } from '../lib/entryWrites'
 import { shouldUseKeepaliveForSave } from '../lib/localFirstSave'
 import { ENTRY_BYTES } from './limitedResponse'
@@ -689,14 +690,14 @@ function buildMultipart(
 }
 
 async function begin(
-  date: string, folderId: string, meta: DriveFileMeta | null, bytes: number, signal?: AbortSignal, existingFileId?: string,
+  date: string, folderId: string, meta: DriveFileMeta | null, bytes: number, signal?: AbortSignal, existingFileId?: string, appProperties?: Record<string, string>,
 ): Promise<Upload> {
   const fileId = meta?.id ?? existingFileId ?? await takePooledFileId(signal)
   if (!fileId || !ID.test(fileId)) throw new DriveHttpError(502, 'Invalid Drive file ID')
   const response = await driveFetch(UPLOAD + (meta ? '/' + fileId : '') + '?uploadType=resumable&fields=' + FIELDS, {
     method: meta ? 'PATCH' : 'POST',
     headers: { ...JSON_HEADERS, 'X-Upload-Content-Type': 'text/plain; charset=UTF-8', 'X-Upload-Content-Length': String(bytes) },
-    body: JSON.stringify(meta ? {} : { id: fileId, name: `diary-${date}.txt`, mimeType: 'text/plain', parents: [folderId] }),
+    body: JSON.stringify(meta ? { appProperties } : { appProperties, id: fileId, name: `diary-${date}.txt`, mimeType: 'text/plain', parents: [folderId] }),
   }, { signal })
   const url = response.headers.get('Location')
   if (!url) throw new DriveHttpError(502, 'Missing upload session')
@@ -746,6 +747,16 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       }
       if (meta && pendingCreateFileId) pendingCreateIds.delete(memKey)
       const mismatch = !!options.fileId && options.fileId !== meta?.id
+      const operation = options.operationId ? saveOperation(meta?.appProperties, options.operationId) : null
+      const appProperties = operation?.appProperties
+      const uncertain = operation?.full && !options.force && outsideHistory(options.baseVersion, meta?.version)
+      if (meta && (operation?.replay || uncertain)) {
+        const remote = await readVerifiedEntry(meta, date, signal)
+        lock.check()
+        if (!mismatch && remote?.meta.version && remote.entry.content === entry.content) return remote.meta
+        // Never re-merge an acknowledged edit over a subsequent revision.
+        throw new SaveConflictError(remote, true)
+      }
       const check = mismatch || needsVersionCheck(meta, options.baseVersion, options.force)
       if (!meta && check) throw new SaveConflictError(null)
       if (meta && check) {
@@ -771,14 +782,16 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       const useDirectWrite = lock.directFinish && remainingDirectBudget >= DIRECT_PATCH_MIN_TIMEOUT_MS
       if (meta && useDirectWrite) {
         // Existing entry with sufficient lease budget on a directFinish-capable DO:
-        // direct 1-RTT media PATCH bounded strictly within the active lease window.
+        // direct 1-RTT PATCH bounded strictly within the active lease window.
         const patchTimeoutMs = Math.min(DIRECT_PATCH_MAX_TIMEOUT_MS, remainingDirectBudget)
-        const url = `${UPLOAD}/${encodeURIComponent(meta.id)}?uploadType=media&fields=${FIELDS}`
+        const patch = appProperties ? buildMultipart({ appProperties }, entry.content, bytes, encoder)
+          : { data: entry.content, contentType: 'text/plain; charset=UTF-8', byteLength: bytes }
+        const url = `${UPLOAD}/${encodeURIComponent(meta.id)}?uploadType=${appProperties ? 'multipart' : 'media'}&fields=${FIELDS}`
         const response = await driveFetch(url, {
           method: 'PATCH',
-          body: entry.content,
-          headers: { 'Content-Type': 'text/plain; charset=UTF-8' },
-          keepalive: shouldUseKeepaliveForSave(bytes, keepalive),
+          body: patch.data,
+          headers: { 'Content-Type': patch.contentType },
+          keepalive: shouldUseKeepaliveForSave(patch.byteLength, keepalive),
         }, { signal, retry: false, timeoutMs: patchTimeoutMs, acceptStatuses: [404], errorMessage: 'Drive upload failed' })
         if (response.status === 404) {
           await response.body?.cancel()
@@ -799,7 +812,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
         if (remainingAfterId >= DIRECT_PATCH_MIN_TIMEOUT_MS) {
           const postTimeoutMs = Math.min(DIRECT_PATCH_MAX_TIMEOUT_MS, remainingAfterId)
           const { contentType, data, byteLength: multipartBytes } = buildMultipart(
-            { id: reservedFileId, name: `diary-${date}.txt`, mimeType: 'text/plain', parents: [folderId] },
+            { appProperties, id: reservedFileId, name: `diary-${date}.txt`, mimeType: 'text/plain', parents: [folderId] },
             entry.content,
             bytes,
             encoder,
@@ -827,7 +840,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       }
       // Legacy DOs or leases near/past expiry use resumable + lock.stage()
       // to fence stale leases before sending entry bytes and renew the lease window.
-      const upload = await begin(date, folderId, meta, bytes, signal, reservedFileId)
+      const upload = await begin(date, folderId, meta, bytes, signal, reservedFileId, appProperties)
       await lock.stage(upload, keepalive)
       let result: DriveFileMeta | null
       try {

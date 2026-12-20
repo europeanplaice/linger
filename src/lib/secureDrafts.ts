@@ -129,7 +129,12 @@ export async function putSecureDraft(draft: DraftEntry): Promise<void> {
         throw new Error('A newer or concurrent draft already exists')
       }
       try {
-        await writeEncryptedLocal(state.userId, KIND, draft.date, draft, existing?.revision ?? null, state.guard, state.assertCurrent)
+        // A late lifecycle flush of the same snapshot must retain its retry identity.
+        const old = existing?.value
+        const snapshot = !draft.operationId && old?.operationId && old.content === draft.content &&
+          old.baseVersion === draft.baseVersion && old.baseFileId === draft.baseFileId
+          ? { ...draft, operationId: old.operationId } : draft
+        await writeEncryptedLocal(state.userId, KIND, draft.date, snapshot, existing?.revision ?? null, state.guard, state.assertCurrent)
         state.assertCurrent()
         return
       } catch (error) {
@@ -154,7 +159,17 @@ export async function deleteSecureDraft(owner: string, date: string, expectedCon
   })
 }
 
-export async function markSecureDraftConflicted(expected: DraftEntry): Promise<boolean> {
+export function markSecureDraftConflicted(expected: DraftEntry): Promise<boolean> {
+  return updateSnapshot(expected, { conflicted: true })
+}
+
+// Upgrade drafts written offline or by an older client before the first upload.
+// A later retry must read the same ID even if the first response never arrived.
+export function assignDraftOperation(expected: DraftEntry, operationId: string): Promise<boolean> {
+  return updateSnapshot(expected, { operationId })
+}
+
+async function updateSnapshot(expected: DraftEntry, patch: { operationId: string } | { conflicted: true }): Promise<boolean> {
   if (!expected.owner) return false
   const owner = expected.owner
   return withDraftWriteLock(owner, expected.date, async () => {
@@ -167,7 +182,9 @@ export async function markSecureDraftConflicted(expected: DraftEntry): Promise<b
         existing.value.baseFileId !== expected.baseFileId ||
         existing.value.baseVersion !== expected.baseVersion || existing.value.baseContent !== expected.baseContent ||
         existing.value.conflicted !== expected.conflicted) return false
-    await writeEncryptedLocal(state.userId, KIND, expected.date, { ...existing.value, conflicted: true }, existing.revision, state.guard, state.assertCurrent)
+    if ('operationId' in patch && (existing.value.operationId || existing.value.reviewPending ||
+        existing.value.recoveryOnly !== expected.recoveryOnly)) return false
+    await writeEncryptedLocal(state.userId, KIND, expected.date, { ...existing.value, ...patch }, existing.revision, state.guard, state.assertCurrent)
     state.assertCurrent()
     return true
   })

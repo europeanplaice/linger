@@ -6,7 +6,7 @@ import type { DriveFileMeta, LoadedDiaryEntry } from '../types'
 import { apiFetch, DIARY_SUMMARY_FIELDS, DRIVE_FILES_URL, driveFetch, driveJson, DriveHttpError, readDriveBytes } from './driveClient'
 
 const BASE = '/api/drive'
-const DIARY_FILE_FIELDS = DIARY_SUMMARY_FIELDS + ',mimeType,parents,trashed,sha256Checksum'
+const DIARY_FILE_FIELDS = DIARY_SUMMARY_FIELDS + ',mimeType,parents,trashed,sha256Checksum,appProperties'
 
 let cachedFolder: { key: string; folderId: string } | null = null
 // Bumped on every explicit clear; an in-flight resolution that started

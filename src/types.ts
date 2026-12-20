@@ -10,6 +10,7 @@ export interface DiaryExportResult {
 }
 
 export interface DriveFileMeta {
+  appProperties?: Record<string, string>
   shared?: boolean
   ownedByMe?: boolean
   driveId?: string

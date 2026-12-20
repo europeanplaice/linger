@@ -247,3 +247,11 @@ it('asks before discarding an independent append that looks like a retry', () =>
   expect(reviewConflict(remote, local, base).kind).toBe('combined')
   expect(mergeConflictTexts('朝\n昼', '朝\n真昼', '朝')).toEqual({ text: '朝\n真昼\n昼', kind: 'auto-append' })
 })
+
+it('reviews an interior replay in either direction, matching only complete lines', () => {
+  const a = '朝\n薬\n水'
+  const b = '朝\n散歩\n薬\n水\n昼食'
+  expect(mergeConflictTexts(a, b, '朝').kind).toBe('combined')
+  expect(mergeConflictTexts(b, a, '朝').kind).toBe('combined')
+  expect(mergeConflictTexts(a, b.replace('薬', '風邪薬'), '朝').kind).toBe('auto-append')
+})
