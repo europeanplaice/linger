@@ -207,7 +207,7 @@ test('date navigation replaces the URL hash without adding browser back history'
   await expect(page).toHaveURL('about:blank')
 })
 
-test('mobile edge-swipe guard blocks margin defaultPrevented, shows unsaved warning on back, and navigates days on edge swipe', async ({ page }) => {
+test('mobile edge-swipe guard blocks margin defaultPrevented, shows unsaved warning on back, and reserves edge swipes for OS navigation', async ({ page }) => {
   await page.goto('about:blank')
   await page.goto(`${baseUrl}/#2026-05-02`)
   const editor = page.locator('.editor-textarea')
@@ -243,35 +243,30 @@ test('mobile edge-swipe guard blocks margin defaultPrevented, shows unsaved warn
   await page.locator('.exit-guard-banner .update-banner-dismiss').click()
   await expect(page.locator('.exit-guard-banner')).toHaveCount(0)
 
-  // Simulate a touch swipe starting inside the 24px left edge over the textarea.
-  await editor.evaluate((el) => {
-    const start = new Event('touchstart', { bubbles: true, cancelable: true }) as Event & {
-      touches: { clientX: number; clientY: number }[]
-      changedTouches: { clientX: number; clientY: number }[]
-    }
-    start.touches = [{ clientX: 18, clientY: 260 }]
-    start.changedTouches = [{ clientX: 18, clientY: 260 }]
-    Object.defineProperty(start, 'timeStamp', { value: 1000 })
-    el.dispatchEvent(start)
+  const swipeRight = (startX: number, moveX: number, endX: number) =>
+    editor.evaluate((el, coords) => {
+      const dispatch = (type: string, x: number, touches: { clientX: number; clientY: number }[], timeStamp: number) => {
+        const ev = new Event(type, { bubbles: true, cancelable: true }) as Event & {
+          touches: { clientX: number; clientY: number }[]
+          changedTouches: { clientX: number; clientY: number }[]
+        }
+        ev.touches = touches
+        ev.changedTouches = [{ clientX: x, clientY: 260 }]
+        Object.defineProperty(ev, 'timeStamp', { value: timeStamp })
+        el.dispatchEvent(ev)
+      }
+      dispatch('touchstart', coords.startX, [{ clientX: coords.startX, clientY: 260 }], 1000)
+      dispatch('touchmove', coords.moveX, [{ clientX: coords.moveX, clientY: 260 }], 1080)
+      dispatch('touchend', coords.endX, [], 1160)
+    }, { startX, moveX, endX })
 
-    const move = new Event('touchmove', { bubbles: true, cancelable: true }) as Event & {
-      touches: { clientX: number; clientY: number }[]
-      changedTouches: { clientX: number; clientY: number }[]
-    }
-    move.touches = [{ clientX: 90, clientY: 260 }]
-    move.changedTouches = [{ clientX: 90, clientY: 260 }]
-    Object.defineProperty(move, 'timeStamp', { value: 1080 })
-    el.dispatchEvent(move)
+  // A swipe starting inside the 24px left edge is reserved for OS/browser back and does not navigate days.
+  await swipeRight(18, 90, 170)
+  await expect(page.locator('.unsaved-nav-banner')).toHaveCount(0)
+  await expect(page).toHaveURL(/#2026-05-02$/)
 
-    const end = new Event('touchend', { bubbles: true, cancelable: true }) as Event & {
-      touches: { clientX: number; clientY: number }[]
-      changedTouches: { clientX: number; clientY: number }[]
-    }
-    end.touches = []
-    end.changedTouches = [{ clientX: 170, clientY: 260 }]
-    Object.defineProperty(end, 'timeStamp', { value: 1160 })
-    el.dispatchEvent(end)
-  })
+  // A swipe starting past the 24px edge guard still triggers day navigation.
+  await swipeRight(40, 120, 200)
 
   await expect(page.locator('.unsaved-nav-banner')).toBeVisible()
   await page.locator('.unsaved-nav-banner').getByRole('button', { name: 'Discard' }).click()
