@@ -6584,8 +6584,20 @@ dialog.history-dialog::backdrop {
   .main { width: 100%; }
 
   .editor {
-    padding: 0.6rem 1rem 1rem;
+    padding: 0.6rem 0 1rem;
     touch-action: pan-y pinch-zoom;
+  }
+
+  .editor > :not(.editor-scroll-wrap):not(dialog):not(.sr-only) {
+    width: calc(100% - 2rem);
+    margin-inline: auto;
+  }
+
+  .editor-textarea,
+  .startup-entry-preview > p,
+  .entry-skeleton,
+  .entry-load-error {
+    padding-inline: 1rem;
   }
 
   /* Keep the measured footer height constant for the floating Today button.
