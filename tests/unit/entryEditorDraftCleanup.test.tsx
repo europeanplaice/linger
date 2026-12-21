@@ -143,6 +143,7 @@ describe('EntryEditor draft cleanup', () => {
       const icon = header?.querySelector(localMode ? 'svg.lucide-folder' : 'svg[viewBox="0 0 87.3 78"]')
       expect(icon?.getAttribute('width')).toBe('14')
       expect(icon?.getAttribute('height')).toBe('14')
+      expect(header?.querySelectorAll('.editor-saved-drive .editor-save-device-verified svg')).toHaveLength(localMode ? 0 : 1)
       expect(document.activeElement).toBe(textbox)
     }, { timeout: 5000 })
   })
