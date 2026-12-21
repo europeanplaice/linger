@@ -23,7 +23,7 @@ export function SpinnerIcon() {
   return <span className="btn-saving-spinner" aria-hidden="true" />
 }
 
-function SavedIcon({ destination, size }: { destination: 'local' | 'drive', size?: number }) {
+export function SavedIcon({ destination, size }: { destination: 'local' | 'drive', size?: number }) {
   if (destination === 'local') {
     return <Folder size={size ?? 17} strokeWidth={1.9} aria-hidden="true" />
   }
@@ -371,6 +371,20 @@ export function SaveActionSlot({
   )
 }
 
+export function DeviceSavedIcon({ size = 15 }: { size?: number }) {
+  return (
+    <span className="editor-save-device" aria-hidden="true">
+      <Monitor className="editor-save-device-icon editor-save-device-icon--desktop" size={size} strokeWidth={2} aria-hidden="true" />
+      <Smartphone className="editor-save-device-icon editor-save-device-icon--mobile" size={size} strokeWidth={2} aria-hidden="true" />
+      <span className="editor-save-device-verified">
+        <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
+          <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </span>
+    </span>
+  )
+}
+
 interface SaveStatusSlotProps {
   savePhase: string
   saveStatusText: string
@@ -461,15 +475,7 @@ export function SaveStatusSlot({
           {iconKind === 'saving' ? (
             <span className="editor-save-spinner" aria-hidden="true" />
           ) : iconKind === 'device' ? (
-            <span className="editor-save-device" aria-hidden="true">
-              <Monitor className="editor-save-device-icon editor-save-device-icon--desktop" size={15} strokeWidth={2} aria-hidden="true" />
-              <Smartphone className="editor-save-device-icon editor-save-device-icon--mobile" size={15} strokeWidth={2} aria-hidden="true" />
-              <span className="editor-save-device-verified">
-                <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
-                  <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-            </span>
+            <DeviceSavedIcon />
           ) : iconKind === 'saved' && savedDestination ? (
             <SavedIcon destination={savedDestination} size={15} />
           ) : iconKind === 'saved' ? (
