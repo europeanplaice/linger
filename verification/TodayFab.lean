@@ -48,7 +48,7 @@ def taBottom (l : Layout) : Int :=
 def lastLineBottom (pad : Layout → Int) (l : Layout) : Int :=
   taBottom l + pad l
 
-/-- True when `.btn-today-fab` is mounted and not covered by the virtual keyboard. -/
+/-- Exposure in the previous layout, before swapping Today for the clock. -/
 def fabExposed (l : Layout) : Bool :=
   l.fabPresent && decide (20 * (l.kbInset : Int) < fabTop l)
 
@@ -63,7 +63,7 @@ def focusGatedPadBottom (l : Layout) : Int :=
     else 20 * l.rootPx
   extra + 20 * l.kbInset
 
-/-- Implemented pure-CSS rule in `src/styles.css`:
+/-- Previous browsing rule:
     `max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)))`. -/
 def hardenedMaxPadBottom (l : Layout) : Int :=
   let base := 20 * (l.rootPx : Int) + 20 * (l.kbInset : Int)
@@ -111,7 +111,7 @@ theorem counterexample_focus_gated_partial_kb_29px :
     lastLineBottom focusGatedPadBottom partialKbWitness < fabTop partialKbWitness := by
   decide
 
--- ── 2. Global proofs for the implemented `hardenedMaxPadBottom` rule ─────
+-- ── 2. Global proofs for the previous `hardenedMaxPadBottom` rule ─────
 
 /-- Whenever `.btn-today-fab` is mounted, `appBottomGap ≥ 0`, and `ResizeObserver`
     rounding is within `±0.5px`, the last line ALWAYS clears both the visual pill
@@ -146,5 +146,35 @@ theorem hardened_fixes_all_counterexamples :
     lastLineBottom hardenedMaxPadBottom hardwareKbWitness ≥ tapTop hardwareKbWitness ∧
     lastLineBottom hardenedMaxPadBottom partialKbWitness ≥ tapTop partialKbWitness := by
   decide
+
+-- A short entry stays compact when the 52px probe fits. Otherwise the
+-- scroll range grows by 36px at the end. Units below are twentieths of a px.
+def editorBottom (l : Layout) : Int :=
+  l.appBottomGap + 20 * l.safeB + l.footerH
+
+theorem stable_threshold (remaining : Int) :
+    remaining ≤ 2 ↔ remaining + (52 - 16) ≤ 38 := by omega
+
+def bottomInset (k : Nat) : Int := 20 * max 8 (k : Int)
+
+def textEnd (l : Layout) : Int :=
+  editorBottom l + bottomInset l.kbInset + 52 * 20
+
+def actionCenter (l : Layout) : Int :=
+  20 * l.safeB + l.footerInset + bottomInset l.kbInset + 26 * 20
+
+theorem resting_gap : bottomInset 0 = 8 * 20 := by decide
+
+theorem no_extra_keyboard_gap (k : Nat) (h : k ≥ 8) :
+    bottomInset k = 20 * (k : Int) := by
+  unfold bottomInset
+  omega
+
+-- Clock radius 22px; Today half-height 17px plus 6px expanded target.
+theorem clears_active_control (l : Layout) (hgap : l.appBottomGap ≥ 0)
+    (hft : footerAccurate l) :
+    textEnd l ≥ actionCenter l + (if l.focused && !l.readOnly then 22 else 23) * 20 := by
+  unfold textEnd editorBottom actionCenter footerAccurate at *
+  split <;> omega
 
 end TodayFab

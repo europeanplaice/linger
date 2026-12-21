@@ -5370,7 +5370,7 @@ button.editor-save-status-inner {
 }
 .editor-actions .btn-discard:hover { background: var(--border); color: var(--text); }
 .more-menu-container { position: relative; }
-.editor-actions .btn-more {
+.editor-actions :is(.btn-more, .btn-timestamp) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5386,7 +5386,7 @@ button.editor-save-status-inner {
   color: var(--text-muted);
   transition: background-color 0.16s ease, color 0.16s ease;
 }
-.editor-actions .btn-more:hover {
+.editor-actions :is(.btn-more, .btn-timestamp):hover {
   background: var(--sidebar-bg);
   color: var(--text);
 }
@@ -5394,12 +5394,12 @@ button.editor-save-status-inner {
   background: var(--sidebar-bg);
   color: var(--text);
 }
-.editor-actions .btn-more:focus-visible {
+.editor-actions :is(.btn-more, .btn-timestamp):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   color: var(--text);
 }
-.editor-actions .btn-more:active { background: var(--selected-bg); }
+.editor-actions :is(.btn-more, .btn-timestamp):active { background: var(--selected-bg); }
 .restoring-header-placeholder {
   pointer-events: none;
   visibility: hidden;
@@ -6599,7 +6599,11 @@ dialog.history-dialog::backdrop {
   .main { width: 100%; }
 
   .editor {
-    padding: 0.6rem 0 1rem;
+    /* Resize the editor above the keyboard. Keep the keyboard inset out of the scroll range. */
+    /* The keyboard replaces the resting gap instead of adding to it. */
+    --editor-bottom: max(8px, var(--mobile-save-action-space));
+    --action-bottom: calc(var(--editor-bottom) + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px));
+    padding: 0.6rem 0 var(--editor-bottom);
     touch-action: pan-y pinch-zoom;
   }
 
@@ -6852,19 +6856,14 @@ dialog.history-dialog::backdrop {
 
   .editor-textarea {
     font-size: var(--editor-font-size, 1rem);
-    padding-bottom: calc(1rem + var(--mobile-save-action-space));
-    scroll-padding-bottom: calc(1rem + var(--mobile-save-action-space));
+    padding-bottom: 16px;
+    scroll-padding-bottom: 16px;
   }
 
-  /* Reserve space below the text so the end of an entry can always be scrolled
-     clear of the floating Today pill and its -6px ::after tap target
-     (0.75rem bottom offset + 2.1rem height + 0.75rem breathing room + 6px tap
-     target + 1px ResizeObserver rounding margin = 3.6rem + 7px). Using max()
-     keeps clearance when focused with a hardware/floating keyboard while adding
-     zero extra padding above a full virtual keyboard. */
-  .editor:has(.btn-today-fab) .editor-textarea {
-    padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
-    scroll-padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
+  /* Only extend the scroll range when the last line needs to clear a button. */
+  .editor-textarea[data-action-clearance] {
+    padding-bottom: 52px;
+    scroll-padding-bottom: 52px;
   }
 
   .editor-meta-time,
@@ -7059,9 +7058,46 @@ dialog.history-dialog::backdrop {
   }
   .editor-actions button .btn-icon { width: 20px; height: 20px; }
 
-  /* Today FAB — pill chip at bottom-right. Not affected by keyboard-inset so it
-     naturally disappears behind the keyboard when the user is typing.
-     Visual size is ~2.1rem; ::after expands the tap target to ≥44px.
+  /* Swap controls immediately so a fading button cannot receive a tap. */
+  .editor .editor-actions .btn-timestamp,
+  .editor:has(.editor-textarea:focus:not([readonly])) .editor-actions .btn-today-fab {
+    display: none;
+  }
+  .editor:has(.editor-textarea:focus:not([readonly])) .editor-actions .btn-timestamp {
+    display: inline-flex;
+    position: fixed;
+    right: calc(1rem + env(safe-area-inset-right));
+    bottom: calc(var(--action-bottom) + 4px);
+    z-index: 89;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    background: transparent;
+    border: none;
+  }
+  /* Keep the visible circle at 36px without shrinking the tap target. */
+  .editor-actions .btn-timestamp::before {
+    content: '';
+    position: absolute;
+    inset: 4px;
+    border-radius: 50%;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    z-index: -1;
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .editor-actions :is(.btn-timestamp, .btn-today-fab) {
+      animation: editor-action-in 150ms ease-out;
+    }
+  }
+  @keyframes editor-action-in {
+    from { filter: opacity(0); }
+    to { filter: opacity(1); }
+  }
+
+  /* Today FAB — pill chip at bottom-right while browsing.
+     Visual height is 34px; ::after expands the tap target to ≥44px.
      `bottom` uses --editor-footer-inset to clear the editor footer. */
   .editor-actions .btn-today-fab {
     display: flex;
@@ -7070,9 +7106,9 @@ dialog.history-dialog::backdrop {
     gap: 0.35rem;
     position: fixed;
     right: calc(1rem + env(safe-area-inset-right));
-    bottom: calc(1rem + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px) + 0.75rem);
+    bottom: calc(var(--action-bottom) + 9px);
     z-index: 89;
-    height: 2.1rem;
+    height: 34px;
     padding: 0 0.8rem;
     border-radius: 999px;
     font-size: var(--font-size-ui-sm);
@@ -7102,7 +7138,7 @@ dialog.history-dialog::backdrop {
   .more-menu .btn-text { display: inline; }
   .btn-account .account-email { display: block; }
   .btn-recollection .btn-text { display: inline; }
-  .editor-actions .btn-more { width: 2.75rem; height: 2.75rem; min-width: 2.75rem; padding: 0; }
+  .editor-actions :is(.btn-more, .btn-timestamp) { width: 2.75rem; height: 2.75rem; min-width: 2.75rem; padding: 0; }
   .editor-actions .more-menu .more-menu-item {
     min-height: 44px;
     padding: 0.6rem 0.75rem;
