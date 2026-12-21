@@ -151,18 +151,18 @@ theorem hardened_fixes_all_counterexamples :
 def editing (l : Layout) : Bool := l.focused && !l.readOnly
 
 def actionPadding (l : Layout) : Int :=
-  if editing l then 85 * l.rootPx + 20 * l.kbInset else hardenedMaxPadBottom l
+  if editing l then 1040 + 20 * l.kbInset else hardenedMaxPadBottom l
 
--- Same bottom offset as Today, plus keyboard inset and 2.75rem clock height.
+-- In twentieths of a pixel: 4px gap + 44px tap target above the keyboard.
 def clockTop (l : Layout) : Int :=
-  fabBottom l + 20 * l.kbInset + 55 * l.rootPx
+  20 * l.safeB + 20 * l.rootPx + l.footerInset + 20 * l.kbInset + 960
 
-theorem clears_active_control (l : Layout) (hroot : l.rootPx ≥ 1)
+theorem clears_active_control (l : Layout)
     (hgap : l.appBottomGap ≥ 0) (hft : footerAccurate l)
     (visible : editing l = true ∨ l.fabPresent = true) :
     lastLineBottom actionPadding l ≥ (if editing l then clockTop l else tapTop l) := by
   by_cases h : editing l = true
-  · simp [lastLineBottom, actionPadding, h, taBottom, clockTop, fabBottom]
+  · simp [lastLineBottom, actionPadding, h, taBottom, clockTop]
     unfold footerAccurate at hft
     omega
   · have hfab := visible.resolve_left h

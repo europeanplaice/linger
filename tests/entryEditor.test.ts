@@ -585,8 +585,8 @@ test.describe('EntryEditor — date header', () => {
       })
     ).toEqual({
       keyboardInset: '280px',
-      textareaPaddingBottom: '348px',
-      textareaScrollPaddingBottom: '348px',
+      textareaPaddingBottom: '332px',
+      textareaScrollPaddingBottom: '332px',
     })
   })
 
@@ -4407,9 +4407,14 @@ test.describe('EntryEditor — Today FAB', () => {
     const checkClearance = async (editing: boolean) => {
       const bounds = await (editing ? clock : fab).boundingBox()
       if (!bounds) throw new Error('Missing floating action')
+      if (editing) {
+        expect(bounds.width).toBe(44)
+        expect(bounds.height).toBe(44)
+        expect(await clock.evaluate(el => getComputedStyle(el, '::before').width)).toBe('36px')
+      }
       const textEnd = await textarea.evaluate(el =>
         el.getBoundingClientRect().bottom - parseFloat(getComputedStyle(el).paddingBottom))
-      expect(textEnd).toBeLessThanOrEqual(bounds.y - (editing ? 0 : 6))
+      expect(textEnd).toBeLessThanOrEqual(bounds.y - (editing ? 3.5 : 6))
       expect(bounds.x + bounds.width).toBeCloseTo(right, 0)
       return bounds.y
     }

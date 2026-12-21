@@ -43,8 +43,8 @@ check("read-only blocks insertion", [readonly], added == 0)
 rem, keyboard, footer, inset = Reals("rem keyboard footer inset")
 layout = [rem >= 1, keyboard >= 0, footer >= 0, inset >= 0,
           inset - footer <= 0.5, footer - inset <= 0.5]
-clock_bottom = 1.75 * rem + inset + keyboard
-clock_top = clock_bottom + 2.75 * rem
-text_end = rem + footer + 4.25 * rem + keyboard
+clock_bottom = rem + 4 + inset + keyboard
+clock_top = clock_bottom + 44
+text_end = rem + footer + 52 + keyboard
 check("last line clears clock and keyboard", layout,
-      And(text_end >= clock_top, clock_bottom >= keyboard + footer))
+      And(text_end >= clock_top + 3.5, clock_bottom >= keyboard + footer + rem + 3.5))

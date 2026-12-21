@@ -6861,10 +6861,10 @@ dialog.history-dialog::backdrop {
     scroll-padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
   }
 
-  /* Clock height plus 0.75rem clearance on either side above the keyboard. */
+  /* 44px clock target plus 4px clearance on each side. */
   .editor .editor-textarea:focus:not([readonly]) {
-    padding-bottom: calc(4.25rem + var(--mobile-save-action-space));
-    scroll-padding-bottom: calc(4.25rem + var(--mobile-save-action-space));
+    padding-bottom: calc(52px + var(--mobile-save-action-space));
+    scroll-padding-bottom: calc(52px + var(--mobile-save-action-space));
   }
 
   .editor-meta-time,
@@ -7068,10 +7068,24 @@ dialog.history-dialog::backdrop {
     display: inline-flex;
     position: fixed;
     right: calc(1rem + env(safe-area-inset-right));
-    bottom: calc(1.75rem + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px) + var(--mobile-save-action-space));
+    bottom: calc(1rem + 4px + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px) + var(--mobile-save-action-space));
     z-index: 89;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    background: transparent;
+    border: none;
+  }
+  /* Keep the visible circle at 36px without shrinking the tap target. */
+  .editor-actions .btn-timestamp::before {
+    content: '';
+    position: absolute;
+    inset: 4px;
+    border-radius: 50%;
     background: var(--card-bg);
-    border-color: var(--border);
+    border: 1px solid var(--border);
+    z-index: -1;
+    pointer-events: none;
   }
   @media (prefers-reduced-motion: no-preference) {
     .editor-actions :is(.btn-timestamp, .btn-today-fab) {
