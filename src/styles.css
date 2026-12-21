@@ -6599,8 +6599,8 @@ dialog.history-dialog::backdrop {
   .main { width: 100%; }
 
   .editor {
-    /* Resize the editor above the keyboard. Keep the textarea padding constant. */
-    --editor-bottom: calc(1rem + var(--mobile-save-action-space));
+    /* Resize the editor above the keyboard. Keep the keyboard inset out of the scroll range. */
+    --editor-bottom: var(--mobile-save-action-space);
     --action-bottom: calc(var(--editor-bottom) + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px));
     padding: 0.6rem 0 var(--editor-bottom);
     touch-action: pan-y pinch-zoom;
@@ -6855,7 +6855,12 @@ dialog.history-dialog::backdrop {
 
   .editor-textarea {
     font-size: var(--editor-font-size, 1rem);
-    /* Reserve the same row for Today and the clock, including during focus changes. */
+    padding-bottom: 16px;
+    scroll-padding-bottom: 16px;
+  }
+
+  /* Only extend the scroll range when the last line needs to clear a button. */
+  .editor-textarea[data-action-clearance] {
     padding-bottom: 52px;
     scroll-padding-bottom: 52px;
   }
