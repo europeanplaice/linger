@@ -3531,6 +3531,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                   <SaveStatusSlot
                     key={savePhase === 'local' && isLocallyCommitted ? 'local-committed' : savePhase}
                     savePhase={savePhase}
+                    savedDestination={localMode ? 'local' : demoMode ? undefined : 'drive'}
                     saveStatusText={saveStatusText}
                     saveAction={saveAction}
                     offlineSaved={savePhase === 'offline' && currentDraftState === 'saved'}
