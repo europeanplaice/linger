@@ -48,7 +48,7 @@ def taBottom (l : Layout) : Int :=
 def lastLineBottom (pad : Layout → Int) (l : Layout) : Int :=
   taBottom l + pad l
 
-/-- True when `.btn-today-fab` is mounted and not covered by the virtual keyboard. -/
+/-- Exposure in the previous layout, before swapping Today for the clock. -/
 def fabExposed (l : Layout) : Bool :=
   l.fabPresent && decide (20 * (l.kbInset : Int) < fabTop l)
 
@@ -63,7 +63,7 @@ def focusGatedPadBottom (l : Layout) : Int :=
     else 20 * l.rootPx
   extra + 20 * l.kbInset
 
-/-- Implemented pure-CSS rule in `src/styles.css`:
+/-- Browsing-only CSS rule in `src/styles.css`:
     `max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)))`. -/
 def hardenedMaxPadBottom (l : Layout) : Int :=
   let base := 20 * (l.rootPx : Int) + 20 * (l.kbInset : Int)
@@ -146,5 +146,27 @@ theorem hardened_fixes_all_counterexamples :
     lastLineBottom hardenedMaxPadBottom hardwareKbWitness ≥ tapTop hardwareKbWitness ∧
     lastLineBottom hardenedMaxPadBottom partialKbWitness ≥ tapTop partialKbWitness := by
   decide
+
+-- Editing overrides the browsing rule even on today's entry.
+def editing (l : Layout) : Bool := l.focused && !l.readOnly
+
+def actionPadding (l : Layout) : Int :=
+  if editing l then 85 * l.rootPx + 20 * l.kbInset else hardenedMaxPadBottom l
+
+-- Same bottom offset as Today, plus keyboard inset and 2.75rem clock height.
+def clockTop (l : Layout) : Int :=
+  fabBottom l + 20 * l.kbInset + 55 * l.rootPx
+
+theorem clears_active_control (l : Layout) (hroot : l.rootPx ≥ 1)
+    (hgap : l.appBottomGap ≥ 0) (hft : footerAccurate l)
+    (visible : editing l = true ∨ l.fabPresent = true) :
+    lastLineBottom actionPadding l ≥ (if editing l then clockTop l else tapTop l) := by
+  by_cases h : editing l = true
+  · simp [lastLineBottom, actionPadding, h, taBottom, clockTop, fabBottom]
+    unfold footerAccurate at hft
+    omega
+  · have hfab := visible.resolve_left h
+    simpa [lastLineBottom, actionPadding, h] using
+      hardened_always_clears_tap_target l hfab hgap hft
 
 end TodayFab
