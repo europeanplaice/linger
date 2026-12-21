@@ -23,9 +23,12 @@ export function SpinnerIcon() {
   return <span className="btn-saving-spinner" aria-hidden="true" />
 }
 
-function DriveBadgeIcon() {
+export function SavedIcon({ destination, size }: { destination: 'local' | 'drive', size?: number }) {
+  if (destination === 'local') {
+    return <Folder size={size ?? 17} strokeWidth={1.9} aria-hidden="true" />
+  }
   return (
-    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 87.3 78" style={{ flexShrink: 0 }}>
+    <svg aria-hidden="true" width={size ?? 20} height={size ?? 20} viewBox="0 0 87.3 78" style={{ flexShrink: 0 }}>
       <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
       <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>
       <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
@@ -239,7 +242,7 @@ export function SyncBadgesSlot({
               justSaved={justSaved && driveBadgeStatus === 'synced'}
               reducedMotion={reducedMotion}
             >
-              <DriveBadgeIcon />
+              <SavedIcon destination="drive" />
             </SyncBadge>
             <AnimatePresence initial={false} key={driveBadgeStatus === 'loading' ? 'loading' : 'label'}>
               {driveBadgeStatus === 'synced' && driveStatus && (
@@ -271,7 +274,7 @@ export function SyncBadgesSlot({
               justSaved={justSaved}
               reducedMotion={reducedMotion}
             >
-              <Folder size={17} strokeWidth={1.9} aria-hidden="true" />
+              <SavedIcon destination="local" />
             </SyncBadge>
             <AnimatePresence initial={false}>
               {localStatus && (
@@ -368,10 +371,25 @@ export function SaveActionSlot({
   )
 }
 
+export function DeviceSavedIcon({ size = 15 }: { size?: number }) {
+  return (
+    <span className="editor-save-device" aria-hidden="true">
+      <Monitor className="editor-save-device-icon editor-save-device-icon--desktop" size={size} strokeWidth={2} aria-hidden="true" />
+      <Smartphone className="editor-save-device-icon editor-save-device-icon--mobile" size={size} strokeWidth={2} aria-hidden="true" />
+      <span className="editor-save-device-verified">
+        <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
+          <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </span>
+    </span>
+  )
+}
+
 interface SaveStatusSlotProps {
   savePhase: string
   saveStatusText: string
   saveAction: string | null
+  savedDestination?: 'local' | 'drive'
   offlineSaved?: boolean
   reducedMotion: boolean | null
   enterDelay: number
@@ -381,6 +399,7 @@ export function SaveStatusSlot({
   savePhase,
   saveStatusText,
   saveAction,
+  savedDestination,
   offlineSaved = false,
   reducedMotion,
   enterDelay,
@@ -456,15 +475,9 @@ export function SaveStatusSlot({
           {iconKind === 'saving' ? (
             <span className="editor-save-spinner" aria-hidden="true" />
           ) : iconKind === 'device' ? (
-            <span className="editor-save-device" aria-hidden="true">
-              <Monitor className="editor-save-device-icon editor-save-device-icon--desktop" size={15} strokeWidth={2} aria-hidden="true" />
-              <Smartphone className="editor-save-device-icon editor-save-device-icon--mobile" size={15} strokeWidth={2} aria-hidden="true" />
-              <span className="editor-save-device-verified">
-                <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
-                  <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-            </span>
+            <DeviceSavedIcon />
+          ) : iconKind === 'saved' && savedDestination ? (
+            <SavedIcon destination={savedDestination} size={15} />
           ) : iconKind === 'saved' ? (
             <Check className="editor-save-check" size={15} strokeWidth={2.4} aria-hidden="true" />
           ) : iconKind === 'error' ? (

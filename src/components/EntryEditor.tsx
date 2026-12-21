@@ -22,7 +22,7 @@ import { preloadEntryFonts } from '../fonts/preloadEntryFonts'
 import { useI18n } from '../i18n'
 import { preserveConflict } from '../lib/conflictBackup'
 import { useConflictBackup } from '../hooks/useConflictBackup'
-import { EASE_LINGER, SKELETON_DELAY_MS, preventFocusSteal, SpinnerIcon, SyncBadgesSlot, SaveActionSlot, SaveStatusSlot } from './EntrySaveStatus'
+import { EASE_LINGER, SKELETON_DELAY_MS, preventFocusSteal, SpinnerIcon, SavedIcon, DeviceSavedIcon, SyncBadgesSlot, SaveActionSlot, SaveStatusSlot } from './EntrySaveStatus'
 import { driveBadgeForFrame, resolveDriveSyncBadgeState } from '../lib/localFirstSave'
 import {
   INITIAL_EDITOR_FOCUS_STATE,
@@ -2936,6 +2936,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
     : baseVersion !== null ? 'saved'
     : 'idle'
 
+  const savedDestination = localMode ? 'local' : demoMode ? undefined : 'drive'
   const saveStatusText = savePhase === 'conflict' ? t.entry.changedElsewhere
     : savePhase === 'saving' ? (localMode ? t.localFolder.savingToFolder : demoMode ? t.common.savingEllipsis : t.entry.savingToDrive)
     : savePhase === 'offline' && currentDraftState === 'pending' ? t.entry.offlineDraftPending
@@ -3291,6 +3292,10 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 <SpinnerIcon />
               ) : savePhase === 'waiting' ? (
                 <span className="editor-header-save-dot" />
+              ) : savePhase === 'local' ? (
+                <DeviceSavedIcon size={14} />
+              ) : savedDestination ? (
+                <SavedIcon destination={savedDestination} size={14} />
               ) : (
                 <Check size={14} strokeWidth={2.5} />
               )}
@@ -3531,6 +3536,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                   <SaveStatusSlot
                     key={savePhase === 'local' && isLocallyCommitted ? 'local-committed' : savePhase}
                     savePhase={savePhase}
+                    savedDestination={savedDestination}
                     saveStatusText={saveStatusText}
                     saveAction={saveAction}
                     offlineSaved={savePhase === 'offline' && currentDraftState === 'saved'}
