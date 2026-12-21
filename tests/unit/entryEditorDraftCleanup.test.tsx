@@ -1,10 +1,11 @@
 import 'fake-indexeddb/auto'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EntryEditor } from '../../src/components/EntryEditor'
 import { ResponseTooLargeError } from '../../src/api/limitedResponse'
-import { EntryConflictError } from '../../src/hooks/useDiary'
+import { saveEntry } from '../../src/api/driveEntries'
+import { EntryConflictError, useDiary } from '../../src/hooks/useDiary'
 import { I18nProvider } from '../../src/i18n'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { deleteDraft, getDraft, putDraft } from '../../src/lib/draftStorage'
@@ -16,10 +17,18 @@ const deleteDraftControl = vi.hoisted(() => ({
   override: null as ((date: string, owner?: string, expectedContent?: string, expectedSavedAt?: number) => Promise<void>) | null,
 }))
 
+vi.mock('../../src/api/driveEntries', async original => ({
+  ...await original<typeof import('../../src/api/driveEntries')>(),
+  listEntries: vi.fn().mockResolvedValue([]),
+  getEntryByDate: vi.fn().mockResolvedValue(null),
+  saveEntry: vi.fn(),
+}))
+
 vi.mock('../../src/lib/draftStorage', async importOriginal => {
   const actual = await importOriginal<typeof import('../../src/lib/draftStorage')>()
   return {
     ...actual,
+    getDraft: vi.fn(actual.getDraft),
     deleteDraft: (date: string, owner?: string, expectedContent?: string, expectedSavedAt?: number) =>
       deleteDraftControl.override
         ? deleteDraftControl.override(date, owner, expectedContent, expectedSavedAt)
@@ -46,8 +55,8 @@ const noop = () => {}
 let owner = ''
 let userId = ''
 
-function renderEditor(overrides?: Partial<ComponentProps<typeof EntryEditor>>) {
-  return render(
+function editorElement(overrides?: Partial<ComponentProps<typeof EntryEditor>>) {
+  return (
     <I18nProvider initialLanguage="en">
       <EntryEditor
         date={date}
@@ -73,8 +82,12 @@ function renderEditor(overrides?: Partial<ComponentProps<typeof EntryEditor>>) {
         onExpired={noop}
         {...overrides}
       />
-    </I18nProvider>,
+    </I18nProvider>
   )
+}
+
+function renderEditor(overrides?: Partial<ComponentProps<typeof EntryEditor>>) {
+  return render(editorElement(overrides))
 }
 
 beforeEach(() => {
@@ -104,6 +117,112 @@ afterEach(async () => {
 })
 
 describe('EntryEditor draft cleanup', () => {
+  it('restores a new entry when Drive clears its draft during the return lookup', async () => {
+    const read = deferred<undefined>()
+    vi.mocked(getDraft).mockReturnValueOnce(read.promise)
+    const getContent = vi.fn()
+    let cached: LoadedDiaryEntry | null = null
+    renderEditor({
+      knownDates: new Set(),
+      diaryListLoaded: true,
+      getContent,
+      peekCachedEntry: day => day === date ? cached : null,
+    })
+    expect(getDraft).toHaveBeenCalledWith(date, owner)
+    // Drive publishes the entry before deleting the draft. React still has the old list.
+    cached = {
+      entry: { date, content: 'just saved' },
+      meta: { id: 'new-file', name: `diary-${date}.md`, version: '1' },
+    }
+    read.resolve(undefined)
+    expect((await screen.findByRole('textbox') as HTMLTextAreaElement).value).toBe('just saved')
+    expect(getContent).not.toHaveBeenCalled()
+  })
+
+  it.each(['before', 'during', 'after'] as const)('keeps the new text when Drive finishes %s the return draft read', async timing => {
+    const { result } = renderHook(() => useDiary('signedIn', owner, noop))
+    await waitDraft(() => expect(result.current.freshListLoaded).toBe(true))
+    const drive = deferred<Awaited<ReturnType<typeof saveEntry>>>()
+    vi.mocked(saveEntry).mockClear().mockReturnValueOnce(drive.promise)
+    let pending!: Promise<LoadedDiaryEntry>
+    const day = (selected: string) => editorElement({
+      date: selected,
+      knownDates: new Set(result.current.dates),
+      diaryListLoaded: true,
+      getContent: result.current.getContent,
+      peekCachedEntry: result.current.peekCachedEntry,
+      onSave: (...args) => {
+        pending = result.current.save(...args)
+        return pending
+      },
+    })
+    const view = render(day(date))
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'local text' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitDraft(() => expect(saveEntry).toHaveBeenCalledOnce())
+    expect((await getDraft(date, owner))?.content).toBe('local text')
+    view.rerender(day('2026-05-02'))
+    expect((await screen.findByRole('textbox') as HTMLTextAreaElement).value).toBe('')
+
+    const finish = async () => {
+      await act(async () => {
+        drive.resolve({ id: 'new-file', name: 'diary-2026-05-01.md', version: '1' })
+        await pending
+      })
+      expect(await getDraft(date, owner)).toBeUndefined()
+      expect(result.current.peekCachedEntry(date)?.entry.content).toBe('local text')
+    }
+    if (timing === 'before') await finish()
+    const gate = deferred<void>()
+    if (timing === 'during') {
+      const storage = await vi.importActual<typeof import('../../src/lib/draftStorage')>('../../src/lib/draftStorage')
+      vi.mocked(getDraft).mockImplementationOnce(async (...args) => {
+        await gate.promise
+        return storage.getDraft(...args)
+      })
+    }
+    view.rerender(day(date))
+    if (timing === 'during') {
+      await finish()
+      view.rerender(day(date))
+      gate.resolve()
+    }
+    await screen.findByDisplayValue('local text')
+    if (timing === 'after') await finish()
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('local text')
+    expect(saveEntry).toHaveBeenCalledOnce()
+  })
+
+  it('prefers a newer local draft over the cached save', async () => {
+    await putDraft({ owner, date, content: 'new edit', baseFileId: null, baseVersion: null, baseContent: null, savedAt: 100 })
+    const peekCachedEntry = vi.fn(() => ({
+      entry: { date, content: 'older save' },
+      meta: { id: 'file', name: 'old.md', version: '1' },
+    }))
+    renderEditor({ diaryListLoaded: true, knownDates: new Set(), peekCachedEntry })
+    await screen.findByDisplayValue('new edit')
+    expect(peekCachedEntry).not.toHaveBeenCalled()
+  })
+
+  it('ignores late reads from earlier visits after rapid date switches', async () => {
+    const first = deferred<undefined>()
+    const second = deferred<undefined>()
+    vi.mocked(getDraft).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const day = (selected: string) => editorElement({
+      date: selected, diaryListLoaded: true, knownDates: new Set(),
+      peekCachedEntry: key => ({
+        entry: { date: key, content: key },
+        meta: { id: key, name: key, version: '1' },
+      }),
+    })
+    const view = render(day(date))
+    view.rerender(day('2026-05-02'))
+    view.rerender(day(date))
+    await screen.findByDisplayValue(date)
+    await act(async () => { first.resolve(undefined); second.resolve(undefined) })
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(date)
+  })
+
   it('links to a shared entry even in a private folder', async () => {
     renderEditor({ sharedEntryId: 'shared-file', folderSharing: 'private' })
     await screen.findByText(/This entry is shared in Google Drive/)

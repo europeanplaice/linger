@@ -102,6 +102,7 @@ function countOccurrences(content: string, text: string): number {
 
 interface Props {
   date: string
+  peekCachedEntry?: (date: string) => LoadedDiaryEntry | null
   getContent: (date: string, options?: { forceNetwork?: boolean }) => Promise<LoadedDiaryEntry | null>
   cachedCharCount?: number
   startupCachedContent?: string
@@ -291,7 +292,7 @@ function TodayIcon() {
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false, localMode = false, localFilePath }: Props) {
+export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false, localMode = false, localFilePath }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -888,12 +889,13 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         if (cancelled) return
       }
       let entry: LoadedDiaryEntry | null = null
+      const skipLookup = !forceNetwork && dateKnownAbsentRef.current && !pendingBgSave
       let loadError: unknown = null
       try {
         // A fresh list already establishes absence. Still read the local draft
         // below before enabling editing, but avoid a redundant Drive lookup.
         if (forceNetwork) entry = await getContentRef.current(date, { forceNetwork: true })
-        else if (!dateKnownAbsentRef.current || pendingBgSave) entry = await getContentRef.current(date)
+        else if (!skipLookup) entry = await getContentRef.current(date)
       } catch (e) {
         loadError = e
       }
@@ -912,6 +914,9 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
         return
       }
       if (cancelled) return
+      // A new entry can finish syncing during getDraft. Save publishes the
+      // cache before deleting the draft, even if the date list hasn't rendered.
+      if (skipLookup && !draft) entry = peekCachedEntry?.(date) ?? null
       if (loadError === null) {
         if (draft && draft.content !== (entry?.entry.content ?? '')) {
           applyDraft(draft)
@@ -964,7 +969,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
       finishLoading()
     })()
     return () => { cancelled = true }
-  }, [date, loadAttempt, localMode, draftOwner, applyLoadedEntry, applyDraft, pollS3Status, resetBackup, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setKeptLocalValue, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
+  }, [date, loadAttempt, localMode, draftOwner, peekCachedEntry, applyLoadedEntry, applyDraft, pollS3Status, resetBackup, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setKeptLocalValue, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
     if (loading || loadFailed || editorLockUnavailable || !pendingSharedText) return
