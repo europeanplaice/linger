@@ -4422,16 +4422,20 @@ test.describe('EntryEditor — Today FAB', () => {
     await textarea.focus()
     await expect(fab).toBeHidden()
     const before = await checkClearance(true)
-    const height = async () => textarea.evaluate(el => el.getBoundingClientRect().height)
-    const closed = await height()
+    // The header animates on focus, so compare the last line to the visible
+    // bottom edge independently of any changes at the top of the textarea.
+    const visibleGap = (inset: number) => textarea.evaluate((el, keyboard) =>
+      window.innerHeight - keyboard - el.getBoundingClientRect().bottom
+        + parseFloat(getComputedStyle(el).paddingBottom), inset)
+    const closed = await visibleGap(0)
     await page.evaluate(() => {
       document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '300px')
     })
     expect(await checkClearance(true)).toBeCloseTo(before - 300, 0)
-    expect(await height()).toBeCloseTo(closed - 300, 0)
+    expect(await visibleGap(300)).toBeCloseTo(closed, 0)
     await page.evaluate(() => document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '0px'))
     expect(await checkClearance(true)).toBeCloseTo(before, 0)
-    expect(await height()).toBeCloseTo(closed, 0)
+    expect(await visibleGap(0)).toBeCloseTo(closed, 0)
   })
 
   test('btn-today-fab click triggers onGoToToday', async ({ page }) => {
