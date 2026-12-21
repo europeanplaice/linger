@@ -63,7 +63,7 @@ def focusGatedPadBottom (l : Layout) : Int :=
     else 20 * l.rootPx
   extra + 20 * l.kbInset
 
-/-- Browsing-only CSS rule in `src/styles.css`:
+/-- Previous browsing rule:
     `max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)))`. -/
 def hardenedMaxPadBottom (l : Layout) : Int :=
   let base := 20 * (l.rootPx : Int) + 20 * (l.kbInset : Int)
@@ -111,7 +111,7 @@ theorem counterexample_focus_gated_partial_kb_29px :
     lastLineBottom focusGatedPadBottom partialKbWitness < fabTop partialKbWitness := by
   decide
 
--- ── 2. Global proofs for the implemented `hardenedMaxPadBottom` rule ─────
+-- ── 2. Global proofs for the previous `hardenedMaxPadBottom` rule ─────
 
 /-- Whenever `.btn-today-fab` is mounted, `appBottomGap ≥ 0`, and `ResizeObserver`
     rounding is within `±0.5px`, the last line ALWAYS clears both the visual pill
@@ -147,26 +147,26 @@ theorem hardened_fixes_all_counterexamples :
     lastLineBottom hardenedMaxPadBottom partialKbWitness ≥ tapTop partialKbWitness := by
   decide
 
--- Editing overrides the browsing rule even on today's entry.
-def editing (l : Layout) : Bool := l.focused && !l.readOnly
+-- Current layout: move the editor above the keyboard; the textarea itself
+-- always reserves 52px. All offsets below are in twentieths of a pixel.
+def textEnd (l : Layout) : Int :=
+  taBottom l + 20 * l.kbInset + 52 * 20
 
-def actionPadding (l : Layout) : Int :=
-  if editing l then 1040 + 20 * l.kbInset else hardenedMaxPadBottom l
+def actionCenter (l : Layout) : Int :=
+  20 * l.safeB + 20 * l.rootPx + l.footerInset + 20 * l.kbInset + 26 * 20
 
--- In twentieths of a pixel: 4px gap + 44px tap target above the keyboard.
-def clockTop (l : Layout) : Int :=
-  20 * l.safeB + 20 * l.rootPx + l.footerInset + 20 * l.kbInset + 960
+theorem keyboard_independent (l : Layout) (k : Nat) :
+    textEnd { l with kbInset := k } - 20 * (k : Int) = taBottom l + 52 * 20 ∧
+    actionCenter { l with kbInset := k } - 20 * (k : Int) =
+      actionCenter { l with kbInset := 0 } := by
+  simp [textEnd, taBottom, actionCenter]
+  <;> omega
 
-theorem clears_active_control (l : Layout)
-    (hgap : l.appBottomGap ≥ 0) (hft : footerAccurate l)
-    (visible : editing l = true ∨ l.fabPresent = true) :
-    lastLineBottom actionPadding l ≥ (if editing l then clockTop l else tapTop l) := by
-  by_cases h : editing l = true
-  · simp [lastLineBottom, actionPadding, h, taBottom, clockTop]
-    unfold footerAccurate at hft
-    omega
-  · have hfab := visible.resolve_left h
-    simpa [lastLineBottom, actionPadding, h] using
-      hardened_always_clears_tap_target l hfab hgap hft
+-- Clock radius 22px; Today half-height 17px plus 6px expanded target.
+theorem clears_active_control (l : Layout) (hgap : l.appBottomGap ≥ 0)
+    (hft : footerAccurate l) :
+    textEnd l ≥ actionCenter l + (if l.focused && !l.readOnly then 22 else 23) * 20 := by
+  unfold textEnd taBottom actionCenter footerAccurate at *
+  split <;> omega
 
 end TodayFab

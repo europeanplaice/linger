@@ -585,8 +585,8 @@ test.describe('EntryEditor — date header', () => {
       })
     ).toEqual({
       keyboardInset: '280px',
-      textareaPaddingBottom: '332px',
-      textareaScrollPaddingBottom: '332px',
+      textareaPaddingBottom: '52px',
+      textareaScrollPaddingBottom: '52px',
     })
   })
 
@@ -4422,10 +4422,16 @@ test.describe('EntryEditor — Today FAB', () => {
     await textarea.focus()
     await expect(fab).toBeHidden()
     const before = await checkClearance(true)
+    const height = async () => textarea.evaluate(el => el.getBoundingClientRect().height)
+    const closed = await height()
     await page.evaluate(() => {
       document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '300px')
     })
     expect(await checkClearance(true)).toBeCloseTo(before - 300, 0)
+    expect(await height()).toBeCloseTo(closed - 300, 0)
+    await page.evaluate(() => document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '0px'))
+    expect(await checkClearance(true)).toBeCloseTo(before, 0)
+    expect(await height()).toBeCloseTo(closed, 0)
   })
 
   test('btn-today-fab click triggers onGoToToday', async ({ page }) => {

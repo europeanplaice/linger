@@ -6599,7 +6599,10 @@ dialog.history-dialog::backdrop {
   .main { width: 100%; }
 
   .editor {
-    padding: 0.6rem 0 1rem;
+    /* Resize the editor above the keyboard. Keep the textarea padding constant. */
+    --editor-bottom: calc(1rem + var(--mobile-save-action-space));
+    --action-bottom: calc(var(--editor-bottom) + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px));
+    padding: 0.6rem 0 var(--editor-bottom);
     touch-action: pan-y pinch-zoom;
   }
 
@@ -6852,19 +6855,9 @@ dialog.history-dialog::backdrop {
 
   .editor-textarea {
     font-size: var(--editor-font-size, 1rem);
-    padding-bottom: calc(1rem + var(--mobile-save-action-space));
-    scroll-padding-bottom: calc(1rem + var(--mobile-save-action-space));
-  }
-
-  .editor:has(.btn-today-fab) .editor-textarea {
-    padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
-    scroll-padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
-  }
-
-  /* 44px clock target plus 4px clearance on each side. */
-  .editor .editor-textarea:focus:not([readonly]) {
-    padding-bottom: calc(52px + var(--mobile-save-action-space));
-    scroll-padding-bottom: calc(52px + var(--mobile-save-action-space));
+    /* Reserve the same row for Today and the clock, including during focus changes. */
+    padding-bottom: 52px;
+    scroll-padding-bottom: 52px;
   }
 
   .editor-meta-time,
@@ -7068,7 +7061,7 @@ dialog.history-dialog::backdrop {
     display: inline-flex;
     position: fixed;
     right: calc(1rem + env(safe-area-inset-right));
-    bottom: calc(1rem + 4px + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px) + var(--mobile-save-action-space));
+    bottom: calc(var(--action-bottom) + 4px);
     z-index: 89;
     width: 44px;
     min-width: 44px;
@@ -7098,7 +7091,7 @@ dialog.history-dialog::backdrop {
   }
 
   /* Today FAB — pill chip at bottom-right while browsing.
-     Visual size is ~2.1rem; ::after expands the tap target to ≥44px.
+     Visual height is 34px; ::after expands the tap target to ≥44px.
      `bottom` uses --editor-footer-inset to clear the editor footer. */
   .editor-actions .btn-today-fab {
     display: flex;
@@ -7107,9 +7100,9 @@ dialog.history-dialog::backdrop {
     gap: 0.35rem;
     position: fixed;
     right: calc(1rem + env(safe-area-inset-right));
-    bottom: calc(1rem + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px) + 0.75rem);
+    bottom: calc(var(--action-bottom) + 9px);
     z-index: 89;
-    height: 2.1rem;
+    height: 34px;
     padding: 0 0.8rem;
     border-radius: 999px;
     font-size: var(--font-size-ui-sm);

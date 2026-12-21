@@ -45,6 +45,12 @@ layout = [rem >= 1, keyboard >= 0, footer >= 0, inset >= 0,
           inset - footer <= 0.5, footer - inset <= 0.5]
 clock_bottom = rem + 4 + inset + keyboard
 clock_top = clock_bottom + 44
-text_end = rem + footer + 52 + keyboard
+editor_bottom = rem + footer + keyboard
+text_end = editor_bottom + 52
+today_center = rem + inset + keyboard + 9 + 17
+check("constant visible clearance and aligned actions", layout,
+      And(text_end - keyboard == rem + footer + 52,
+          today_center == clock_bottom + 22,
+          text_end >= today_center + 23))
 check("last line clears clock and keyboard", layout,
       And(text_end >= clock_top + 3.5, clock_bottom >= keyboard + footer + rem + 3.5))
