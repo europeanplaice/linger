@@ -97,3 +97,16 @@ describe('entry font-display policy', () => {
     }
   })
 })
+
+test('worker includes every lazy module and both localized shells’ dependencies', () => {
+  const worker = readFileSync(resolve(DIST, 'sw.js'), 'utf8')
+  const assets: string[] = JSON.parse(worker.match(/^const PRECACHE_ASSETS = (.+)$/m)![1])
+  for (const path of jsChunks()) expect(assets).toContain('.' + path.slice(DIST.length))
+  for (const file of ['index.html', 'ja/index.html']) {
+    const html = readFileSync(resolve(DIST, file), 'utf8')
+    for (const [, path] of html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)) {
+      expect(assets).toContain('.' + path)
+    }
+  }
+  for (const path of assets) expect(existsSync(resolve(DIST, path))).toBe(true)
+})
