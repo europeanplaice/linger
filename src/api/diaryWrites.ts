@@ -890,7 +890,10 @@ export async function deleteEntry(
   if (!target?.fileId || !target.baseVersion || !ID.test(target.fileId)) throw new DriveHttpError(428, 'Reload the entry before deleting it')
   const vault = diaryCrypto()
   const record = { date, fileId: target.fileId, baseVersion: target.baseVersion }
-  const { lock, folderId } = await startWrite(vault, date, signal, { trash: record, deletionAttempt: attempt })
+  const { lock, folderId, entryKey } = await startWrite(vault, date, signal, { trash: record, deletionAttempt: attempt })
+  // Any earlier unconfirmed multipart create for this date is now settled or
+  // superseded; never reuse that file ID for a future create after deletion.
+  pendingCreateIds.delete(generationMemoryKey(entryKey))
   try {
     const meta = await currentFile(date, lock.fileId, target.fileId, signal, folderId)
     if (!meta) {
