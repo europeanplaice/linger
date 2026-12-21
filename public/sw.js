@@ -1,3 +1,4 @@
+/* global self, caches, fetch, Response, URL, URLSearchParams, crypto, TextDecoder, clearTimeout, setTimeout */
 const CACHE_NAME = '__CACHE_VERSION__'
 const FONT_CACHE_NAME = 'linger-fonts-v1'
 const FONT_CACHE_RETAIN_LIMIT = 512
@@ -23,6 +24,7 @@ const NAVIGATION_CACHE_KEYS = new Map([
   [PRIVACY_PAGE_URL, PRIVACY_PAGE_URL],
 ])
 
+const RELEASE_URLS = new Set(PRECACHE_ASSETS.map(scopedUrl))
 const APP_SHELL = [
   APP_SHELL_URL,
   scopedUrl('./index.html'),
@@ -33,7 +35,7 @@ const APP_SHELL = [
   scopedUrl('./apple-touch-icon.png'),
   scopedUrl('./icon-192.png'),
   PRIVACY_PAGE_URL,
-  ...PRECACHE_ASSETS.map(scopedUrl),
+  ...RELEASE_URLS,
 ]
 
 // Only runtime-cache responses whose MIME type matches what the request is for.
@@ -58,11 +60,36 @@ function contentTypeMatches(request, response) {
   }
 }
 
+async function installRelease() {
+  const cache = await caches.open(CACHE_NAME)
+  try {
+    await cache.addAll(APP_SHELL)
+    // Pages can return the HTML fallback with status 200 for missing chunks.
+    for (const path of PRECACHE_ASSETS) {
+      const response = await cache.match(scopedUrl(path))
+      const mime = response?.headers.get('content-type')?.toLowerCase() ?? ''
+      const expected = path.endsWith('.css') ? 'text/css'
+        : path.endsWith('.wasm') ? 'application/wasm' : 'javascript'
+      if (!mime.includes(expected)) throw new Error('Invalid release asset: ' + path)
+    }
+    // A second deploy during installation must not mix shells and chunks.
+    for (const url of [APP_SHELL_URL, JAPANESE_SHELL_URL]) {
+      const response = await cache.match(url)
+      const html = await response.text()
+      const refs = [...html.matchAll(/(?:src|href)="([^"]+\.(?:js|css))"/g)]
+      if (!refs.length || refs.some(([, path]) => !RELEASE_URLS.has(new URL(path, url).href))) {
+        throw new Error('Mismatched app shell')
+      }
+    }
+  } catch (error) {
+    await caches.delete(CACHE_NAME)
+    throw error
+  }
+}
+
 self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)),
-  )
-  // Do NOT call skipWaiting() here — the page controls when to activate via postMessage.
+  // Never skip waiting, even on request from a legacy client.
+  event.waitUntil(installRelease())
 })
 
 const JAPANESE_FONTS = [] // __JAPANESE_FONTS__
@@ -98,7 +125,6 @@ self.addEventListener('message', event => {
     event.waitUntil(fontJobs.get(mode))
     return
   }
-  if (event.data === 'SKIP_WAITING') self.skipWaiting()
   if (event.data?.type === 'linger-get-version' && event.ports[0]) {
     event.ports[0].postMessage({ deployVersion: DEPLOY_VERSION, cacheName: CACHE_NAME })
     return
@@ -113,7 +139,7 @@ self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(keys =>
       Promise.all([
-        ...keys.filter(key => key !== CACHE_NAME && key !== FONT_CACHE_NAME).map(key => caches.delete(key)),
+        ...keys.filter(key => /^linger-[a-f0-9]{16}$/.test(key) && key !== CACHE_NAME).map(key => caches.delete(key)),
         ...(keys.includes(FONT_CACHE_NAME) ? [caches.open(FONT_CACHE_NAME).then(async cache => {
           const fonts = await cache.keys()
           await Promise.all(fonts.slice(0, Math.max(0, fonts.length - FONT_CACHE_RETAIN_LIMIT)).map(request => cache.delete(request)))
@@ -130,8 +156,7 @@ self.addEventListener('activate', event => {
       ]),
     ),
   )
-  // clients.claim() intentionally omitted — the page reloads itself after SKIP_WAITING,
-  // so claiming existing clients is unnecessary and risks serving new assets to old JS.
+  // Leave uncontrolled first-load windows alone.
 })
 
 function shareError(message, status) {
@@ -236,31 +261,28 @@ self.addEventListener('fetch', event => {
   // step (e.g. account chooser, re-consent) has no page to render on.
   if (url.pathname.startsWith('/auth/') || url.pathname.startsWith(`${scopePath}auth/`)) return
 
-  if (request.cache === 'no-store' || request.cache === 'reload' || request.cache === 'no-cache') {
-    event.respondWith(fetch(request).catch(() => Response.error()))
+  if (request.mode === 'navigate') {
+    const key = NAVIGATION_CACHE_KEYS.get(url.origin + url.pathname)
+    if (!key) return
+    // Keep navigations on the active release while another window holds it.
+    event.respondWith(
+      caches.match(key, { cacheName: CACHE_NAME })
+        .catch(() => undefined)
+        .then(hit => hit ?? fetch(request).catch(() => Response.error())),
+    )
     return
   }
 
-  if (request.mode === 'navigate') {
-    // Shortcuts add query parameters to the same app shell.
-    const cacheKey = NAVIGATION_CACHE_KEYS.get(url.origin + url.pathname)
-    if (!cacheKey) return
+  // Reloaded modules and font styles also belong to this installed release.
+  if (RELEASE_URLS.has(url.href) && request.cache !== 'no-store') {
+    event.respondWith(caches.match(url.href, { cacheName: CACHE_NAME })
+      .catch(() => undefined)
+      .then(hit => hit ?? fetch(request).catch(() => Response.error())))
+    return
+  }
 
-    event.respondWith(
-      fetch(request)
-        .then(response => {
-          const contentType = response.headers.get('Content-Type')?.toLowerCase()
-          if (response.ok && !response.redirected && contentType?.startsWith('text/html')) {
-            const copy = response.clone()
-            event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(cacheKey, copy)).catch(() => {}))
-          }
-          return response
-        })
-        .catch(async () => {
-          const cache = await caches.open(CACHE_NAME)
-          return (await cache.match(cacheKey)) ?? Response.error()
-        }),
-    )
+  if (request.cache === 'no-store' || request.cache === 'reload' || request.cache === 'no-cache') {
+    event.respondWith(fetch(request).catch(() => Response.error()))
     return
   }
 

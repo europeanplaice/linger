@@ -361,8 +361,7 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
     status,
     tokenExpired,
     hadSession,
-    signingIn,
-    vaultStatus, vaultBusy, setupEmail,
+    vaultStatus,
   } = auth
   const theme = useTheme()
   const accent = useAccentColor()
@@ -380,10 +379,7 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   const inLocalMode = activeLocalHandle !== null
   const inDemo = !inLocalMode && demoMode && status !== 'signedIn' && !tokenExpired && !(status === 'initializing' && hadSession)
 
-  const { triggerUpdateCheck } = useServiceWorkerUpdate(
-    editorDirty,
-    inLocalMode || inDemo || status !== 'signedOut' || vaultStatus === 'unlocked' || vaultBusy || signingIn || setupEmail !== null,
-  )
+  const { triggerUpdateCheck } = useServiceWorkerUpdate()
   useDeployVersionCheck(triggerUpdateCheck, !inLocalMode)
 
   useEffect(() => {

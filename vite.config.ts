@@ -391,18 +391,11 @@ export default defineConfig({
       writeBundle(_options, bundle) {
         const distPath = resolve(import.meta.dirname, 'dist')
         const swPath = resolve(import.meta.dirname, 'dist/sw.js')
-        const indexHtml = readFileSync(resolve(distPath, 'index.html'), 'utf-8')
-        // Precache the entry assets and the Japanese landing's dictionary.
-        // Diary features are fetched and cached on demand.
-        const entryAssets = new Set<string>()
-        for (const match of indexHtml.matchAll(/(?:src|href)="\/assets\/([^"]+\.(?:js|css))"/g)) {
-          entryAssets.add(`./assets/${match[1]}`)
-        }
-        const japaneseDictionary = Object.values(bundle).find(chunk =>
-          chunk.type === 'chunk' && chunk.facadeModuleId === resolve(import.meta.dirname, 'src/i18n/ja.tsx'),
-        )
-        if (japaneseDictionary) entryAssets.add(`./${japaneseDictionary.fileName}`)
-        const precacheAssets = Array.from(entryAssets).sort((a, b) => a.localeCompare(b))
+        // Pin lazy diary modules as well as the entry point for the lifetime of this worker.
+        const precacheAssets = Object.keys(bundle)
+          .filter(path => /\.(js|css|wasm)$/.test(path))
+          .sort()
+          .map(path => './' + path)
         const japaneseFonts = Object.keys(bundle)
           .filter(path => /^assets\/fonts\/(entry-fonts-ja-.*\.css|noto-(sans|serif)-jp-.*\.woff2)$/.test(path))
           .sort().map(path => './' + path)
