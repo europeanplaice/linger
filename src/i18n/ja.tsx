@@ -464,6 +464,7 @@ export const ja: Dictionary = {
     copiedToClipboard: 'クリップボードにコピーしました',
     sharedTextReady: 'Linger にテキストが共有されました。',
     sharedTextUnavailable: '共有されたテキストを受け取れませんでした。元のアプリからもう一度共有してください。',
+    insertTimestamp: '現在時刻を挿入',
     addSharedText: 'この日記に追加',
     savingBeforeNavigation: '変更を保存してから移動します…',
     unsavedLeave: '未保存の変更があります。移動前に保存しますか？',

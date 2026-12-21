@@ -401,6 +401,18 @@ test.describe('EntryEditor — date header', () => {
     expect(metrics.saveRight).toBeLessThanOrEqual(metrics.viewportWidth)
   })
 
+  test('inserts local time on mobile and keeps typing in the same entry', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 700 })
+    await loadHarness(page)
+    await renderEditor(page, { date: '2026-12-31', initialContent: '' })
+    const field = page.locator('textarea.editor-textarea')
+    await field.fill('朝の散歩')
+    await page.getByRole('button', { name: 'Insert current time' }).click()
+    await expect(field).toBeFocused()
+    await page.keyboard.type('Lunch')
+    await expect(field).toHaveValue(/^朝の散歩\n\d{2}:\d{2} Lunch$/)
+  })
+
   test('moves mobile discard into the more menu so the date keeps room', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 700 })
     await loadHarness(page)
@@ -426,7 +438,8 @@ test.describe('EntryEditor — date header', () => {
 
     expect(metrics.saveInMeta).toBe(true)
     expect(metrics.discardDisplay).toBe('none')
-    expect(metrics.actionsWidth).toBeLessThanOrEqual(metrics.moreWidth)
+    await expect(page.locator('.btn-timestamp')).toBeVisible()
+    expect(metrics.actionsWidth).toBeLessThanOrEqual(2 * metrics.moreWidth + 8)
 
     await page.locator('button.btn-more').click()
     await expect(page.locator('.more-menu-discard')).toBeVisible()

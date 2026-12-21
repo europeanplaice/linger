@@ -1,3 +1,4 @@
+import { insertTimestamp } from '../lib/editorTimestamp'
 import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, Suspense } from 'react'
 import type { CSSProperties, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from 'react'
@@ -2628,6 +2629,21 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
   useDismissOnOutside(moreMenuRef, showMoreMenu, closeMoreMenu)
 
   const [shareMsgVisible, setShareMsgVisible] = useState(false)
+  function updateEditorText(value: string) {
+    if (loadFailed || editorLockUnavailable) return
+    setText(value)
+    if (status && status !== savedStatus && status !== t.entry.saveFailed && status !== t.entry.offlineSavePending) setStatus('')
+  }
+
+  function handleTimestamp() {
+    const field = textareaRef.current
+    if (!field || field.readOnly || loading || isComposingRef.current) return
+    field.focus()
+    insertTimestamp(field, new Date())
+    updateEditorText(field.value)
+    if (field.selectionEnd === field.value.length) field.scrollTop = field.scrollHeight
+  }
+
   const { scrollAtTop, scrollAtBottom, attachScrollListeners } = useScrollEdges(textareaRef, { loading: showLoading, text })
   const [dateTransitionMaskCycle, setDateTransitionMaskCycle] = useState<0 | 1 | 2>(0)
   const triggerDateTransitionMask = useCallback(() => {
@@ -3344,6 +3360,17 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
               </motion.button>
             )}
           </AnimatePresence>
+          <button
+            type="button"
+            className="btn-timestamp"
+            title={t.entry.insertTimestamp}
+            aria-label={t.entry.insertTimestamp}
+            disabled={loading || showLoading || loadFailed || editorLockUnavailable || isComposing}
+            onPointerDown={preventFocusSteal}
+            onClick={handleTimestamp}
+          >
+            <Clock3 className="btn-icon" aria-hidden="true" size={18} />
+          </button>
           <div className="more-menu-container" ref={moreMenuRef}>
             <motion.button className="btn-more" onPointerDown={preventFocusSteal} onClick={() => setShowMoreMenu(v => !v)} aria-label={t.entry.moreOptions}
               aria-expanded={showMoreMenu}
@@ -3898,11 +3925,7 @@ export function EntryEditor({ date, getContent, cachedCharCount, startupCachedCo
                 lang={writing.language}
                 dir="auto"
                 value={text}
-                onChange={e => {
-                  if (loadFailed || editorLockUnavailable) return
-                  setText(e.target.value)
-                  if (status && status !== savedStatus && status !== t.entry.saveFailed && status !== t.entry.offlineSavePending) setStatus('')
-                }}
+                onChange={e => updateEditorText(e.target.value)}
                 onCompositionStart={() => {
                   clearConflictUndo()
                   isComposingRef.current = true

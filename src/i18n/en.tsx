@@ -476,6 +476,7 @@ export const en = {
     copiedToClipboard: 'Copied to clipboard',
     sharedTextReady: 'Text was shared with Linger.',
     sharedTextUnavailable: 'The shared text is unavailable. Share it again from the original app.',
+    insertTimestamp: 'Insert current time',
     addSharedText: 'Add to this entry',
     savingBeforeNavigation: 'Saving changes before switching dates…',
     unsavedLeave: 'Unsaved changes — save before leaving?',

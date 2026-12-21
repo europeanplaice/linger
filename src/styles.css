@@ -5370,7 +5370,7 @@ button.editor-save-status-inner {
 }
 .editor-actions .btn-discard:hover { background: var(--border); color: var(--text); }
 .more-menu-container { position: relative; }
-.editor-actions .btn-more {
+.editor-actions :is(.btn-more, .btn-timestamp) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5386,7 +5386,7 @@ button.editor-save-status-inner {
   color: var(--text-muted);
   transition: background-color 0.16s ease, color 0.16s ease;
 }
-.editor-actions .btn-more:hover {
+.editor-actions :is(.btn-more, .btn-timestamp):hover {
   background: var(--sidebar-bg);
   color: var(--text);
 }
@@ -5394,12 +5394,12 @@ button.editor-save-status-inner {
   background: var(--sidebar-bg);
   color: var(--text);
 }
-.editor-actions .btn-more:focus-visible {
+.editor-actions :is(.btn-more, .btn-timestamp):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   color: var(--text);
 }
-.editor-actions .btn-more:active { background: var(--selected-bg); }
+.editor-actions :is(.btn-more, .btn-timestamp):active { background: var(--selected-bg); }
 .restoring-header-placeholder {
   pointer-events: none;
   visibility: hidden;
@@ -7102,7 +7102,7 @@ dialog.history-dialog::backdrop {
   .more-menu .btn-text { display: inline; }
   .btn-account .account-email { display: block; }
   .btn-recollection .btn-text { display: inline; }
-  .editor-actions .btn-more { width: 2.75rem; height: 2.75rem; min-width: 2.75rem; padding: 0; }
+  .editor-actions :is(.btn-more, .btn-timestamp) { width: 2.75rem; height: 2.75rem; min-width: 2.75rem; padding: 0; }
   .editor-actions .more-menu .more-menu-item {
     min-height: 44px;
     padding: 0.6rem 0.75rem;
