@@ -406,11 +406,19 @@ test.describe('EntryEditor — date header', () => {
     await loadHarness(page)
     await renderEditor(page, { date: '2026-12-31', initialContent: '' })
     const field = page.locator('textarea.editor-textarea')
+    const today = page.locator('.btn-today-fab')
+    const clock = page.locator('.btn-timestamp')
+    await expect(clock).toBeHidden()
     await field.fill('朝の散歩')
+    await expect(today).toBeHidden()
     await page.getByRole('button', { name: 'Insert current time' }).click()
     await expect(field).toBeFocused()
     await page.keyboard.type('Lunch')
+    expect(await page.evaluate(() => window.editorHarness.goToTodayCount())).toBe(0)
     await expect(field).toHaveValue(/^朝の散歩\n\d{2}:\d{2} Lunch$/)
+    await field.blur()
+    await expect(clock).toBeHidden()
+    await expect(today).toBeVisible()
   })
 
   test('moves mobile discard into the more menu so the date keeps room', async ({ page }) => {
@@ -577,8 +585,8 @@ test.describe('EntryEditor — date header', () => {
       })
     ).toEqual({
       keyboardInset: '280px',
-      textareaPaddingBottom: '296px',
-      textareaScrollPaddingBottom: '296px',
+      textareaPaddingBottom: '348px',
+      textareaScrollPaddingBottom: '348px',
     })
   })
 
@@ -4353,8 +4361,15 @@ test.describe('EntryEditor — Today FAB', () => {
       const d = new Date()
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     })
+    await page.setViewportSize({ width: 390, height: 844 })
     await renderEditor(page, { date: today, initialContent: '' })
-
+    const field = page.locator('textarea.editor-textarea')
+    const clock = page.locator('.btn-timestamp')
+    await expect(clock).toBeHidden()
+    await field.focus()
+    await expect(clock).toBeVisible()
+    await field.blur()
+    await expect(clock).toBeHidden()
     await expect(page.locator('button.btn-today-fab')).toHaveCount(0)
   })
 
@@ -4366,6 +4381,7 @@ test.describe('EntryEditor — Today FAB', () => {
     const fab = page.locator('button.btn-today-fab')
     await expect(fab).toHaveCount(1)
     expect(await fab.evaluate(el => getComputedStyle(el).display)).toBe('none')
+    await expect(page.locator('.btn-timestamp')).toBeVisible()
   })
 
   test('btn-today-fab is visible on mobile viewport', async ({ page }) => {
@@ -4386,30 +4402,25 @@ test.describe('EntryEditor — Today FAB', () => {
     const fab = page.locator('button.btn-today-fab')
     await expect(fab).toBeVisible()
 
-    const measure = () => page.evaluate(() => {
-      const ta = document.querySelector('textarea.editor-textarea')!
-      const btn = document.querySelector('button.btn-today-fab')!
-      return {
-        paddingBottom: parseFloat(getComputedStyle(ta).paddingBottom),
-        tapOverlap: ta.getBoundingClientRect().bottom - (btn.getBoundingClientRect().top - 6),
-      }
-    })
-
-    const unfocused = await measure()
-    expect(unfocused.paddingBottom).toBeGreaterThanOrEqual(unfocused.tapOverlap)
-
-    // With no virtual keyboard (e.g. hardware or floating keyboard), the FAB
-    // remains exposed while focused, so bottom clearance must stay reserved.
+    const clock = page.locator('.btn-timestamp')
+    const right = await fab.evaluate(el => el.getBoundingClientRect().right)
+    const checkClearance = async (editing: boolean) => {
+      const bounds = await (editing ? clock : fab).boundingBox()
+      if (!bounds) throw new Error('Missing floating action')
+      const textEnd = await textarea.evaluate(el =>
+        el.getBoundingClientRect().bottom - parseFloat(getComputedStyle(el).paddingBottom))
+      expect(textEnd).toBeLessThanOrEqual(bounds.y - (editing ? 0 : 6))
+      expect(bounds.x + bounds.width).toBeCloseTo(right, 0)
+      return bounds.y
+    }
+    await checkClearance(false)
     await textarea.focus()
-    const focusedNoKb = await measure()
-    expect(focusedNoKb.paddingBottom).toBeGreaterThanOrEqual(focusedNoKb.tapOverlap)
-
-    // When a full virtual keyboard is open, max() collapses to 1rem + keyboard inset.
+    await expect(fab).toBeHidden()
+    const before = await checkClearance(true)
     await page.evaluate(() => {
       document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '300px')
     })
-    const withFullKb = await textarea.evaluate(el => parseFloat(getComputedStyle(el).paddingBottom))
-    expect(withFullKb).toBeCloseTo(316, 1)
+    expect(await checkClearance(true)).toBeCloseTo(before - 300, 0)
   })
 
   test('btn-today-fab click triggers onGoToToday', async ({ page }) => {

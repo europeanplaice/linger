@@ -6856,15 +6856,15 @@ dialog.history-dialog::backdrop {
     scroll-padding-bottom: calc(1rem + var(--mobile-save-action-space));
   }
 
-  /* Reserve space below the text so the end of an entry can always be scrolled
-     clear of the floating Today pill and its -6px ::after tap target
-     (0.75rem bottom offset + 2.1rem height + 0.75rem breathing room + 6px tap
-     target + 1px ResizeObserver rounding margin = 3.6rem + 7px). Using max()
-     keeps clearance when focused with a hardware/floating keyboard while adding
-     zero extra padding above a full virtual keyboard. */
   .editor:has(.btn-today-fab) .editor-textarea {
     padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
     scroll-padding-bottom: max(calc(3.6rem + 7px), calc(1rem + var(--mobile-save-action-space)));
+  }
+
+  /* Clock height plus 0.75rem clearance on either side above the keyboard. */
+  .editor .editor-textarea:focus:not([readonly]) {
+    padding-bottom: calc(4.25rem + var(--mobile-save-action-space));
+    scroll-padding-bottom: calc(4.25rem + var(--mobile-save-action-space));
   }
 
   .editor-meta-time,
@@ -7059,21 +7059,31 @@ dialog.history-dialog::backdrop {
   }
   .editor-actions button .btn-icon { width: 20px; height: 20px; }
 
-  /* Keep the date centered and reserve a row above the keyboard for the clock. */
-  .editor:has(.btn-timestamp) .editor-scroll-wrap {
-    margin-bottom: 2.75rem;
+  /* Swap controls immediately so a fading button cannot receive a tap. */
+  .editor .editor-actions .btn-timestamp,
+  .editor:has(.editor-textarea:focus:not([readonly])) .editor-actions .btn-today-fab {
+    display: none;
   }
-  .editor-actions .btn-timestamp {
+  .editor:has(.editor-textarea:focus:not([readonly])) .editor-actions .btn-timestamp {
+    display: inline-flex;
     position: fixed;
-    left: calc(1rem + env(safe-area-inset-left));
-    bottom: calc(1rem + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px) + var(--mobile-save-action-space));
+    right: calc(1rem + env(safe-area-inset-right));
+    bottom: calc(1.75rem + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px) + var(--mobile-save-action-space));
     z-index: 89;
     background: var(--card-bg);
     border-color: var(--border);
   }
+  @media (prefers-reduced-motion: no-preference) {
+    .editor-actions :is(.btn-timestamp, .btn-today-fab) {
+      animation: editor-action-in 150ms ease-out;
+    }
+  }
+  @keyframes editor-action-in {
+    from { filter: opacity(0); }
+    to { filter: opacity(1); }
+  }
 
-  /* Today FAB — pill chip at bottom-right. Not affected by keyboard-inset so it
-     naturally disappears behind the keyboard when the user is typing.
+  /* Today FAB — pill chip at bottom-right while browsing.
      Visual size is ~2.1rem; ::after expands the tap target to ≥44px.
      `bottom` uses --editor-footer-inset to clear the editor footer. */
   .editor-actions .btn-today-fab {
