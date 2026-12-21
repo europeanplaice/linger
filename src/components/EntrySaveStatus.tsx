@@ -23,7 +23,27 @@ export function SpinnerIcon() {
   return <span className="btn-saving-spinner" aria-hidden="true" />
 }
 
-export function SavedIcon({ destination, size }: { destination: 'local' | 'drive', size?: number }) {
+function VerifiedBadge() {
+  return (
+    <span className="editor-save-device-verified">
+      <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
+        <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
+  )
+}
+
+export function SavedIcon({ destination, size }: { destination: 'local' | 'drive', size: number }) {
+  if (destination === 'local') return <DestinationIcon destination={destination} size={size} />
+  return (
+    <span className="editor-saved-drive" aria-hidden="true">
+      <DestinationIcon destination={destination} size={size} />
+      <VerifiedBadge />
+    </span>
+  )
+}
+
+function DestinationIcon({ destination, size }: { destination: 'local' | 'drive', size?: number }) {
   if (destination === 'local') {
     return <Folder size={size ?? 17} strokeWidth={1.9} aria-hidden="true" />
   }
@@ -242,7 +262,7 @@ export function SyncBadgesSlot({
               justSaved={justSaved && driveBadgeStatus === 'synced'}
               reducedMotion={reducedMotion}
             >
-              <SavedIcon destination="drive" />
+              <DestinationIcon destination="drive" />
             </SyncBadge>
             <AnimatePresence initial={false} key={driveBadgeStatus === 'loading' ? 'loading' : 'label'}>
               {driveBadgeStatus === 'synced' && driveStatus && (
@@ -274,7 +294,7 @@ export function SyncBadgesSlot({
               justSaved={justSaved}
               reducedMotion={reducedMotion}
             >
-              <SavedIcon destination="local" />
+              <DestinationIcon destination="local" />
             </SyncBadge>
             <AnimatePresence initial={false}>
               {localStatus && (
@@ -376,11 +396,7 @@ export function DeviceSavedIcon({ size = 15 }: { size?: number }) {
     <span className="editor-save-device" aria-hidden="true">
       <Monitor className="editor-save-device-icon editor-save-device-icon--desktop" size={size} strokeWidth={2} aria-hidden="true" />
       <Smartphone className="editor-save-device-icon editor-save-device-icon--mobile" size={size} strokeWidth={2} aria-hidden="true" />
-      <span className="editor-save-device-verified">
-        <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
-          <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </span>
+      <VerifiedBadge />
     </span>
   )
 }

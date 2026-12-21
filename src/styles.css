@@ -4785,6 +4785,10 @@ button.editor-save-status-inner {
 .editor-save-device-icon--mobile {
   display: none;
 }
+.editor-saved-drive {
+  display: inline-flex;
+  position: relative;
+}
 .editor-save-device-verified {
   position: absolute;
   bottom: -2px;
@@ -6893,11 +6897,11 @@ dialog.history-dialog::backdrop {
   .editor-save-device-icon--mobile {
     display: block;
   }
-  .editor-save-device-verified {
+  .editor-save-device > .editor-save-device-verified {
     width: 10px;
     height: 10px;
   }
-  .editor-save-device-verified-svg {
+  .editor-save-device .editor-save-device-verified-svg {
     width: 7px;
     height: 7px;
   }

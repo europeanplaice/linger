@@ -22,6 +22,7 @@ describe('EntrySaveStatus transitions', () => {
     const icon = container.querySelector(destination === 'local' ? 'svg.lucide-folder' : 'svg[viewBox="0 0 87.3 78"]')
     expect(icon?.getAttribute('width')).toBe('15')
     expect(icon?.getAttribute('height')).toBe('15')
+    expect(container.querySelectorAll('.editor-saved-drive .editor-save-device-verified svg')).toHaveLength(destination === 'drive' ? 1 : 0)
   })
 
   it('transitions SyncBadgesSlot from pending write to synced with Drive status label', async () => {
