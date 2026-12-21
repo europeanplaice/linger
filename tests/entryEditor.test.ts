@@ -4420,16 +4420,21 @@ test.describe('EntryEditor — Today FAB', () => {
     }
     await expect(textarea).toHaveCSS('padding-bottom', '16px')
     await textarea.evaluate(el => { el.scrollTop = el.scrollHeight })
-    await expect(textarea).toHaveCSS('padding-bottom', '52px')
+    await expect(textarea).toHaveCSS('padding-bottom', '60px')
     await checkClearance(false)
     await textarea.focus()
     const toEnd = async () => {
       await textarea.evaluate(el => { el.scrollTop = el.scrollHeight })
-      await expect(textarea).toHaveCSS('padding-bottom', '52px')
+      await expect(textarea).toHaveCSS('padding-bottom', '60px')
     }
     await toEnd()
     await expect(fab).toBeHidden()
     const before = await checkClearance(true)
+    const offset = await clock.evaluate(el => {
+      const style = getComputedStyle(el)
+      return parseFloat(style.bottom) - parseFloat(style.getPropertyValue('--editor-footer-inset') || '0')
+    })
+    expect(offset).toBeCloseTo(20, 0)
     // The header animates on focus, so compare the last line to the visible
     // bottom edge independently of any changes at the top of the textarea.
     const visibleGap = (inset: number) => textarea.evaluate((el, keyboard) =>

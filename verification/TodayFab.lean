@@ -147,21 +147,21 @@ theorem hardened_fixes_all_counterexamples :
     lastLineBottom hardenedMaxPadBottom partialKbWitness ≥ tapTop partialKbWitness := by
   decide
 
--- A short entry stays compact when the 52px probe fits. Otherwise the
--- scroll range grows by 36px at the end. Units below are twentieths of a px.
+-- A short entry stays compact when the 60px probe fits. Otherwise the
+-- scroll range grows by 44px at the end. Units below are twentieths of a px.
 def editorBottom (l : Layout) : Int :=
   l.appBottomGap + 20 * l.safeB + l.footerH
 
 theorem stable_threshold (remaining : Int) :
-    remaining ≤ 2 ↔ remaining + (52 - 16) ≤ 38 := by omega
+    remaining ≤ 2 ↔ remaining + (60 - 16) ≤ 46 := by omega
 
 def bottomInset (k : Nat) : Int := 20 * max 8 (k : Int)
 
 def textEnd (l : Layout) : Int :=
-  editorBottom l + bottomInset l.kbInset + 52 * 20
+  editorBottom l + bottomInset l.kbInset + 60 * 20
 
 def actionCenter (l : Layout) : Int :=
-  20 * l.safeB + l.footerInset + bottomInset l.kbInset + 26 * 20
+  20 * l.safeB + l.footerInset + bottomInset l.kbInset + (if l.focused && !l.readOnly then 34 else 26) * 20
 
 theorem resting_gap : bottomInset 0 = 8 * 20 := by decide
 

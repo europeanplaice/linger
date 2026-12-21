@@ -7,8 +7,8 @@ function updateActionClearance(el: HTMLElement, mobile: boolean) {
   const attr = 'data-action-clearance'
   const expanded = el.hasAttribute(attr)
   const remaining = el.scrollHeight - el.clientHeight - el.scrollTop
-  // Ignore the extra 36px when deciding whether to remove it again.
-  const nearEnd = remaining <= (expanded ? 38 : 2)
+  // Ignore the extra 44px when deciding whether to remove it again.
+  const nearEnd = remaining <= (expanded ? 46 : 2)
   if (!mobile || !nearEnd) {
     if (expanded) el.removeAttribute(attr)
     return

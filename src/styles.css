@@ -6866,8 +6866,8 @@ dialog.history-dialog::backdrop {
 
   /* Only extend the scroll range when the last line needs to clear a button. */
   .editor-textarea[data-action-clearance] {
-    padding-bottom: 52px;
-    scroll-padding-bottom: 52px;
+    padding-bottom: 60px;
+    scroll-padding-bottom: 60px;
   }
 
   .editor-meta-time,
@@ -7071,7 +7071,7 @@ dialog.history-dialog::backdrop {
     display: inline-flex;
     position: fixed;
     right: calc(1rem + env(safe-area-inset-right));
-    bottom: calc(var(--action-bottom) + 4px);
+    bottom: calc(var(--action-bottom) + 12px);
     z-index: 89;
     width: 44px;
     min-width: 44px;

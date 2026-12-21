@@ -44,22 +44,22 @@ keyboard, footer, inset = Reals("keyboard footer inset")
 layout = [keyboard >= 0, footer >= 0, inset >= 0,
           inset - footer <= 0.5, footer - inset <= 0.5]
 bottom = If(keyboard >= 8, keyboard, 8)
-clock_bottom = 4 + inset + bottom
+clock_bottom = 12 + inset + bottom
 clock_top = clock_bottom + 44
 editor_bottom = footer + bottom
-text_end = editor_bottom + 52
+text_end = editor_bottom + 60
 today_center = inset + bottom + 9 + 17
-check("resting gap and aligned actions", layout,
-      And(Implies(keyboard == 0, text_end == footer + 60),
-          Implies(keyboard >= 8, text_end - keyboard == footer + 52),
-          today_center == clock_bottom + 22,
+check("resting gap and action positions", layout,
+      And(Implies(keyboard == 0, text_end == footer + 68),
+          Implies(keyboard >= 8, text_end - keyboard == footer + 60),
+          today_center + 8 == clock_bottom + 22,
           text_end >= today_center + 23))
 check("last line clears clock and keyboard", layout,
       And(text_end >= clock_top + 3.5, clock_bottom >= keyboard + footer + 3.5))
 
-# Distances are measured before adding the extra 36px of scroll range.
+# Distances are measured before adding the extra 44px of scroll range.
 remaining, content, height = Reals("remaining content height")
 check("padding changes do not toggle the end threshold", [],
-      (remaining <= 2) == (remaining + 52 - 16 <= 38))
+      (remaining <= 2) == (remaining + 60 - 16 <= 46))
 check("short entries and scrolled ends clear both actions", layout + [content >= 0, height > 0],
-      editor_bottom + If(content + 52 <= height, height - content, 52) >= today_center + 23)
+      editor_bottom + If(content + 60 <= height, height - content, 60) >= clock_top + 3.5)
