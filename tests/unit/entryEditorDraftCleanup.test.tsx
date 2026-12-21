@@ -128,6 +128,25 @@ describe('EntryEditor draft cleanup', () => {
     })
   })
 
+  it.each([true, false])('shows the destination in the focused header after autosave (localMode=%s)', async localMode => {
+    const onSave = vi.fn().mockResolvedValue({
+      entry: { date, content: 'edited' },
+      meta: { id: 'file-1', name: `diary-${date}.md`, version: '2' },
+    })
+    const { container } = renderEditor({ autoSave: true, localMode, onSave })
+    const textbox = await screen.findByDisplayValue('saved content')
+    textbox.focus()
+    fireEvent.change(textbox, { target: { value: 'edited' } })
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalled()
+      const header = container.querySelector('.editor-header-save-indicator--saved')
+      const icon = header?.querySelector(localMode ? 'svg.lucide-folder' : 'svg[viewBox="0 0 87.3 78"]')
+      expect(icon?.getAttribute('width')).toBe('14')
+      expect(icon?.getAttribute('height')).toBe('14')
+      expect(document.activeElement).toBe(textbox)
+    }, { timeout: 5000 })
+  })
+
   it('gives the editor textarea an accessible name tied to the entry date', async () => {
     renderEditor()
     const textbox = await screen.findByRole('textbox', { name: /Diary entry for 2026-05-01/i }, { timeout: 5000, interval: 5 })
