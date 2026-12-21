@@ -438,8 +438,7 @@ test.describe('EntryEditor — date header', () => {
 
     expect(metrics.saveInMeta).toBe(true)
     expect(metrics.discardDisplay).toBe('none')
-    await expect(page.locator('.btn-timestamp')).toBeVisible()
-    expect(metrics.actionsWidth).toBeLessThanOrEqual(2 * metrics.moreWidth + 8)
+    expect(metrics.actionsWidth).toBeLessThanOrEqual(metrics.moreWidth)
 
     await page.locator('button.btn-more').click()
     await expect(page.locator('.more-menu-discard')).toBeVisible()

@@ -7059,6 +7059,19 @@ dialog.history-dialog::backdrop {
   }
   .editor-actions button .btn-icon { width: 20px; height: 20px; }
 
+  /* Keep the date centered and reserve a row above the keyboard for the clock. */
+  .editor:has(.btn-timestamp) .editor-scroll-wrap {
+    margin-bottom: 2.75rem;
+  }
+  .editor-actions .btn-timestamp {
+    position: fixed;
+    left: calc(1rem + env(safe-area-inset-left));
+    bottom: calc(1rem + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px) + var(--mobile-save-action-space));
+    z-index: 89;
+    background: var(--card-bg);
+    border-color: var(--border);
+  }
+
   /* Today FAB — pill chip at bottom-right. Not affected by keyboard-inset so it
      naturally disappears behind the keyboard when the user is typing.
      Visual size is ~2.1rem; ::after expands the tap target to ≥44px.
