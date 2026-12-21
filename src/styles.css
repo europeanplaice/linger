@@ -6600,7 +6600,8 @@ dialog.history-dialog::backdrop {
 
   .editor {
     /* Resize the editor above the keyboard. Keep the keyboard inset out of the scroll range. */
-    --editor-bottom: var(--mobile-save-action-space);
+    /* The keyboard replaces the resting gap instead of adding to it. */
+    --editor-bottom: max(8px, var(--mobile-save-action-space));
     --action-bottom: calc(var(--editor-bottom) + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px));
     padding: 0.6rem 0 var(--editor-bottom);
     touch-action: pan-y pinch-zoom;

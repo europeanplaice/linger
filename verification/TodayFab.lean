@@ -155,18 +155,20 @@ def editorBottom (l : Layout) : Int :=
 theorem stable_threshold (remaining : Int) :
     remaining ≤ 2 ↔ remaining + (52 - 16) ≤ 38 := by omega
 
+def bottomInset (k : Nat) : Int := 20 * max 8 (k : Int)
+
 def textEnd (l : Layout) : Int :=
-  editorBottom l + 20 * l.kbInset + 52 * 20
+  editorBottom l + bottomInset l.kbInset + 52 * 20
 
 def actionCenter (l : Layout) : Int :=
-  20 * l.safeB + l.footerInset + 20 * l.kbInset + 26 * 20
+  20 * l.safeB + l.footerInset + bottomInset l.kbInset + 26 * 20
 
-theorem keyboard_independent (l : Layout) (k : Nat) :
-    textEnd { l with kbInset := k } - 20 * (k : Int) = editorBottom l + 52 * 20 ∧
-    actionCenter { l with kbInset := k } - 20 * (k : Int) =
-      actionCenter { l with kbInset := 0 } := by
-  simp [textEnd, editorBottom, actionCenter]
-  <;> omega
+theorem resting_gap : bottomInset 0 = 8 * 20 := by decide
+
+theorem no_extra_keyboard_gap (k : Nat) (h : k ≥ 8) :
+    bottomInset k = 20 * (k : Int) := by
+  unfold bottomInset
+  omega
 
 -- Clock radius 22px; Today half-height 17px plus 6px expanded target.
 theorem clears_active_control (l : Layout) (hgap : l.appBottomGap ≥ 0)

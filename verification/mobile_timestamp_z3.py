@@ -43,13 +43,15 @@ check("read-only blocks insertion", [readonly], added == 0)
 keyboard, footer, inset = Reals("keyboard footer inset")
 layout = [keyboard >= 0, footer >= 0, inset >= 0,
           inset - footer <= 0.5, footer - inset <= 0.5]
-clock_bottom = 4 + inset + keyboard
+bottom = If(keyboard >= 8, keyboard, 8)
+clock_bottom = 4 + inset + bottom
 clock_top = clock_bottom + 44
-editor_bottom = footer + keyboard
+editor_bottom = footer + bottom
 text_end = editor_bottom + 52
-today_center = inset + keyboard + 9 + 17
-check("constant visible clearance and aligned actions", layout,
-      And(text_end - keyboard == footer + 52,
+today_center = inset + bottom + 9 + 17
+check("resting gap and aligned actions", layout,
+      And(Implies(keyboard == 0, text_end == footer + 60),
+          Implies(keyboard >= 8, text_end - keyboard == footer + 52),
           today_center == clock_bottom + 22,
           text_end >= today_center + 23))
 check("last line clears clock and keyboard", layout,

@@ -4436,14 +4436,16 @@ test.describe('EntryEditor — Today FAB', () => {
       window.innerHeight - keyboard - el.getBoundingClientRect().bottom
         + parseFloat(getComputedStyle(el).paddingBottom), inset)
     const closed = await visibleGap(0)
+    await expect(page.locator('.editor')).toHaveCSS('padding-bottom', '8px')
     await page.evaluate(() => {
       document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '300px')
     })
     await toEnd()
-    expect(await checkClearance(true)).toBeCloseTo(before - 300, 0)
-    expect(await visibleGap(300)).toBeCloseTo(closed, 0)
+    expect(await checkClearance(true)).toBeCloseTo(before - (300 - 8), 0)
+    expect(await visibleGap(300)).toBeCloseTo(closed - 8, 0)
     await page.evaluate(() => document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '0px'))
     await toEnd()
+    await expect(textarea).toBeFocused()
     expect(await checkClearance(true)).toBeCloseTo(before, 0)
     expect(await visibleGap(0)).toBeCloseTo(closed, 0)
     await textarea.evaluate(el => { el.scrollTop = 0 })
