@@ -4762,6 +4762,19 @@ button.editor-save-status-inner {
   border-radius: 999px;
   padding: 0 0.5rem;
 }
+.editor-save-status-slot--local[data-collapsed="true"]:not([data-expanded="true"]) button.editor-save-status-inner {
+  cursor: pointer;
+  padding: 0 0.35rem;
+}
+.editor-save-status-slot--local[data-collapsed="true"]:not([data-expanded="true"]) .editor-save-summary {
+  /* Keep the status text in the live region while showing only its icon pill. */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .editor-save-status-icon-slot {
   display: inline-flex;
   align-items: center;

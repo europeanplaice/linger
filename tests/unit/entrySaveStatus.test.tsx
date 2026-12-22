@@ -1,9 +1,15 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AnimatePresence } from 'motion/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SaveActionSlot, SaveStatusSlot, SyncBadgesSlot } from '../../src/components/EntrySaveStatus'
+import {
+  LOCAL_STATUS_LABEL_VISIBLE_MS,
+  SaveActionSlot,
+  SaveStatusSlot,
+  SyncBadgesSlot,
+} from '../../src/components/EntrySaveStatus'
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
 })
 
@@ -254,3 +260,188 @@ describe('EntrySaveStatus transitions', () => {
     expect(container.querySelector('.editor-meta-drive-slot')).not.toBeNull()
   })
 })
+
+describe('SaveStatusSlot local auto-collapse', () => {
+  it('collapses local label to icon pill after delay while keeping DOM text', () => {
+    vi.useFakeTimers()
+    const { container } = render(
+      <SaveStatusSlot
+        savePhase="local"
+        saveStatusText="下書き保存済（未同期）"
+        saveAction="save"
+        reducedMotion
+        enterDelay={0}
+      />,
+    )
+
+    const slot = container.querySelector('.editor-save-status-slot')
+    expect(slot?.getAttribute('data-collapsed')).toBeNull()
+    expect(screen.getByText('下書き保存済（未同期）')).toBeTruthy()
+    expect(container.querySelector('.editor-save-device')).not.toBeNull()
+
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_STATUS_LABEL_VISIBLE_MS - 1)
+    })
+    expect(slot?.getAttribute('data-collapsed')).toBeNull()
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(slot?.getAttribute('data-collapsed')).toBe('true')
+    expect(screen.getByText('下書き保存済（未同期）')).toBeTruthy()
+    expect(container.querySelector('.editor-save-device')).not.toBeNull()
+  })
+
+  it('expands on click and collapses again on Escape or second click', () => {
+    vi.useFakeTimers()
+    const { container } = render(
+      <SaveStatusSlot
+        savePhase="local"
+        saveStatusText="下書き保存済（未同期）"
+        saveAction="save"
+        reducedMotion
+        enterDelay={0}
+      />,
+    )
+
+    const slot = container.querySelector('.editor-save-status-slot')!
+    const button = container.querySelector('button.editor-save-status-inner')!
+
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_STATUS_LABEL_VISIBLE_MS)
+    })
+    expect(slot.getAttribute('data-collapsed')).toBe('true')
+
+    fireEvent.click(button)
+    expect(slot.getAttribute('data-expanded')).toBe('true')
+    expect(slot.getAttribute('data-collapsed')).toBeNull()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(slot.getAttribute('data-expanded')).toBeNull()
+    expect(slot.getAttribute('data-collapsed')).toBe('true')
+
+    fireEvent.click(button)
+    expect(slot.getAttribute('data-expanded')).toBe('true')
+    fireEvent.click(button)
+    expect(slot.getAttribute('data-expanded')).toBeNull()
+    expect(slot.getAttribute('data-collapsed')).toBe('true')
+  })
+
+  it('keeps label visible when timer fires while expanded until dismissed', () => {
+    vi.useFakeTimers()
+    const { container } = render(
+      <SaveStatusSlot
+        savePhase="local"
+        saveStatusText="下書き保存済（未同期）"
+        saveAction="save"
+        reducedMotion
+        enterDelay={0}
+      />,
+    )
+
+    const slot = container.querySelector('.editor-save-status-slot')!
+    const button = container.querySelector('button.editor-save-status-inner')!
+
+    fireEvent.click(button)
+    expect(slot.getAttribute('data-expanded')).toBe('true')
+
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_STATUS_LABEL_VISIBLE_MS)
+    })
+    expect(slot.getAttribute('data-collapsed')).toBeNull()
+    expect(slot.getAttribute('data-expanded')).toBe('true')
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(slot.getAttribute('data-collapsed')).toBe('true')
+  })
+
+  it('resets collapse timer when saveStatusText changes within local phase', () => {
+    vi.useFakeTimers()
+    const { container, rerender } = render(
+      <SaveStatusSlot
+        savePhase="local"
+        saveStatusText="下書き保存済（未同期）"
+        saveAction="save"
+        reducedMotion
+        enterDelay={0}
+      />,
+    )
+
+    const slot = container.querySelector('.editor-save-status-slot')!
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_STATUS_LABEL_VISIBLE_MS - 500)
+    })
+    expect(slot.getAttribute('data-collapsed')).toBeNull()
+
+    rerender(
+      <SaveStatusSlot
+        savePhase="local"
+        saveStatusText="端末に保存済み"
+        saveAction={null}
+        reducedMotion
+        enterDelay={0}
+      />,
+    )
+
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(slot.getAttribute('data-collapsed')).toBeNull()
+
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_STATUS_LABEL_VISIBLE_MS - 1000)
+    })
+    expect(slot.getAttribute('data-collapsed')).toBe('true')
+  })
+
+  it('never collapses urgent or offline phases', () => {
+    vi.useFakeTimers()
+    const { container, rerender } = render(
+      <SaveStatusSlot
+        savePhase="local"
+        saveStatusText="下書き保存済（未同期）"
+        saveAction="save"
+        reducedMotion
+        enterDelay={0}
+      />,
+    )
+
+    const slot = container.querySelector('.editor-save-status-slot')!
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_STATUS_LABEL_VISIBLE_MS)
+    })
+    expect(slot.getAttribute('data-collapsed')).toBe('true')
+
+    rerender(
+      <SaveStatusSlot
+        savePhase="error"
+        saveStatusText="保存できませんでした"
+        saveAction="retry"
+        reducedMotion
+        enterDelay={0}
+      />,
+    )
+    expect(slot.getAttribute('data-collapsed')).toBeNull()
+
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_STATUS_LABEL_VISIBLE_MS)
+    })
+    expect(slot.getAttribute('data-collapsed')).toBeNull()
+
+    rerender(
+      <SaveStatusSlot
+        savePhase="offline"
+        saveStatusText="端末のみに保存・手動保存"
+        saveAction="save"
+        offlineSaved
+        reducedMotion
+        enterDelay={0}
+      />,
+    )
+    act(() => {
+      vi.advanceTimersByTime(LOCAL_STATUS_LABEL_VISIBLE_MS)
+    })
+    expect(slot.getAttribute('data-collapsed')).toBeNull()
+  })
+})
+
