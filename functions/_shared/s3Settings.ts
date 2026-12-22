@@ -307,6 +307,7 @@ async function clearBackfillFailedDate(token: string, record: S3SettingsRecord, 
       delete rest.backfillProgress
       delete rest.lastSyncError
       delete rest.lastSyncErrorAt
+      delete rest.lastSyncErrorDate
       return rest
     }
     const reasons = { ...bp.reasons }

@@ -1,8 +1,8 @@
 import { ENTRY_BYTES, ERROR_BYTES, readLimitedText } from './limitedResponse'
 import { AwsClient } from 'aws4fetch'
 
-import { S3Error, safeProviderCode, isAtLeast } from '../../functions/_shared/s3'
-export { S3Error, describeError, isAtLeast } from '../../functions/_shared/s3'
+import { S3Error, safeProviderCode, isAtLeast, compareNumericVersions } from '../../functions/_shared/s3'
+export { S3Error, describeError, isAtLeast, compareNumericVersions } from '../../functions/_shared/s3'
 
 const privateRequest = { credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' } as const
 
@@ -107,6 +107,7 @@ export interface PutObjectOptions {
   fileId?: string
   ifMatch?: string
   ifNoneMatch?: string
+  sha256?: string
 }
 
 // `version` (Drive's monotonically increasing per-file version string) is stamped as
@@ -125,6 +126,7 @@ export async function putObject(
   const headers: Record<string, string> = { 'Content-Type': contentType }
   if (version) headers['x-amz-meta-linger-version'] = version
   if (options?.fileId) headers['x-amz-meta-linger-file-id'] = options.fileId
+  if (options?.sha256) headers['x-amz-meta-linger-sha256'] = options.sha256.toLowerCase()
   if (options?.ifMatch) headers['If-Match'] = options.ifMatch
   if (options?.ifNoneMatch) headers['If-None-Match'] = options.ifNoneMatch
   const resp = await client.fetch(objectUrl(bucket, region, key), {
@@ -142,6 +144,7 @@ export interface HeadObjectResult {
   fileId: string | null
   etag: string
   version: string | null
+  sha256?: string | null
 }
 
 // Shared by headObjectVersion (below) and putObjectIfNewer's update path, which
@@ -156,7 +159,12 @@ export async function headObject(creds: AssumedCredentials, bucket: string, regi
   if (!head.ok) {
     throw await s3ResponseError('HeadObject', head)
   }
-  return { etag: head.headers.get('etag') ?? '', version: head.headers.get('x-amz-meta-linger-version'), fileId: head.headers.get('x-amz-meta-linger-file-id') }
+  return {
+    etag: head.headers.get('etag') ?? '',
+    version: head.headers.get('x-amz-meta-linger-version'),
+    fileId: head.headers.get('x-amz-meta-linger-file-id'),
+    sha256: head.headers.get('x-amz-meta-linger-sha256'),
+  }
 }
 
 // Reads the linger-stamped version off an object without fetching its body, or
@@ -206,6 +214,7 @@ export interface PutObjectIfNewerOptions {
   expectExisting?: boolean
   initialHead?: HeadObjectResult
   repairOnly?: boolean
+  sha256?: string
 }
 
 export async function putObjectIfNewer(
@@ -222,7 +231,7 @@ export async function putObjectIfNewer(
   for (let attempt = 0; attempt < PUT_IF_NEWER_MAX_ATTEMPTS; attempt++) {
     if (!version) {
       // No version, no ordering to guard — a plain PUT is enough.
-      await putObject(creds, bucket, region, key, body, contentType, undefined, { fileId: options?.fileId })
+      await putObject(creds, bucket, region, key, body, contentType, undefined, { fileId: options?.fileId, sha256: options?.sha256 })
       return
     }
     if (expectExisting) {
@@ -230,14 +239,16 @@ export async function putObjectIfNewer(
       // If-Match so a concurrent write can't slip in between the read and the write.
       const head = attempt === 0 && options?.initialHead ? options.initialHead : await headObject(creds, bucket, region, key)
       if (head) {
-        if (options?.repairOnly && (!head.version || !/^\d+$/.test(head.version) || head.fileId !== options.fileId ||
-            (head.version !== version && isAtLeast(head.version, version)))) {
-          throw new S3Error(409, 'Backup identity changed')
+        if (options?.repairOnly) {
+          const cmp = head.version ? compareNumericVersions(head.version, version) : null
+          if (cmp === null || head.fileId !== options.fileId || cmp > 0) {
+            throw new S3Error(409, 'Backup identity changed')
+          }
         }
         if (head.version && (!options?.fileId || head.fileId === options.fileId) && isAtLeast(head.version, version)) return
         if (!head.etag) throw new S3Error(409, 'Missing ETag. Check S3 CORS settings.')
         try {
-          await putObject(creds, bucket, region, key, body, contentType, version, { ifMatch: head.etag, fileId: options?.fileId })
+          await putObject(creds, bucket, region, key, body, contentType, version, { ifMatch: head.etag, fileId: options?.fileId, sha256: options?.sha256 })
           return
         } catch (error) {
           // 412: another writer moved the object after our HEAD — re-read and retry.
@@ -254,7 +265,7 @@ export async function putObjectIfNewer(
     // Create path: If-None-Match: * makes the create atomic — only one concurrent
     // caller can win, the loser gets a 412 and re-reads.
     try {
-      await putObject(creds, bucket, region, key, body, contentType, version, { ifNoneMatch: '*', fileId: options?.fileId })
+      await putObject(creds, bucket, region, key, body, contentType, version, { ifNoneMatch: '*', fileId: options?.fileId, sha256: options?.sha256 })
       return
     } catch (error) {
       // 412: a concurrent writer created the object between our check and now — switch

@@ -13,6 +13,21 @@ export function isAtLeast(existing: string, incoming: string): boolean {
   }
 }
 
+export function compareNumericVersions(a: string, b: string): -1 | 0 | 1 | null {
+  if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return null
+  const left = BigInt(a)
+  const right = BigInt(b)
+  if (left < right) return -1
+  if (left > right) return 1
+  return 0
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i
+
+export function isSha256Hex(value: string | null | undefined): value is string {
+  return typeof value === 'string' && SHA256_HEX_RE.test(value)
+}
+
 // Summarizes failures without exposing provider response bodies or arbitrary messages,
 // which can contain credentials or diary content and may be persisted in sync status.
 export function describeError(e: unknown): string {
