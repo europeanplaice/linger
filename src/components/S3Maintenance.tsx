@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
 import type { S3Settings } from '../types'
 import {
-  checkS3Backup, loadS3History, previewS3Version, repairS3Backup, restoreS3Preview,
+  checkS3Backup, loadS3History, previewS3Version, repairS3Backup, replaceS3Conflict, restoreS3Preview,
   type BackupCheck, type BackupDay, type BackupPreview,
 } from '../api/s3Settings'
 import { s3Failure } from '../api/s3Errors'
@@ -23,6 +23,7 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
   const { t, locale } = useI18n()
   const s = t.settings
   const [report, setReport] = useState<BackupCheck>()
+  const [confirmDate, setConfirmDate] = useState<string>()
   const [history, setHistory] = useState<History>()
   const [selected, setSelected] = useState<string[]>([])
   const [preview, setPreview] = useState<BackupPreview>()
@@ -99,6 +100,7 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
       setErrors(failures)
       if (restored.size) {
         setReport(undefined)
+        setConfirmDate(undefined)
         setDay(undefined)
         setPreview(undefined)
         setHistory({ ...history, days: history.days.filter(item => !restored.has(item.date)) })
@@ -120,6 +122,7 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
       <p>{s.s3CheckHelp}</p>
       <button type="button" className={secondary} disabled={disabled} onClick={() => void run(async signal => {
         setReport(undefined)
+        setConfirmDate(undefined)
         setReport(await checkS3Backup(target, signal, (done, total) => setProgress(`${s.s3Checking} ${done} / ${total}`)))
       }, true)}>{s.s3Check}</button>
       {audit && feedback}
@@ -128,10 +131,52 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
         <dl>
           {(['total', 'synced', 'missing', 'stale', 'conflicts', 'onlyS3'] as const).map(key => {
             const value = report[key]
+            const dates = Array.isArray(value) ? value : null
+            const hasReasons = key === 'conflicts' && report.conflictReasons && dates && dates.length > 0
+              && dates.some(date => report.conflictReasons?.[date])
             return <div key={key}>
               <dt>{s.s3Counts[key]}</dt>
-              <dd>{typeof value === 'number' ? value : value.length}</dd>
-              {Array.isArray(value) && value.length > 0 && <dd className="s3-date-list">{value.join(' · ')}</dd>}
+              <dd>{dates ? dates.length : value}</dd>
+              {hasReasons ? <dd className="s3-date-list">
+                <ul className="s3-conflict-list">
+                  {dates.map(date => {
+                    const reason = report.conflictReasons?.[date]
+                    const snapshot = report.conflictSnapshots?.[date]
+                    const isConfirming = confirmDate === date
+                    const hint = reason === 'duplicate_drive' || reason === 'invalid_drive_meta'
+                      ? s.s3ConflictHints[reason]
+                      : undefined
+                    return <li key={date}>
+                      <div className="s3-conflict-row">
+                        <strong>{date}</strong>
+                        {reason && <> — {s.s3ConflictReasons[reason]}</>}
+                      </div>
+                      {hint && <p className="s3-conflict-hint">{hint}</p>}
+                      {snapshot && !isConfirming && <div className="s3-tools">
+                        <button type="button" className={secondary} disabled={disabled}
+                          onClick={() => setConfirmDate(date)}>{s.s3ReplaceS3}</button>
+                      </div>}
+                      {snapshot && isConfirming && <div className="s3-conflict-confirm" role="alert">
+                        <p className="s3-replace-warning">
+                          {snapshot.reason === 's3_newer' ? s.s3ReplaceS3NewerWarn : s.s3ReplaceS3Warn}
+                        </p>
+                        <div className="s3-tools">
+                          <button type="button" className="settings-action-btn" disabled={disabled}
+                            onClick={() => void run(async signal => {
+                              await replaceS3Conflict(report, date, signal)
+                              setConfirmDate(undefined)
+                              const next = await checkS3Backup(target, signal, (done, total) => setProgress(`${s.s3Checking} ${done} / ${total}`))
+                              setReport(next)
+                              setMessage(s.s3ConflictReplaced(date))
+                            }, true)}>{s.s3ReplaceS3Confirm}</button>
+                          <button type="button" className={secondary} disabled={disabled}
+                            onClick={() => setConfirmDate(undefined)}>{t.common.cancel}</button>
+                        </div>
+                      </div>}
+                    </li>
+                  })}
+                </ul>
+              </dd> : dates && dates.length > 0 && <dd className="s3-date-list">{dates.join(' · ')}</dd>}
             </div>
           })}
         </dl>
@@ -140,6 +185,7 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
           onClick={() => void run(async () => {
             await repairS3Backup(report)
             setReport(undefined)
+            setConfirmDate(undefined)
             onRepair()
           }, true)}>{s.s3Repair(repairs)}</button>}
       </>}

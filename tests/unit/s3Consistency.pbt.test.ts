@@ -4,7 +4,13 @@ import { compareNumericVersions } from '../../functions/_shared/s3'
 import { executeS3Backup, type BrowserTransfer } from '../../functions/_shared/s3Backup'
 import { recordBrowserResult, type S3SettingsRecord, type S3SyncStatus } from '../../functions/_shared/s3Settings'
 import * as drive from '../../functions/_shared/drive'
-import { classifyBackup } from '../../src/api/s3Settings'
+import {
+  canReplaceConflict,
+  classifyBackup,
+  classifyBackupDetail,
+  isReplaceableConflictReason,
+  type BackupConflictReason,
+} from '../../src/api/s3Settings'
 
 vi.mock('../../functions/_shared/drive', async original => ({
   ...await original<typeof import('../../functions/_shared/drive')>(),
@@ -202,6 +208,103 @@ describe('S3/Drive consistency property-based tests', () => {
             { fileId, etag: '"e"', version, sha256: null },
           )
           expect(legacyS3).toBe('synced')
+        },
+      ),
+    )
+  })
+
+  it('classifyBackupDetail reports the exact conflict reason for every conflict branch', () => {
+    const arbHex64 = fc.string({
+      unit: fc.constantFrom(...'0123456789abcdef'.split('')),
+      minLength: 64,
+      maxLength: 64,
+    })
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, maxLength: 12 }),
+        fc.string({ minLength: 1, maxLength: 12 }),
+        arbNonNegInt,
+        arbHex64,
+        arbHex64,
+        (fileId, otherId, ver, h1, h2) => {
+          fc.pre(fileId !== otherId)
+          const v = ver.toString()
+          const newer = (ver + 1n).toString()
+
+          expect(classifyBackupDetail({ id: fileId, version: 'not-a-number' }, null))
+            .toEqual({ state: 'conflict', reason: 'invalid_drive_meta' })
+
+          expect(classifyBackupDetail({ id: fileId, version: v }, { fileId: null, etag: '"e"', version: v }))
+            .toEqual({ state: 'conflict', reason: 'invalid_s3_meta' })
+
+          expect(classifyBackupDetail({ id: fileId, version: v }, { fileId, etag: '"e"', version: 'bad' }))
+            .toEqual({ state: 'conflict', reason: 'invalid_s3_meta' })
+
+          expect(classifyBackupDetail({ id: fileId, version: v }, { fileId: otherId, etag: '"e"', version: v }))
+            .toEqual({ state: 'conflict', reason: 'file_id_mismatch' })
+
+          expect(classifyBackupDetail({ id: fileId, version: v }, { fileId, etag: '"e"', version: newer }))
+            .toEqual({ state: 'conflict', reason: 's3_newer' })
+
+          if (h1 !== h2) {
+            expect(classifyBackupDetail(
+              { id: fileId, version: v, sha256Checksum: h1 },
+              { fileId, etag: '"e"', version: v, sha256: h2 },
+            )).toEqual({ state: 'conflict', reason: 'digest_mismatch' })
+          }
+        },
+      ),
+    )
+  })
+
+  it('canReplaceConflict rejects non-replaceable reasons and stale Drive or S3 snapshots', () => {
+    const arbReason = fc.constantFrom<BackupConflictReason>(
+      'duplicate_drive',
+      'invalid_drive_meta',
+      'file_id_mismatch',
+      'invalid_s3_meta',
+      's3_newer',
+      'digest_mismatch',
+    )
+    const arbNonEmpty = fc.string({ minLength: 1, maxLength: 16 })
+    fc.assert(
+      fc.property(
+        arbReason,
+        arbNonEmpty,
+        arbNonEmpty,
+        arbNonNegInt,
+        arbNonNegInt,
+        arbNonEmpty,
+        arbNonEmpty,
+        (reason, id1, id2, v1, v2, etag1, etag2) => {
+          const snap = {
+            reason,
+            driveFileId: id1,
+            driveVersion: v1.toString(),
+            s3Etag: etag1,
+          }
+          const exact = canReplaceConflict(
+            snap,
+            { id: id1, version: v1.toString() },
+            { etag: etag1 },
+          )
+          const replaceable = isReplaceableConflictReason(reason)
+          expect(exact).toBe(replaceable)
+          if (reason === 'duplicate_drive' || reason === 'invalid_drive_meta') {
+            expect(exact).toBe(false)
+          }
+
+          if (id1 !== id2) {
+            expect(canReplaceConflict(snap, { id: id2, version: v1.toString() }, { etag: etag1 })).toBe(false)
+          }
+          if (v1 !== v2) {
+            expect(canReplaceConflict(snap, { id: id1, version: v2.toString() }, { etag: etag1 })).toBe(false)
+          }
+          if (etag1 !== etag2) {
+            expect(canReplaceConflict(snap, { id: id1, version: v1.toString() }, { etag: etag2 })).toBe(false)
+          }
+          expect(canReplaceConflict(snap, null, { etag: etag1 })).toBe(false)
+          expect(canReplaceConflict(snap, { id: id1, version: v1.toString() }, null)).toBe(false)
         },
       ),
     )

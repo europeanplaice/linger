@@ -7841,6 +7841,26 @@ dialog:not([open]) {
   max-height: 6rem;
   overflow: auto;
 }
+.s3-conflict-list {
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.s3-conflict-list li {
+  display: grid;
+  gap: 0.25rem;
+  overflow-wrap: anywhere;
+}
+.s3-conflict-hint {
+  color: var(--text-muted);
+  font-size: var(--font-size-ui-sm);
+}
+.s3-conflict-confirm {
+  display: grid;
+  gap: 0.4rem;
+}
 .s3-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .s3-maintenance .settings-action-btn { white-space: normal; min-height: 2.5rem; }
 .s3-maintenance select, .s3-maintenance pre {
