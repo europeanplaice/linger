@@ -411,6 +411,8 @@ interface SaveStatusSlotProps {
   enterDelay: number
 }
 
+export const LOCAL_STATUS_LABEL_VISIBLE_MS = 2500
+
 export function SaveStatusSlot({
   savePhase,
   saveStatusText,
@@ -423,12 +425,24 @@ export function SaveStatusSlot({
   const isPresent = useIsPresent()
   const slotRef = useRef<HTMLSpanElement>(null)
   const [expanded, setExpanded] = useState(false)
+  const [autoCollapsed, setAutoCollapsed] = useState(false)
   const isDeviceOnly = savePhase === 'local' || offlineSaved
   const canShowIconOnly = savePhase === 'waiting' || isDeviceOnly || savePhase === 'saving' || savePhase === 'saved'
+  const canAutoCollapse = savePhase === 'local' && isPresent
+  const isLabelCollapsed = canAutoCollapse && autoCollapsed && !expanded
 
   useEffect(() => {
     setExpanded(false)
-  }, [saveStatusText])
+  }, [savePhase, saveStatusText, isPresent])
+
+  useEffect(() => {
+    setAutoCollapsed(false)
+    if (!canAutoCollapse) return
+    const timer = window.setTimeout(() => {
+      setAutoCollapsed(true)
+    }, LOCAL_STATUS_LABEL_VISIBLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [canAutoCollapse, saveStatusText])
 
   useEffect(() => {
     if (!expanded) return
@@ -462,7 +476,7 @@ export function SaveStatusSlot({
     const endOffset = isRtl ? elRect.left - endRect.left : endRect.right - elRect.right
     el.style.insetInlineEnd = `${endOffset}px`
     el.style.setProperty('--save-status-width', `${elRect.width}px`)
-  }, [isPresent, saveAction, saveStatusText, expanded])
+  }, [isPresent, saveAction, saveStatusText, expanded, isLabelCollapsed])
 
   const innerProps = {
     className: 'editor-save-status-inner',
@@ -524,6 +538,7 @@ export function SaveStatusSlot({
       ref={slotRef}
       className={`editor-save-status-slot editor-save-status-slot--${savePhase}${!isPresent ? ' editor-save-status-slot--exiting' : ''}`}
       data-phase={savePhase}
+      data-collapsed={isLabelCollapsed || undefined}
       data-expanded={expanded || undefined}
       aria-hidden={!isPresent || undefined}
     >

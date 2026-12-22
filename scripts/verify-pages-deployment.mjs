@@ -9,7 +9,7 @@ const POLL_INTERVAL_MS = 3000
 const POLL_TIMEOUT_MS = 90_000
 const REQUEST_TIMEOUT_MS = 15_000
 const MAX_ASSET_REDIRECTS = 5
-const ASSET_RETRY_DELAYS_MS = [2000, 4000, 8000, 16000]
+const ASSET_RETRY_DELAYS_MS = [2000, 4000, 8000, 16000, 30000, 30000]
 
 function requiredEnv(name) {
   const value = process.env[name]?.trim()
