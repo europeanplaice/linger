@@ -80,14 +80,15 @@ interface SyncBadgeProps {
   busy?: boolean
   justSaved?: boolean
   direction?: SyncBadgeDirection
+  conflict?: boolean
   reducedMotion?: boolean | null
   children: React.ReactNode
 }
 
-function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, direction, reducedMotion, children }: SyncBadgeProps) {
+function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, direction, conflict, reducedMotion, children }: SyncBadgeProps) {
   const Badge = onClick ? 'button' : 'div'
   const artwork = status === 'loading' && holdCheck ? 'synced' : status
-  const statusIconKey = artwork === 'loading' ? null : resolveSyncBadgeStatusIcon(artwork, direction)
+  const statusIconKey = artwork === 'loading' ? null : resolveSyncBadgeStatusIcon(artwork, direction, conflict)
   const iconTransition = { duration: reducedMotion ? 0 : 0.14, ease: 'easeOut' as const }
   const statusIconTransition = { duration: reducedMotion ? 0 : 0.12, ease: 'easeOut' as const }
   return (
@@ -127,7 +128,7 @@ function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, 
         </AnimatePresence>
         {artwork !== 'loading' && (
           <span
-            className={`editor-meta-badge-status editor-meta-badge-status--${artwork}${direction ? ` editor-meta-badge-status--${direction}` : ''}`}
+            className={`editor-meta-badge-status editor-meta-badge-status--${artwork}${direction ? ` editor-meta-badge-status--${direction}` : ''}${artwork === 'unverified' && conflict ? ' editor-meta-badge-status--conflict' : ''}`}
             aria-hidden="true"
             style={status === 'loading' ? { opacity: 0, transitionDelay: `${SKELETON_DELAY_MS}ms` } : undefined}
           >
@@ -169,6 +170,47 @@ function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, 
                 >
                   <path d="M3 3L7 7M7 3L3 7" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round"/>
                 </motion.svg>
+              ) : statusIconKey === 'conflict' ? (
+                <motion.svg
+                  key="conflict"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  data-status-icon="conflict"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d="M5 2.4V5.5" fill="none" stroke="#ffffff" strokeWidth="1.6" strokeLinecap="round"/>
+                  <circle cx="5" cy="7.55" r="0.85" fill="#ffffff"/>
+                </motion.svg>
+              ) : statusIconKey === 'unconfirmed' ? (
+                <motion.svg
+                  key="unconfirmed"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  data-status-icon="unconfirmed"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d="M3 5H7" fill="none" stroke="#ffffff" strokeWidth="1.7" strokeLinecap="round"/>
+                </motion.svg>
+              ) : statusIconKey === 'unverified' ? (
+                <motion.svg
+                  key="unverified"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  data-status-icon="unverified"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d="M3.6 3.55a1.5 1.5 0 0 1 2.9.45c0 .95-1.5 1.15-1.5 2.05" fill="none" stroke="#ffffff" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"/>
+                  <circle cx="5" cy="7.65" r="0.75" fill="#ffffff"/>
+                </motion.svg>
               ) : null}
             </AnimatePresence>
           </span>
@@ -193,6 +235,7 @@ interface SyncBadgesSlotProps {
   localStatus?: string
   justSaved: boolean
   s3Status: Exclude<S3EntrySyncStatus, 'disabled'> | null
+  s3Conflict?: boolean
   s3BadgeLabel: string
   s3Retryable: boolean
   s3Retrying: boolean
@@ -216,6 +259,7 @@ export function SyncBadgesSlot({
   localStatus = '',
   justSaved,
   s3Status,
+  s3Conflict,
   s3BadgeLabel,
   s3Retryable,
   s3Retrying,
@@ -321,6 +365,7 @@ export function SyncBadgesSlot({
           >
             <SyncBadge
               status={s3Status}
+              conflict={s3Conflict}
               title={s3BadgeLabel}
               label={s3BadgeLabel}
               onClick={s3Retryable && !s3Retrying ? onS3Retry : undefined}

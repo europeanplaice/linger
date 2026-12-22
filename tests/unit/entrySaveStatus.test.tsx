@@ -443,5 +443,39 @@ describe('SaveStatusSlot local auto-collapse', () => {
     })
     expect(slot.getAttribute('data-collapsed')).toBeNull()
   })
+
+  it('renders distinct S3 status icons and conflict class for unconfirmed, unverified, and conflict', async () => {
+    const baseProps = {
+      showDriveBadge: false,
+      showLocalBadge: false,
+      showS3Badge: true,
+      driveBadgeLabel: '',
+      driveStatus: '',
+      justSaved: false,
+      s3BadgeLabel: 'S3 status',
+      s3Retryable: true,
+      s3Retrying: false,
+      s3PollDirection: 'read' as const,
+      onS3Retry: vi.fn(),
+      reducedMotion: true,
+      syncEnterDelay: 0,
+    }
+
+    const { container, rerender } = render(<SyncBadgesSlot {...baseProps} s3Status="unconfirmed" />)
+    expect(container.querySelector('[data-status-icon="unconfirmed"]')).not.toBeNull()
+    expect(container.querySelector('.editor-meta-badge-status--conflict')).toBeNull()
+
+    rerender(<SyncBadgesSlot {...baseProps} s3Status="unverified" s3Conflict={false} />)
+    await waitFor(() => {
+      expect(container.querySelector('[data-status-icon="unverified"]')).not.toBeNull()
+    })
+    expect(container.querySelector('.editor-meta-badge-status--conflict')).toBeNull()
+
+    rerender(<SyncBadgesSlot {...baseProps} s3Status="unverified" s3Conflict />)
+    await waitFor(() => {
+      expect(container.querySelector('[data-status-icon="conflict"]')).not.toBeNull()
+    })
+    expect(container.querySelector('.editor-meta-badge-status--conflict')).not.toBeNull()
+  })
 })
 
