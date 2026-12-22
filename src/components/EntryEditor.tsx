@@ -3612,6 +3612,7 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
                 localStatus={localLabelVisible ? t.localFolder.savedToFolder : ''}
                 justSaved={justSaved}
                 s3Status={s3Status}
+                s3Conflict={s3Status === 'unverified' && s3Issue === 'conflict'}
                 s3BadgeLabel={s3BadgeLabel}
                 s3Retryable={s3Retryable}
                 s3Retrying={s3Retrying}

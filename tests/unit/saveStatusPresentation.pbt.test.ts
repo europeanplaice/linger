@@ -35,23 +35,32 @@ const savePhaseArb = fc.constantFrom(
 )
 
 describe('saveStatusPresentation property-based tests', () => {
-  it('resolveSyncBadgeStatusIcon is mutually exclusive and respects terminal precedence', async () => {
+  it('resolveSyncBadgeStatusIcon is mutually exclusive, respects terminal precedence, and separates conflict/unconfirmed/unverified', async () => {
     await fc.assert(
-      fc.property(syncStatusArb, directionArb, (status, direction) => {
-        const icon = resolveSyncBadgeStatusIcon(status, direction)
-        expect(['synced', 'failed', 'read', 'write', null]).toContain(icon)
+      fc.property(syncStatusArb, directionArb, fc.boolean(), (status, direction, isConflict) => {
+        const icon = resolveSyncBadgeStatusIcon(status, direction, isConflict)
+        expect(['synced', 'failed', 'read', 'write', 'conflict', 'unconfirmed', 'unverified', null]).toContain(icon)
 
         if (status === 'synced') {
           expect(icon).toBe('synced')
         } else if (status === 'failed') {
           expect(icon).toBe('failed')
-        } else if (status === 'unconfirmed' || status === 'unverified') {
-          expect(icon).toBeNull()
+        } else if (status === 'unconfirmed') {
+          expect(icon).toBe('unconfirmed')
+        } else if (status === 'unverified') {
+          expect(icon).toBe(isConflict ? 'conflict' : 'unverified')
         } else {
           expect(icon).toBe(direction ?? null)
         }
       }),
       pbtParams(200),
+    )
+
+    expect(resolveSyncBadgeStatusIcon('unverified', undefined, true)).not.toBe(
+      resolveSyncBadgeStatusIcon('unverified', undefined, false),
+    )
+    expect(resolveSyncBadgeStatusIcon('unconfirmed')).not.toBe(
+      resolveSyncBadgeStatusIcon('unverified', undefined, false),
     )
   })
 

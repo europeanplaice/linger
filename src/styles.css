@@ -5152,9 +5152,16 @@ button.editor-save-status-inner {
   }
 }
 
-.editor-meta-badge-status--unconfirmed,
+.editor-meta-badge-status--unconfirmed {
+  background: #6b7280;
+}
+
 .editor-meta-badge-status--unverified {
   background: #9ca3af;
+}
+
+.editor-meta-badge-status--conflict {
+  background: #f59e0b;
 }
 
 .editor-meta-badge--unconfirmed,

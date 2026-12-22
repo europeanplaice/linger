@@ -8,18 +8,21 @@ export type SyncBadgeStatus =
 
 export type SyncBadgeDirection = 'read' | 'write'
 
-export type SyncBadgeStatusIconKey = 'synced' | 'failed' | 'read' | 'write' | null
+export type SyncBadgeStatusIconKey = 'synced' | 'failed' | 'read' | 'write' | 'conflict' | 'unconfirmed' | 'unverified' | null
 
 /**
  * Resolves the single mutually-exclusive icon shown inside `.editor-meta-badge-status`.
- * Terminal states (`synced`, `failed`) take precedence over transfer `direction`.
+ * Terminal states (`synced`, `failed`, `unconfirmed`, `unverified`/`conflict`) take precedence over transfer `direction`.
  */
 export function resolveSyncBadgeStatusIcon(
   status: SyncBadgeStatus,
   direction?: SyncBadgeDirection,
+  isConflict?: boolean,
 ): SyncBadgeStatusIconKey {
   if (status === 'synced') return 'synced'
   if (status === 'failed') return 'failed'
+  if (status === 'unconfirmed') return 'unconfirmed'
+  if (status === 'unverified') return isConflict ? 'conflict' : 'unverified'
   if ((status === 'pending' || status === 'backfilling') && (direction === 'read' || direction === 'write')) {
     return direction
   }
