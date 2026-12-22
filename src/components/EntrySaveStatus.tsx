@@ -23,9 +23,32 @@ export function SpinnerIcon() {
   return <span className="btn-saving-spinner" aria-hidden="true" />
 }
 
-function DriveBadgeIcon() {
+function VerifiedBadge() {
   return (
-    <svg aria-hidden="true" width="20" height="20" viewBox="0 0 87.3 78" style={{ flexShrink: 0 }}>
+    <span className="editor-save-device-verified">
+      <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
+        <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
+  )
+}
+
+export function SavedIcon({ destination, size }: { destination: 'local' | 'drive', size: number }) {
+  if (destination === 'local') return <DestinationIcon destination={destination} size={size} />
+  return (
+    <span className="editor-saved-drive" aria-hidden="true">
+      <DestinationIcon destination={destination} size={size} />
+      <VerifiedBadge />
+    </span>
+  )
+}
+
+function DestinationIcon({ destination, size }: { destination: 'local' | 'drive', size?: number }) {
+  if (destination === 'local') {
+    return <Folder size={size ?? 17} strokeWidth={1.9} aria-hidden="true" />
+  }
+  return (
+    <svg aria-hidden="true" width={size ?? 20} height={size ?? 20} viewBox="0 0 87.3 78" style={{ flexShrink: 0 }}>
       <path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/>
       <path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/>
       <path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/>
@@ -57,14 +80,15 @@ interface SyncBadgeProps {
   busy?: boolean
   justSaved?: boolean
   direction?: SyncBadgeDirection
+  conflict?: boolean
   reducedMotion?: boolean | null
   children: React.ReactNode
 }
 
-function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, direction, reducedMotion, children }: SyncBadgeProps) {
+function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, direction, conflict, reducedMotion, children }: SyncBadgeProps) {
   const Badge = onClick ? 'button' : 'div'
   const artwork = status === 'loading' && holdCheck ? 'synced' : status
-  const statusIconKey = artwork === 'loading' ? null : resolveSyncBadgeStatusIcon(artwork, direction)
+  const statusIconKey = artwork === 'loading' ? null : resolveSyncBadgeStatusIcon(artwork, direction, conflict)
   const iconTransition = { duration: reducedMotion ? 0 : 0.14, ease: 'easeOut' as const }
   const statusIconTransition = { duration: reducedMotion ? 0 : 0.12, ease: 'easeOut' as const }
   return (
@@ -104,7 +128,7 @@ function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, 
         </AnimatePresence>
         {artwork !== 'loading' && (
           <span
-            className={`editor-meta-badge-status editor-meta-badge-status--${artwork}${direction ? ` editor-meta-badge-status--${direction}` : ''}`}
+            className={`editor-meta-badge-status editor-meta-badge-status--${artwork}${direction ? ` editor-meta-badge-status--${direction}` : ''}${artwork === 'unverified' && conflict ? ' editor-meta-badge-status--conflict' : ''}`}
             aria-hidden="true"
             style={status === 'loading' ? { opacity: 0, transitionDelay: `${SKELETON_DELAY_MS}ms` } : undefined}
           >
@@ -146,6 +170,47 @@ function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, 
                 >
                   <path d="M3 3L7 7M7 3L3 7" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round"/>
                 </motion.svg>
+              ) : statusIconKey === 'conflict' ? (
+                <motion.svg
+                  key="conflict"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  data-status-icon="conflict"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d="M5 2.4V5.5" fill="none" stroke="#ffffff" strokeWidth="1.6" strokeLinecap="round"/>
+                  <circle cx="5" cy="7.55" r="0.85" fill="#ffffff"/>
+                </motion.svg>
+              ) : statusIconKey === 'unconfirmed' ? (
+                <motion.svg
+                  key="unconfirmed"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  data-status-icon="unconfirmed"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d="M3 5H7" fill="none" stroke="#ffffff" strokeWidth="1.7" strokeLinecap="round"/>
+                </motion.svg>
+              ) : statusIconKey === 'unverified' ? (
+                <motion.svg
+                  key="unverified"
+                  viewBox="0 0 10 10"
+                  className="editor-meta-badge-status-svg"
+                  data-status-icon="unverified"
+                  initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
+                  transition={statusIconTransition}
+                >
+                  <path d="M3.6 3.55a1.5 1.5 0 0 1 2.9.45c0 .95-1.5 1.15-1.5 2.05" fill="none" stroke="#ffffff" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"/>
+                  <circle cx="5" cy="7.65" r="0.75" fill="#ffffff"/>
+                </motion.svg>
               ) : null}
             </AnimatePresence>
           </span>
@@ -170,6 +235,7 @@ interface SyncBadgesSlotProps {
   localStatus?: string
   justSaved: boolean
   s3Status: Exclude<S3EntrySyncStatus, 'disabled'> | null
+  s3Conflict?: boolean
   s3BadgeLabel: string
   s3Retryable: boolean
   s3Retrying: boolean
@@ -193,6 +259,7 @@ export function SyncBadgesSlot({
   localStatus = '',
   justSaved,
   s3Status,
+  s3Conflict,
   s3BadgeLabel,
   s3Retryable,
   s3Retrying,
@@ -239,7 +306,7 @@ export function SyncBadgesSlot({
               justSaved={justSaved && driveBadgeStatus === 'synced'}
               reducedMotion={reducedMotion}
             >
-              <DriveBadgeIcon />
+              <DestinationIcon destination="drive" />
             </SyncBadge>
             <AnimatePresence initial={false} key={driveBadgeStatus === 'loading' ? 'loading' : 'label'}>
               {driveBadgeStatus === 'synced' && driveStatus && (
@@ -271,7 +338,7 @@ export function SyncBadgesSlot({
               justSaved={justSaved}
               reducedMotion={reducedMotion}
             >
-              <Folder size={17} strokeWidth={1.9} aria-hidden="true" />
+              <DestinationIcon destination="local" />
             </SyncBadge>
             <AnimatePresence initial={false}>
               {localStatus && (
@@ -298,6 +365,7 @@ export function SyncBadgesSlot({
           >
             <SyncBadge
               status={s3Status}
+              conflict={s3Conflict}
               title={s3BadgeLabel}
               label={s3BadgeLabel}
               onClick={s3Retryable && !s3Retrying ? onS3Retry : undefined}
@@ -368,19 +436,33 @@ export function SaveActionSlot({
   )
 }
 
+export function DeviceSavedIcon({ size = 15 }: { size?: number }) {
+  return (
+    <span className="editor-save-device" aria-hidden="true">
+      <Monitor className="editor-save-device-icon editor-save-device-icon--desktop" size={size} strokeWidth={2} aria-hidden="true" />
+      <Smartphone className="editor-save-device-icon editor-save-device-icon--mobile" size={size} strokeWidth={2} aria-hidden="true" />
+      <VerifiedBadge />
+    </span>
+  )
+}
+
 interface SaveStatusSlotProps {
   savePhase: string
   saveStatusText: string
   saveAction: string | null
+  savedDestination?: 'local' | 'drive'
   offlineSaved?: boolean
   reducedMotion: boolean | null
   enterDelay: number
 }
 
+export const LOCAL_STATUS_LABEL_VISIBLE_MS = 2500
+
 export function SaveStatusSlot({
   savePhase,
   saveStatusText,
   saveAction,
+  savedDestination,
   offlineSaved = false,
   reducedMotion,
   enterDelay,
@@ -388,12 +470,24 @@ export function SaveStatusSlot({
   const isPresent = useIsPresent()
   const slotRef = useRef<HTMLSpanElement>(null)
   const [expanded, setExpanded] = useState(false)
+  const [autoCollapsed, setAutoCollapsed] = useState(false)
   const isDeviceOnly = savePhase === 'local' || offlineSaved
   const canShowIconOnly = savePhase === 'waiting' || isDeviceOnly || savePhase === 'saving' || savePhase === 'saved'
+  const canAutoCollapse = savePhase === 'local' && isPresent
+  const isLabelCollapsed = canAutoCollapse && autoCollapsed && !expanded
 
   useEffect(() => {
     setExpanded(false)
-  }, [saveStatusText])
+  }, [savePhase, saveStatusText, isPresent])
+
+  useEffect(() => {
+    setAutoCollapsed(false)
+    if (!canAutoCollapse) return
+    const timer = window.setTimeout(() => {
+      setAutoCollapsed(true)
+    }, LOCAL_STATUS_LABEL_VISIBLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [canAutoCollapse, saveStatusText])
 
   useEffect(() => {
     if (!expanded) return
@@ -427,7 +521,7 @@ export function SaveStatusSlot({
     const endOffset = isRtl ? elRect.left - endRect.left : endRect.right - elRect.right
     el.style.insetInlineEnd = `${endOffset}px`
     el.style.setProperty('--save-status-width', `${elRect.width}px`)
-  }, [isPresent, saveAction, saveStatusText, expanded])
+  }, [isPresent, saveAction, saveStatusText, expanded, isLabelCollapsed])
 
   const innerProps = {
     className: 'editor-save-status-inner',
@@ -456,15 +550,9 @@ export function SaveStatusSlot({
           {iconKind === 'saving' ? (
             <span className="editor-save-spinner" aria-hidden="true" />
           ) : iconKind === 'device' ? (
-            <span className="editor-save-device" aria-hidden="true">
-              <Monitor className="editor-save-device-icon editor-save-device-icon--desktop" size={15} strokeWidth={2} aria-hidden="true" />
-              <Smartphone className="editor-save-device-icon editor-save-device-icon--mobile" size={15} strokeWidth={2} aria-hidden="true" />
-              <span className="editor-save-device-verified">
-                <svg viewBox="0 0 10 10" className="editor-save-device-verified-svg">
-                  <path d="M2.5 5L4.5 7L7.5 3" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
-            </span>
+            <DeviceSavedIcon />
+          ) : iconKind === 'saved' && savedDestination ? (
+            <SavedIcon destination={savedDestination} size={15} />
           ) : iconKind === 'saved' ? (
             <Check className="editor-save-check" size={15} strokeWidth={2.4} aria-hidden="true" />
           ) : iconKind === 'error' ? (
@@ -495,6 +583,7 @@ export function SaveStatusSlot({
       ref={slotRef}
       className={`editor-save-status-slot editor-save-status-slot--${savePhase}${!isPresent ? ' editor-save-status-slot--exiting' : ''}`}
       data-phase={savePhase}
+      data-collapsed={isLabelCollapsed || undefined}
       data-expanded={expanded || undefined}
       aria-hidden={!isPresent || undefined}
     >

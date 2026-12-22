@@ -40,17 +40,26 @@ check("read-only blocks insertion", [readonly], added == 0)
 
 # Settled layout, CSS pixels. The footer inset rounds to the nearest pixel.
 # Measure upward from the viewport bottom, excluding the shared safe area.
-rem, keyboard, footer, inset = Reals("rem keyboard footer inset")
-layout = [rem >= 1, keyboard >= 0, footer >= 0, inset >= 0,
+keyboard, footer, inset = Reals("keyboard footer inset")
+layout = [keyboard >= 0, footer >= 0, inset >= 0,
           inset - footer <= 0.5, footer - inset <= 0.5]
-clock_bottom = rem + 4 + inset + keyboard
+bottom = If(keyboard >= 8, keyboard, 8)
+clock_bottom = 12 + inset + bottom
 clock_top = clock_bottom + 44
-editor_bottom = rem + footer + keyboard
-text_end = editor_bottom + 52
-today_center = rem + inset + keyboard + 9 + 17
-check("constant visible clearance and aligned actions", layout,
-      And(text_end - keyboard == rem + footer + 52,
-          today_center == clock_bottom + 22,
+editor_bottom = footer + bottom
+text_end = editor_bottom + 60
+today_center = inset + bottom + 9 + 17
+check("resting gap and action positions", layout,
+      And(Implies(keyboard == 0, text_end == footer + 68),
+          Implies(keyboard >= 8, text_end - keyboard == footer + 60),
+          today_center + 8 == clock_bottom + 22,
           text_end >= today_center + 23))
 check("last line clears clock and keyboard", layout,
-      And(text_end >= clock_top + 3.5, clock_bottom >= keyboard + footer + rem + 3.5))
+      And(text_end >= clock_top + 3.5, clock_bottom >= keyboard + footer + 3.5))
+
+# Distances are measured before adding the extra 44px of scroll range.
+remaining, content, height = Reals("remaining content height")
+check("padding changes do not toggle the end threshold", [],
+      (remaining <= 2) == (remaining + 60 - 16 <= 46))
+check("short entries and scrolled ends clear both actions", layout + [content >= 0, height > 0],
+      editor_bottom + If(content + 60 <= height, height - content, 60) >= clock_top + 3.5)

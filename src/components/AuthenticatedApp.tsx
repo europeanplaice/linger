@@ -1220,6 +1220,7 @@ export function AuthenticatedApp({
           startupCachedContent={startupPreview?.date === selectedDate ? startupPreview.content : undefined}
           onStartupEntryLoaded={dismissStartupPreview}
           getContent={handleGetContent}
+          peekCachedEntry={diary.peekCachedEntry}
           onCheckRemoteFreshness={diary.checkEntryFreshness}
           onSave={handleSave}
           onDelete={diary.remove}

@@ -78,6 +78,7 @@ export interface DiaryState {
   localDraftDates: string[]
   conflictedDates: string[]                            // sorted desc; offline drafts that hit a conflict
   hasLegacyMdFiles: boolean                            // any entry still stored as .md (pre-.txt migration)
+  peekCachedEntry: (date: string) => LoadedDiaryEntry | null
   getContent: (date: string, options?: { forceNetwork?: boolean; background?: boolean }) => Promise<LoadedDiaryEntry | null>
   checkEntryFreshness: (date: string, knownVersion: string | null) => Promise<boolean>
   save: (date: string, content: string, baseVersion: string | null, force?: boolean, baseContent?: string | null, options?: SaveOptions) => Promise<LoadedDiaryEntry>
@@ -426,6 +427,11 @@ export function useDiary(
       task.start()
     }
   }, [])
+
+  const peekCachedEntry = useCallback((date: string): LoadedDiaryEntry | null => {
+    const cached = getScope() ? cacheRef.current.get(date) : undefined
+    return cached?.content ? { entry: cached.content, meta: cached.meta } : null
+  }, [getScope])
 
   const getContent = useCallback(async (date: string, options: { forceNetwork?: boolean; background?: boolean; skipSaveWait?: boolean } = {}): Promise<LoadedDiaryEntry | null> => {
     // Child editor effects run before this hook's parent effects on sign-in.
@@ -1495,5 +1501,5 @@ export function useDiary(
 
   const selected = selectedDate && getScope() ? cache.get(selectedDate)?.meta : undefined
   const sharedEntryId = selected && sharedFile(selected) ? selected.id : null
-  return { sharedEntryId, loading, freshListLoaded, error, deletionCancelled, s3DeletionCancelled, queueError: queueError || failedWrites.size > 0, s3QueueError, dates, entryLengths, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
+  return { sharedEntryId, loading, freshListLoaded, error, deletionCancelled, s3DeletionCancelled, queueError: queueError || failedWrites.size > 0, s3QueueError, dates, entryLengths, localDraftDates, conflictedDates, hasLegacyMdFiles, getContent, peekCachedEntry, checkEntryFreshness, save, remove, search, refreshEntries, refreshSocketEntries, prefetch, savingCount, pendingSaveDate, retryPendingSave, exportAll, importAll }
 }

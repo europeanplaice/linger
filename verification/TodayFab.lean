@@ -147,26 +147,34 @@ theorem hardened_fixes_all_counterexamples :
     lastLineBottom hardenedMaxPadBottom partialKbWitness ≥ tapTop partialKbWitness := by
   decide
 
--- Current layout: move the editor above the keyboard; the textarea itself
--- always reserves 52px. All offsets below are in twentieths of a pixel.
+-- A short entry stays compact when the 60px probe fits. Otherwise the
+-- scroll range grows by 44px at the end. Units below are twentieths of a px.
+def editorBottom (l : Layout) : Int :=
+  l.appBottomGap + 20 * l.safeB + l.footerH
+
+theorem stable_threshold (remaining : Int) :
+    remaining ≤ 2 ↔ remaining + (60 - 16) ≤ 46 := by omega
+
+def bottomInset (k : Nat) : Int := 20 * max 8 (k : Int)
+
 def textEnd (l : Layout) : Int :=
-  taBottom l + 20 * l.kbInset + 52 * 20
+  editorBottom l + bottomInset l.kbInset + 60 * 20
 
 def actionCenter (l : Layout) : Int :=
-  20 * l.safeB + 20 * l.rootPx + l.footerInset + 20 * l.kbInset + 26 * 20
+  20 * l.safeB + l.footerInset + bottomInset l.kbInset + (if l.focused && !l.readOnly then 34 else 26) * 20
 
-theorem keyboard_independent (l : Layout) (k : Nat) :
-    textEnd { l with kbInset := k } - 20 * (k : Int) = taBottom l + 52 * 20 ∧
-    actionCenter { l with kbInset := k } - 20 * (k : Int) =
-      actionCenter { l with kbInset := 0 } := by
-  simp [textEnd, taBottom, actionCenter]
-  <;> omega
+theorem resting_gap : bottomInset 0 = 8 * 20 := by decide
+
+theorem no_extra_keyboard_gap (k : Nat) (h : k ≥ 8) :
+    bottomInset k = 20 * (k : Int) := by
+  unfold bottomInset
+  omega
 
 -- Clock radius 22px; Today half-height 17px plus 6px expanded target.
 theorem clears_active_control (l : Layout) (hgap : l.appBottomGap ≥ 0)
     (hft : footerAccurate l) :
     textEnd l ≥ actionCenter l + (if l.focused && !l.readOnly then 22 else 23) * 20 := by
-  unfold textEnd taBottom actionCenter footerAccurate at *
+  unfold textEnd editorBottom actionCenter footerAccurate at *
   split <;> omega
 
 end TodayFab

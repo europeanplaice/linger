@@ -4763,6 +4763,44 @@ button.editor-save-status-inner {
   border-radius: 999px;
   padding: 0 0.5rem;
 }
+.editor-save-status-slot--local button.editor-save-status-inner {
+  gap: 0;
+}
+.editor-save-status-slot--local .editor-save-summary {
+  display: inline-grid;
+  grid-template-columns: 1fr;
+  align-items: center;
+  margin-inline-start: 0.35rem;
+  opacity: 1;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.editor-save-status-slot--local .editor-save-summary > * {
+  min-width: 0;
+  overflow: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .editor-save-status-slot--local button.editor-save-status-inner {
+    transition: padding 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .editor-save-status-slot--local .editor-save-summary {
+    transition:
+      grid-template-columns 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      margin-inline-start 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 0.16s ease;
+  }
+}
+.editor-save-status-slot--local[data-collapsed="true"]:not([data-expanded="true"]) button.editor-save-status-inner {
+  cursor: pointer;
+  padding: 0 0.35rem;
+}
+.editor-save-status-slot--local[data-collapsed="true"]:not([data-expanded="true"]) .editor-save-summary {
+  /* Keep the status text in the live region while smoothly collapsing to the icon pill. */
+  grid-template-columns: 0fr;
+  margin-inline-start: 0;
+  opacity: 0;
+  pointer-events: none;
+}
 .editor-save-status-icon-slot {
   display: inline-flex;
   align-items: center;
@@ -4785,6 +4823,10 @@ button.editor-save-status-inner {
 }
 .editor-save-device-icon--mobile {
   display: none;
+}
+.editor-saved-drive {
+  display: inline-flex;
+  position: relative;
 }
 .editor-save-device-verified {
   position: absolute;
@@ -5111,9 +5153,16 @@ button.editor-save-status-inner {
   }
 }
 
-.editor-meta-badge-status--unconfirmed,
+.editor-meta-badge-status--unconfirmed {
+  background: #6b7280;
+}
+
 .editor-meta-badge-status--unverified {
   background: var(--text-muted);
+}
+
+.editor-meta-badge-status--conflict {
+  background: #f59e0b;
 }
 
 .editor-meta-badge--unconfirmed,
@@ -6612,8 +6661,9 @@ dialog.history-dialog::backdrop {
   .main { width: 100%; }
 
   .editor {
-    /* Resize the editor above the keyboard. Keep the textarea padding constant. */
-    --editor-bottom: calc(1rem + var(--mobile-save-action-space));
+    /* Resize the editor above the keyboard. Keep the keyboard inset out of the scroll range. */
+    /* The keyboard replaces the resting gap instead of adding to it. */
+    --editor-bottom: max(8px, var(--mobile-save-action-space));
     --action-bottom: calc(var(--editor-bottom) + env(safe-area-inset-bottom) + var(--editor-footer-inset, 0px));
     padding: 0.6rem 0 var(--editor-bottom);
     touch-action: pan-y pinch-zoom;
@@ -6868,9 +6918,14 @@ dialog.history-dialog::backdrop {
 
   .editor-textarea {
     font-size: var(--editor-font-size, 1rem);
-    /* Reserve the same row for Today and the clock, including during focus changes. */
-    padding-bottom: 52px;
-    scroll-padding-bottom: 52px;
+    padding-bottom: 16px;
+    scroll-padding-bottom: 16px;
+  }
+
+  /* Only extend the scroll range when the last line needs to clear a button. */
+  .editor-textarea[data-action-clearance] {
+    padding-bottom: 60px;
+    scroll-padding-bottom: 60px;
   }
 
   .editor-meta-time,
@@ -6900,11 +6955,11 @@ dialog.history-dialog::backdrop {
   .editor-save-device-icon--mobile {
     display: block;
   }
-  .editor-save-device-verified {
+  .editor-save-device > .editor-save-device-verified {
     width: 10px;
     height: 10px;
   }
-  .editor-save-device-verified-svg {
+  .editor-save-device .editor-save-device-verified-svg {
     width: 7px;
     height: 7px;
   }
@@ -7074,7 +7129,7 @@ dialog.history-dialog::backdrop {
     display: inline-flex;
     position: fixed;
     right: calc(1rem + env(safe-area-inset-right));
-    bottom: calc(var(--action-bottom) + 4px);
+    bottom: calc(var(--action-bottom) + 12px);
     z-index: 89;
     width: 44px;
     min-width: 44px;

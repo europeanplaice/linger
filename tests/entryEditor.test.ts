@@ -585,8 +585,8 @@ test.describe('EntryEditor — date header', () => {
       })
     ).toEqual({
       keyboardInset: '280px',
-      textareaPaddingBottom: '52px',
-      textareaScrollPaddingBottom: '52px',
+      textareaPaddingBottom: '16px',
+      textareaScrollPaddingBottom: '16px',
     })
   })
 
@@ -4418,24 +4418,43 @@ test.describe('EntryEditor — Today FAB', () => {
       expect(bounds.x + bounds.width).toBeCloseTo(right, 0)
       return bounds.y
     }
+    await expect(textarea).toHaveCSS('padding-bottom', '16px')
+    await textarea.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect(textarea).toHaveCSS('padding-bottom', '60px')
     await checkClearance(false)
     await textarea.focus()
+    const toEnd = async () => {
+      await textarea.evaluate(el => { el.scrollTop = el.scrollHeight })
+      await expect(textarea).toHaveCSS('padding-bottom', '60px')
+    }
+    await toEnd()
     await expect(fab).toBeHidden()
     const before = await checkClearance(true)
+    const offset = await clock.evaluate(el => {
+      const style = getComputedStyle(el)
+      return parseFloat(style.bottom) - parseFloat(style.getPropertyValue('--editor-footer-inset') || '0')
+    })
+    expect(offset).toBeCloseTo(20, 0)
     // The header animates on focus, so compare the last line to the visible
     // bottom edge independently of any changes at the top of the textarea.
     const visibleGap = (inset: number) => textarea.evaluate((el, keyboard) =>
       window.innerHeight - keyboard - el.getBoundingClientRect().bottom
         + parseFloat(getComputedStyle(el).paddingBottom), inset)
     const closed = await visibleGap(0)
+    await expect(page.locator('.editor')).toHaveCSS('padding-bottom', '8px')
     await page.evaluate(() => {
       document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '300px')
     })
-    expect(await checkClearance(true)).toBeCloseTo(before - 300, 0)
-    expect(await visibleGap(300)).toBeCloseTo(closed, 0)
+    await toEnd()
+    expect(await checkClearance(true)).toBeCloseTo(before - (300 - 8), 0)
+    expect(await visibleGap(300)).toBeCloseTo(closed - 8, 0)
     await page.evaluate(() => document.documentElement.style.setProperty('--mobile-keyboard-inset-bottom', '0px'))
+    await toEnd()
+    await expect(textarea).toBeFocused()
     expect(await checkClearance(true)).toBeCloseTo(before, 0)
     expect(await visibleGap(0)).toBeCloseTo(closed, 0)
+    await textarea.evaluate(el => { el.scrollTop = 0 })
+    await expect(textarea).toHaveCSS('padding-bottom', '16px')
   })
 
   test('btn-today-fab click triggers onGoToToday', async ({ page }) => {

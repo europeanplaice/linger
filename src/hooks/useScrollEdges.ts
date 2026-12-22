@@ -1,6 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 
+// Measure only near the end. scrollHeight is clamped to clientHeight for
+// short entries, so probe with the larger padding when the text just fits.
+function updateActionClearance(el: HTMLElement, mobile: boolean) {
+  const attr = 'data-action-clearance'
+  const expanded = el.hasAttribute(attr)
+  const remaining = el.scrollHeight - el.clientHeight - el.scrollTop
+  // Ignore the extra 44px when deciding whether to remove it again.
+  const nearEnd = remaining <= (expanded ? 46 : 2)
+  if (!mobile || !nearEnd) {
+    if (expanded) el.removeAttribute(attr)
+    return
+  }
+  if (!expanded) el.setAttribute(attr, '')
+  if (el.scrollHeight <= el.clientHeight) {
+    el.removeAttribute(attr)
+  } else if (!expanded) {
+    el.scrollTop = el.scrollHeight
+  }
+}
+
 // Tracks whether a scrollable element is pinned to its top/bottom edge so the
 // caller can show scroll shadows. Edge state is re-evaluated whenever content
 // changes without tearing down the scroll listener or ResizeObserver on every
@@ -21,7 +41,9 @@ export function useScrollEdges<T extends HTMLElement>(
     cleanupRef.current = undefined
     const el = elementRef.current
     if (!el) return
+    const mobile = window.matchMedia?.('(max-width: 640px)')
     const update = () => {
+      updateActionClearance(el, mobile?.matches ?? false)
       // Focusing a textarea can move the caret a few pixels. Keep the top shadow
       // hidden until the user has moved farther into the document.
       setScrollAtTop(el.scrollTop < 16)
@@ -30,7 +52,8 @@ export function useScrollEdges<T extends HTMLElement>(
     update()
     el.addEventListener('scroll', update, { passive: true })
     const ro = new ResizeObserver(update)
-    ro.observe(el)
+    // Padding changes must not retrigger the size observer.
+    ro.observe(el, { box: 'border-box' })
     attachedElRef.current = el
     updateRef.current = update
     cleanupRef.current = () => {

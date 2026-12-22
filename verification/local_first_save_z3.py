@@ -2,13 +2,14 @@
 """
 Z3 SMT edge-case extraction and invariant verification for the Local-First Save plan.
 
-Part A: Extracts concrete edge-case counterexamples (sat) for 6 subtle interactions:
+Part A: Extracts concrete edge-case counterexamples (sat) for 7 subtle interactions:
   1. UI reporting "saved" before IDB write completes -> tab close loses data
   2. Unconditional draft deletion when v1 completes while v2 is locally committed
   3. Reopening the same date during background sync reading stale Drive cache
   4. Mobile screen-off interrupting Drive sync when keepalive is off or >60KB
   5. Out-of-order Drive responses on consecutive saves without per-date serialization
   6. Policy A beforeunload allowing tab close while Drive sync is still pending
+  7. Reopening a new date while Drive removes its local draft
 
 Part B: Verifies the hardened protocol invariants (unsat of safety negation).
 """
@@ -191,6 +192,21 @@ def case6_beforeunload_policy_a_durability() -> None:
     assert_unsat("case6_policy_a_no_warn_implies_durable_and_no_conflict", s_unsat)
 
 
+def case7_new_date_draft_cleanup() -> None:
+    # A fresh list omitted the date at lookup. One nonempty save, no eviction
+    # or external changes. Order the storage snapshots, not promise starts.
+    lookup, read, peek, publish, delete = z3.Ints("lookup read peek publish delete")
+    solver = z3.Solver()
+    solver.add(z3.Distinct(lookup, read, peek, publish, delete))
+    solver.add(lookup < read, read < peek, publish < delete, lookup < publish)
+    draft_found = read < delete
+    cached = publish < peek
+    solver.add(z3.Not(draft_found))
+    assert_sat("case7_skipped_lookup_can_miss_draft", solver)
+    solver.add(z3.Not(cached))
+    assert_unsat("case7_cache_after_draft_miss_recovers_save", solver)
+
+
 def main() -> int:
     cases = [
         case1_ui_ok_before_idb_tab_close,
@@ -199,6 +215,7 @@ def main() -> int:
         case4_mobile_screen_off_keepalive_and_replay,
         case5_out_of_order_drive_responses,
         case6_beforeunload_policy_a_durability,
+        case7_new_date_draft_cleanup,
     ]
     for fn in cases:
         fn()

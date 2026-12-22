@@ -15,7 +15,7 @@ type RequestLike = {
   body?: ReadableStream<Uint8Array> | null;
 };
 
-function createHarness(fonts: string[] = []) {
+function createHarness(fonts: string[] = [], assets: string[] = []) {
   const listeners = new Map<string, Array<(event: any) => void>>();
   const cachesByKey = new Map<string, Map<string, Response>>();
   let fetchImpl: (input: string) => Promise<Response> = async () => {
@@ -72,7 +72,7 @@ function createHarness(fonts: string[] = []) {
         list.push(fn);
         listeners.set(type, list);
       },
-      skipWaiting() {},
+      skipWaiting: vi.fn(),
     },
     caches: storage,
     fetch: (input: string | RequestLike) => fetchImpl(urlOf(input)),
@@ -87,7 +87,7 @@ function createHarness(fonts: string[] = []) {
   };
 
   vm.createContext(sandbox);
-  vm.runInContext(SW_SOURCE.replace('[] // __JAPANESE_FONTS__', JSON.stringify(fonts)), sandbox, { filename: 'public/sw.js' });
+  vm.runInContext(SW_SOURCE.replace('[] // __PRECACHE_ASSETS__', JSON.stringify(assets)).replace('[] // __JAPANESE_FONTS__', JSON.stringify(fonts)), sandbox, { filename: 'public/sw.js' });
 
   function dispatchFetch(request: RequestLike) {
     let respondWith: Promise<Response | undefined> | undefined;
@@ -118,6 +118,17 @@ function createHarness(fonts: string[] = []) {
       return cachesByKey.get(cacheName)?.get(url);
     },
     dispatchFetch,
+    async install() {
+      const pending: Promise<void>[] = [];
+      for (const fn of listeners.get('install') ?? []) {
+        fn({ waitUntil: (promise: Promise<void>) => pending.push(promise) });
+      }
+      await Promise.all(pending);
+    },
+    legacyActivation() {
+      for (const fn of listeners.get('message') ?? []) fn({ data: 'SKIP_WAITING' });
+      return sandbox.self.skipWaiting;
+    },
     async prepareFonts() {
       const pending: Promise<void>[] = [];
       for (const fn of listeners.get('message') ?? []) {
@@ -223,13 +234,13 @@ describe('service worker (public/sw.js) fetch handling', () => {
     ['font', 'noto-sans-kr-test.woff2', 'font/woff2'],
   ])('keeps an acquired font %s available offline after app cache cleanup', async (destination, file, contentType) => {
     const url = `https://app.example.com/assets/fonts/${file}`;
-    h.seedEntry('linger-old-build', ASSET_URL, jsResponse('old build'));
+    h.seedEntry('linger-0123456789abcdef', ASSET_URL, jsResponse('old build'));
     h.setFetch(async () => new Response('font asset', { headers: { 'Content-Type': contentType } }));
 
     await h.dispatchFetch({ url, method: 'GET', destination });
     await h.flush();
     await h.activate();
-    expect(h.entriesFor('linger-old-build', ASSET_URL)).toBeUndefined();
+    expect(h.entriesFor('linger-0123456789abcdef', ASSET_URL)).toBeUndefined();
 
     const offline = vi.fn(async () => { throw new TypeError('network down'); });
     h.setFetch(offline);
@@ -302,19 +313,41 @@ describe('service worker (public/sw.js) fetch handling', () => {
     expect(h.entriesFor(h.CACHE_NAME, url)).toBeUndefined();
   });
 
-  it('caches the app shell on navigation and falls back to it when the network fails', async () => {
-    h.setFetch(async () => htmlResponse('<!doctype html><title>shell v1</title>'));
+  it('pins the installed shell and lazy modules across windows until native activation', async () => {
+    h = createHarness([], ['./assets/index-abc123.js', './assets/diary.js']);
+    h.setFetch(async url => url.endsWith('.js') ? jsResponse('v1')
+      : htmlResponse('<script src="/assets/index-abc123.js"></script>'));
+    await h.install();
+    expect(h.legacyActivation()).not.toHaveBeenCalled();
+    const network = vi.fn(async () => htmlResponse('v2'));
+    h.setFetch(network);
+    const shell = await h.dispatchFetch({ url: APP_URL, method: 'GET', mode: 'navigate' });
+    expect(await shell?.text()).toContain('index-abc123');
+    const chunk = await h.dispatchFetch({ url: APP_URL + 'assets/diary.js', method: 'GET', destination: 'script' });
+    expect(await chunk?.text()).toBe('v1');
+    expect(network).not.toHaveBeenCalled();
+  });
 
-    const first = await h.dispatchFetch({ url: APP_URL, method: 'GET', mode: 'navigate', destination: 'document' });
-    await h.flush();
-    expect(await first?.text()).toContain('shell v1');
-    expect(h.entriesFor(h.CACHE_NAME, APP_URL)).toBeDefined();
-
-    h.setFetch(async () => {
-      throw new TypeError('offline');
+  it.each(['missing', 'wrong shell', 'offline'])('rejects %s without losing the running release', async failure => {
+    h = createHarness([], ['./assets/index-abc123.js']);
+    const previous = 'linger-0123456789abcdef';
+    h.seedEntry(previous, APP_URL, htmlResponse('old'));
+    h.setFetch(async url => {
+      if (failure === 'offline') throw new Error('offline');
+      if (url === ASSET_URL && failure !== 'missing') return jsResponse('v2');
+      return htmlResponse('<script src="/assets/other.js"></script>');
     });
-    const second = await h.dispatchFetch({ url: APP_URL, method: 'GET', mode: 'navigate', destination: 'document' });
-    expect(await second?.text()).toContain('shell v1');
+    await expect(h.install()).rejects.toThrow();
+    expect(h.entriesFor(h.CACHE_NAME, APP_URL)).toBeUndefined();
+    expect(await h.entriesFor(previous, APP_URL)?.text()).toBe('old');
+  });
+
+  it('only removes retired app releases on activation', async () => {
+    h.seedEntry('linger-0123456789abcdef', APP_URL, htmlResponse('old'));
+    h.seedEntry('unrelated', APP_URL, htmlResponse('other'));
+    await h.activate();
+    expect(h.entriesFor('linger-0123456789abcdef', APP_URL)).toBeUndefined();
+    expect(h.entriesFor('unrelated', APP_URL)).toBeDefined();
   });
 
   it('keeps the offline start page after a visit to the privacy policy', async () => {
@@ -343,7 +376,7 @@ describe('service worker (public/sw.js) fetch handling', () => {
     }));
 
     const error = await h.dispatchFetch({ url: APP_URL, method: 'GET', mode: 'navigate', destination: 'document' });
-    expect(error?.status).toBe(503);
+    expect(await error?.text()).toContain('<title>Linger</title>');
     await h.flush();
     h.setFetch(async () => { throw new TypeError('offline'); });
 
