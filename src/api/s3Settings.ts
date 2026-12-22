@@ -205,22 +205,91 @@ async function sha256Hex(content: string): Promise<string | undefined> {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
 }
 
+export type BackupConflictReason =
+  | 'duplicate_drive'
+  | 'invalid_drive_meta'
+  | 'file_id_mismatch'
+  | 'invalid_s3_meta'
+  | 's3_newer'
+  | 'digest_mismatch'
+
+export type BackupClassification =
+  | { state: 'missing' | 'synced' | 'stale' }
+  | { state: 'conflict'; reason: BackupConflictReason }
+
+export function classifyBackupDetail(
+  file: { id: string; version?: string; sha256Checksum?: string },
+  head: Awaited<ReturnType<typeof headObject>>,
+): BackupClassification {
+  if (!file.id || !file.version || !/^\d+$/.test(file.version)) {
+    return { state: 'conflict', reason: 'invalid_drive_meta' }
+  }
+  if (!head) return { state: 'missing' }
+  if (!head.fileId || !head.version) {
+    return { state: 'conflict', reason: 'invalid_s3_meta' }
+  }
+  if (head.fileId !== file.id) {
+    return { state: 'conflict', reason: 'file_id_mismatch' }
+  }
+  const cmp = compareNumericVersions(head.version, file.version)
+  if (cmp === null) return { state: 'conflict', reason: 'invalid_s3_meta' }
+  if (cmp === 0) {
+    if (isSha256Hex(file.sha256Checksum) && isSha256Hex(head.sha256)) {
+      if (file.sha256Checksum.toLowerCase() !== head.sha256.toLowerCase()) {
+        return { state: 'conflict', reason: 'digest_mismatch' }
+      }
+    }
+    return { state: 'synced' }
+  }
+  return cmp > 0 ? { state: 'conflict', reason: 's3_newer' } : { state: 'stale' }
+}
+
 export function classifyBackup(
   file: { id: string; version?: string; sha256Checksum?: string },
   head: Awaited<ReturnType<typeof headObject>>,
 ) {
-  if (!file.id || !file.version || !/^\d+$/.test(file.version)) return 'conflict'
-  if (!head) return 'missing'
-  if (head.fileId !== file.id || !head.version) return 'conflict'
-  const cmp = compareNumericVersions(head.version, file.version)
-  if (cmp === null) return 'conflict'
-  if (cmp === 0) {
-    if (isSha256Hex(file.sha256Checksum) && isSha256Hex(head.sha256)) {
-      if (file.sha256Checksum.toLowerCase() !== head.sha256.toLowerCase()) return 'conflict'
-    }
-    return 'synced'
+  return classifyBackupDetail(file, head).state
+}
+
+export interface BackupConflictSnapshot {
+  reason: BackupConflictReason
+  driveFileId: string
+  driveVersion: string
+  s3Etag: string
+}
+
+const REPLACEABLE_CONFLICT_REASONS: ReadonlySet<BackupConflictReason> = new Set([
+  'file_id_mismatch',
+  'invalid_s3_meta',
+  's3_newer',
+  'digest_mismatch',
+])
+
+export function isReplaceableConflictReason(reason: BackupConflictReason | undefined): boolean {
+  return reason !== undefined && REPLACEABLE_CONFLICT_REASONS.has(reason)
+}
+
+/**
+ * Guard for explicit user-confirmed Drive -> S3 overwrite of a conflicted entry.
+ * Only permits overwriting when the reason is replaceable and both Drive and S3
+ * still match the exact snapshot shown to the user during the integrity check.
+ */
+export function canReplaceConflict(
+  snapshot: BackupConflictSnapshot | undefined,
+  currentDrive: { id: string; version?: string } | null,
+  currentHead: { etag: string } | null,
+): boolean {
+  if (!snapshot || !isReplaceableConflictReason(snapshot.reason)) return false
+  if (!snapshot.driveFileId || !snapshot.driveVersion || !/^\d+$/.test(snapshot.driveVersion) || !snapshot.s3Etag) {
+    return false
   }
-  return cmp > 0 ? 'conflict' : 'stale'
+  if (!currentDrive || currentDrive.id !== snapshot.driveFileId || currentDrive.version !== snapshot.driveVersion) {
+    return false
+  }
+  if (!currentHead || !currentHead.etag || currentHead.etag !== snapshot.s3Etag) {
+    return false
+  }
+  return true
 }
 
 type VerifiedEntry = { date: string; fileId: string; version: string }
@@ -677,6 +746,8 @@ export interface BackupCheck {
   missing: string[]
   stale: string[]
   conflicts: string[]
+  conflictReasons?: Record<string, BackupConflictReason>
+  conflictSnapshots?: Record<string, BackupConflictSnapshot>
   onlyS3: string[]
 }
 
@@ -690,8 +761,10 @@ export async function checkS3Backup(target: Target, signal?: AbortSignal, onProg
     const date = driveDiaryName.exec(file.name)?.[1]
     if (date) entries.set(date, entries.has(date) ? null : file)
   }
+  const conflictReasons: Record<string, BackupConflictReason> = {}
+  const conflictSnapshots: Record<string, BackupConflictSnapshot> = {}
   const report: BackupCheck = {
-    scope, checkedAt: 0, total: entries.size, synced: 0, missing: [], stale: [], conflicts: [],
+    scope, checkedAt: 0, total: entries.size, synced: 0, missing: [], stale: [], conflicts: [], conflictReasons, conflictSnapshots,
     onlyS3: keys.filter(key => diaryName.test(key)).map(key => key.slice(6, 16)).filter(date => !entries.has(date)),
   }
   const rows = [...entries]
@@ -699,14 +772,33 @@ export async function checkS3Backup(target: Target, signal?: AbortSignal, onProg
     scope.assertCurrent()
     if (Date.now() + 30_000 >= creds.expiresAt) creds = await credentials(target, scope.assertCurrent)
     await Promise.all(rows.slice(i, i + 6).map(async ([date, file]) => {
-      if (!file?.version || !/^\d+$/.test(file.version) || !file.id) {
+      if (file === null) {
         report.conflicts.push(date)
+        conflictReasons[date] = 'duplicate_drive'
+        return
+      }
+      if (!file.version || !/^\d+$/.test(file.version) || !file.id) {
+        report.conflicts.push(date)
+        conflictReasons[date] = 'invalid_drive_meta'
         return
       }
       const head = await headObject(creds, bucket, region, entryKey(date), signal)
-      const state = classifyBackup(file, head)
-      if (state === 'synced') report.synced++
-      else report[state === 'conflict' ? 'conflicts' : state].push(date)
+      const result = classifyBackupDetail(file, head)
+      if (result.state === 'synced') report.synced++
+      else if (result.state === 'conflict') {
+        report.conflicts.push(date)
+        conflictReasons[date] = result.reason
+        if (isReplaceableConflictReason(result.reason) && head?.etag) {
+          conflictSnapshots[date] = {
+            reason: result.reason,
+            driveFileId: file.id,
+            driveVersion: file.version,
+            s3Etag: head.etag,
+          }
+        }
+      } else {
+        report[result.state].push(date)
+      }
     }))
     onProgress?.(Math.min(i + 6, rows.length), rows.length)
   }
@@ -728,6 +820,102 @@ export async function repairS3Backup(report: BackupCheck) {
   })
   invalidateSettingsCache(account)
   for (const d of dates) invalidateStatusCache(account, d)
+}
+
+/**
+ * Explicitly overwrites a single conflicted S3 object with the Drive copy
+ * verified during `checkS3Backup`. Uses the existing browser transfer lease
+ * and pins both Drive (fileId, version) and S3 (If-Match: etag) so concurrent
+ * changes fail closed with 409 instead of silently overwriting newer data.
+ */
+export async function replaceS3Conflict(report: BackupCheck, date: string, signal?: AbortSignal): Promise<void> {
+  const snapshot = report.conflictSnapshots?.[date]
+  if (!snapshot || !isReplaceableConflictReason(snapshot.reason)) {
+    throw new S3Error(409, 'Conflict cannot be replaced automatically')
+  }
+  const key = entryKey(date)
+  const account = getAccountSnapshot()
+  const { assertCurrent: accountAssert } = accountRequest()
+  const assertCurrent = () => {
+    accountAssert()
+    signal?.throwIfAborted()
+  }
+  await verifyScope({ ...report.scope, assertCurrent })
+  const started = Date.now()
+  const { data, status } = await apiFetch<Transfer | { disabled?: boolean; ok?: boolean }>('/api/s3/entry-resync', {
+    method: 'POST', headers: json, body: JSON.stringify({ date }),
+  }, [409])
+  if (status === 409) {
+    if (data && 'error' in data && data.error === 'Backup destination changed') throw new S3Error(409, 'Backup destination changed')
+    throw new S3TransferBusyError('Another S3 transfer is in progress')
+  }
+  if (!data || !('id' in data) || !data.config.enabled || data.dates.length !== 1 || data.dates[0] !== date) {
+    throw new Error('Invalid S3 transfer')
+  }
+  const guard = () => {
+    assertCurrent()
+    if (!getIdToken()) throw new TokenExpiredError()
+    if (Date.now() - started >= 90_000) throw new DOMException('S3 transfer expired', 'TimeoutError')
+  }
+  let ok = false
+  let reason: S3Failure | null = null
+  let error: unknown
+  let verified: VerifiedEntry | null = null
+  try {
+    guard()
+    const [folderResult, credsResult] = await Promise.allSettled([
+      resolveCurrentFolderId(undefined, true, true),
+      credentials(data.config, guard),
+    ])
+    if (folderResult.status === 'rejected') throw folderResult.reason
+    if (folderResult.value !== data.folderId || folderResult.value !== report.scope.folderId) {
+      throw new S3Error(409, 'Backup folder changed')
+    }
+    if (credsResult.status === 'rejected') throw credsResult.reason
+    const creds = credsResult.value
+    const [meta, head] = await Promise.all([
+      currentEntry(date, false, signal),
+      headObject(creds, data.config.bucket, data.config.region, key, signal),
+    ])
+    guard()
+    if (!canReplaceConflict(snapshot, meta, head)) {
+      throw new S3Error(409, 'Backup changed since integrity check')
+    }
+    const loaded = await getEntryByDate(date, undefined, meta!.id, signal)
+    guard()
+    if (!loaded || loaded === 'not-modified' || loaded.meta.id !== snapshot.driveFileId || loaded.meta.version !== snapshot.driveVersion) {
+      throw new S3Error(409, 'Drive changed during backup')
+    }
+    const sha256 = await sha256Hex(loaded.entry.content)
+    await putObject(
+      creds,
+      data.config.bucket,
+      data.config.region,
+      key,
+      loaded.entry.content,
+      undefined,
+      loaded.meta.version,
+      { fileId: loaded.meta.id, ifMatch: snapshot.s3Etag, sha256 },
+    )
+    guard()
+    verified = { date, fileId: loaded.meta.id, version: loaded.meta.version }
+    ok = true
+  } catch (err) {
+    reason = s3Failure(err)
+    error = err
+  }
+  assertCurrent()
+  const result = await apiFetch<{ ok: boolean }>('/api/s3/finish', {
+    method: 'POST', headers: json, body: JSON.stringify({ id: data.id, outcomes: [ok], reasons: reason ? [reason] : undefined }),
+  })
+  if (!result.data?.ok) throw new Error('S3 transfer acknowledgement failed')
+  if (error instanceof TokenExpiredError) throw error
+  if (!ok) throw new S3TransferError(reason ?? 'unknown')
+  if (verified && getAccountSnapshot() === account) {
+    invalidateStatusCache(account, date)
+    writeStatusCache(account, verified.date, verified.fileId, verified.version)
+    invalidateSettingsCache(account)
+  }
 }
 
 export interface BackupDay {
