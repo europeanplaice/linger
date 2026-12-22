@@ -67,11 +67,14 @@ async function beginBackfill(token: string, sessionId: string, session: SessionD
       if (isS3Failure(lastSyncError)) reasons[lastSyncErrorDate] = lastSyncError
     }
   }
+  const uniqueFailed = [...new Set(failed)]
   await writeBackfillProgress(token, record, {
-    total: remaining.length + failed.length, done: failed.length, failed, remaining,
+    total: remaining.length + uniqueFailed.length, done: uniqueFailed.length, failed: uniqueFailed, remaining,
     ...(repairTarget ? { repairTarget, reasons } : {}),
   })
-  if (!remaining.length) await finishBackfill(token, record, 0, [], 'Backfill')
+  if (!remaining.length) {
+    await finishBackfill(token, record, uniqueFailed.length, uniqueFailed, 'Backfill', reasons, repairTarget)
+  }
 }
 
 // Bind acknowledgements to the exact target and chunk reserved by this account.
@@ -160,7 +163,7 @@ export async function executeS3Backup(token: string, sessionId: string, session:
         return jsonResponse({ error: 'S3 progress changed' }, 409)
       }
       const remaining = progress.remaining.slice(lease.dates.length)
-      const failed = [...progress.failed, ...lease.dates.filter((_, i) => !operation.outcomes[i])]
+      const failed = [...new Set([...progress.failed, ...lease.dates.filter((_, i) => !operation.outcomes[i])])]
       const reasons = { ...progress.reasons }
       operation.reasons?.forEach((reason, i) => {
         if (reason) reasons[lease.dates[i]] = reason

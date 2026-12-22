@@ -1,11 +1,11 @@
-import { isBackfillRunActive, driveDiaryName, S3Error, type S3Failure } from '../../functions/_shared/s3'
+import { compareNumericVersions, isBackfillRunActive, isSha256Hex, driveDiaryName, S3Error, type S3Failure } from '../../functions/_shared/s3'
 import { s3Failure, S3TransferBusyError, S3TransferError } from './s3Errors'
 import type { BackfillProgress, S3Settings, S3EntryStatusResult } from '../types'
 import { accountRequest, getAccountSnapshot } from '../lib/accountSession'
 import { getIdToken } from '../lib/oauthCredentials'
 import { apiFetch, checkEntryMetadata, DriveHttpError, getEntryByDate, listEntries, resolveCurrentFolderId, saveEntry, SaveConflictError, TokenExpiredError } from './driveEntries'
 import {
-  assumeRoleWithWebIdentity, deleteObject, getObjectContent, headObject, isAtLeast,
+  assumeRoleWithWebIdentity, deleteObject, getObjectContent, headObject,
   listObjectKeys, listObjectVersions, type S3Version, putObject, putObjectIfNewer, type AssumedCredentials,
 } from './s3Client'
 
@@ -198,12 +198,29 @@ async function currentEntry(date: string, allowHint = true, signal?: AbortSignal
   return meta
 }
 
-function classifyBackup(file: { id: string; version?: string }, head: Awaited<ReturnType<typeof headObject>>) {
+async function sha256Hex(content: string): Promise<string | undefined> {
+  const subtle = globalThis.crypto?.subtle
+  if (!subtle) return undefined
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(content))
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+export function classifyBackup(
+  file: { id: string; version?: string; sha256Checksum?: string },
+  head: Awaited<ReturnType<typeof headObject>>,
+) {
   if (!file.id || !file.version || !/^\d+$/.test(file.version)) return 'conflict'
   if (!head) return 'missing'
-  if (head.fileId !== file.id || !head.version || !/^\d+$/.test(head.version)) return 'conflict'
-  if (head.version === file.version) return 'synced'
-  return isAtLeast(head.version, file.version) ? 'conflict' : 'stale'
+  if (head.fileId !== file.id || !head.version) return 'conflict'
+  const cmp = compareNumericVersions(head.version, file.version)
+  if (cmp === null) return 'conflict'
+  if (cmp === 0) {
+    if (isSha256Hex(file.sha256Checksum) && isSha256Hex(head.sha256)) {
+      if (file.sha256Checksum.toLowerCase() !== head.sha256.toLowerCase()) return 'conflict'
+    }
+    return 'synced'
+  }
+  return cmp > 0 ? 'conflict' : 'stale'
 }
 
 type VerifiedEntry = { date: string; fileId: string; version: string }
@@ -245,8 +262,9 @@ async function reconcile(account: AccountSnapshot, creds: AssumedCredentials, { 
       : await getEntryByDate(date, undefined, meta.id)
     creds.assertCurrent?.()
     if (!loaded || loaded === 'not-modified' || !loaded.meta.version || loaded.meta.id !== meta.id || loaded.meta.version !== meta.version) continue
+    const sha256 = await sha256Hex(loaded.entry.content)
     await putObjectIfNewer(creds, bucket, region, key, loaded.entry.content, loaded.meta.version, undefined, {
-      fileId: meta.id, repairOnly: true, expectExisting: !!head, initialHead: head ?? undefined,
+      fileId: meta.id, repairOnly: true, expectExisting: !!head, initialHead: head ?? undefined, sha256,
     })
     creds.assertCurrent?.()
     const after = await currentEntry(date, !backfill)
@@ -547,19 +565,28 @@ async function checkEntryStatus(
   try {
     const creds = await credentials(settings, assertCurrent)
     signal?.throwIfAborted()
-    const [head, meta] = await Promise.all([
+    const [headResult, metaResult] = await Promise.allSettled([
       headObject(creds, settings.bucket, settings.region, key, signal),
-      currentEntry(date, true, signal).catch(error => {
-        driveError = error
-        return null
-      }),
+      currentEntry(date, true, signal),
     ])
     assertCurrent()
     signal?.throwIfAborted()
-    if (driveError && (driveError instanceof TokenExpiredError || (driveError instanceof DOMException && driveError.name === 'AbortError'))) {
-      throw driveError
+    if (metaResult.status === 'rejected') {
+      driveError = metaResult.reason
+      if (driveError instanceof TokenExpiredError || (driveError instanceof DOMException && driveError.name === 'AbortError')) {
+        throw driveError
+      }
     }
-    if (!driveError) {
+    if (headResult.status === 'rejected') {
+      const headError = headResult.reason
+      if (headError instanceof TokenExpiredError || (headError instanceof DOMException && headError.name === 'AbortError')) {
+        throw headError
+      }
+      throw headError
+    }
+    const head = headResult.value
+    if (metaResult.status === 'fulfilled') {
+      const meta = metaResult.value
       if (!meta || (fileId !== undefined && fileId !== meta.id) || version !== meta.version) return { status: 'unverified' }
       const state = classifyBackup(meta, head)
       if (state === 'conflict') return { status: 'unverified', error: 'conflict' }
@@ -676,7 +703,7 @@ export async function checkS3Backup(target: Target, signal?: AbortSignal, onProg
         report.conflicts.push(date)
         return
       }
-      const head = await headObject(creds, bucket, region, entryKey(date))
+      const head = await headObject(creds, bucket, region, entryKey(date), signal)
       const state = classifyBackup(file, head)
       if (state === 'synced') report.synced++
       else report[state === 'conflict' ? 'conflicts' : state].push(date)
