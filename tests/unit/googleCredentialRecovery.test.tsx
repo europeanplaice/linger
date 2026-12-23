@@ -383,4 +383,54 @@ describe('Google credential recovery', () => {
     expect(await refreshGoogleCredentials()).toBe(false)
     expect(refresh).toHaveBeenCalledTimes(1)
   })
+
+  it('retries a failed initial save before the pending credential TTL expires', async () => {
+    const hook = await mount()
+    const popup = { closed: false, close: vi.fn() } as unknown as Window
+    vi.spyOn(window, 'open').mockReturnValue(popup)
+    act(() => hook.result.current.beginSetup())
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: popup, data: {
+        type: 'linger-oauth-complete', credential: {
+          accessToken: 'initial-access', idToken: 'initial-id', expiresAt: Date.now() + 3_600_000,
+          hasRefreshToken: true, email: 'person@example.com',
+        },
+      } }))
+    })
+    // Advance 280s so only 20s remain on the 300s pending refresh TTL.
+    vi.setSystemTime(Date.now() + 280_000)
+    refresh.mockResolvedValueOnce(new Response('{}', { status: 503 }))
+    await act(async () => hook.result.current.setupPasskey())
+    expect(hook.result.current.status).toBe('signedIn')
+    expect(hook.result.current.googleConnection).toBe('unavailable')
+    expect(hasPendingGoogleCredential()).toBe(true)
+
+    // Retry must fire before the 300s TTL expires (at 15s, not 30s).
+    await act(async () => vi.advanceTimersByTimeAsync(15_000))
+    expect(refresh).toHaveBeenCalledTimes(2)
+    expect(hasPendingGoogleCredential()).toBe(false)
+    expect(hook.result.current.googleConnection).toBe('idle')
+  })
+
+  it('sets googleConnection when post-setup session check returns signedOut', async () => {
+    let sessionCalls = 0
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/auth/refresh') return refresh(init)
+      if (url === '/auth/logout') return new Response('{}')
+      if (url === '/auth/session') {
+        sessionCalls++
+        if (sessionCalls === 1) {
+          return new Response(JSON.stringify({
+            signedIn: true, userId: mocks.userId, email: 'person@example.com', googleSub: 'google-user', googleClientId: 'client',
+          }))
+        }
+        return new Response(JSON.stringify({ signedIn: false }))
+      }
+      throw new Error(`Unexpected URL: ${url}`)
+    }))
+    const { result } = await setup()
+    expect(result.current.vaultStatus).toBe('unlocked')
+    expect(result.current.status).toBe('signedOut')
+    expect(result.current.googleConnection).toBe('unavailable')
+  })
 })

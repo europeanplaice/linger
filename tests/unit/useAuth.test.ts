@@ -29,6 +29,7 @@ vi.mock('../../src/api/auth', () => ({
   refreshGoogleCredentials: vi.fn().mockResolvedValue(false),
   clearPendingGoogleCredential: vi.fn(),
   hasPendingGoogleCredential: vi.fn().mockReturnValue(false),
+  getPendingGoogleCredentialRemainingMs: vi.fn().mockReturnValue(null),
 }))
 
 beforeEach(() => {

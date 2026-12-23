@@ -240,6 +240,11 @@ export async function refreshGoogleCredentials(storePending = false): Promise<bo
 
 export function hasPendingGoogleCredential(): boolean { return getPendingGoogleCredential() !== null }
 
+export function getPendingGoogleCredentialRemainingMs(): number | null {
+  const pending = getPendingGoogleCredential()
+  return pending ? Math.max(0, pending.expiresAt - Date.now()) : null
+}
+
 export interface SessionInfo {
   signedIn: boolean
   email: string | null

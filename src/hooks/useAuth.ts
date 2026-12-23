@@ -1,6 +1,6 @@
 import { logClientError } from '../lib/clientLog'
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { startSignIn, checkSession, revokeSession, refreshGoogleCredentials, clearPendingGoogleCredential, hasPendingGoogleCredential } from '../api/auth'
+import { startSignIn, checkSession, revokeSession, refreshGoogleCredentials, clearPendingGoogleCredential, hasPendingGoogleCredential, getPendingGoogleCredentialRemainingMs } from '../api/auth'
 import { accountIdentity, announceAccount, getAccountSnapshot, invalidateAccount, matchesAuthEventAccount, readAuthEvent, setActiveAccount, subscribeAccountChanges } from '../lib/accountSession'
 import { clearOAuthCredentials, getOAuthCredentials } from '../lib/oauthCredentials'
 import { clearVaultKey, getVaultRevision, getVaultUserId } from '../lib/passkeyVault'
@@ -541,11 +541,12 @@ export function useAuth(startupDate?: string, options?: { skipInitialCheck?: boo
           return
         }
         let info
+        let refreshed = false
         try {
           onPhase('restore')
           info = await checkSession({ failOnUnavailable: true })
           if (info.signedIn) {
-            const refreshed = await refreshGoogleCredentials(true).catch(() => false)
+            refreshed = await refreshGoogleCredentials(true).catch(() => false)
             if (revision !== vaultRevision.current) return
             needsGoogleCredential.current = !refreshed
             info = await checkSession({ failOnUnavailable: true })
@@ -568,8 +569,11 @@ export function useAuth(startupDate?: string, options?: { skipInitialCheck?: boo
           setEmail(info.email)
           setGoogleSub(info.googleSub)
           setGoogleClientId(info.googleClientId)
+          setGoogleConnection(hasPendingGoogleCredential() ? 'unavailable' : 'idle')
           setStatus('signedIn')
           setTokenExpired(false)
+        } else {
+          setGoogleConnection(refreshed ? 'unavailable' : 'required')
         }
       } else setVaultStatus('unlocked')
     } catch (error) {
@@ -703,7 +707,11 @@ export function useAuth(startupDate?: string, options?: { skipInitialCheck?: boo
     const schedule = () => {
       const credentials = getOAuthCredentials()
       const delay = credentials ? credentials.expiresAt - Date.now() - 60_000 : 1000
-      timer = setTimeout(refresh, Math.max(1000, hasPendingGoogleCredential() ? Math.min(30_000, delay) : delay))
+      const pendingRemaining = getPendingGoogleCredentialRemainingMs()
+      const nextDelay = pendingRemaining !== null
+        ? Math.min(30_000, delay, pendingRemaining - 5_000)
+        : delay
+      timer = setTimeout(refresh, Math.max(1000, nextDelay))
     }
     const onOnline = () => { void refresh() }
     // Timers are frozen while an installed PWA is in the background; renew a
