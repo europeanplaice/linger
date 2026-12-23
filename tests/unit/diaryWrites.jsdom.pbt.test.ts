@@ -428,7 +428,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
   })
 
   it('skips both body read and redundant re-GET for a byte-identical local SHA-256 base', async () => {
-    await fc.assert(fc.property(diaryTextArb, fc.boolean(), async (text, changed) => {
+    await fc.assert(fc.asyncProperty(diaryTextArb, fc.boolean(), async (text, changed) => {
       const baseContent = '日記:' + text
       clearCachedFolderId()
       const backend = createFakeBackend()
@@ -454,7 +454,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
 
   it('preserves Drive safety invariants across arbitrary save, interrupted delete, remote edit, recover, and keep sequences', async () => {
     await fc.assert(
-      fc.property(fc.array(opArb, { minLength: 1, maxLength: 14 }), async (ops) => {
+      fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 14 }), async (ops) => {
         clearCachedFolderId()
         await unlockVaultWithKey(crypto.randomUUID(), new Uint8Array(32).fill(15))
         setActiveAccount(`email:${OWNER}`, false, OWNER)
@@ -630,7 +630,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
 
   it('uses 1-RTT direct media PATCH and 1-RTT direct multipart POST without stage on directFinish DO, with idempotent retry on drop', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.array(diaryTextArb, { minLength: 2, maxLength: 6 }),
         fc.constantFrom<'none' | 'failBeforePut' | 'dropAfterPut'>('none', 'failBeforePut', 'dropAfterPut'),
         async (contents, updateFault) => {
@@ -694,7 +694,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
 
   it('batches generateIds via write-ahead pool with background refill and isolates pools across vault revisions', async () => {
     await fc.assert(
-      fc.property(fc.integer({ min: 1, max: 11 }), async createCount => {
+      fc.asyncProperty(fc.integer({ min: 1, max: 11 }), async createCount => {
         clearCachedFolderId()
         clearFileIdPool()
         const backend = createFakeBackend()
@@ -762,7 +762,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
     )
 
     await fc.assert(
-      fc.property(fc.array(opArb, { minLength: 1, maxLength: 20 }), async ops => {
+      fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 20 }), async ops => {
         clearCachedFolderId()
         clearFileIdPool()
         let currentSession = 0
@@ -910,7 +910,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
 
   it('keeps only small direct media PATCHes alive when keepalive is requested', async () => {
     await fc.assert(
-      fc.property(fc.boolean(), async small => {
+      fc.asyncProperty(fc.boolean(), async small => {
         clearCachedFolderId()
         clearFileIdPool()
         const backend = createFakeBackend()
@@ -937,7 +937,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
 
   it('enforces direct-PATCH lease budget fencing and falls back to staged resumable upload on near-expiry or legacy DO', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.integer({ min: 0, max: WRITE_LEASE_MS + 10_000 }),
         fc.boolean(),
         diaryTextArb,
@@ -1013,7 +1013,7 @@ describe('diaryWrites client lease & recovery state-machine property tests', () 
       fc.constant<FolderOp>({ kind: 'trashFolder' }),
     )
     await fc.assert(
-      fc.property(fc.array(folderOpArb, { minLength: 2, maxLength: 10 }), async ops => {
+      fc.asyncProperty(fc.array(folderOpArb, { minLength: 2, maxLength: 10 }), async ops => {
         clearCachedFolderId()
         clearFileIdPool()
         const backend = createFakeBackend()

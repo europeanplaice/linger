@@ -82,7 +82,7 @@ describe('useDiary conflict, offline deletion, and draft-replay property tests',
 
   it('never replays a pre-deletion draft while REMOVE is retrying or after it succeeds, and preserves synced deletionGeneration offline', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.integer({ min: 1, max: 5 }),
         fc.boolean(),
         fc.boolean(),
@@ -200,7 +200,7 @@ describe('useDiary conflict, offline deletion, and draft-replay property tests',
 
   it('preserves existing drafts on skipDraftCheckpoint conflict and marks conflicted on preserveConflict', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.boolean(),
         fc.boolean(),
         fc.string({ minLength: 1, maxLength: 30 }),

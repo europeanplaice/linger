@@ -94,7 +94,7 @@ beforeEach(() => {
 describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () => {
   it('saveDiaryEntry never overwrites conflicting remote entries unless force=true or baseContent matches', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         validYmdArb,
         remoteFileArb,
         textArb,
@@ -166,7 +166,7 @@ describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () 
 
   it('saveDiaryEntry handles concurrent 412 DriveConflictError without losing differing remote edits', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         validYmdArb,
         fileIdArb,
         textArb,
@@ -198,7 +198,7 @@ describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () 
 
   it('saveDiaryEntry rejects invalid dates, bad fileIds, and unauthenticated sessions without calling Drive', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.oneof(
           fc.constant('invalid-date'),
           fc.constant('2026-05-1'),
@@ -215,7 +215,7 @@ describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () 
     )
 
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         validYmdArb,
         fc.string({ maxLength: 25 }).filter(s => !/^[a-zA-Z0-9_-]{10,200}$/.test(s)),
         async (date, badFileId) => {
@@ -230,7 +230,7 @@ describe('entryMutation saveDiaryEntry and removeDiaryEntry property tests', () 
 
   it('removeDiaryEntry enforces precondition headers and exact id+version match before trashing', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         validYmdArb,
         remoteFileArb,
         fc.option(fileIdArb, { nil: undefined }),

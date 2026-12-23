@@ -39,7 +39,7 @@ afterEach(() => {
 describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property tests', () => {
   it('diaryCrypto seal/open round-trips JSON values, enforces context AAD, and produces deterministic entryKeys', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         vaultKeyBytesArb,
         nonEmptyIdArb,
         nonEmptyIdArb,
@@ -80,7 +80,7 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
 
   it('diaryCrypto aborts when vault revision or active account changes mid-operation', async () => {
     await fc.assert(
-      fc.property(vaultKeyBytesArb, nonEmptyIdArb, async (keyBytes, userId) => {
+      fc.asyncProperty(vaultKeyBytesArb, nonEmptyIdArb, async (keyBytes, userId) => {
         setActiveAccount(`sub:${userId}`, false)
         await unlockVaultWithKey(userId, keyBytes)
         const crypto = diaryCrypto()
@@ -96,7 +96,7 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
 
   it('localDataCrypto encryptLocalData/decryptLocalData round-trips and enforces identity AAD & lookup domain separation', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         vaultKeyBytesArb,
         nonEmptyIdArb,
         nonEmptyIdArb,
@@ -131,7 +131,7 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
 
   it('handoffCrypto performs authenticated ECDH P-256 key exchange and binds to requestId/userId', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.uint8Array({ minLength: 1, maxLength: 64 }),
         fc.uuid(),
         fc.uuid(),
@@ -166,7 +166,7 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
 
   it('passkeyVault wraps/unwraps master keys, round-trips serialized payloads, and seals metadata', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         vaultKeyBytesArb,
         nonEmptyIdArb,
         nonEmptyIdArb,

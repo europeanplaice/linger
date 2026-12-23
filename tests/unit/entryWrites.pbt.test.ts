@@ -44,7 +44,7 @@ describe('shared diary write rules', () => {
   })
 
   it('serializes same-key callbacks exactly once and releases after rejection', async () => {
-    await fc.assert(fc.property(fc.scheduler(), fc.array(fc.boolean(), { minLength: 2, maxLength: 10 }),
+    await fc.assert(fc.asyncProperty(fc.scheduler(), fc.array(fc.boolean(), { minLength: 2, maxLength: 10 }),
       async (scheduler, failures) => {
         let active = 0
         let peak = 0

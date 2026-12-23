@@ -163,7 +163,7 @@ describe('localFolderStorage property-based tests', () => {
     })
 
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.array(milestoneArb, { maxLength: 12 }),
         validLocalPreferencesArb,
         async (milestones, prefs) => {
@@ -183,7 +183,7 @@ describe('localFolderStorage property-based tests', () => {
 
   it('preserves conflict safety, .txt/.md consistency, and permission boundaries across random operation sequences', async () => {
     await fc.assert(
-      fc.property(fc.array(opArb, { minLength: 1, maxLength: 25 }), async ops => {
+      fc.asyncProperty(fc.array(opArb, { minLength: 1, maxLength: 25 }), async ops => {
         const mock = createMockDirectoryHandle('pbt-diary')
         // Track what the client believes the version is per date.
         const clientVersion = new Map<string, string | null>()
@@ -316,7 +316,7 @@ describe('localFolderStorage property-based tests', () => {
 
 describe('local entry write invariants', () => {
   it('only the first save or delete can commit against a shared snapshot', async () => {
-    await fc.assert(fc.property(fc.scheduler(), validYmdArb, diaryTextArb,
+    await fc.assert(fc.asyncProperty(fc.scheduler(), validYmdArb, diaryTextArb,
       async (scheduler, date, text) => {
         const { handle } = createMockDirectoryHandle()
         const { meta } = await saveLocalEntry(handle, date, text, null)
@@ -348,7 +348,7 @@ describe('local entry write invariants', () => {
 
   it('round-trips through the UTF-8 byte limit and rejects overflow without mutation', async () => {
     const limit = 5 * 1024 * 1024
-    await fc.assert(fc.property(fc.string({ unit: 'binary', maxLength: 64 }), async suffix => {
+    await fc.assert(fc.asyncProperty(fc.string({ unit: 'binary', maxLength: 64 }), async suffix => {
       const date = SAMPLE_DATES[0]
       const { handle, files } = createMockDirectoryHandle()
       const filename = entryFilenameForDate(date)

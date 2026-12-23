@@ -120,7 +120,7 @@ describe('authCookies and pending refresh token property tests', () => {
 
   it('sealPendingRefreshToken / openPendingRefreshToken round-trips, binds to googleSub, and rejects tampering', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.string({ minLength: 1, maxLength: 120 }),
         fc.string({ minLength: 1, maxLength: 60 }),
         fc.string({ minLength: 1, maxLength: 60 }),
