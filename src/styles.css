@@ -7906,6 +7906,25 @@ dialog:not([open]) {
   display: grid;
   gap: 0.4rem;
 }
+.s3-conflict-compare {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+.s3-conflict-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.5rem;
+}
+.s3-conflict-compare-grid > div {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.s3-conflict-compare-grid pre {
+  max-height: 12rem;
+  overflow: auto;
+}
 .s3-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .s3-maintenance .settings-action-btn { white-space: normal; min-height: 2.5rem; }
 .s3-maintenance select, .s3-maintenance pre {

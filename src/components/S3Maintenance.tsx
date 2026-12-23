@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n'
 import type { S3Settings } from '../types'
 import {
-  checkS3Backup, loadS3History, previewS3Version, repairS3Backup, replaceS3Conflict, restoreS3Preview,
-  type BackupCheck, type BackupDay, type BackupPreview,
+  checkS3Backup, compareS3Conflict, loadS3History, previewS3Version, repairS3Backup, replaceS3Conflict, resolveIdenticalS3Conflicts, restoreS3Preview,
+  type BackupCheck, type BackupDay, type BackupPreview, type ConflictComparison,
 } from '../api/s3Settings'
 import { s3Failure } from '../api/s3Errors'
 import { useLatestRef } from '../hooks/useEvent'
@@ -24,6 +24,7 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
   const s = t.settings
   const [report, setReport] = useState<BackupCheck>()
   const [confirmDate, setConfirmDate] = useState<string>()
+  const [comparison, setComparison] = useState<ConflictComparison>()
   const [history, setHistory] = useState<History>()
   const [selected, setSelected] = useState<string[]>([])
   const [preview, setPreview] = useState<BackupPreview>()
@@ -36,6 +37,7 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
   const operation = useRef<AbortController | null>(null)
   const allowed = useLatestRef(canRestore)
   const repairs = report ? report.missing.length + report.stale.length : 0
+  const replaceableCount = report ? report.conflicts.filter(date => Boolean(report.conflictSnapshots?.[date])).length : 0
 
   useEffect(() => () => {
     operation.current?.abort()
@@ -117,12 +119,13 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
   </>
 
   return <>
-    <div className="settings-s3-group-title">{s.s3Audit}</div>
+    <div id="s3-integrity-section" className="settings-s3-group-title">{s.s3Audit}</div>
     <div className="s3-maintenance">
       <p>{s.s3CheckHelp}</p>
       <button type="button" className={secondary} disabled={disabled} onClick={() => void run(async signal => {
         setReport(undefined)
         setConfirmDate(undefined)
+        setComparison(undefined)
         setReport(await checkS3Backup(target, signal, (done, total) => setProgress(`${s.s3Checking} ${done} / ${total}`)))
       }, true)}>{s.s3Check}</button>
       {audit && feedback}
@@ -138,23 +141,103 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
               <dt>{s.s3Counts[key]}</dt>
               <dd>{dates ? dates.length : value}</dd>
               {hasReasons ? <dd className="s3-date-list">
+                {replaceableCount > 0 && <div className="s3-tools">
+                  <button type="button" className={secondary} disabled={disabled}
+                    onClick={() => void run(async signal => {
+                      setConfirmDate(undefined)
+                      setComparison(undefined)
+                      const res = await resolveIdenticalS3Conflicts(report, signal, (done, total) => setProgress(`${s.s3AutoResolving} ${done} / ${total}`))
+                      const next = await checkS3Backup(target, signal, (done, total) => setProgress(`${s.s3Checking} ${done} / ${total}`))
+                      setReport(next)
+                      setMessage(s.s3AutoResolveResult(res.resolved.length, res.differing.length))
+                      if (res.failed.length) setErrors(res.failed.map(item => `${item.date} · ${s.s3Issues[item.error]}`))
+                    }, true)}>{s.s3AutoResolveConflicts(replaceableCount)}</button>
+                </div>}
                 <ul className="s3-conflict-list">
                   {dates.map(date => {
                     const reason = report.conflictReasons?.[date]
                     const snapshot = report.conflictSnapshots?.[date]
                     const isConfirming = confirmDate === date
-                    const hint = reason === 'duplicate_drive' || reason === 'invalid_drive_meta'
-                      ? s.s3ConflictHints[reason]
-                      : undefined
+                    const activeComparison = comparison?.date === date ? comparison : undefined
+                    const hint = reason ? s.s3ConflictHints[reason] : undefined
                     return <li key={date}>
                       <div className="s3-conflict-row">
                         <strong>{date}</strong>
                         {reason && <> — {s.s3ConflictReasons[reason]}</>}
                       </div>
                       {hint && <p className="s3-conflict-hint">{hint}</p>}
-                      {snapshot && !isConfirming && <div className="s3-tools">
+                      {snapshot && !isConfirming && !activeComparison && <div className="s3-tools">
                         <button type="button" className={secondary} disabled={disabled}
-                          onClick={() => setConfirmDate(date)}>{s.s3ReplaceS3}</button>
+                          onClick={() => void run(async signal => {
+                            setConfirmDate(undefined)
+                            setComparison(undefined)
+                            setComparison(await compareS3Conflict(report, date, signal))
+                          }, true)}>{s.s3CompareConflict}</button>
+                        <button type="button" className={secondary} disabled={disabled}
+                          onClick={() => {
+                            setComparison(undefined)
+                            setConfirmDate(date)
+                          }}>{s.s3ReplaceS3}</button>
+                      </div>}
+                      {snapshot && activeComparison && <div className="s3-conflict-compare">
+                        {activeComparison.identical ? <>
+                          <p className="s3-conflict-hint">{s.s3CompareIdentical}</p>
+                          <div className="s3-tools">
+                            <button type="button" className="settings-action-btn" disabled={disabled}
+                              onClick={() => void run(async signal => {
+                                await replaceS3Conflict(report, date, signal)
+                                setComparison(undefined)
+                                const next = await checkS3Backup(target, signal, (done, total) => setProgress(`${s.s3Checking} ${done} / ${total}`))
+                                setReport(next)
+                                setMessage(s.s3ConflictReplaced(date))
+                              }, true)}>{s.s3SyncMetadataOnly}</button>
+                            <button type="button" className={secondary} disabled={disabled}
+                              onClick={() => setComparison(undefined)}>{t.common.cancel}</button>
+                          </div>
+                        </> : <>
+                          <p className="s3-replace-warning">{s.s3CompareDifferent}</p>
+                          <div className="s3-conflict-compare-grid">
+                            <div>
+                              <strong>{s.s3CompareDriveLabel}</strong>
+                              <pre dir="auto">{activeComparison.driveContent}</pre>
+                            </div>
+                            <div>
+                              <strong>{s.s3CompareS3Label}</strong>
+                              <pre dir="auto">{activeComparison.s3Content}</pre>
+                            </div>
+                          </div>
+                          <div className="s3-tools">
+                            <button type="button" className={secondary} disabled={disabled}
+                              onClick={() => void run(async signal => {
+                                await replaceS3Conflict(report, date, signal)
+                                setComparison(undefined)
+                                const next = await checkS3Backup(target, signal, (done, total) => setProgress(`${s.s3Checking} ${done} / ${total}`))
+                                setReport(next)
+                                setMessage(s.s3ConflictReplaced(date))
+                              }, true)}>{s.s3ReplaceS3}</button>
+                            <button type="button" className={secondary} disabled={disabled}
+                              onClick={() => void run(async signal => {
+                                if (!await allowed.current(date)) {
+                                  setErrors([`${date} · ${s.s3Draft}`])
+                                  return
+                                }
+                                const warning = await restoreS3Preview({
+                                  scope: activeComparison.scope,
+                                  date,
+                                  content: activeComparison.s3Content,
+                                  base: activeComparison.driveBase,
+                                }, signal)
+                                setComparison(undefined)
+                                const next = await checkS3Backup(target, signal, (done, total) => setProgress(`${s.s3Checking} ${done} / ${total}`))
+                                setReport(next)
+                                setMessage(s.s3ConflictRestoredFromS3(date))
+                                if (warning) setErrors([`${date} · ${s.s3MirrorPending} ${s.s3Issues[warning]}`])
+                                onRestored?.()
+                              }, true)}>{s.s3RestoreFromS3}</button>
+                            <button type="button" className={secondary} disabled={disabled}
+                              onClick={() => setComparison(undefined)}>{t.common.cancel}</button>
+                          </div>
+                        </>}
                       </div>}
                       {snapshot && isConfirming && <div className="s3-conflict-confirm" role="alert">
                         <p className="s3-replace-warning">
@@ -186,6 +269,7 @@ export function S3Maintenance({ target, disabled, setBusy, canRestore, onRestore
             await repairS3Backup(report)
             setReport(undefined)
             setConfirmDate(undefined)
+            setComparison(undefined)
             onRepair()
           }, true)}>{s.s3Repair(repairs)}</button>}
       </>}

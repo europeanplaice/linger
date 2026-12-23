@@ -155,6 +155,7 @@ interface Props {
   demoMode?: boolean
   localMode?: boolean
   localFilePath?: string
+  onOpenS3Integrity?: () => void
 }
 
 function renderDiffLines(lines: DetailedDiffLine[]) {
@@ -292,7 +293,7 @@ function TodayIcon() {
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
-export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false, localMode = false, localFilePath }: Props) {
+export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount, startupCachedContent, onStartupEntryLoaded, onCheckRemoteFreshness, onSave, onDelete, onMenuClick, canReturnToSearch = false, onReturnToSearch, onDirtyChange, autoSave, onPrevDay, onNextDay, onSelectDate, pendingNavDate, onPendingNavigate, onCancelNavigation, reauthSaveResult, reauthSaveFailure, isSignedIn, draftOwner, isOnline, onExpired, onGoToToday, refreshSignal = 0, knownDates, diaryListLoaded, holidayCountry = 'off', milestones = [], onMilestoneAdd, onOpenRecollection, showRecollection = Boolean(onOpenRecollection), recollectionYearsAgo, relatedDates, relatedDatesPending = false, onSelectRelated, getRelatedTokens, backDate, onGoBack, pendingSharedText, s3BackupEnabled, sharedEntryId, folderSharing, editingElsewhere = false, onConsumeSharedText, onShareAppended, onBackgroundSavingChange, onBackgroundSaveError, demoMode = false, localMode = false, localFilePath, onOpenS3Integrity }: Props) {
   const { t, locale, language, writing } = useI18n()
   const writingLanguageRef = useLatestRef(writing.language)
   const { progress: saveProgress, startSave, completeSave } = useSaveProgress()
@@ -3629,7 +3630,7 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
                 s3Retryable={s3Retryable}
                 s3Retrying={s3Retrying}
                 s3PollDirection={s3PollDirection}
-                onS3Retry={handleS3Retry}
+                onS3Retry={s3Status === 'unverified' && s3Issue === 'conflict' && onOpenS3Integrity ? onOpenS3Integrity : handleS3Retry}
                 reducedMotion={reducedMotion}
                 syncEnterDelay={syncEnterDelay}
               />

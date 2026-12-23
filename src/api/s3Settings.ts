@@ -918,6 +918,116 @@ export async function replaceS3Conflict(report: BackupCheck, date: string, signa
   }
 }
 
+export interface ConflictComparison {
+  date: string
+  reason: BackupConflictReason
+  identical: boolean
+  driveContent: string
+  s3Content: string
+  driveBase: { id: string; version: string }
+  s3Etag: string
+  scope: BackupScope
+}
+
+/**
+ * Loads the current Drive and S3 content for a single replaceable conflict so
+ * the user can inspect the difference directly before choosing which side to
+ * keep, or verify that both copies are identical.
+ * Fails closed with 409 if either Drive or S3 changed since `checkS3Backup`.
+ */
+export async function compareS3Conflict(
+  report: BackupCheck,
+  date: string,
+  signal?: AbortSignal,
+): Promise<ConflictComparison> {
+  const snapshot = report.conflictSnapshots?.[date]
+  if (!snapshot || !isReplaceableConflictReason(snapshot.reason)) {
+    throw new S3Error(409, 'Conflict cannot be compared automatically')
+  }
+  const key = entryKey(date)
+  const { assertCurrent: accountAssert } = accountRequest()
+  const assertCurrent = () => {
+    accountAssert()
+    signal?.throwIfAborted()
+  }
+  await verifyScope({ ...report.scope, assertCurrent })
+  const creds = await credentials(report.scope.target, assertCurrent)
+  const [meta, head] = await Promise.all([
+    currentEntry(date, false, signal),
+    headObject(creds, report.scope.target.bucket, report.scope.target.region, key, signal),
+  ])
+  assertCurrent()
+  if (!canReplaceConflict(snapshot, meta, head)) {
+    throw new S3Error(409, 'Backup changed since integrity check')
+  }
+  const [loaded, s3Content] = await Promise.all([
+    getEntryByDate(date, undefined, meta!.id, signal),
+    getObjectContent(creds, report.scope.target.bucket, report.scope.target.region, key),
+  ])
+  assertCurrent()
+  if (!loaded || loaded === 'not-modified' || loaded.meta.id !== snapshot.driveFileId || loaded.meta.version !== snapshot.driveVersion) {
+    throw new S3Error(409, 'Drive changed during comparison')
+  }
+  if (s3Content === null) {
+    throw new S3Error(404, 'S3 backup unavailable')
+  }
+  return {
+    date,
+    reason: snapshot.reason,
+    identical: loaded.entry.content === s3Content,
+    driveContent: loaded.entry.content,
+    s3Content,
+    driveBase: { id: loaded.meta.id, version: loaded.meta.version },
+    s3Etag: snapshot.s3Etag,
+    scope: report.scope,
+  }
+}
+
+export interface IdenticalConflictResolution {
+  resolved: string[]
+  differing: string[]
+  failed: { date: string; error: S3Failure }[]
+}
+
+/**
+ * Checks replaceable conflicts by comparing Drive and S3 content directly.
+ * Only conflicts whose content is byte-for-byte identical are auto-repaired
+ * (via `replaceS3Conflict`, preserving the lease and ETag/version pins).
+ * Entries with real content differences are left untouched for user review.
+ */
+export async function resolveIdenticalS3Conflicts(
+  report: BackupCheck,
+  signal?: AbortSignal,
+  onProgress?: (done: number, total: number) => void,
+): Promise<IdenticalConflictResolution> {
+  const candidates = report.conflicts.filter(date => {
+    const snapshot = report.conflictSnapshots?.[date]
+    return Boolean(snapshot && isReplaceableConflictReason(snapshot.reason))
+  })
+  const result: IdenticalConflictResolution = { resolved: [], differing: [], failed: [] }
+  for (let i = 0; i < candidates.length; i++) {
+    signal?.throwIfAborted()
+    const date = candidates[i]
+    try {
+      const comparison = await compareS3Conflict(report, date, signal)
+      if (!comparison.identical) {
+        result.differing.push(date)
+      } else {
+        await replaceS3Conflict(report, date, signal)
+        result.resolved.push(date)
+      }
+    } catch (error) {
+      if (signal?.aborted || error instanceof TokenExpiredError) throw error
+      const code = s3Failure(error)
+      result.failed.push({ date, error: code })
+      if (code === 'auth' || code === 'denied') break
+    } finally {
+      onProgress?.(i + 1, candidates.length)
+    }
+  }
+  return result
+}
+
 export interface BackupDay {
   date: string
   deleted: boolean

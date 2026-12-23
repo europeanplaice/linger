@@ -127,9 +127,12 @@ interface SettingsModalProps {
   localFolderName?: string
   onChangeLocalFolder?: () => void
   onForgetLocalFolder?: () => void
+  initialCategory?: SettingsCategoryId
+  initialSubview?: SettingsSubviewId | null
+  scrollToS3Integrity?: boolean
 }
 
-export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, onLanguageChange, onWritingLanguageChange, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, beforeS3Restore, onEntryRestored, demoMode = false, onStartSignUp, localMode = false, localFolderName, onChangeLocalFolder, onForgetLocalFolder }: SettingsModalProps) {
+export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, onLanguageChange, onWritingLanguageChange, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, beforeS3Restore, onEntryRestored, demoMode = false, onStartSignUp, localMode = false, localFolderName, onChangeLocalFolder, onForgetLocalFolder, initialCategory = 'writing', initialSubview = null, scrollToS3Integrity = false }: SettingsModalProps) {
   const { t, locale, language, setLanguage, writing } = useI18n()
   const writingLanguageId = useId()
   const fontSwitchGenRef = useRef(0)
@@ -167,9 +170,10 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   const driveRowRef = useRef<HTMLButtonElement>(null)
   const s3RowRef = useRef<HTMLButtonElement>(null)
   const nextFocus = useRef<'heading' | 'category' | SettingsSubviewId | null>(null)
-  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>('writing')
-  const [subview, setSubview] = useState<SettingsSubviewId | null>(null)
-  const [mobileAtRoot, setMobileAtRoot] = useState(true)
+  const scrolledToS3Ref = useRef(false)
+  const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(initialCategory)
+  const [subview, setSubview] = useState<SettingsSubviewId | null>(initialSubview)
+  const [mobileAtRoot, setMobileAtRoot] = useState(!scrollToS3Integrity && initialSubview === null)
   const selectCategory = (id: SettingsCategoryId) => {
     if (id === activeCategory && !mobileAtRoot && subview === null) {
       if (paneRef.current) paneRef.current.scrollTop = 0
@@ -225,6 +229,15 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   // will enable backup.
   const [s3InitiallyEnabled, setS3InitiallyEnabled] = useState(false)
   const [s3LoadState, setS3LoadState] = useState<'loading' | 'ready' | 'error'>('loading')
+  useEffect(() => {
+    if (!scrollToS3Integrity || scrolledToS3Ref.current) return
+    if (activeCategory !== 'data' || subview !== 's3' || s3LoadState !== 'ready') return
+    const targetEl = document.getElementById('s3-integrity-section')
+    if (targetEl) {
+      scrolledToS3Ref.current = true
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [scrollToS3Integrity, activeCategory, subview, s3LoadState])
   const [loadedS3Revision, setLoadedS3Revision] = useState(-1)
   const [remoteS3Config, setRemoteS3Config] = useState<S3Config | null>(null)
   const [savedTarget, setSavedTarget] = useState(EMPTY_S3_CONFIG)

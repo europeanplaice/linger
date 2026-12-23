@@ -182,6 +182,7 @@ export function AuthenticatedApp({
   const [reauthSaveResult, setReauthSaveResult] = useState<LoadedDiaryEntry | null>(null)
   const [reauthSaveFailure, setReauthSaveFailure] = useState<ReauthSaveFailure | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsS3Focus, setSettingsS3Focus] = useState(false)
   const [recollectionOpen, setRecollectionOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [serendipityPrefetch, setSerendipityPrefetch] = useState<[string, string] | [string] | []>([])
@@ -1154,7 +1155,10 @@ export function AuthenticatedApp({
                   }
                 }
               }}
-              onClose={() => setSettingsOpen(false)}
+              onClose={() => { setSettingsOpen(false); setSettingsS3Focus(false) }}
+              initialCategory={settingsS3Focus ? 'data' : 'writing'}
+              initialSubview={settingsS3Focus ? 's3' : null}
+              scrollToS3Integrity={settingsS3Focus}
               onSignOut={handleSignOut}
               folderRecoveryDisabled={!canLeaveDiary(editorDirty, hasBackgroundSaves) || tokenExpired || vaultBusy || diary.loading}
               beforeDiaryFolderSelect={beforeDiaryFolderSelect}
@@ -1266,6 +1270,7 @@ export function AuthenticatedApp({
           onShareAppended={(date) => socket.send({ type: 'SHARE_APPENDED', date })}
           onBackgroundSavingChange={setEditorBgSaving}
           onBackgroundSaveError={setBgSaveAlert}
+          onOpenS3Integrity={() => { setSettingsS3Focus(true); setSettingsOpen(true) }}
         />
       </main>
     </div>
