@@ -19,7 +19,7 @@ it('protects a replacement backup until the user reviews it, even at the same ti
   await unlockVaultWithKey('backup-test', new Uint8Array(32).fill(7))
   setActiveAccount(`email:${owner}`, false, owner)
   const store = conflictBackups(owner)
-  await fc.assert(fc.property(fc.string(), fc.option(fc.string()), async (local, remote) => {
+  await fc.assert(fc.asyncProperty(fc.string(), fc.option(fc.string()), async (local, remote) => {
     const hook = renderHook(() => useConflictBackup(owner, date))
     try {
       await act(async () => preserveConflict(owner, date, local, remote))

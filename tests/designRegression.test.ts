@@ -143,28 +143,33 @@ test.describe('Design regression — calendar structure', () => {
     expect(Math.abs((milestoneBox?.height ?? 0) - (plainBox?.height ?? 0))).toBeLessThan(0.5)
   })
 
-  test('the milestone icon is centered in a sidebar cell alongside the entry dot', async ({ page }) => {
+  test('the milestone icon replaces the entry dot and dims when no entry exists', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`${baseUrl}/tests/calendarViewHarness.html?milestones=1`)
     await page.addStyleTag({ content: '#root { max-inline-size: 280px; }' })
 
     const cell = page.getByRole('button', { name: /2026-04-10/ })
-    const dots = page.locator('.cal-day.has-entry .dot')
-    await expect(dots).toHaveCount(5)
-    const sizes = await dots.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width))
-    expect(sizes).toEqual([4, 5, 6, 7, 8])
+    const emptyMilestoneCell = page.getByRole('button', { name: /2026-04-12/ })
+    const visibleDots = page.locator('.cal-day.has-entry:not(.milestone) .dot')
+    await expect(visibleDots).toHaveCount(4)
+    const sizes = await visibleDots.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width))
+    expect(sizes).toEqual([4, 5, 6, 7])
     await expect(cell).toHaveAttribute('aria-description', '800 chars')
+
     const icon = cell.locator('.cal-day-milestone')
     const dot = cell.locator('.dot')
     await expect(icon).toBeVisible()
-    await expect(dot).toHaveCSS('opacity', '1')
+    await expect(icon).toHaveCSS('opacity', '1')
+    await expect(dot).toBeHidden()
+
+    const emptyIcon = emptyMilestoneCell.locator('.cal-day-milestone')
+    await expect(emptyIcon).toBeVisible()
+    await expect(emptyIcon).toHaveCSS('opacity', '0.45')
+    await expect(emptyMilestoneCell.locator('.dot')).toBeHidden()
 
     const cellBox = (await cell.boundingBox())!
     const iconBox = (await icon.boundingBox())!
-    const dotBox = (await dot.boundingBox())!
     expect(iconBox.x + iconBox.width / 2).toBeCloseTo(cellBox.x + cellBox.width / 2, 1)
-    expect(dotBox.x).toBeGreaterThan(iconBox.x + iconBox.width)
-    expect(dotBox.x + dotBox.width).toBeLessThan(cellBox.x + cellBox.width)
   })
 })
 

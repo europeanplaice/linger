@@ -25,7 +25,10 @@ root.render(
       dates={dates}
       entryLengths={entryLengths}
       selectedDate="2026-04-14"
-      milestones={withMilestones ? [{ id: 'm1', label: 'Birthday', date: '2026-04-10', emoji: '🎂' }] : undefined}
+      milestones={withMilestones ? [
+        { id: 'm1', label: 'Birthday', date: '2026-04-10', emoji: '🎂' },
+        { id: 'm2', label: 'Anniversary', date: '2026-04-12', emoji: '🎉' },
+      ] : undefined}
       onSelect={date => {
         selectedDates.push(date)
       }}

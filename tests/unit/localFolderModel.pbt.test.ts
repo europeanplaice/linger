@@ -56,7 +56,7 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
     })
 
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         corruptJsonArb,
         fc.array(milestoneArb, { maxLength: 5 }),
         themeArb,
@@ -89,7 +89,7 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
 
   it('preserves concurrent disjoint preference edits under arbitrary interleaving', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.scheduler(),
         themeArb,
         fontArb,
@@ -196,7 +196,7 @@ describe('local folder formal model invariants (Lean 4 + Z3)', () => {
 
   it('isolates concurrent diary saves across distinct folders for the same date', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.scheduler(),
         validYmdArb,
         diaryTextArb,

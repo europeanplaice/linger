@@ -96,7 +96,7 @@ type ConflictResolutionOp = 'keepLocal' | 'mergeBoth' | 'overwriteSuccess' | 'ov
 describe('EntryEditor conflict & discard-navigation state-machine property tests', () => {
   it('never leaves an auto-replayable or stale conflicted draft across conflict resolution sequences (Lean EditorFixes)', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.boolean(),
         fc.array(
           fc.constantFrom<ConflictResolutionOp>('keepLocal', 'mergeBoth', 'overwriteSuccess', 'overwriteConflict'),
@@ -312,7 +312,7 @@ describe('EntryEditor conflict & discard-navigation state-machine property tests
 
   it('handles discard-on-navigation interleavings without losing post-discard edits or cancelled drafts (Lean DiscardNav)', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         fc.constantFrom<'clean' | 'editDuringDiscard' | 'cancelDuringDiscard'>(
           'clean',
           'editDuringDiscard',

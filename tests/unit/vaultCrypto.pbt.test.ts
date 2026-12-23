@@ -54,7 +54,7 @@ describe('vaultCrypto property tests', () => {
 
   it('sealVaultValue / openVaultValue round-trips JSON values and enforces AAD & ciphertext integrity', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         vaultKeyBytesArb,
         vaultKeyBytesArb,
         nonEmptyIdArb,
@@ -86,7 +86,7 @@ describe('vaultCrypto property tests', () => {
 
   it('vaultLookupKey is deterministic and domain-separated by user and purpose', async () => {
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         vaultKeyBytesArb,
         nonEmptyIdArb,
         nonEmptyIdArb,

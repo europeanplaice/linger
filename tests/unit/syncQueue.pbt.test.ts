@@ -109,7 +109,7 @@ describe('SyncQueueManager & replaySyncQueue property tests', () => {
     )
 
     await fc.assert(
-      fc.property(fc.array(actionArb, { maxLength: 12 }), async (actions) => {
+      fc.asyncProperty(fc.array(actionArb, { maxLength: 12 }), async (actions) => {
         const manager = new SyncQueueManager(OWNER)
         await manager.clear()
         const model = new Map<string, QueueItem>()
@@ -167,7 +167,7 @@ describe('SyncQueueManager & replaySyncQueue property tests', () => {
       })
 
     await fc.assert(
-      fc.property(
+      fc.asyncProperty(
         uniqueSaveAndOpsArb,
         fc.constantFrom<DeleteFailure>('ok', 'expired', 'transient', 'conflict', 'review'),
         async (items, deleteMode) => {
