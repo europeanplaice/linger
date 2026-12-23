@@ -299,7 +299,7 @@ test('registers, unlocks, adds, and revokes PRF passkeys with real WebAuthn sign
     await expect(createReplacement).toBeDisabled()
     await page.getByRole('checkbox', { name: /I understand/ }).check()
     await createReplacement.click()
-    await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByRole('button', { name: 'Reconnect Google Drive', exact: true })).toBeVisible({ timeout: 20_000 })
     expect(registrationRequests).toBe(2)
     const recoveryUsers = db.prepare('SELECT user_id FROM passkey_credentials WHERE user_id != ?').all(userId)
     expect(recoveryUsers).toHaveLength(1)
