@@ -116,7 +116,7 @@ test('registers, unlocks, adds, and revokes PRF passkeys with real WebAuthn sign
     await expect(page.getByText('person@example.com', { exact: true })).toBeVisible()
     await expect(privacyNote).toHaveCount(0)
     await page.getByRole('button', { name: 'Create my first Linger passkey', exact: true }).click()
-    await expect(page.getByRole('button', { name: 'Sign in with Google', exact: true })).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByRole('button', { name: 'Reconnect Google Drive', exact: true })).toBeVisible({ timeout: 20_000 })
     expect(await page.evaluate(() => (window as unknown as { passkeyName?: string }).passkeyName)).toBe('person@example.com')
     await expect(page.getByRole('complementary', { name: 'Automatic diary unlock' })).toHaveCount(0)
 
