@@ -253,6 +253,44 @@ export async function readEncryptedLocal<T>(userId: string, kind: string, id: st
   return { value, revision: row.revision }
 }
 
+/** Read multiple records of one kind inside a single IndexedDB readonly transaction. */
+export async function readEncryptedLocalMany<T>(
+  userId: string,
+  kind: string,
+  ids: readonly string[],
+): Promise<Map<string, LocalRecord<T>>> {
+  const result = new Map<string, LocalRecord<T>>()
+  if (ids.length === 0) return result
+  const uniqueIds = Array.from(new Set(ids))
+  const vaultRevision = getVaultRevision()
+  const keys = await Promise.all(uniqueIds.map(id => localDataLookupKey(userId, kind, id)))
+  const db = await openDatabase()
+  if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
+  const rows = await new Promise<(StoredRecord | undefined)[]>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly')
+    const store = tx.objectStore(STORE)
+    const values = new Array<StoredRecord | undefined>(keys.length)
+    let failure: unknown
+    keys.forEach((key, index) => {
+      const req = store.get(key)
+      req.onsuccess = () => { values[index] = req.result as StoredRecord | undefined }
+      req.onerror = () => { failure = req.error }
+    })
+    tx.oncomplete = () => resolve(values)
+    tx.onabort = () => reject(failure ?? tx.error ?? new Error('Local data batch read aborted'))
+    tx.onerror = () => { /* onabort reports the transaction failure. */ }
+  })
+  if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
+  await Promise.all(uniqueIds.map(async (id, index) => {
+    const row = rows[index]
+    if (!row) return
+    const value = await decryptLocalData<T>(userId, kind, keys[index], row.envelope)
+    result.set(id, { value, revision: row.revision })
+  }))
+  if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
+  return result
+}
+
 /** Enumerate records within one unlocked account and data type. */
 export async function listEncryptedLocal<T>(userId: string, kind: string): Promise<LocalRecord<T>[]> {
   const vaultRevision = getVaultRevision()

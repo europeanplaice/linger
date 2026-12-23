@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tokenize, buildIndex, search, findSimilar, sharedTokens, extractBestSnippet } from '../../src/utils/tfidf'
+import { tokenize, buildIndex, updateIndex, search, findSimilar, sharedTokens, extractBestSnippet } from '../../src/utils/tfidf'
 
 describe('tokenize', () => {
   it('extracts word tokens from English text', () => {
@@ -94,6 +94,23 @@ describe('buildIndex', () => {
   it('handles a single document without errors', () => {
     const idx = buildIndex([{ date: '2024-01-01', content: '今日は良い日だった' }])
     expect(idx.vectors.size).toBe(1)
+  })
+
+  it('defers vector computation across updates and memoizes the materialized vectors', () => {
+    const base = buildIndex([{ date: '2024-01-01', content: 'coffee morning walk' }])
+    const step1 = updateIndex(base, '2024-01-02', 'coffee evening book')
+    const step2 = updateIndex(step1, '2024-01-03', 'rainy tea quiet')
+    // BM25 search works without materializing vectors
+    expect(search(step2, 'coffee').map(hit => hit.date).sort()).toEqual(['2024-01-01', '2024-01-02'])
+    const first = step2.vectors
+    const second = step2.vectors
+    expect(second).toBe(first)
+    const rebuilt = buildIndex([
+      { date: '2024-01-01', content: 'coffee morning walk' },
+      { date: '2024-01-02', content: 'coffee evening book' },
+      { date: '2024-01-03', content: 'rainy tea quiet' },
+    ])
+    expect(Array.from(first.keys()).sort()).toEqual(Array.from(rebuilt.vectors.keys()).sort())
   })
 })
 

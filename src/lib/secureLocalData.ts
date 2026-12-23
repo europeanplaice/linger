@@ -1,6 +1,6 @@
 import {
   deleteEncryptedLocal, listEncryptedLocal, LocalWriteConflictError,
-  readEncryptedLocal, writeEncryptedLocal,
+  readEncryptedLocal, readEncryptedLocalMany, writeEncryptedLocal,
 } from './encryptedLocalStore'
 import { prepareLocalContext } from './secureLocalContext'
 
@@ -15,6 +15,16 @@ export class SecureLocalData<T> {
     const row = await readEncryptedLocal<T>(state.userId, this.scopedKind(state.guard.ownerHash), id)
     state.assertCurrent()
     return row?.value ?? null
+  }
+
+  async getMany(ids: readonly string[]): Promise<Map<string, T>> {
+    if (ids.length === 0) return new Map()
+    const state = await prepareLocalContext(this.owner)
+    const rows = await readEncryptedLocalMany<T>(state.userId, this.scopedKind(state.guard.ownerHash), ids)
+    state.assertCurrent()
+    const values = new Map<string, T>()
+    for (const [id, row] of rows) values.set(id, row.value)
+    return values
   }
 
   async list(): Promise<T[]> {

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setActiveAccount } from '../../src/lib/accountSession'
 import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
 import { getDiaryDatabase, putCached as putLegacyCached } from '../../src/lib/diaryCache'
-import { getAllCached, hasLegacyCache, putCached, recoverLegacyCache } from '../../src/lib/secureCache'
+import { deleteCached, getAllCached, getCachedMany, hasLegacyCache, putCached, recoverLegacyCache } from '../../src/lib/secureCache'
 import { LocalStorageAdapter } from '../../src/lib/storageAdapter'
 import { SyncQueueManager } from '../../src/lib/syncQueue'
 import { SecureLocalData } from '../../src/lib/secureLocalData'
@@ -120,5 +120,43 @@ describe('encrypted application data', () => {
     clearVaultKey()
     await expect(new SyncQueueManager(email).getPending()).rejects.toThrow()
     expect(localStorage.getItem(key)).toBe(JSON.stringify(item))
+  })
+
+  it('reuses getAllCached snapshots until mutated and returns fresh data after mutations', async () => {
+    const first = { owner: email, date: '2035-04-01', meta: { id: 'm1', name: 'n1', version: '1' }, content: { date: '2035-04-01', content: 'alpha' } }
+    const second = { owner: email, date: '2035-04-02', meta: { id: 'm2', name: 'n2', version: '1' }, content: { date: '2035-04-02', content: 'beta' } }
+    await putCached(first)
+    const decryptSpy = vi.spyOn(crypto.subtle, 'decrypt')
+    const r1 = await getAllCached()
+    const callsAfterFirst = decryptSpy.mock.calls.length
+    const r2 = await getAllCached()
+    expect(r2).toEqual(r1)
+    expect(decryptSpy.mock.calls.length).toBe(callsAfterFirst)
+
+    // Mutating the returned array must not corrupt the cached snapshot.
+    r1.pop()
+    expect(await getAllCached()).toHaveLength(1)
+
+    // Writes invalidate the cached list so reads reflect the mutation.
+    await putCached(second)
+    expect((await getAllCached()).map(e => e.date).sort()).toEqual(['2035-04-01', '2035-04-02'])
+
+    await deleteCached('2035-04-01', email)
+    expect((await getAllCached()).map(e => e.date)).toEqual(['2035-04-02'])
+  })
+
+  it('reads multiple entries with getCachedMany in one transaction', async () => {
+    const e1 = { owner: email, date: '2035-05-01', meta: { id: 'b1', name: 'n1', version: '1' }, content: { date: '2035-05-01', content: 'one' } }
+    const e2 = { owner: email, date: '2035-05-02', meta: { id: 'b2', name: 'n2', version: '1' }, content: { date: '2035-05-02', content: 'two' } }
+    await putCached(e1)
+    await putCached(e2)
+    const db = await getDiaryDatabase()
+    const txSpy = vi.spyOn(db, 'transaction')
+    const found = await getCachedMany(['2035-05-01', '2035-05-02', '2035-05-03', '2035-05-01'])
+    expect(found.size).toBe(2)
+    expect(found.get('2035-05-01')).toEqual(e1)
+    expect(found.get('2035-05-02')).toEqual(e2)
+    const recordReads = txSpy.mock.calls.filter(([storeNames]) => storeNames === 'secureRecords')
+    expect(recordReads).toHaveLength(1)
   })
 })

@@ -6,7 +6,7 @@ import { listEntries, searchEntries, getEntryByDate, checkEntryMetadata, saveEnt
 import { DeletionReviewRequired, getKnownDeletionGeneration, type DeletionReview } from '../api/diaryWrites'
 import { prefetchS3EntryStatuses, rememberSavedEntryForS3, retryS3EntrySync } from '../api/s3Settings'
 import { localMatchSnippet, rankSearchResults } from '../utils/diarySearch'
-import { getAllCached, getCached, putCached, deleteCached, clearCache, syncCachedBatch, updateCachedMeta } from '../lib/secureCache'
+import { getAllCached, getCached, getCachedMany, putCached, deleteCached, clearCache, syncCachedBatch, updateCachedMeta } from '../lib/secureCache'
 import { assignDraftOperation } from '../lib/secureDrafts'
 import { getAllDrafts, getDraft, putDraft, deleteDraft, markDraftConflicted, nextDraftCheckpointTime, reportDraftStorageError, subscribeDraftChanges } from '../lib/draftStorage'
 import type { CachedEntry, DraftEntry } from '../lib/diaryCache'
@@ -1241,18 +1241,19 @@ export function useDiary(
       let stillUncached = uncachedCount
       const missing = Array.from(cached.entries()).filter(([, entry]) => !entry.content).map(([date]) => date)
       if (missing.length > 0 && email !== null) {
-        await mapWithConcurrency(missing, 4, async (date) => {
-          if (!scope.active) return
-          const e = await getCached(date).catch(() => null)
-          if (!scope.active) return
-          const mem = cached.get(date)
-          if (!mem || mem.content || !e?.content) return
-          if (e.owner !== undefined && e.owner !== email) return
-          if (mem.meta.id !== e.meta.id || mem.meta.version !== e.meta.version) return
-          stillUncached--
-          const snippet = localMatchSnippet(e.content.content, terms)
-          if (snippet !== null) found.set(date, { snippet, text: e.content.content })
-        })
+        const entries = await getCachedMany(missing).catch(() => new Map<string, CachedEntry>())
+        if (scope.active) {
+          for (const date of missing) {
+            const e = entries.get(date)
+            const mem = cached.get(date)
+            if (!mem || mem.content || !e?.content) continue
+            if (e.owner !== undefined && e.owner !== email) continue
+            if (mem.meta.id !== e.meta.id || mem.meta.version !== e.meta.version) continue
+            stillUncached--
+            const snippet = localMatchSnippet(e.content.content, terms)
+            if (snippet !== null) found.set(date, { snippet, text: e.content.content })
+          }
+        }
       }
       failedCount = Math.max(0, stillUncached)
     }

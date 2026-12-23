@@ -152,7 +152,9 @@ export function buildIndex(docs: TfIdfDoc[]): TfIdfIndex {
   }
 }
 
-/** Incrementally update a single document without re-tokenizing other entries. */
+/** Incrementally update a single document without re-tokenizing other entries.
+ *  Vector normalization is deferred until `vectors` is read so consecutive
+ *  updates recompute at most once (and BM25 search never triggers it). */
 export function updateIndex(index: TfIdfIndex, date: string, content: string): TfIdfIndex {
   const termCounts = new Map(index.termCounts)
   const df = new Map(index.df)
@@ -172,11 +174,18 @@ export function updateIndex(index: TfIdfIndex, date: string, content: string): T
     df.set(token, (df.get(token) ?? 0) + 1)
   }
 
+  const avgDocLength = computeAvgDocLength(termCounts)
+  let cachedVectors: Map<string, Map<string, number>> | null = null
   return {
-    vectors: computeVectors(termCounts, df),
+    get vectors(): Map<string, Map<string, number>> {
+      if (cachedVectors === null) {
+        cachedVectors = computeVectors(termCounts, df)
+      }
+      return cachedVectors
+    },
     termCounts,
     df,
-    avgDocLength: computeAvgDocLength(termCounts),
+    avgDocLength,
   }
 }
 
@@ -237,7 +246,9 @@ function docMatchesTerm(docTerms: DocTermCounts | undefined, normContent: string
  */
 export function search(index: TfIdfIndex, query: string, limit = 20, contents?: ContentLookup, restrictTo?: ReadonlySet<string>): SearchHit[] {
   const normalizedQuery = query.normalize('NFKC').toLowerCase().trim()
-  if (!normalizedQuery || index.vectors.size === 0) return []
+  const useBm25 = Boolean(index.termCounts && index.df)
+  const docCount = useBm25 ? index.termCounts!.size : index.vectors.size
+  if (!normalizedQuery || docCount === 0) return []
 
   const rawTerms = normalizedQuery.split(/\s+/).filter(Boolean)
   const uniqueQueryTokens = Array.from(new Set(tokenize(query).filter(t => !NOISE_BIGRAMS.has(t))))
@@ -246,11 +257,11 @@ export function search(index: TfIdfIndex, query: string, limit = 20, contents?: 
   if (uniqueQueryTokens.length === 0 && !hasShortTerm) return []
 
   const preparedTerms = rawTerms.map(prepareQueryTerm)
-  const N = index.vectors.size
+  const N = docCount
   const avgDl = index.avgDocLength ?? (index.termCounts ? computeAvgDocLength(index.termCounts) : 1)
   const scores: { date: string; score: number }[] = []
 
-  index.vectors.forEach((vec, date) => {
+  const scoreDoc = (date: string, vec?: Map<string, number>) => {
     if (restrictTo && !restrictTo.has(date)) return
     const rawContent = resolveContent(contents, date)
     const normContent = rawContent?.normalize('NFKC').toLowerCase()
@@ -267,7 +278,7 @@ export function search(index: TfIdfIndex, query: string, limit = 20, contents?: 
         const bm25 = idf * ((tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + BM25_B * (dl / avgDl))))
         score += bm25
       }
-    } else {
+    } else if (vec) {
       for (const token of uniqueQueryTokens) {
         const s = vec.get(token)
         if (s) score += s
@@ -308,7 +319,13 @@ export function search(index: TfIdfIndex, query: string, limit = 20, contents?: 
     }
 
     scores.push({ date, score })
-  })
+  }
+
+  if (useBm25) {
+    index.termCounts!.forEach((_, date) => scoreDoc(date))
+  } else {
+    index.vectors.forEach((vec, date) => scoreDoc(date, vec))
+  }
 
   scores.sort((a, b) => b.score - a.score)
 

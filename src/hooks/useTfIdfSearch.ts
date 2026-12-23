@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getAllCached, getCached } from '../lib/secureCache'
+import { getAllCached, getCachedMany } from '../lib/secureCache'
 import { buildIndex, updateIndex, search, findSimilar, sharedTokens, type TfIdfDoc, type TfIdfIndex } from '../utils/tfidf'
 
 export interface LocalSearchResult {
@@ -137,15 +137,18 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
 
     const generation = rebuildGenerationRef.current
     const contents = new Map<string, string>()
-    await Promise.all(candidates.map(async ({ date }) => {
+    const missingDates: string[] = []
+    for (const { date } of candidates) {
       const override = overridesRef.current.get(date)
-      if (override !== undefined) {
-        contents.set(date, override)
-        return
+      if (override !== undefined) contents.set(date, override)
+      else missingDates.push(date)
+    }
+    if (missingDates.length > 0) {
+      const entries = await getCachedMany(missingDates).catch(() => new Map())
+      for (const [date, entry] of entries) {
+        if (entry?.content?.content) contents.set(date, entry.content.content)
       }
-      const entry = await getCached(date).catch(() => null)
-      if (entry?.content?.content) contents.set(date, entry.content.content)
-    }))
+    }
 
     if (generation !== rebuildGenerationRef.current || indexRef.current !== idx) {
       return []
@@ -169,7 +172,9 @@ export function useTfIdfSearch(owner: string | null = null, folderRevision = 0) 
   }, [])
 
   const hasEntry = useCallback((date: string): boolean => {
-    return indexRef.current?.vectors.has(date) ?? false
+    const idx = indexRef.current
+    if (!idx) return false
+    return idx.termCounts?.has(date) ?? idx.vectors.has(date)
   }, [])
 
   return { ready, building, indexVersion, searchLocal, getSimilar, getSharedTokens, updateEntry, hasEntry }

@@ -14,10 +14,18 @@ const STARTUP_OWNER_KIND = 'diary-cache-startup-owner'
 // Dates are always YYYY-MM-DD, so this cannot collide with a real entry.
 const BATCH_PENDING_KEY = '\u0000batch'
 const pending = new Map<string, Promise<void>>()
-let inflightList: { key: string; promise: Promise<CachedEntry[]> } | null = null
+let listEpoch = 0
+let inflightList: { key: string; epoch: number; promise: Promise<CachedEntry[]> } | null = null
+let cachedList: { key: string; epoch: number; entries: CachedEntry[] } | null = null
 
 function invalidateInflightList(): void {
+  listEpoch++
   inflightList = null
+  cachedList = null
+}
+
+function listCacheKey(context: { userId: string; owner: string }): string {
+  return JSON.stringify([context.userId, context.owner.toLowerCase(), getVaultRevision(), getAccountSnapshot().account])
 }
 
 function pendingKey(context: { userId: string; owner: string }, id: string): string {
@@ -105,20 +113,40 @@ export async function getCached(date: string): Promise<CachedEntry | null> {
   return records.get(date)
 }
 
+export async function getCachedMany(dates: readonly string[]): Promise<Map<string, CachedEntry>> {
+  if (dates.length === 0) return new Map()
+  await waitPending()
+  const state = await prepareLocalContext()
+  await migrate(state)
+  state.assertCurrent()
+  return records.getMany(dates)
+}
+
 export async function getAllCached(): Promise<CachedEntry[]> {
   await waitPending()
   const context = captureLocalContext()
-  const key = JSON.stringify([context.userId, context.owner.toLowerCase()])
-  if (inflightList?.key === key) return inflightList.promise
+  const key = listCacheKey(context)
+  const capturedEpoch = listEpoch
+  if (cachedList && cachedList.key === key && cachedList.epoch === capturedEpoch) {
+    return cachedList.entries.slice()
+  }
+  if (inflightList && inflightList.key === key && inflightList.epoch === capturedEpoch) {
+    return inflightList.promise.then(entries => entries.slice())
+  }
   const promise = (async () => {
     const state = await prepareLocalContext()
     await migrate(state)
-    return records.list()
+    const entries = await records.list()
+    state.assertCurrent()
+    if (listEpoch === capturedEpoch && listCacheKey(context) === key) {
+      cachedList = { key, epoch: capturedEpoch, entries }
+    }
+    return entries
   })().finally(() => {
     if (inflightList?.promise === promise) inflightList = null
   })
-  inflightList = { key, promise }
-  return promise
+  inflightList = { key, epoch: capturedEpoch, promise }
+  return promise.then(entries => entries.slice())
 }
 
 export async function putCached(entry: CachedEntry): Promise<void> {
@@ -204,6 +232,7 @@ export async function hasLegacyCache(): Promise<boolean> {
 }
 
 export async function recoverLegacyCache(): Promise<void> {
+  invalidateInflightList()
   const state = await prepareLocalContext()
   const rows = await getLegacyCached()
   for (const row of rows) {
