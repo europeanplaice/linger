@@ -25,6 +25,7 @@ vi.mock('../../src/api/driveEntries', () => ({
 vi.mock('../../src/lib/secureCache', () => ({
   getAllCached: vi.fn().mockResolvedValue([]),
   getCached: vi.fn().mockResolvedValue(null),
+  getCachedMany: vi.fn().mockResolvedValue(new Map()),
   putCached: vi.fn().mockResolvedValue(undefined),
   updateCachedMeta: vi.fn().mockResolvedValue(undefined),
   syncCachedBatch: vi.fn().mockResolvedValue(undefined),

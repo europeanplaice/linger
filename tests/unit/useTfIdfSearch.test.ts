@@ -2,14 +2,14 @@ import { renderHook, act, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CachedEntry } from '../../src/lib/diaryCache'
 
-const { mockGetAllCached, mockGetCached } = vi.hoisted(() => ({
+const { mockGetAllCached, mockGetCachedMany } = vi.hoisted(() => ({
   mockGetAllCached: vi.fn<() => Promise<CachedEntry[]>>(),
-  mockGetCached: vi.fn<(date: string) => Promise<CachedEntry | null>>(),
+  mockGetCachedMany: vi.fn<(dates: readonly string[]) => Promise<Map<string, CachedEntry>>>(),
 }))
 
 vi.mock('../../src/lib/secureCache', () => ({
   getAllCached: mockGetAllCached,
-  getCached: mockGetCached,
+  getCachedMany: mockGetCachedMany,
 }))
 
 import { useTfIdfSearch } from '../../src/hooks/useTfIdfSearch'
@@ -25,17 +25,19 @@ function makeEntry(date: string, content: string): CachedEntry {
 
 beforeEach(() => {
   mockGetAllCached.mockReset()
-  mockGetCached.mockReset()
-  mockGetCached.mockResolvedValue(null)
+  mockGetCachedMany.mockReset()
+  mockGetCachedMany.mockResolvedValue(new Map())
 })
 
 describe('useTfIdfSearch', () => {
   it('keeps a newer entry update when initial cache loading finishes last', async () => {
     const initial = deferred<CachedEntry[]>()
     mockGetAllCached.mockReturnValueOnce(initial.promise).mockResolvedValueOnce([])
-    mockGetCached.mockImplementation(async (date: string) =>
-      date === '2024-01-01' ? makeEntry('2024-01-01', 'volcano eruption') : null,
-    )
+    mockGetCachedMany.mockImplementation(async (dates: readonly string[]) => {
+      const map = new Map<string, CachedEntry>()
+      if (dates.includes('2024-01-01')) map.set('2024-01-01', makeEntry('2024-01-01', 'volcano eruption'))
+      return map
+    })
     const { result } = renderHook(() => useTfIdfSearch('user@example.com'))
     await act(async () => { result.current.updateEntry('2024-01-01', 'volcano eruption') })
     expect(result.current.ready).toBe(true)
@@ -69,7 +71,14 @@ describe('useTfIdfSearch', () => {
       makeEntry('2024-01-02', '楽しい一日だった'),
     ]
     mockGetAllCached.mockResolvedValueOnce(entries)
-    mockGetCached.mockImplementation(async date => entries.find(e => e.date === date) ?? null)
+    mockGetCachedMany.mockImplementation(async (dates: readonly string[]) => {
+      const map = new Map<string, CachedEntry>()
+      for (const date of dates) {
+        const found = entries.find(e => e.date === date)
+        if (found) map.set(date, found)
+      }
+      return map
+    })
     const { result } = renderHook(() => useTfIdfSearch('user@example.com'))
     await waitFor(() => expect(result.current.ready).toBe(true))
 
@@ -77,8 +86,8 @@ describe('useTfIdfSearch', () => {
     expect(hits.length).toBe(1)
     expect(hits[0].date).toBe('2024-01-01')
     expect(hits[0].snippet).toBeTruthy()
-    expect(mockGetCached).toHaveBeenCalledTimes(1)
-    expect(mockGetCached).toHaveBeenCalledWith('2024-01-01')
+    expect(mockGetCachedMany).toHaveBeenCalledTimes(1)
+    expect(mockGetCachedMany).toHaveBeenCalledWith(['2024-01-01'])
   })
 
   it('getSimilar returns similar entries without including the source date', async () => {
