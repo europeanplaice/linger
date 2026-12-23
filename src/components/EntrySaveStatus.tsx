@@ -86,19 +86,47 @@ interface SyncBadgeProps {
 }
 
 function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, direction, conflict, reducedMotion, children }: SyncBadgeProps) {
-  const Badge = onClick ? 'button' : 'div'
+  const [popoverOpen, setPopoverOpen] = useState(false)
+  const anchorRef = useRef<HTMLSpanElement>(null)
+  const canTogglePopover = !onClick && Boolean(label)
   const artwork = status === 'loading' && holdCheck ? 'synced' : status
   const statusIconKey = artwork === 'loading' ? null : resolveSyncBadgeStatusIcon(artwork, direction, conflict)
   const iconTransition = { duration: reducedMotion ? 0 : 0.14, ease: 'easeOut' as const }
   const statusIconTransition = { duration: reducedMotion ? 0 : 0.12, ease: 'easeOut' as const }
+
+  useEffect(() => {
+    if (!popoverOpen) return
+    const handlePointerDown = (e: PointerEvent) => {
+      if (anchorRef.current && !anchorRef.current.contains(e.target as Node)) {
+        setPopoverOpen(false)
+      }
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPopoverOpen(false)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [popoverOpen])
+
+  useEffect(() => {
+    if (onClick) setPopoverOpen(false)
+  }, [onClick])
+
   return (
-    <Badge
-      type={onClick ? 'button' : undefined}
-      className={`editor-meta-badge editor-meta-badge--${status}${justSaved ? ' editor-meta-badge--just-saved' : ''}`}
+    <span className="editor-meta-badge-anchor" ref={anchorRef}>
+    <button
+      type="button"
+      className={`editor-meta-badge editor-meta-badge--${status}${justSaved ? ' editor-meta-badge--just-saved' : ''}${canTogglePopover ? ' editor-meta-badge--interactive' : ''}`}
       title={title}
       aria-label={label}
       aria-busy={busy || undefined}
-      onClick={onClick}
+      aria-expanded={canTogglePopover ? popoverOpen : undefined}
+      onPointerDown={preventFocusSteal}
+      onClick={onClick ?? (canTogglePopover ? () => setPopoverOpen(prev => !prev) : undefined)}
     >
       <span className="editor-meta-badge-icon-wrapper">
         <AnimatePresence mode="wait" initial={false}>
@@ -216,7 +244,22 @@ function SyncBadge({ status, holdCheck, title, label, onClick, busy, justSaved, 
           </span>
         )}
       </span>
-    </Badge>
+    </button>
+    <AnimatePresence>
+      {canTogglePopover && popoverOpen && (
+        <motion.div
+          className="editor-meta-badge-popover"
+          role="status"
+          initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -4, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: -2, scale: 0.96 }}
+          transition={{ duration: reducedMotion ? 0.06 : 0.14, ease: EASE_LINGER }}
+        >
+          {label}
+        </motion.div>
+      )}
+    </AnimatePresence>
+    </span>
   )
 }
 

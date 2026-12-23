@@ -37,6 +37,7 @@ interface MonthYearPickerProps {
 const YEARS_PER_PAGE = 12
 
 function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths, onSelect, onOpenChange }: MonthYearPickerProps) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [pickerYear, setPickerYear] = useState(year)
   const [view, setView] = useState<'months' | 'years'>('months')
@@ -113,7 +114,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
         aria-expanded={open}
         aria-haspopup="listbox"
       >
-        {months[month]} {year}
+        {t.calendar.monthYearLabel(year, months[month])}
         <ChevronDown size={11} className={`mypicker-chevron${open ? ' open' : ''}`} />
       </button>
       <AnimatePresence>
@@ -131,7 +132,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
                 type="button"
                 onClick={navPrev}
                 disabled={prevDisabled}
-                aria-label={view === 'years' ? 'Previous years' : 'Previous year'}
+                aria-label={view === 'years' ? t.calendar.previousYears : t.calendar.previousYear}
               >‹</button>
               <div className="mypicker-year-label-wrap">
                 <AnimatePresence custom={yearDir} initial={false}>
@@ -140,7 +141,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
                     type="button"
                     className="mypicker-year-label"
                     onClick={() => (view === 'years' ? setView('months') : openYears())}
-                    aria-label={view === 'years' ? 'Back to month selection' : 'Select year'}
+                    aria-label={view === 'years' ? t.calendar.backToMonthSelection : t.calendar.selectYear}
                     custom={yearDir}
                     variants={yearPickerVariants}
                     initial="enter"
@@ -158,7 +159,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
                 type="button"
                 onClick={navNext}
                 disabled={nextDisabled}
-                aria-label={view === 'years' ? 'Next years' : 'Next year'}
+                aria-label={view === 'years' ? t.calendar.nextYears : t.calendar.nextYear}
               >›</button>
             </div>
             <div className="mypicker-grid-wrap">
@@ -209,7 +210,7 @@ function MonthYearPicker({ year, month, yearOptions, months, dates, entryMonths,
                         className={`mypicker-month-btn${i === month && pickerYear === year ? ' active' : ''}`}
                         onClick={() => { haptics.tap(); onSelect(pickerYear, i); setOpen(false) }}
                       >
-                        {name.slice(0, 3)}
+                        {t.calendar.shortMonth(name)}
                         <span className={`mypicker-dot${hasEntry ? ' visible' : ''}`} aria-hidden="true" />
                       </button>
                     )
@@ -540,9 +541,9 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
         if (isPrev ? atFirstMonth : atLastMonth) return null
         const targetYear = isPrev ? (month === 0 ? year - 1 : year) : (month === 11 ? year + 1 : year)
         const targetMonth = isPrev ? (month === 0 ? 11 : month - 1) : (month === 11 ? 0 : month + 1)
-        const shortMonth = (t.calendar.months.at(targetMonth) ?? '').slice(0, 3)
+        const shortMonth = t.calendar.shortMonth(t.calendar.months.at(targetMonth) ?? '')
         const targetLabel = targetYear !== year
-          ? (language === 'ja' ? `${targetYear}年${shortMonth}` : `${shortMonth} ${targetYear}`)
+          ? t.calendar.monthYearLabel(targetYear, shortMonth)
           : shortMonth
         const targetYm = ymd(targetYear, targetMonth + 1, 1).slice(0, 7)
         const hasEntry = entryMonths.has(targetYm)
@@ -562,7 +563,7 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
       })()}
       </div>
       <select
-        aria-label="Select month"
+        aria-label={t.calendar.selectMonth}
         className="sr-only"
         value={month}
         onChange={e => {
@@ -576,7 +577,7 @@ export const CalendarView = memo(function CalendarView({ dates, entryLengths, se
         ))}
       </select>
       <select
-        aria-label="Select year"
+        aria-label={t.calendar.selectYear}
         className="sr-only"
         value={year}
         onChange={e => {

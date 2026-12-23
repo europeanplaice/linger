@@ -1046,6 +1046,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                 <p className="settings-item-description">{t.demo.dataCloudNote}</p>
               </div>
             ) : (
+            <>
             <div className="settings-section settings-drilldown-section">
               <button
                 ref={driveRowRef}
@@ -1061,6 +1062,9 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                   <ChevronRight size={16} strokeWidth={1.8} aria-hidden="true" />
                 </span>
               </button>
+            </div>
+            <div className="settings-section settings-drilldown-section settings-advanced-section">
+              <h4 className="settings-section-title">{t.settings.sectionAdvancedBackup}</h4>
               <button
                 ref={s3RowRef}
                 type="button"
@@ -1079,6 +1083,7 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                 </span>
               </button>
             </div>
+            </>
             )}
           </>
         )}

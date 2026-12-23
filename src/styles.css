@@ -5016,6 +5016,13 @@ button.editor-save-status-inner {
   flex-shrink: 0;
 }
 
+.editor-meta-badge-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .editor-meta-badge {
   position: relative;
   display: inline-flex;
@@ -5034,8 +5041,31 @@ button.editor-save-status-inner {
   transition: background-color 0.2s ease;
 }
 
+.editor-meta-badge--interactive {
+  cursor: pointer;
+}
+
 .editor-meta-badge:hover {
   background-color: color-mix(in srgb, var(--text-muted) 5%, transparent);
+}
+
+.editor-meta-badge-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 40;
+  max-width: min(260px, 75vw);
+  width: max-content;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  white-space: normal;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  pointer-events: none;
 }
 
 .editor-meta-badge-icon-wrapper {
@@ -5559,6 +5589,21 @@ button.editor-save-status-inner {
 }
 .conflict-panel p {
   margin: 0;
+}
+
+.notice-action--primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.notice-action--primary:hover:not(:disabled) {
+  filter: brightness(0.95);
+}
+
+.conflict-merge-preview .notice-actions {
+  margin-top: 8px;
 }
 
 .conflict-comparison {

@@ -416,6 +416,7 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
   const [previewContent, setPreviewContent] = useState<string | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const previewDialogRef = useRef<HTMLDialogElement>(null)
+  const previewBodyRef = useRef<HTMLDivElement>(null)
   const mobileButtonTouch = useRef<{
     date: string
     button: HTMLButtonElement
@@ -441,6 +442,17 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
   const longPressFiredRef = useRef(false)
   const longPressStartRef = useRef<{ x: number; y: number } | null>(null)
   const reducedMotion = useReducedMotion()
+  useEffect(() => {
+    if (!previewDate || previewLoading || !previewContent) return
+    const body = previewBodyRef.current
+    if (!body) return
+    const firstMark = body.querySelector<HTMLElement>('.related-preview-highlight')
+    if (firstMark && typeof firstMark.scrollIntoView === 'function') {
+      firstMark.scrollIntoView({ block: 'center', behavior: reducedMotion ? 'auto' : 'smooth' })
+    } else {
+      body.scrollTop = 0
+    }
+  }, [previewDate, previewLoading, previewContent, reducedMotion])
   const footerRef = useRef<HTMLDivElement>(null)
   const deleteDialogRef = useRef<HTMLDialogElement>(null)
   const fileIdRef = useRef<string | null>(null)
@@ -3794,12 +3806,12 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
             <p>{conflictRemote ? t.entry.conflictRemote : t.entry.conflictDeleted}</p>
           </div>
           <div className="notice-actions">
-            <button className="notice-action" type="button" onClick={event => void withBackup(() => loadRemote(event.detail === 0))} disabled={reviewDisabled}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
             {conflictMerge && (
-              <button className="notice-action" type="button" onClick={event => void withBackup(() => mergeRemote(event))} disabled={reviewDisabled}>{choices.length ? t.entry.applyChoices : t.entry.mergeBoth}</button>
+              <button className="notice-action notice-action--primary" type="button" onClick={event => void withBackup(() => mergeRemote(event))} disabled={reviewDisabled}>{choices.length ? t.entry.applyChoices : t.entry.mergeBoth}</button>
             )}
-            <button className="notice-action" type="button" onClick={() => void withBackup(keepLocal)} disabled={saving || preserving || editorLockUnavailable}>{t.entry.keepLocal}</button>
-            <button className="notice-action btn-delete" type="button" onClick={() => void withBackup(overwriteRemote)} disabled={reviewDisabled}>{t.entry.overwrite}</button>
+            <button className="notice-action" type="button" onClick={event => void withBackup(() => loadRemote(event.detail === 0))} disabled={reviewDisabled}>{conflictRemote ? t.entry.loadLatest : t.entry.clearLocal}</button>
+            <button className="notice-action" type="button" title={t.entry.keepLocalHint} onClick={() => void withBackup(keepLocal)} disabled={saving || preserving || editorLockUnavailable}>{t.entry.keepLocal}</button>
+            <button className="notice-action btn-delete" type="button" title={t.entry.overwriteHint} onClick={() => void withBackup(overwriteRemote)} disabled={reviewDisabled}>{t.entry.overwrite}</button>
           </div>
         </div>
         <details className="conflict-comparison" open>
@@ -3856,9 +3868,12 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
             </fieldset>
           ))}
           {conflictMerge && (
-            <div>
+            <div className="conflict-merge-preview">
               <strong>{t.entry.mergePreview}</strong>
               <pre className="entry-typography" lang={conflictMerge.text ? writing.language : language} dir="auto">{conflictMerge.text || t.entry.emptyVersion}</pre>
+              <div className="notice-actions">
+                <button className="notice-action notice-action--primary" type="button" onClick={event => void withBackup(() => mergeRemote(event))} disabled={reviewDisabled}>{choices.length ? t.entry.applyChoices : t.entry.mergeBoth}</button>
+              </div>
             </div>
           )}
         </details>
@@ -4082,7 +4097,7 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
             ))}
           </div>
         )}
-        <div className="related-preview-body">
+        <div className="related-preview-body" ref={previewBodyRef}>
           {pendingRelatedPreview || (previewDate && previewLoading) ? (
             <div className="entry-skeleton" role="status" aria-label={t.entry.loadingEntry}>
               <div className="entry-skeleton-row short" />
