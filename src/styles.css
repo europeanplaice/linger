@@ -1951,10 +1951,14 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   inset-inline-end: calc(100% + 2px);
 }
 .cal-day.milestone .dot {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-start: calc(100% + 1px);
-  margin-block: auto;
+  display: none;
+}
+.cal-day.milestone .cal-day-milestone {
+  opacity: 0.45;
+  transition: opacity 0.2s ease;
+}
+.cal-day.milestone.has-entry .cal-day-milestone {
+  opacity: 1;
 }
 .cal-day-empty { visibility: hidden; pointer-events: none; cursor: default; }
 
