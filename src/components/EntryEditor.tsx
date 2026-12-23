@@ -3871,9 +3871,6 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
             <div className="conflict-merge-preview">
               <strong>{t.entry.mergePreview}</strong>
               <pre className="entry-typography" lang={conflictMerge.text ? writing.language : language} dir="auto">{conflictMerge.text || t.entry.emptyVersion}</pre>
-              <div className="notice-actions">
-                <button className="notice-action notice-action--primary" type="button" onClick={event => void withBackup(() => mergeRemote(event))} disabled={reviewDisabled}>{choices.length ? t.entry.applyChoices : t.entry.mergeBoth}</button>
-              </div>
             </div>
           )}
         </details>

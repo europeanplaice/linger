@@ -5606,10 +5606,6 @@ button.editor-save-status-inner {
   filter: brightness(0.95);
 }
 
-.conflict-merge-preview .notice-actions {
-  margin-top: 8px;
-}
-
 .conflict-comparison {
   --notice-border: var(--border);
   --notice-text: var(--text);
