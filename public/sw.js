@@ -1,5 +1,6 @@
 /* global self, caches, fetch, Response, URL, URLSearchParams, crypto, TextDecoder, clearTimeout, setTimeout */
 const CACHE_NAME = '__CACHE_VERSION__'
+const RELEASE_CACHE_RETAIN_PREVIOUS = 1
 const FONT_CACHE_NAME = 'linger-fonts-v1'
 const FONT_CACHE_RETAIN_LIMIT = 512
 const DEPLOY_VERSION = '__DEPLOY_VERSION__'
@@ -125,6 +126,14 @@ self.addEventListener('message', event => {
     event.waitUntil(fontJobs.get(mode))
     return
   }
+  if (event.data?.type === 'linger-skip-waiting') {
+    event.waitUntil(
+      self.clients.matchAll({ type: 'window', includeUncontrolled: false }).then(clients => {
+        if (clients.length <= 1) return self.skipWaiting()
+      }),
+    )
+    return
+  }
   if (event.data?.type === 'linger-get-version' && event.ports[0]) {
     event.ports[0].postMessage({ deployVersion: DEPLOY_VERSION, cacheName: CACHE_NAME })
     return
@@ -137,9 +146,13 @@ self.addEventListener('message', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil(
-    caches.keys().then(keys =>
-      Promise.all([
-        ...keys.filter(key => /^linger-[a-f0-9]{16}$/.test(key) && key !== CACHE_NAME).map(key => caches.delete(key)),
+    caches.keys().then(keys => {
+      // Keep the most recent previous release cache so a window racing with
+      // skipWaiting still finds its hashed lazy chunks until it reloads.
+      const previousReleases = keys.filter(key => /^linger-[a-f0-9]{16}$/.test(key) && key !== CACHE_NAME)
+      const retiredReleases = previousReleases.slice(0, Math.max(0, previousReleases.length - RELEASE_CACHE_RETAIN_PREVIOUS))
+      return Promise.all([
+        ...retiredReleases.map(key => caches.delete(key)),
         ...(keys.includes(FONT_CACHE_NAME) ? [caches.open(FONT_CACHE_NAME).then(async cache => {
           const fonts = await cache.keys()
           await Promise.all(fonts.slice(0, Math.max(0, fonts.length - FONT_CACHE_RETAIN_LIMIT)).map(request => cache.delete(request)))
@@ -153,8 +166,8 @@ self.addEventListener('activate', event => {
             ),
           ),
         ),
-      ]),
-    ),
+      ])
+    }),
   )
   // Leave uncontrolled first-load windows alone.
 })

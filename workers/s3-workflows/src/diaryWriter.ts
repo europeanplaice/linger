@@ -93,6 +93,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
   private socketTail: Promise<unknown> = Promise.resolve()
   private queued = 0
   private legacyPendingCleared = false
+  private liveLockUpperBound: number | null = null
 
   constructor(ctx: DurableObjectState, env: WorkflowEnv) {
     super(ctx, env)
@@ -407,13 +408,12 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
       const generationKey = DELETION_GENERATION + command.entryKey
       const epochKey = EPOCH + command.entryKey
       if (command.action === 'hint') {
-        const [hint, keep, epoch, lock, folderEpoch] = await Promise.all([
-          storage.get<string>(hintKey),
-          storage.get<KeptDeletion>(generationKey),
-          storage.get<number>(epochKey),
-          storage.get<Lock>(key),
-          storage.get<number>(FOLDER_EPOCH_KEY),
-        ])
+        const rows = await storage.get([hintKey, generationKey, epochKey, key, FOLDER_EPOCH_KEY])
+        const hint = rows.get(hintKey) as string | undefined
+        const keep = rows.get(generationKey) as KeptDeletion | undefined
+        const epoch = rows.get(epochKey) as number | undefined
+        const lock = rows.get(key) as Lock | undefined
+        const folderEpoch = rows.get(FOLDER_EPOCH_KEY) as number | undefined
         const lockActive = Boolean(lock && (lock.pending || lock.until > Date.now()))
         return {
           status: 'ok',
@@ -457,12 +457,15 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           }
         }
         if (lock && lock.until > Date.now()) return { status: 'busy' }
-        if (!lock && (await this.liveLocks()).size >= 32) return { status: 'busy' }
+        if (!lock && (this.liveLockUpperBound === null || this.liveLockUpperBound >= 32) && (await this.liveLocks()).size >= 32) {
+          return { status: 'busy' }
+        }
         const lease = crypto.randomUUID()
         await storage.transaction(async txn => {
           await txn.put(epochKey, currentEntryEpoch + 1)
           await txn.put(key, { lease, handle, until: Date.now() + WRITE_LEASE_MS, pending: lock?.pending } satisfies Lock)
         })
+        if (!lock && this.liveLockUpperBound !== null) this.liveLockUpperBound++
         return {
           status: 'ok',
           lease,
@@ -496,11 +499,13 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
           else await txn.delete(hintKey)
           await txn.delete(key)
         })
+        if (this.liveLockUpperBound !== null && this.liveLockUpperBound > 0) this.liveLockUpperBound--
         if (command.event) this.ctx.waitUntil(this.broadcastSealed(command.event, handle))
       } else if (lock.pending) {
         await storage.put(key, { ...lock, until: 0 })
       } else {
         await storage.delete(key)
+        if (this.liveLockUpperBound !== null && this.liveLockUpperBound > 0) this.liveLockUpperBound--
       }
       if (command.action === 'finish') {
         const keep = command.keep ? await storage.get<KeptDeletion>(generationKey) : undefined
@@ -534,6 +539,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         locks.delete(key)
       }
     }
+    this.liveLockUpperBound = locks.size
     return locks
   }
 
@@ -626,6 +632,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         }
       }
       await this.clearPrefixes(['file:', 'create:', UPLOAD_RECEIPT_PREFIX, PENDING_UPLOAD_PREFIX, LOCK, HINT, DELETION_GENERATION, EPOCH])
+      this.liveLockUpperBound = 0
       await this.ctx.storage.delete(['folder', PREFERENCE_WRITE_KEY, FILE_ID_POOL_KEY, FOLDER_EPOCH_KEY])
       await this.ctx.storage.put(LEGACY_PENDING_CLEARED_KEY, true)
       this.legacyPendingCleared = true

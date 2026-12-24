@@ -3,10 +3,11 @@ import { getAllDrafts as getAllLegacyDrafts, getDraft as getLegacyDraft } from '
 import type { DraftEntry } from './diaryCache'
 import {
   deleteEncryptedLocal, listEncryptedLocal, LocalWriteConflictError, migrateEncryptedDraft,
-  readEncryptedLocal, verifyDraftKey, writeEncryptedLocal,
+  readEncryptedLocal, writeEncryptedLocal,
 } from './encryptedLocalStore'
 import type { DraftKeyGuard } from './encryptedLocalStore'
 import { getVaultRevision, getVaultUserId } from './passkeyVault'
+import { prepareLocalContext } from './secureLocalContext'
 
 const KIND = 'draft'
 const pendingWrites = new Map<string, Promise<void>>()
@@ -33,12 +34,13 @@ function context(owner: string): { userId: string; assertCurrent: () => void } {
 
 async function prepare(owner: string) {
   const state = context(owner)
-  const guard = await verifyDraftKey(owner, state.userId, state.assertCurrent)
+  const prepared = await prepareLocalContext(owner)
   state.assertCurrent()
-  return { ...state, guard }
+  return { ...state, guard: prepared.guard }
 }
 
-/** Move any unchanged legacy copies before returning an encrypted result. */
+/** Move any unchanged legacy copies before returning an encrypted result.
+ *  Keep this check live so a legacy draft written later by an older tab is never missed. */
 async function migrate(owner: string, userId: string, guard: DraftKeyGuard, assertCurrent: () => void, date?: string): Promise<void> {
   for (let attempt = 0; attempt < 4; attempt++) {
     const legacy = date ? [await getLegacyDraft(date, owner)].filter((value): value is DraftEntry => !!value) : await getAllLegacyDrafts(owner)
@@ -145,17 +147,18 @@ export async function putSecureDraft(draft: DraftEntry): Promise<void> {
   })
 }
 
-export async function deleteSecureDraft(owner: string, date: string, expectedContent?: string, expectedSavedAt?: number): Promise<void> {
-  await withDraftWriteLock(owner, date, async () => {
+export async function deleteSecureDraft(owner: string, date: string, expectedContent?: string, expectedSavedAt?: number): Promise<boolean> {
+  return withDraftWriteLock(owner, date, async () => {
     const state = await prepare(owner)
     await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
     const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
     state.assertCurrent()
     if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
-    if (!existing || (expectedContent !== undefined && existing.value.content !== expectedContent)) return
-    if (expectedSavedAt !== undefined && existing.value.savedAt !== expectedSavedAt) return
+    if (!existing || (expectedContent !== undefined && existing.value.content !== expectedContent)) return false
+    if (expectedSavedAt !== undefined && existing.value.savedAt !== expectedSavedAt) return false
     await deleteEncryptedLocal(state.userId, KIND, date, existing.revision, state.guard, state.assertCurrent)
     state.assertCurrent()
+    return true
   })
 }
 

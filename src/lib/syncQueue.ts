@@ -1,5 +1,7 @@
 import { SecureLocalData } from './secureLocalData'
 import { captureLocalContext } from './secureLocalContext'
+import { getAccountSnapshot } from './accountSession'
+import { getVaultRevision } from './passkeyVault'
 import { canRecoverLegacyOwner, LEGACY_QUEUE_KEY, LEGACY_QUEUE_OWNER_KEY, readLegacyOwner, updateLocalSessionOwner } from './localSessionOwner'
 
 export interface QueueItem {
@@ -16,6 +18,7 @@ export interface QueueItem {
 }
 
 const ITEM_PREFIX = 'linger_pending_sync_item:'
+const migratedLegacyKeys = new Map<string, Promise<void>>()
 
 type QueueListener = (added?: QueueItem['type']) => void
 const syncQueueListeners = new Set<QueueListener>()
@@ -54,6 +57,25 @@ export class SyncQueueManager {
       return
     }
     const context = captureLocalContext(this.owner)
+    if (!allowUnscoped) {
+      const cacheKey = JSON.stringify([context.userId, context.owner.toLowerCase(), getVaultRevision(), getAccountSnapshot().account])
+      const existing = migratedLegacyKeys.get(cacheKey)
+      if (existing) {
+        await existing
+        context.assertCurrent()
+        return
+      }
+      const promise = this.runMigrateLegacy(context, false)
+      migratedLegacyKeys.set(cacheKey, promise)
+      promise.catch(() => { if (migratedLegacyKeys.get(cacheKey) === promise) migratedLegacyKeys.delete(cacheKey) })
+      await promise
+      context.assertCurrent()
+      return
+    }
+    await this.runMigrateLegacy(context, true)
+  }
+
+  private async runMigrateLegacy(context: ReturnType<typeof captureLocalContext>, allowUnscoped: boolean): Promise<void> {
     let legacyOwner: string | null = null
     const sources: Array<{ key: string; raw: string; items: QueueItem[] }> = []
     for (let i = 0; i < localStorage.length; i++) {
@@ -116,10 +138,15 @@ export class SyncQueueManager {
     await this.migrateLegacy()
     // Keep each operation individually: no queued change is silently removed
     // by a concurrent tab. Processing checks server-side versions.
-    await this.records.update(item.id, current => {
-      if (current && JSON.stringify(current) !== JSON.stringify(item)) throw new Error('Sync operation ID already exists')
-      return current ?? item
-    })
+    // Fast path avoids a guaranteed-miss read for fresh UUIDs; on collision,
+    // fall back to update() to preserve idempotency and conflict detection.
+    const inserted = await this.records.insertIfAbsent(item.id, item)
+    if (!inserted) {
+      await this.records.update(item.id, current => {
+        if (current && JSON.stringify(current) !== JSON.stringify(item)) throw new Error('Sync operation ID already exists')
+        return current ?? item
+      })
+    }
     notifySyncQueueChanges(item.type)
   }
 

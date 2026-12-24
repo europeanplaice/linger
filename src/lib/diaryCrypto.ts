@@ -4,6 +4,19 @@ import { getVaultInternalUserId, getVaultLocalDerivationKey, getVaultRevision, v
 
 const encoder = new TextEncoder()
 
+let cachedUser = ''
+let cachedRevision = -1
+let derivedKeyCache = new Map<string, Promise<CryptoKey>>()
+
+function getDerivedKeyCache(user: string, revision: number): Map<string, Promise<CryptoKey>> {
+  if (cachedUser !== user || cachedRevision !== revision) {
+    cachedUser = user
+    cachedRevision = revision
+    derivedKeyCache = new Map()
+  }
+  return derivedKeyCache
+}
+
 // These keys share no material with the server metadata subkey. Context binds
 // each encrypted record to its purpose and (for writes) its opaque entry key.
 export function diaryCrypto() {
@@ -20,14 +33,35 @@ export function diaryCrypto() {
     account.assertCurrent()
     if (getVaultRevision() !== revision) throw new DOMException('Vault changed', 'AbortError')
   }
-  const key = async () => crypto.subtle.deriveKey(params('records'), await material,
-    { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  const deriveCached = async (
+    label: 'records' | 'locks',
+    algorithm: AesDerivedKeyParams | HmacImportParams,
+    usages: KeyUsage[],
+  ): Promise<CryptoKey> => {
+    const base = await material
+    assertCurrent()
+    const cache = getDerivedKeyCache(user, revision)
+    let pending = cache.get(label)
+    if (!pending) {
+      pending = crypto.subtle.deriveKey(params(label), base, algorithm, false, usages).catch(error => {
+        if (cache.get(label) === pending) cache.delete(label)
+        throw error
+      })
+      cache.set(label, pending)
+    }
+    const derived = await pending
+    assertCurrent()
+    return derived
+  }
+  const key = () => deriveCached('records', { name: 'AES-GCM', length: 256 }, ['encrypt', 'decrypt'])
   return {
     assertCurrent,
     async entryKey(date: string) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Invalid date')
-      const mac = await crypto.subtle.deriveKey(params('locks'), await material, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-      return encodeVaultBytes(new Uint8Array(await crypto.subtle.sign('HMAC', mac, encoder.encode(date))))
+      const mac = await deriveCached('locks', { name: 'HMAC', hash: 'SHA-256' }, ['sign'])
+      const digest = await crypto.subtle.sign('HMAC', mac, encoder.encode(date))
+      assertCurrent()
+      return encodeVaultBytes(new Uint8Array(digest))
     },
     async seal(context: string, value: unknown) {
       const iv = crypto.getRandomValues(new Uint8Array(12))

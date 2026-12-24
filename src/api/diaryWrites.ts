@@ -4,7 +4,7 @@ import { shouldUseKeepaliveForSave } from '../lib/localFirstSave'
 import { ENTRY_BYTES } from './limitedResponse'
 import { getAccountSnapshot } from '../lib/accountSession'
 import { diaryCrypto } from '../lib/diaryCrypto'
-import { sendDiaryWriteViaSocket } from '../lib/diarySocketRpc'
+import { isDiaryWriteSocketOpen, sendDiaryWriteViaSocket } from '../lib/diarySocketRpc'
 import { deletionReceipt, WRITE_LEASE_MS, type WriteCommand, type WriteReply } from '../lib/diaryProtocol'
 import { getVaultRevision, getVaultUserId } from '../lib/passkeyVault'
 import { SecureLocalData } from '../lib/secureLocalData'
@@ -576,11 +576,32 @@ async function startWrite(
   const key = await vault.entryKey(date)
   const memKey = generationMemoryKey(key)
   // Drive may have taken its snapshot before a delayed response.
-  // Complete the draft before issuing any speculative metadata read.
+  // Complete the draft before issuing any Drive request (warmIds or speculative GET).
+  // When a WebSocket is open, DO acquire touches no Drive state and can overlap safely.
+  let overlappedLock: Awaited<ReturnType<typeof acquire>> | undefined
   if (options.beforeAcquire) {
-    await options.beforeAcquire()
-    signal?.throwIfAborted()
-    vault.assertCurrent()
+    const canOverlapWsAcquire = !trash && !deletionAttempt && !sameTabPendingFinishes.has(memKey) && isDiaryWriteSocketOpen()
+    const pendingAcquire = canOverlapWsAcquire
+      ? acquire(vault, key, signal, { retryTrash: trash, deletionAttempt })
+      : undefined
+    pendingAcquire?.catch(() => {})
+    try {
+      await options.beforeAcquire()
+      signal?.throwIfAborted()
+      vault.assertCurrent()
+    } catch (error) {
+      if (pendingAcquire) void pendingAcquire.then(lock => lock.release(), () => {})
+      throw error
+    }
+    if (pendingAcquire) {
+      overlappedLock = await pendingAcquire
+      try {
+        overlappedLock.check()
+      } catch (error) {
+        await overlappedLock.release()
+        throw error
+      }
+    }
   }
   // Share the in-flight fetch with takePooledFileId. Never consume a retry ID here.
   if (options.warmIds && !pendingCreateIds.has(memKey) && !getSessionPool(fileIdPoolKey())) {
@@ -589,7 +610,9 @@ async function startWrite(
   for (let attempt = 0; ; attempt++) {
     const pendingFinish = sameTabPendingFinishes.get(memKey)
     let rolloverPrev: { lease: string; hint: string | null; event: string | null } | undefined
-    if (pendingFinish) {
+    if (attempt === 0 && overlappedLock) {
+      // Lock was already acquired over WS while beforeAcquire finished; no speculative Drive GET ran yet.
+    } else if (pendingFinish) {
       if (attempt === 0 && pendingFinish.rollover && !trash && !deletionAttempt) {
         sameTabPendingFinishes.delete(memKey)
         rolloverPrev = { lease: pendingFinish.lease, hint: pendingFinish.hint, event: pendingFinish.event }
@@ -601,11 +624,13 @@ async function startWrite(
     const shouldVerify = forceVerify || attempt > 0
     const cachedFolder = getCachedFolderId()
     const frozenKnownEpoch = knownEpochs.get(memKey)
-    const canSpeculate = !trash && !shouldVerify && Boolean(saveFileId) && cachedFolder !== null && frozenKnownEpoch !== undefined
+    const preAcquired = attempt === 0 ? overlappedLock : undefined
+    overlappedLock = undefined
+    const canSpeculate = !preAcquired && !trash && !shouldVerify && Boolean(saveFileId) && cachedFolder !== null && frozenKnownEpoch !== undefined
     const speculative = canSpeculate
       ? Promise.allSettled([existing(saveFileId!, date, signal, Promise.resolve(cachedFolder))])
       : undefined
-    const canSpeculateCreate = !trash && !shouldVerify && !saveFileId && cachedFolder !== null && frozenKnownEpoch !== undefined
+    const canSpeculateCreate = !preAcquired && !trash && !shouldVerify && !saveFileId && cachedFolder !== null && frozenKnownEpoch !== undefined
     const pendingCreateForSpec = canSpeculateCreate ? pendingCreateIds.get(memKey) : undefined
     const specPendingCreateId = pendingCreateForSpec?.folderId === cachedFolder ? pendingCreateForSpec.fileId : undefined
     const speculativeCreate = canSpeculateCreate
@@ -616,7 +641,7 @@ async function startWrite(
       : undefined
     // Acquire the DO lease first so folder pointer reads are strictly serialized
     // with swapPointer (which refuses folder switches while any lease is active).
-    const lock = await acquire(vault, key, signal, { retryTrash: trash, deletionAttempt, rolloverPrev })
+    const lock = preAcquired ?? await acquire(vault, key, signal, { retryTrash: trash, deletionAttempt, rolloverPrev })
     try {
       const id = lock.fileId || saveFileId
       if (typeof lock.folder === 'string') {
@@ -717,7 +742,7 @@ async function begin(
 
 export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId: SaveEntryOptions | string = {}): Promise<DriveFileMeta> {
   const options = typeof optionsOrFileId === 'string' ? { fileId: optionsOrFileId } : optionsOrFileId
-  const { signal, keepalive } = options
+  const { signal, keepalive, controlKeepalive = keepalive } = options
   const encoder = new TextEncoder()
   const bytes = encoder.encode(entry.content).byteLength
   if (entry.content.length > 500_000 || bytes > ENTRY_BYTES) throw new DriveHttpError(413, 'Entry is too large')
@@ -725,7 +750,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
   for (let folderAttempt = 0; ; folderAttempt++) {
     const { lock, folderId, lookup, createLookup, verifiedFolder, entryKey } = await startWrite(vault, date, signal, {
       saveFileId: options.fileId,
-      warmIds: folderAttempt === 0 && !options.fileId && options.baseVersion == null && !keepalive,
+      warmIds: folderAttempt === 0 && !options.fileId && options.baseVersion == null && !controlKeepalive,
       beforeAcquire: folderAttempt === 0 ? options.beforeAcquire : undefined,
       verifyFolder: folderAttempt > 0,
     })
@@ -854,7 +879,7 @@ export async function saveEntry(date: string, entry: DiaryEntry, optionsOrFileId
       // Legacy DOs or leases near/past expiry use resumable + lock.stage()
       // to fence stale leases before sending entry bytes and renew the lease window.
       const upload = await begin(date, folderId, meta, bytes, signal, reservedFileId, appProperties)
-      await lock.stage(upload, keepalive)
+      await lock.stage(upload, controlKeepalive)
       let result: DriveFileMeta | null
       try {
         const response = await sessionRequest(upload, {

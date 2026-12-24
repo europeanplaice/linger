@@ -125,6 +125,7 @@ export interface SaveEntryOptions {
   force?: boolean
   signal?: AbortSignal
   keepalive?: boolean
+  controlKeepalive?: boolean
   asyncFinish?: boolean
   beforeAcquire?: () => Promise<void>
 }

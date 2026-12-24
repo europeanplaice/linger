@@ -379,7 +379,16 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   const inLocalMode = activeLocalHandle !== null
   const inDemo = !inLocalMode && demoMode && status !== 'signedIn' && !tokenExpired && !(status === 'initializing' && hadSession)
 
-  const { triggerUpdateCheck } = useServiceWorkerUpdate()
+  const editorDirtyRef = useRef(editorDirty)
+  const inLocalModeRef = useRef(inLocalMode)
+  useEffect(() => {
+    editorDirtyRef.current = editorDirty
+    inLocalModeRef.current = inLocalMode
+  }, [editorDirty, inLocalMode])
+
+  const { triggerUpdateCheck } = useServiceWorkerUpdate({
+    canReload: () => !editorDirtyRef.current && !inLocalModeRef.current,
+  })
   useDeployVersionCheck(triggerUpdateCheck, !inLocalMode)
 
   useEffect(() => {

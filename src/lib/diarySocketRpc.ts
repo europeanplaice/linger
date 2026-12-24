@@ -42,6 +42,10 @@ export function registerDiaryWriteSocket(socket: WebSocket): () => void {
   }
 }
 
+export function isDiaryWriteSocketOpen(): boolean {
+  return Boolean(activeSocket && activeSocket.readyState === WS_OPEN)
+}
+
 /**
  * Dispatches an incoming parsed JSON WebSocket frame to a waiting write RPC.
  * Returns true if the frame was a WRITE_REPLY and was consumed.

@@ -951,4 +951,113 @@ describe('DriveSaveRttModel property-based tests', () => {
       unregister()
     }
   })
+
+  it('keeps Drive body keepalive while allowing warmIds and WS stage when controlKeepalive is false', async () => {
+    clearCachedFolderId()
+    clearFileIdPool()
+    const backend = createRttFakeBackend({ directFinish: false })
+    const wsCommands: string[] = []
+    const httpCommands: string[] = []
+    const callOrder: string[] = []
+    let sessionInitKeepalive: boolean | undefined
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/files/generateIds')) callOrder.push('generateIds')
+      if (url.includes('uploadType=resumable') && init?.method === 'POST') sessionInitKeepalive = init.keepalive
+      if (url.includes('upload_id=') && init?.method === 'PUT') callOrder.push(`put:${String(init.keepalive)}`)
+      if (url === '/api/drive/upload' && init?.method === 'POST') {
+        httpCommands.push(JSON.parse(String(init.body)).action)
+      }
+      return backend.fetchImpl(input, init)
+    }))
+
+    const mockSocket = {
+      readyState: 1,
+      send(raw: string) {
+        const frame = JSON.parse(raw) as { type: string; id: string; command: WriteCommand }
+        wsCommands.push(frame.command.action)
+        callOrder.push(`ws:${frame.command.action}`)
+        void backend.fetchImpl('/api/drive/upload', {
+          method: 'POST',
+          body: JSON.stringify(frame.command),
+        }).then(async res => {
+          const reply = await res.json()
+          handleDiaryWriteSocketReply({ type: 'WRITE_REPLY', id: frame.id, reply })
+        })
+      },
+    } as unknown as WebSocket
+
+    const unregister = registerDiaryWriteSocket(mockSocket)
+    try {
+      await resolveCurrentFolderId()
+      const created = await saveEntry(
+        DATE,
+        { date: DATE, content: 'foreground-local-first' },
+        { baseVersion: null, keepalive: true, controlKeepalive: false },
+      )
+      expect(created.version).toBe('1')
+      // generateIds started during saveEntry alongside acquire instead of waiting until after acquire.
+      expect(callOrder.indexOf('generateIds')).toBeGreaterThanOrEqual(0)
+      expect(callOrder.indexOf('generateIds')).toBeLessThan(callOrder.indexOf('ws:stage'))
+      expect(wsCommands).toContain('acquire')
+      expect(wsCommands).toContain('stage')
+      expect(httpCommands).toEqual(['finish'])
+      expect(sessionInitKeepalive).toBeUndefined()
+      expect(callOrder.some(e => e === 'put:true')).toBe(true)
+    } finally {
+      unregister()
+    }
+  })
+
+  it('overlaps WS acquire with beforeAcquire without issuing Drive calls and releases the lease on draft failure', async () => {
+    clearCachedFolderId()
+    clearFileIdPool()
+    const backend = createRttFakeBackend()
+    const wsCommands: string[] = []
+    const httpCommands: string[] = []
+    const driveUrls: string[] = []
+
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith('https://www.googleapis.com/')) driveUrls.push(url)
+      if (url === '/api/drive/upload' && init?.method === 'POST') {
+        httpCommands.push(JSON.parse(String(init.body)).action)
+      }
+      return backend.fetchImpl(input, init)
+    }))
+
+    const mockSocket = {
+      readyState: 1,
+      send(raw: string) {
+        const frame = JSON.parse(raw) as { type: string; id: string; command: WriteCommand }
+        wsCommands.push(frame.command.action)
+        void backend.fetchImpl('/api/drive/upload', {
+          method: 'POST',
+          body: JSON.stringify(frame.command),
+        }).then(async res => {
+          const reply = await res.json()
+          handleDiaryWriteSocketReply({ type: 'WRITE_REPLY', id: frame.id, reply })
+        })
+      },
+    } as unknown as WebSocket
+
+    const unregister = registerDiaryWriteSocket(mockSocket)
+    try {
+      await expect(saveEntry(DATE, { date: DATE, content: 'draft' }, {
+        baseVersion: null,
+        beforeAcquire: async () => {
+          await new Promise(resolve => setTimeout(resolve, 10))
+          expect(wsCommands).toContain('acquire')
+          expect(driveUrls).toEqual([])
+          throw new Error('draft write failed')
+        },
+      })).rejects.toThrow('draft write failed')
+      expect(driveUrls).toEqual([])
+      await new Promise(resolve => setTimeout(resolve, 10))
+      expect([...wsCommands, ...httpCommands]).toContain('release')
+    } finally {
+      unregister()
+    }
+  })
 })
