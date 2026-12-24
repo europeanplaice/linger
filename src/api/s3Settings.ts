@@ -535,7 +535,7 @@ export async function getS3EntryStatus(
   version: string,
   since: string,
   fileId?: string,
-  opts?: { signal?: AbortSignal; bypassCache?: boolean },
+  opts?: { signal?: AbortSignal; bypassCache?: boolean; elapsedMs?: number },
 ): Promise<S3EntryStatusResult> {
   const account = getAccountSnapshot()
   if (!opts?.bypassCache && !since && fileId !== undefined && readStatusCache(account, date, fileId, version)) {
@@ -553,7 +553,7 @@ export async function getS3EntryStatus(
   } else {
     const controller = new AbortController()
     const epoch = captureStatusEpoch(account, date)
-    const promise = checkEntryStatus(date, version, since, fileId, controller.signal).then(result => {
+    const promise = checkEntryStatus(date, version, since, fileId, controller.signal, opts?.elapsedMs).then(result => {
       if (result.status === 'synced' && fileId !== undefined && getAccountSnapshot() === account && isStatusEpochCurrent(account, date, epoch)) {
         writeStatusCache(account, date, fileId, version)
       } else if (result.status === 'disabled' && getAccountSnapshot() === account) {
@@ -631,14 +631,22 @@ export async function prefetchS3EntryStatuses(
   }
 }
 
+const S3_PENDING_GRACE_MS = 20_000
+
 async function checkEntryStatus(
   date: string,
   version: string,
   since: string,
   fileId?: string,
   signal?: AbortSignal,
+  elapsedMs?: number,
 ): Promise<S3EntryStatusResult> {
   const key = entryKey(date)
+  const graceActive = Boolean(since) && (
+    elapsedMs !== undefined
+      ? elapsedMs < S3_PENDING_GRACE_MS
+      : Date.now() - Date.parse(since) < S3_PENDING_GRACE_MS
+  )
   const { assertCurrent } = accountRequest()
   const settings = await loadCachedS3Settings()
   signal?.throwIfAborted()
@@ -669,7 +677,9 @@ async function checkEntryStatus(
     const head = headResult.value
     if (metaResult.status === 'fulfilled') {
       const meta = metaResult.value
-      if (!meta || (fileId !== undefined && fileId !== meta.id) || version !== meta.version) return { status: 'unverified' }
+      if (!meta || (fileId !== undefined && fileId !== meta.id) || version !== meta.version) {
+        return { status: graceActive ? 'pending' : 'unverified' }
+      }
       const state = classifyBackup(meta, head)
       if (state === 'conflict') return { status: 'unverified', error: 'conflict' }
       if (state === 'synced') return { status: 'synced' }
@@ -687,7 +697,7 @@ async function checkEntryStatus(
   if (settings.lastSyncError && settings.lastSyncErrorDate === date && (!since || (settings.lastSyncErrorAt ?? '') >= since)) {
     return { status: 'failed', error: settings.lastSyncError }
   }
-  return { status: since && Date.now() - Date.parse(since) < 20_000 ? 'pending' : 'unconfirmed' }
+  return { status: graceActive ? 'pending' : 'unconfirmed' }
 }
 
 export async function listS3RestoreCandidates(): Promise<string[]> {

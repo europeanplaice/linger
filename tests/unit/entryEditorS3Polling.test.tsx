@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useEntryBackupStatus } from '../../src/hooks/useEntryBackupStatus'
 import { EntryEditor } from '../../src/components/EntryEditor'
 import { I18nProvider } from '../../src/i18n'
 import { getS3EntryStatus, hasSyncedS3EntryStatus, retryS3EntrySync } from '../../src/api/s3Settings'
@@ -387,5 +388,25 @@ describe('EntryEditor S3 status polling', () => {
 
     await act(async () => { rerender(makeEditor('2026-05-02')) })
     expect(screen.getByTitle('Couldn’t check backup status — tap to check again')).toBeTruthy()
+  })
+
+  it('passes monotonic elapsedMs on post-save S3 status polls', async () => {
+    vi.mocked(getS3EntryStatus)
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce({ status: 'synced' })
+    const { result } = renderHook(() => useEntryBackupStatus(date, '2', true))
+    const futureSince = new Date(Date.now() + 10_000).toISOString()
+
+    await act(async () => {
+      result.current.pollS3Status(date, '2', futureSince, { fileId: 'file-1' })
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+
+    expect(getS3EntryStatus).toHaveBeenCalledTimes(2)
+    const firstOpts = vi.mocked(getS3EntryStatus).mock.calls[0]?.[4]
+    const secondOpts = vi.mocked(getS3EntryStatus).mock.calls[1]?.[4]
+    expect(firstOpts?.elapsedMs).toBeGreaterThanOrEqual(0)
+    expect(secondOpts?.elapsedMs).toBeGreaterThanOrEqual(1_000)
+    expect(result.current.s3Status).toBe('synced')
   })
 })

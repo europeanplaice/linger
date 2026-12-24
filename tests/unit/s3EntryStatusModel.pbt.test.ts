@@ -427,4 +427,39 @@ describe('prefetchS3EntryStatuses invariants (Lean S3Prefetch / Z3 s3_prefetch_z
       pbtParams(40),
     )
   })
+
+  it('retries stale or missing Drive metadata as pending during the post-save grace window', async () => {
+    const date = '2026-05-01'
+    const fileId = 'file-1234567890'
+    const since = new Date().toISOString()
+    mockState.settings = buildSettings(date, 'none')
+    mockState.stsError = null
+    mockState.headError = null
+    mockState.headResult = { etag: '"e1"', version: '6', fileId }
+    mockState.driveError = null
+    mockState.driveMeta = { id: fileId, name: `diary-${date}.txt`, version: '5' }
+
+    await expect(getS3EntryStatus(date, '6', since, fileId, { elapsedMs: 1_000 })).resolves.toEqual({ status: 'pending' })
+    mockState.driveMeta = null
+    await expect(getS3EntryStatus(date, '6', since, fileId, { elapsedMs: 1_000 })).resolves.toEqual({ status: 'pending' })
+
+    // Once the grace window has elapsed, mismatch becomes unverified as before.
+    await expect(getS3EntryStatus(date, '6', since, fileId, { elapsedMs: 20_000 })).resolves.toEqual({ status: 'unverified' })
+  })
+
+  it('uses monotonic elapsedMs instead of client-vs-server clock skew to expire the grace window', async () => {
+    const date = '2026-05-01'
+    const fileId = 'file-1234567890'
+    // Simulate a browser clock 10 seconds behind Drive's modifiedTime.
+    const futureSince = new Date(Date.now() + 10_000).toISOString()
+    mockState.settings = buildSettings(date, 'none')
+    mockState.stsError = null
+    mockState.headError = null
+    mockState.headResult = null
+    mockState.driveError = null
+    mockState.driveMeta = { id: fileId, name: `diary-${date}.txt`, version: '6' }
+
+    await expect(getS3EntryStatus(date, '6', futureSince, fileId, { elapsedMs: 18_000 })).resolves.toEqual({ status: 'pending' })
+    await expect(getS3EntryStatus(date, '6', futureSince, fileId, { elapsedMs: 27_000 })).resolves.toEqual({ status: 'unconfirmed' })
+  })
 })
