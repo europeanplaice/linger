@@ -14,6 +14,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
   const currentDateRef = useLatestRef(date)
   const baseVersionRef = useLatestRef(version)
   const fileIdRef = useRef<string | null>(null)
+  const activeTargetRef = useRef<{ date: string; version: string } | null>(null)
   const [s3Issue, setS3Issue] = useState<S3Failure>()
   const [s3Status, setS3Status] = useState<Exclude<S3EntrySyncStatus, 'disabled'> | null>(null)
   const s3StatusRef = useLatestRef(s3Status)
@@ -52,6 +53,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     setS3Retrying(false)
     s3AutoRetryKeyRef.current = null
     fileIdRef.current = null
+    activeTargetRef.current = null
   }, [invalidate])
 
   // A save carries its start time. An open checks the current version directly.
@@ -60,6 +62,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     const retry = opts.retry ?? true
     const staleDetect = opts.staleDetect ?? true
     if (opts.fileId !== undefined) fileIdRef.current = opts.fileId
+    activeTargetRef.current = { date: forDate, version }
     const targetFileId = opts.fileId ?? fileIdRef.current ?? undefined
     const cacheKey = targetFileId !== undefined ? `${forDate}|${targetFileId}|${version}` : null
     if (since || opts.write || opts.bypassCache) {
@@ -198,9 +201,13 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     } else if (s3BackupEnabled === true) {
       const wasEnabled = s3AvailabilityRef.current === 'enabled'
       s3AvailabilityRef.current = 'enabled'
-      if (baseVersionRef.current) {
+      const activeTarget = activeTargetRef.current
+      const sameEntry = activeTarget !== null
+        && activeTarget.date === currentDateRef.current
+        && activeTarget.version === baseVersionRef.current
+      if (baseVersionRef.current && sameEntry) {
         if (!pollActiveRef.current && (!wasEnabled || s3StatusRef.current === null)) {
-          pollS3Status(currentDateRef.current, baseVersionRef.current, '', { fileId: fileIdRef.current })
+          pollS3Status(activeTarget.date, activeTarget.version, '', { fileId: fileIdRef.current })
         } else if (!wasEnabled && s3StatusRef.current === null) {
           setS3Status('pending')
         }

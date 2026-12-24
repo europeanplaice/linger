@@ -318,4 +318,45 @@ describe('EntryEditor S3 status polling', () => {
     expect(getS3EntryStatus).not.toHaveBeenCalled()
     expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
   })
+
+  it('does not poll the next date with the previous entry version when s3BackupEnabled turns true during navigation', async () => {
+    const secondLoad = deferred<LoadedDiaryEntry>()
+    const entries: Record<string, () => Promise<LoadedDiaryEntry>> = {
+      '2026-05-01': async () => ({
+        entry: { date: '2026-05-01', content: 'first' },
+        meta: { id: 'file-1', name: 'diary-2026-05-01.md', version: '7' },
+      }),
+      '2026-05-02': () => secondLoad.promise,
+    }
+    vi.mocked(getS3EntryStatus).mockResolvedValue({ status: 'synced' })
+    const makeEditor = (d: string, enabled: boolean | null) => (
+      <I18nProvider initialLanguage="en">
+        <EntryEditor
+          date={d}
+          getContent={entries[d]}
+          onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+          autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+          pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+          reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+          onExpired={noop} s3BackupEnabled={enabled}
+        />
+      </I18nProvider>
+    )
+
+    const { rerender } = await act(async () => render(makeEditor('2026-05-01', null)))
+    expect(getS3EntryStatus).toHaveBeenCalledWith('2026-05-01', '7', '', 'file-1', expect.any(Object))
+
+    vi.mocked(getS3EntryStatus).mockClear()
+    await act(async () => { rerender(makeEditor('2026-05-02', true)) })
+    expect(getS3EntryStatus).not.toHaveBeenCalled()
+
+    await act(async () => {
+      secondLoad.resolve({
+        entry: { date: '2026-05-02', content: 'second' },
+        meta: { id: 'file-2', name: 'diary-2026-05-02.md', version: '3' },
+      })
+    })
+    expect(getS3EntryStatus).toHaveBeenCalledWith('2026-05-02', '3', '', 'file-2', expect.any(Object))
+    expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
+  })
 })

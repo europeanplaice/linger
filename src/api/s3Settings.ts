@@ -473,6 +473,7 @@ interface ActiveCheck {
   promise: Promise<S3EntryStatusResult>
   controller: AbortController
   refs: number
+  onEmpty: () => void
 }
 
 const activeChecks = new WeakMap<AccountSnapshot, Map<string, ActiveCheck>>()
@@ -500,13 +501,19 @@ function awaitWithSignal(entry: ActiveCheck, signal?: AbortSignal): Promise<S3En
   if (!signal) return entry.promise
   if (signal.aborted) {
     entry.refs--
-    if (entry.refs === 0) entry.controller.abort(signal.reason)
+    if (entry.refs === 0) {
+      entry.onEmpty()
+      entry.controller.abort(signal.reason)
+    }
     return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
   }
   return new Promise<S3EntryStatusResult>((resolve, reject) => {
     const onAbort = () => {
       entry.refs--
-      if (entry.refs === 0) entry.controller.abort(signal.reason)
+      if (entry.refs === 0) {
+        entry.onEmpty()
+        entry.controller.abort(signal.reason)
+      }
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     }
     signal.addEventListener('abort', onAbort, { once: true })
@@ -541,7 +548,7 @@ export async function getS3EntryStatus(
   if (!checks) activeChecks.set(account, checks = new Map())
   const key = JSON.stringify([date, version, since, fileId])
   let active = checks.get(key)
-  if (active) {
+  if (active && !active.controller.signal.aborted) {
     active.refs++
   } else {
     const controller = new AbortController()
@@ -554,11 +561,17 @@ export async function getS3EntryStatus(
       }
       return result
     })
-    active = { promise, controller, refs: 1 }
+    const entry: ActiveCheck = {
+      promise,
+      controller,
+      refs: 1,
+      onEmpty: () => {
+        if (checks.get(key) === entry) checks.delete(key)
+      },
+    }
+    active = entry
     checks.set(key, active)
-    promise.finally(() => {
-      if (checks.get(key) === active) checks.delete(key)
-    }).catch(() => {})
+    promise.finally(entry.onEmpty).catch(() => {})
   }
   return awaitWithSignal(active, opts?.signal)
 }

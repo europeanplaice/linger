@@ -182,6 +182,48 @@ describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
     expect(await check()).toEqual({ status: 'synced' })
   })
 
+  it('starts a fresh check instead of reusing an aborted activeChecks entry on fast A->B->A', async () => {
+    const date = '2026-05-03'
+    mockState.account = {}
+    mockState.settings = buildSettings(date, 'none')
+    mockState.stsError = null
+    mockState.headError = null
+    mockState.driveError = null
+    mockState.driveMeta = { id: 'file-aba', version: '4', name: `diary-${date}.txt` }
+    mockState.headResult = { fileId: 'file-aba', version: '4', etag: '"e4"' }
+    vi.mocked(headObject).mockClear()
+
+    const defaultHeadImpl = vi.mocked(headObject).getMockImplementation()
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>(resolve => { releaseFirst = resolve })
+    let calls = 0
+    vi.mocked(headObject).mockImplementation(async (_creds, _bucket, _region, _key, signal) => {
+      calls++
+      if (calls === 1) {
+        await firstGate
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      }
+      return { fileId: 'file-aba', version: '4', etag: '"e4"' }
+    })
+
+    try {
+      const c1 = new AbortController()
+      const p1 = getS3EntryStatus(date, '4', '', 'file-aba', { signal: c1.signal })
+      await Promise.resolve()
+      // Leave A (aborts c1 synchronously before p1's finally runs) and re-enter A immediately.
+      c1.abort()
+      const c2 = new AbortController()
+      const p2 = getS3EntryStatus(date, '4', '', 'file-aba', { signal: c2.signal })
+      releaseFirst()
+
+      await expect(p1).rejects.toThrow()
+      await expect(p2).resolves.toEqual({ status: 'synced' })
+    } finally {
+      releaseFirst()
+      if (defaultHeadImpl) vi.mocked(headObject).mockImplementation(defaultHeadImpl)
+    }
+  })
+
   it('requires matching Drive and S3 versions even with recorded errors', async () => {
     await fc.assert(
       fc.asyncProperty(
