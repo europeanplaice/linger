@@ -73,6 +73,9 @@ function createHarness(fonts: string[] = [], assets: string[] = []) {
         listeners.set(type, list);
       },
       skipWaiting: vi.fn(),
+      clients: {
+        matchAll: vi.fn(async () => [{ id: 'window-1' }]),
+      },
     },
     caches: storage,
     fetch: (input: string | RequestLike) => fetchImpl(urlOf(input)),
@@ -127,6 +130,22 @@ function createHarness(fonts: string[] = [], assets: string[] = []) {
     },
     legacyActivation() {
       for (const fn of listeners.get('message') ?? []) fn({ data: 'SKIP_WAITING' });
+      return sandbox.self.skipWaiting;
+    },
+    setClientsCount(count: number) {
+      sandbox.self.clients.matchAll.mockResolvedValue(
+        Array.from({ length: count }, (_, i) => ({ id: `window-${i + 1}` })),
+      );
+    },
+    async requestSilentSkipWaiting() {
+      const pending: Promise<unknown>[] = [];
+      for (const fn of listeners.get('message') ?? []) {
+        fn({
+          data: { type: 'linger-skip-waiting' },
+          waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+        });
+      }
+      await Promise.all(pending);
       return sandbox.self.skipWaiting;
     },
     async prepareFonts() {
@@ -234,13 +253,15 @@ describe('service worker (public/sw.js) fetch handling', () => {
     ['font', 'noto-sans-kr-test.woff2', 'font/woff2'],
   ])('keeps an acquired font %s available offline after app cache cleanup', async (destination, file, contentType) => {
     const url = `https://app.example.com/assets/fonts/${file}`;
-    h.seedEntry('linger-0123456789abcdef', ASSET_URL, jsResponse('old build'));
+    h.seedEntry('linger-0123456789abcdef', ASSET_URL, jsResponse('older build'));
+    h.seedEntry('linger-fedcba9876543210', ASSET_URL, jsResponse('previous build'));
     h.setFetch(async () => new Response('font asset', { headers: { 'Content-Type': contentType } }));
 
     await h.dispatchFetch({ url, method: 'GET', destination });
     await h.flush();
     await h.activate();
     expect(h.entriesFor('linger-0123456789abcdef', ASSET_URL)).toBeUndefined();
+    expect(h.entriesFor('linger-fedcba9876543210', ASSET_URL)).toBeDefined();
 
     const offline = vi.fn(async () => { throw new TypeError('network down'); });
     h.setFetch(offline);
@@ -342,12 +363,24 @@ describe('service worker (public/sw.js) fetch handling', () => {
     expect(await h.entriesFor(previous, APP_URL)?.text()).toBe('old');
   });
 
-  it('only removes retired app releases on activation', async () => {
-    h.seedEntry('linger-0123456789abcdef', APP_URL, htmlResponse('old'));
+  it('retains the most recent previous release and removes older retired app releases on activation', async () => {
+    h.seedEntry('linger-0123456789abcdef', APP_URL, htmlResponse('older'));
+    h.seedEntry('linger-fedcba9876543210', APP_URL, htmlResponse('previous'));
     h.seedEntry('unrelated', APP_URL, htmlResponse('other'));
     await h.activate();
     expect(h.entriesFor('linger-0123456789abcdef', APP_URL)).toBeUndefined();
+    expect(h.entriesFor('linger-fedcba9876543210', APP_URL)).toBeDefined();
     expect(h.entriesFor('unrelated', APP_URL)).toBeDefined();
+  });
+
+  it('calls skipWaiting for linger-skip-waiting only when at most one controlled window is open', async () => {
+    h.setClientsCount(2);
+    const skipWaiting = await h.requestSilentSkipWaiting();
+    expect(skipWaiting).not.toHaveBeenCalled();
+
+    h.setClientsCount(1);
+    await h.requestSilentSkipWaiting();
+    expect(skipWaiting).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the offline start page after a visit to the privacy policy', async () => {

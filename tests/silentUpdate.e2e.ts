@@ -53,7 +53,8 @@ test('a waiting release preserves two windows and boots offline after both close
     await expect(async () => {
       await observer.goto(origin)
       const releases = await observer.evaluate(async () => (await caches.keys()).filter(k => /^linger-[a-f0-9]{16}$/.test(k)))
-      expect(releases).toEqual(['linger-0123456789abcdef'])
+      expect(releases).toContain('linger-0123456789abcdef')
+      expect(releases.length).toBeLessThanOrEqual(2)
       await expect(observer.locator('#root')).not.toBeEmpty()
     }).toPass({ timeout: 8000 })
   } finally {
