@@ -472,3 +472,67 @@ describe('search cache consistency', () => {
     expect(fetch).toHaveBeenCalledTimes(late || matches ? 0 : 1)
   })
 })
+
+describe('useDiary incremental draft status updates', () => {
+  it('updates localDraftDates and conflictedDates from typed events without re-reading all drafts', async () => {
+    let listener: ((event?: unknown) => void) | undefined
+    const subSpy = vi.mocked(draftStorage.subscribeDraftChanges).mockImplementation(cb => {
+      listener = cb as (event?: unknown) => void
+      return () => {
+        if (listener === cb) listener = undefined
+      }
+    })
+    try {
+      vi.mocked(draftStorage.getAllDrafts).mockClear().mockResolvedValue([])
+      const { result } = renderUseDiary()
+      await waitFor(() => expect(result.current.freshListLoaded).toBe(true))
+      await waitFor(() => expect(draftStorage.getAllDrafts).toHaveBeenCalled())
+      expect(listener).toBeDefined()
+      const callsBefore = vi.mocked(draftStorage.getAllDrafts).mock.calls.length
+
+      act(() => {
+        listener?.({
+          kind: 'put',
+          draft: {
+            owner: 'user@example.com',
+            date: '2026-06-01',
+            content: 'local only',
+            baseVersion: null,
+            baseContent: null,
+            savedAt: 1,
+            recoveryOnly: true,
+          },
+        })
+      })
+      expect(result.current.localDraftDates).toEqual(['2026-06-01'])
+      expect(result.current.conflictedDates).toEqual([])
+      expect(draftStorage.getAllDrafts).toHaveBeenCalledTimes(callsBefore)
+
+      act(() => {
+        listener?.({
+          kind: 'put',
+          draft: {
+            owner: 'user@example.com',
+            date: '2026-06-01',
+            content: 'conflicted',
+            baseVersion: '1',
+            baseContent: 'old',
+            savedAt: 2,
+            conflicted: true,
+          },
+        })
+      })
+      expect(result.current.localDraftDates).toEqual([])
+      expect(result.current.conflictedDates).toEqual(['2026-06-01'])
+
+      act(() => {
+        listener?.({ kind: 'delete', date: '2026-06-01', owner: 'user@example.com' })
+      })
+      expect(result.current.localDraftDates).toEqual([])
+      expect(result.current.conflictedDates).toEqual([])
+      expect(draftStorage.getAllDrafts).toHaveBeenCalledTimes(callsBefore)
+    } finally {
+      subSpy.mockImplementation(() => () => {})
+    }
+  })
+})

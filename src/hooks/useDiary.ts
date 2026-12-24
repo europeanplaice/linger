@@ -55,9 +55,11 @@ export interface DiarySaveOptions {
   operationId?: string
   baseFileId?: string | null
   keepalive?: boolean
+  controlKeepalive?: boolean
   mergeOnConflict?: boolean
   preserveConflict?: boolean
   skipDraftCheckpoint?: boolean
+  beforeAcquire?: () => Promise<void>
 }
 
 interface SaveOptions extends DiarySaveOptions {
@@ -907,11 +909,22 @@ export function useDiary(
         }
         // Overlap entry key derivation with IndexedDB, keeping Drive reads behind the checkpoint.
         const legacyDraft = options?.baseFileId === null && baseVersion !== null && !force
-        const beforeAcquire = !options?.keepalive && checkpointDraft && !legacyDraft ? waitForDraft : undefined
-        if (!options?.keepalive && !beforeAcquire) await waitForDraft()
+        const callerBeforeAcquire = options?.beforeAcquire
+        const beforeAcquire = callerBeforeAcquire
+          ? (!legacyDraft ? callerBeforeAcquire : undefined)
+          : (!options?.keepalive && checkpointDraft && !legacyDraft ? waitForDraft : undefined)
+        if (!options?.keepalive && !beforeAcquire) {
+          if (callerBeforeAcquire) await callerBeforeAcquire()
+          else await waitForDraft()
+        }
         let fileId = baseFileId ?? undefined
         let version = baseVersion
-        const requestOptions = { operationId, signal: scope.controller.signal, keepalive: options?.keepalive }
+        const requestOptions = {
+          operationId,
+          signal: scope.controller.signal,
+          keepalive: options?.keepalive,
+          ...(options?.controlKeepalive !== undefined ? { controlKeepalive: options.controlKeepalive } : {}),
+        }
         let meta: DriveFileMeta
         // Old drafts have no file identity. Confirm their base text before
         // associating them with a current file and using its version.
@@ -948,7 +961,6 @@ export function useDiary(
           return next
         })
         if (email !== null) putCached({ owner: email, date, meta, content: entry, snippet: entry.content.slice(0, 500) }).catch(() => {})
-        storageAdapter.saveEntry(date, entry.content).catch(() => {})
         broadcastMessage({ type: 'DIARY_UPDATED', date })
         if (options?.keepalive) {
           const checkpointResult = await checkpoint
@@ -997,7 +1009,7 @@ export function useDiary(
     })
     saveQueueRef.current.set(date, run)
     return run
-  }, [isSignedIn, email, updateCache, touchContentLru, storageAdapter, getContent, getScope])
+  }, [isSignedIn, email, updateCache, touchContentLru, getContent, getScope])
 
   const selectedDateRef = useLatestRef(selectedDate)
   const externalEditingDatesRef = useLatestRef(externalEditingDates)
@@ -1471,10 +1483,23 @@ export function useDiary(
       return
     }
     let cancelled = false
+    let initialized = false
+    let needsRefresh = false
+    const applyDate = (date: string, present: boolean) => (prev: string[]) => {
+      const has = prev.includes(date)
+      if (present === has) return prev
+      if (!present) return prev.filter(d => d !== date)
+      return [...prev, date].sort((a, b) => b.localeCompare(a))
+    }
     const refresh = () => {
+      needsRefresh = false
       void getAllDrafts(email)
         .then(drafts => {
           if (cancelled || !scope.active) return
+          if (needsRefresh) {
+            refresh()
+            return
+          }
           const owned = drafts.filter(d => d.owner === undefined || d.owner === email)
           const updateDates = (matches: DraftEntry[]) => {
             const next = matches.map(d => d.date).sort((a, b) => b.localeCompare(a))
@@ -1482,11 +1507,33 @@ export function useDiary(
           }
           setConflictedDates(updateDates(owned.filter(d => d.conflicted)))
           setLocalDraftDates(updateDates(owned.filter(d => !d.conflicted && isRecoveryOnly(d))))
+          initialized = true
         })
         .catch(() => {})
     }
     refresh()
-    const unsubscribe = subscribeDraftChanges(refresh)
+    const unsubscribe = subscribeDraftChanges(event => {
+      if (cancelled || !scope.active) return
+      if (!event) {
+        needsRefresh = true
+        refresh()
+        return
+      }
+      if (!initialized) {
+        needsRefresh = true
+        return
+      }
+      if (event.kind === 'put') {
+        const draft = event.draft
+        if (draft.owner !== undefined && draft.owner !== email) return
+        setConflictedDates(applyDate(draft.date, Boolean(draft.conflicted)))
+        setLocalDraftDates(applyDate(draft.date, !draft.conflicted && isRecoveryOnly(draft)))
+        return
+      }
+      if (event.owner !== email) return
+      setConflictedDates(applyDate(event.date, false))
+      setLocalDraftDates(applyDate(event.date, false))
+    })
     return () => {
       cancelled = true
       unsubscribe()

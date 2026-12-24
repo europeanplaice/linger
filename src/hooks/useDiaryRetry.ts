@@ -83,7 +83,10 @@ export function useDiaryRetry({
       }
     }
     schedule()
-    const unsubscribe = subscribeDraftChanges(() => wake())
+    const unsubscribe = subscribeDraftChanges(event => {
+      if (event?.kind === 'put' && (event.draft.conflicted || isRecoveryOnly(event.draft))) return
+      wake()
+    })
     const unsubscribeQueue = subscribeSyncQueueChanges(added => {
       if (added === 'S3_SAVE' || added === 'S3_REMOVE') wake(0)
       else if (added) wake()

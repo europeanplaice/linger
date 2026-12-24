@@ -159,4 +159,20 @@ describe('encrypted application data', () => {
     const recordReads = txSpy.mock.calls.filter(([storeNames]) => storeNames === 'secureRecords')
     expect(recordReads).toHaveLength(1)
   })
+
+  it('overwrites cached entries in putCached without reading or decrypting the previous entry', async () => {
+    const first = { owner: email, date: '2035-06-01', meta: { id: 'p1', name: 'n1', version: '1' }, content: { date: '2035-06-01', content: 'old text' } }
+    const second = { owner: email, date: '2035-06-01', meta: { id: 'p1', name: 'n1', version: '2' }, content: { date: '2035-06-01', content: 'new text' } }
+    await putCached(first)
+    const db = await getDiaryDatabase()
+    const txSpy = vi.spyOn(db, 'transaction')
+    const decryptSpy = vi.spyOn(crypto.subtle, 'decrypt')
+    await putCached(second)
+    expect(decryptSpy).not.toHaveBeenCalled()
+    const recordReads = txSpy.mock.calls.filter(([storeNames, mode]) => storeNames === 'secureRecords' && mode === 'readonly')
+    expect(recordReads).toHaveLength(0)
+    const recordWrites = txSpy.mock.calls.filter(([storeNames, mode]) => Array.isArray(storeNames) && storeNames.includes('secureRecords') && mode === 'readwrite')
+    expect(recordWrites).toHaveLength(1)
+    expect(await getAllCached()).toContainEqual(second)
+  })
 })

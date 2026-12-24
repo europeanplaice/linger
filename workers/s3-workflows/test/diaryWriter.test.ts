@@ -451,4 +451,26 @@ describe('account-scoped diary mutations', () => {
     })
   })
 
+  it('skips lock prefix scans on unlocked acquire while liveLockUpperBound is below 32', async () => {
+    const { writer, handle } = await account()
+    const key1 = 'B'.repeat(43)
+    const key2 = 'C'.repeat(43)
+    let lockScans = 0
+
+    await runInDurableObject(writer, async (_instance: DiaryWriter, state) => {
+      const origList = state.storage.list.bind(state.storage)
+      state.storage.list = ((options?: DurableObjectListOptions) => {
+        if (options?.prefix === 'lock:v3:') lockScans++
+        return origList(options)
+      }) as typeof state.storage.list
+    })
+
+    const first = await writer.coordinate({ action: 'acquire', entryKey: key1 }, handle) as { lease: string }
+    expect(lockScans).toBe(1)
+    await writer.coordinate({ action: 'release', entryKey: key1, lease: first.lease }, handle)
+
+    const second = await writer.coordinate({ action: 'acquire', entryKey: key2 }, handle) as { lease: string }
+    expect(lockScans).toBe(1)
+    await writer.coordinate({ action: 'release', entryKey: key2, lease: second.lease }, handle)
+  })
 })

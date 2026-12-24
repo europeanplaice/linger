@@ -95,6 +95,26 @@ describe('secure drafts', () => {
     expect(cleared).toBe(true)
     expect(await getSecureDraft(owner, draft.date)).toEqual(draft)
   })
+
+  it('reuses cached draft key guard and legacy migration across repeated operations in one session', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    const userId = crypto.randomUUID()
+    const draft = { owner, date: '2026-01-08', content: 'first', baseVersion: null, baseContent: null, savedAt: 1 }
+    unlock(owner, userId)
+    await putSecureDraft(draft)
+
+    const { getDiaryDatabase } = await import('../../src/lib/diaryCache')
+    const db = await getDiaryDatabase()
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    await putSecureDraft({ ...draft, content: 'second', savedAt: 2 })
+    expect((await getSecureDraft(owner, draft.date))?.content).toBe('second')
+
+    const markerReads = txSpy.mock.calls.filter(([stores, mode]) => stores === 'draftKeyMarkers' && mode === 'readonly')
+    const legacyReads = txSpy.mock.calls.filter(([stores, mode]) => stores === 'accountDrafts' && mode === 'readonly')
+    expect(markerReads).toHaveLength(0)
+    expect(legacyReads).toHaveLength(0)
+  })
 })
 
 it('claims an offline draft once and preserves its operation only for the same snapshot', async () => {

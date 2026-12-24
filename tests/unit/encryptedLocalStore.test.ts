@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
-import { deleteEncryptedLocal, listEncryptedLocal, migrateEncryptedDraft, readEncryptedLocal, verifyDraftKey, writeEncryptedLocal } from '../../src/lib/encryptedLocalStore'
+import { deleteEncryptedLocal, listEncryptedLocal, migrateEncryptedDraft, putEncryptedLocal, readEncryptedLocal, verifyDraftKey, writeEncryptedLocal } from '../../src/lib/encryptedLocalStore'
 import { getDraft, putDraft } from '../../src/lib/diaryCache'
 
 afterEach(() => { clearVaultKey(); vi.restoreAllMocks() })
@@ -168,5 +168,25 @@ describe('encrypted local store', () => {
     expect(await getDraft(draft.date, owner)).toEqual(draft)
     await expect(writeEncryptedLocal(user, 'draft', draft.date, draft, null, guard, changed)).rejects.toThrow('account changed')
     expect(await readEncryptedLocal(user, 'draft', draft.date)).toBeNull()
+  })
+
+  it('putEncryptedLocal overwrites with a valid guard and rejects stale guards or changed contexts', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    const user = crypto.randomUUID()
+    const id = '2026-01-07'
+    unlockVaultWithKey(user, new Uint8Array(32).fill(5))
+    const guard = await verifyDraftKey(owner, user)
+    await putEncryptedLocal(user, 'diary-cache', id, { v: 1 }, guard)
+    expect((await readEncryptedLocal<{ v: number }>(user, 'diary-cache', id))?.value).toEqual({ v: 1 })
+    await putEncryptedLocal(user, 'diary-cache', id, { v: 2 }, guard)
+    expect((await readEncryptedLocal<{ v: number }>(user, 'diary-cache', id))?.value).toEqual({ v: 2 })
+
+    const staleGuard = { ...guard, revision: 'stale-revision' }
+    await expect(putEncryptedLocal(user, 'diary-cache', id, { v: 3 }, staleGuard)).rejects.toThrow('changed')
+    expect((await readEncryptedLocal<{ v: number }>(user, 'diary-cache', id))?.value).toEqual({ v: 2 })
+
+    const changed = () => { throw new Error('account changed') }
+    await expect(putEncryptedLocal(user, 'diary-cache', id, { v: 4 }, guard, changed)).rejects.toThrow('account changed')
+    expect((await readEncryptedLocal<{ v: number }>(user, 'diary-cache', id))?.value).toEqual({ v: 2 })
   })
 })

@@ -1470,46 +1470,64 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
       let success = false
       const dateGeneration = dateGenerationRef.current
       let preCommittedTime: number | undefined
+      let saveSettled = false
+      let draftCommitError: Error | undefined
+      let draftPromise: Promise<{ ok: true } | { ok: false; error: unknown }> | undefined
       try {
         if (canUseLocalFirstCommit && draftOwner) {
           const checkpointTime = nextDraftCheckpointTime()
-          try {
-            await putDraft({
-              owner: draftOwner,
-              operationId,
-              date,
-              content: currentText,
-              baseFileId: currentFileId,
-              baseVersion: currentBaseVersion,
-              baseContent: currentBaseContent,
-              savedAt: checkpointTime,
-              recoveryOnly: false,
-            })
-            preCommittedTime = checkpointTime
-            if (dateGenerationRef.current === dateGeneration && textRef.current === currentText) {
-              setLocalCommitted({ date, content: currentText, savedAt: checkpointTime })
-              setDraftWrite({ date, content: currentText, state: 'saved' })
-              setDraftWriteFailed(false)
-            }
-            if (explicit) haptics.success()
-          } catch {
-            if (dateGenerationRef.current === dateGeneration) {
-              setDraftWriteFailed(true)
-              setStatus(t.entry.offlineDraftFailed)
-              if (explicit) haptics.error()
-            }
-            resolveResult({ kind: 'failed', error: new Error('Could not save local draft') })
-            return false
-          }
+          preCommittedTime = checkpointTime
+          draftPromise = putDraft({
+            owner: draftOwner,
+            operationId,
+            date,
+            content: currentText,
+            baseFileId: currentFileId,
+            baseVersion: currentBaseVersion,
+            baseContent: currentBaseContent,
+            savedAt: checkpointTime,
+            recoveryOnly: false,
+          }).then(
+            () => {
+              if (!saveSettled && dateGenerationRef.current === dateGeneration && textRef.current === currentText) {
+                setLocalCommitted({ date, content: currentText, savedAt: checkpointTime })
+                setDraftWrite({ date, content: currentText, state: 'saved' })
+                setDraftWriteFailed(false)
+              }
+              if (!saveSettled && explicit) haptics.success()
+              return { ok: true as const }
+            },
+            (error: unknown) => {
+              if (dateGenerationRef.current === dateGeneration) {
+                setDraftWriteFailed(true)
+                setStatus(t.entry.offlineDraftFailed)
+                if (explicit) haptics.error()
+              }
+              return { ok: false as const, error }
+            },
+          )
         }
+        const pendingDraft = draftPromise
+        const waitForDraft = pendingDraft
+          ? async () => {
+              const result = await pendingDraft
+              if (!result.ok) {
+                draftCommitError = new Error('Could not save local draft', { cause: result.error })
+                throw draftCommitError
+              }
+            }
+          : undefined
         const saved = await onSaveRef.current(date, currentText, currentBaseVersion, undefined, currentBaseContent, {
           ...options,
           ...(operationId ? { operationId } : {}),
           keepalive: options?.keepalive ?? canUseLocalFirstCommit,
+          controlKeepalive: options?.keepalive ?? false,
           baseFileId: currentFileId,
           mergeOnConflict: true,
           ...(preCommittedTime !== undefined ? { skipDraftCheckpoint: true, draftSavedAt: preCommittedTime } : {}),
+          ...(!options?.keepalive && waitForDraft ? { beforeAcquire: waitForDraft } : {}),
         })
+        saveSettled = true
         notifySavedShare(sharedAppend, saved)
         if (dateGenerationRef.current !== dateGeneration) {
           lastSaveAtRef.current = { date, at: saved.meta.modifiedTime ?? new Date().toISOString() }
@@ -1528,6 +1546,12 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
         resolveResult({ kind: 'saved', entry: saved })
         return true
       } catch (e) {
+        saveSettled = true
+        if (draftPromise) await draftPromise
+        if (draftCommitError && e === draftCommitError) {
+          resolveResult({ kind: 'failed', error: e })
+          return false
+        }
         if (e instanceof TokenExpiredError) {
           reauthShareAppend.current = sharedAppend
           resolveResult({ kind: 'expired' })
@@ -1543,6 +1567,8 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
         if (navigator.onLine || autoSaveRef.current || textRef.current === currentText) applySaveError(e, explicit)
         return false
       } finally {
+        saveSettled = true
+        if (draftPromise) await draftPromise
         if (dateGenerationRef.current === dateGeneration) {
           savingContentRef.current = null
           savingRef.current = false

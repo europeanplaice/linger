@@ -155,7 +155,7 @@ export async function putCached(entry: CachedEntry): Promise<void> {
     if (!entry.owner || !sameLocalOwner(entry.owner, state.owner)) throw new Error('A verified cache owner is required')
     await migrate(state)
     state.assertCurrent()
-    await records.update(entry.date, () => entry)
+    await records.put(entry.date, entry)
   })
 }
 
