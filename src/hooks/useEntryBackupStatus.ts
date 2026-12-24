@@ -102,14 +102,18 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     let backfillAttempt = 0
     let gotRealAnswer = false
     let retriedOpenUnconfirmedOnce = false
+    const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+    const pollStartedAt = since ? now() : undefined
 
     const attempt = async (i: number) => {
       if (s3PollTokenRef.current !== pollId) return
       let result: S3EntryStatusResult
       try {
+        const elapsedMs = pollStartedAt !== undefined ? Math.max(0, now() - pollStartedAt) : undefined
         result = await getS3EntryStatus(forDate, version, since, targetFileId, {
           signal: controller.signal,
           bypassCache: opts.bypassCache,
+          ...(elapsedMs !== undefined ? { elapsedMs } : {}),
         })
         gotRealAnswer = true
       } catch (err) {
