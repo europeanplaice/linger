@@ -238,4 +238,62 @@ theorem fixed_aba_starts_fresh_non_aborted_check :
     m1.present = false ∧ m2.present = true ∧ m2.entry.refs = 1 ∧ m2.entry.controllerAborted = false := by
   decide
 
+/-- 9. handleS3Retry finally guard (useEntryBackupStatus.ts:235):
+       without checking token === currentToken, an older retry finishing after
+       A -> B -> A clears the spinner of A's new retry. -/
+structure RetryState where
+  currentDate : Nat
+  currentToken : Nat
+  retrying : Bool
+  deriving DecidableEq
+
+def finishRetryNaive (s : RetryState) (retryDate : Nat) : RetryState :=
+  if s.currentDate == retryDate then { s with retrying := false } else s
+
+def finishRetryGuarded (s : RetryState) (retryDate retryToken : Nat) : RetryState :=
+  if retryToken == s.currentToken && s.currentDate == retryDate then
+    { s with retrying := false }
+  else
+    s
+
+theorem naive_retry_finally_clears_new_spinner :
+    let s : RetryState := ⟨1, 3, true⟩
+    (finishRetryNaive s 1).retrying = false := by
+  decide
+
+theorem fixed_retry_finally_preserves_new_spinner
+    (s : RetryState) (retryDate retryToken : Nat)
+    (hNew : retryToken ≠ s.currentToken)
+    (hBusy : s.retrying = true) :
+    (finishRetryGuarded s retryDate retryToken).retrying = true := by
+  unfold finishRetryGuarded
+  simp [hNew, hBusy]
+
+/-- 10. resetBackup clears both status and issue so stale conflict/error labels
+        never carry over to the next entry. -/
+structure BackupBadgeState where
+  status : Option LookupStatus
+  issue : Option Nat
+  retrying : Bool
+  deriving DecidableEq
+
+def resetBackupFixed (_s : BackupBadgeState) : BackupBadgeState :=
+  { status := none, issue := none, retrying := false }
+
+theorem reset_backup_clears_stale_issue (s : BackupBadgeState) :
+    (resetBackupFixed s).status = none ∧ (resetBackupFixed s).issue = none ∧ (resetBackupFixed s).retrying = false := by
+  simp [resetBackupFixed]
+
+/-- 11. Extra debounce (400ms after the 300ms Drive prefetch) skips STS calls
+        when the user pages away within 700ms. -/
+def prefetchStsCalls (dwellMs : Nat) (aborted : Bool) : Nat :=
+  if aborted || dwellMs < 700 then 0 else 1
+
+theorem rapid_paging_skips_s3_prefetch_sts (dwellMs : Nat) (aborted : Bool)
+    (h : aborted = true ∨ dwellMs < 700) :
+    prefetchStsCalls dwellMs aborted = 0 := by
+  rcases h with ha | hd
+  · simp [prefetchStsCalls, ha]
+  · simp [prefetchStsCalls, hd]
+
 end S3UnverifiedOnSwitch

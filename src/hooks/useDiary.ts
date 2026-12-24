@@ -1375,6 +1375,7 @@ export function useDiary(
   useEffect(() => {
     if (!isSignedIn || !selectedDate || !freshListLoaded) return
     const controller = new AbortController()
+    let s3Timer: ReturnType<typeof setTimeout> | undefined
     const id = setTimeout(() => {
       const prev = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'prev', NEIGHBOURS_PER_DIRECTION)
       const next = findAdjacentEntryDates(cacheRef.current.keys(), selectedDate, 'next', NEIGHBOURS_PER_DIRECTION)
@@ -1401,18 +1402,23 @@ export function useDiary(
       if (s3Targets.length > 0) {
         void Promise.allSettled(pendingS3Drive).then(() => {
           if (controller.signal.aborted) return
-          const entries = s3Targets.flatMap(d => {
-            const meta = cacheRef.current.get(d)?.meta
-            return meta?.id && meta.version ? [{ date: d, fileId: meta.id, version: meta.version }] : []
-          })
-          if (entries.length > 0) {
-            void prefetchS3EntryStatuses(entries, controller.signal)
-          }
+          // Wait briefly past Drive prefetch so rapid paging does not trigger STS exchanges.
+          s3Timer = setTimeout(() => {
+            if (controller.signal.aborted) return
+            const entries = s3Targets.flatMap(d => {
+              const meta = cacheRef.current.get(d)?.meta
+              return meta?.id && meta.version ? [{ date: d, fileId: meta.id, version: meta.version }] : []
+            })
+            if (entries.length > 0) {
+              void prefetchS3EntryStatuses(entries, controller.signal)
+            }
+          }, 400)
         })
       }
     }, 300)
     return () => {
       clearTimeout(id)
+      clearTimeout(s3Timer)
       controller.abort()
     }
   }, [isSignedIn, selectedDate, freshListLoaded, s3BackupEnabled, touchContentLru])

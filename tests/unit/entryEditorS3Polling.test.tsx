@@ -359,4 +359,33 @@ describe('EntryEditor S3 status polling', () => {
     expect(getS3EntryStatus).toHaveBeenCalledWith('2026-05-02', '3', '', 'file-2', expect.any(Object))
     expect(screen.getByTitle('Backed up to AWS')).toBeTruthy()
   })
+
+  it('clears a stale conflict s3Issue when navigating to another entry', async () => {
+    vi.mocked(getS3EntryStatus)
+      .mockResolvedValueOnce({ status: 'unverified', error: 'conflict' })
+      .mockResolvedValueOnce({ status: 'unverified' })
+    const entries: Record<string, LoadedDiaryEntry> = {
+      '2026-05-01': { entry: { date: '2026-05-01', content: 'first' }, meta: { id: 'file-1', name: 'diary-2026-05-01.md', version: '1' } },
+      '2026-05-02': { entry: { date: '2026-05-02', content: 'second' }, meta: { id: 'file-2', name: 'diary-2026-05-02.md', version: '2' } },
+    }
+    const makeEditor = (d: string) => (
+      <I18nProvider initialLanguage="en">
+        <EntryEditor
+          date={d}
+          getContent={async () => entries[d]}
+          onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+          autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+          pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+          reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+          onExpired={noop} s3BackupEnabled
+        />
+      </I18nProvider>
+    )
+
+    const { rerender } = await act(async () => render(makeEditor('2026-05-01')))
+    expect(screen.getByTitle('Backup conflict — tap to open Check integrity in Settings.')).toBeTruthy()
+
+    await act(async () => { rerender(makeEditor('2026-05-02')) })
+    expect(screen.getByTitle('Couldn’t check backup status — tap to check again')).toBeTruthy()
+  })
 })

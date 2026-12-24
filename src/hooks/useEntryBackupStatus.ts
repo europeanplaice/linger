@@ -49,6 +49,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
 
   const resetBackup = useCallback(() => {
     invalidate()
+    setS3Issue(undefined)
     setS3Status(null)
     setS3Retrying(false)
     s3AutoRetryKeyRef.current = null
@@ -231,7 +232,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     } catch (e) {
       logClientError('s3_retry', e)
     } finally {
-      if (currentDateRef.current === retryDate) setS3Retrying(false)
+      if (token === s3PollTokenRef.current && currentDateRef.current === retryDate) setS3Retrying(false)
     }
     if (token === s3PollTokenRef.current && currentDateRef.current === retryDate && baseVersionRef.current) {
       pollS3Status(retryDate, baseVersionRef.current, '', { staleDetect: false, write: s3Status !== 'unverified', bypassCache: true })
