@@ -96,7 +96,7 @@ describe('secure drafts', () => {
     expect(await getSecureDraft(owner, draft.date)).toEqual(draft)
   })
 
-  it('reuses cached draft key guard and legacy migration across repeated operations in one session', async () => {
+  it('reuses cached draft key guard across repeated operations while still migrating mid-session legacy drafts', async () => {
     const owner = `${crypto.randomUUID()}@example.com`
     const userId = crypto.randomUUID()
     const draft = { owner, date: '2026-01-08', content: 'first', baseVersion: null, baseContent: null, savedAt: 1 }
@@ -111,9 +111,12 @@ describe('secure drafts', () => {
     expect((await getSecureDraft(owner, draft.date))?.content).toBe('second')
 
     const markerReads = txSpy.mock.calls.filter(([stores, mode]) => stores === 'draftKeyMarkers' && mode === 'readonly')
-    const legacyReads = txSpy.mock.calls.filter(([stores, mode]) => stores === 'accountDrafts' && mode === 'readonly')
     expect(markerReads).toHaveLength(0)
-    expect(legacyReads).toHaveLength(0)
+
+    const legacy = { owner, date: '2026-01-09', content: 'late legacy', baseVersion: null, baseContent: null, savedAt: 3 }
+    await putDraft(legacy)
+    expect(await getAllSecureDrafts(owner)).toContainEqual(legacy)
+    expect(await getDraft(legacy.date, owner)).toBeUndefined()
   })
 })
 

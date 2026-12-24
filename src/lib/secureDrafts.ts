@@ -1,5 +1,5 @@
 import { getAccountSnapshot } from './accountSession'
-import { getAllDrafts as getAllLegacyDrafts } from './diaryCache'
+import { getAllDrafts as getAllLegacyDrafts, getDraft as getLegacyDraft } from './diaryCache'
 import type { DraftEntry } from './diaryCache'
 import {
   deleteEncryptedLocal, listEncryptedLocal, LocalWriteConflictError, migrateEncryptedDraft,
@@ -39,39 +39,20 @@ async function prepare(owner: string) {
   return { ...state, guard: prepared.guard }
 }
 
-// Legacy plaintext drafts are migrated once per unlocked vault session,
-// mirroring secureCache.ts so every checkpoint/delete skips redundant IDB reads.
-let migrated: { key: string; promise: Promise<void> } | null = null
-
-function migrateKey(owner: string, userId: string): string {
-  return JSON.stringify([userId, owner.trim().toLowerCase(), getVaultRevision(), getAccountSnapshot().account])
-}
-
-/** Move any unchanged legacy copies before returning an encrypted result. */
-async function migrate(owner: string, userId: string, guard: DraftKeyGuard, assertCurrent: () => void): Promise<void> {
-  const key = migrateKey(owner, userId)
-  if (migrated?.key === key) {
-    await migrated.promise
+/** Move any unchanged legacy copies before returning an encrypted result.
+ *  Keep this check live so a legacy draft written later by an older tab is never missed. */
+async function migrate(owner: string, userId: string, guard: DraftKeyGuard, assertCurrent: () => void, date?: string): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const legacy = date ? [await getLegacyDraft(date, owner)].filter((value): value is DraftEntry => !!value) : await getAllLegacyDrafts(owner)
     assertCurrent()
-    return
-  }
-  const promise = (async () => {
-    for (let attempt = 0; attempt < 4; attempt++) {
-      const legacy = await getAllLegacyDrafts(owner)
+    if (legacy.length === 0) return
+    for (const draft of legacy) {
+      if (!draft.owner || !sameOwner(draft.owner, owner)) throw new Error('Legacy draft owner does not match')
+      await migrateEncryptedDraft(userId, draft, guard, assertCurrent)
       assertCurrent()
-      if (legacy.length === 0) return
-      for (const draft of legacy) {
-        if (!draft.owner || !sameOwner(draft.owner, owner)) throw new Error('Legacy draft owner does not match')
-        await migrateEncryptedDraft(userId, draft, guard, assertCurrent)
-        assertCurrent()
-      }
     }
-    throw new Error('A legacy draft keeps changing; retry after closing other tabs')
-  })()
-  migrated = { key, promise }
-  promise.catch(() => { if (migrated?.promise === promise) migrated = null })
-  await promise
-  assertCurrent()
+  }
+  throw new Error('A legacy draft keeps changing; retry after closing other tabs')
 }
 
 function writeQueueKey(userId: string, owner: string, date: string): string {
@@ -109,7 +90,7 @@ export async function getSecureDraft(owner: string, date: string): Promise<Draft
     captured.assertCurrent()
   }
   const state = await prepare(owner)
-  await migrate(owner, state.userId, state.guard, state.assertCurrent)
+  await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
   const result = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
   state.assertCurrent()
   if (result && (!result.value.owner || !sameOwner(result.value.owner, owner))) throw new Error('Stored draft owner does not match')
@@ -140,7 +121,7 @@ export async function putSecureDraft(draft: DraftEntry): Promise<void> {
   const owner = draft.owner
   await withDraftWriteLock(owner, draft.date, async () => {
     const state = await prepare(owner)
-    await migrate(owner, state.userId, state.guard, state.assertCurrent)
+    await migrate(owner, state.userId, state.guard, state.assertCurrent, draft.date)
     for (let attempt = 0; attempt < 4; attempt++) {
       const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, draft.date)
       state.assertCurrent()
@@ -169,7 +150,7 @@ export async function putSecureDraft(draft: DraftEntry): Promise<void> {
 export async function deleteSecureDraft(owner: string, date: string, expectedContent?: string, expectedSavedAt?: number): Promise<boolean> {
   return withDraftWriteLock(owner, date, async () => {
     const state = await prepare(owner)
-    await migrate(owner, state.userId, state.guard, state.assertCurrent)
+    await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
     const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
     state.assertCurrent()
     if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
@@ -196,7 +177,7 @@ async function updateSnapshot(expected: DraftEntry, patch: { operationId: string
   const owner = expected.owner
   return withDraftWriteLock(owner, expected.date, async () => {
     const state = await prepare(owner)
-    await migrate(owner, state.userId, state.guard, state.assertCurrent)
+    await migrate(owner, state.userId, state.guard, state.assertCurrent, expected.date)
     const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, expected.date)
     state.assertCurrent()
     if (existing && (!existing.value.owner || !sameOwner(existing.value.owner, owner))) throw new Error('Stored draft owner does not match')
@@ -215,7 +196,7 @@ async function updateSnapshot(expected: DraftEntry, patch: { operationId: string
 export async function clearSecureDraftConflict(owner: string, date: string): Promise<boolean> {
   return withDraftWriteLock(owner, date, async () => {
     const state = await prepare(owner)
-    await migrate(owner, state.userId, state.guard, state.assertCurrent)
+    await migrate(owner, state.userId, state.guard, state.assertCurrent, date)
     for (let attempt = 0; attempt < 4; attempt++) {
       const existing = await readEncryptedLocal<DraftEntry>(state.userId, KIND, date)
       state.assertCurrent()
