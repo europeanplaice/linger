@@ -590,6 +590,87 @@ test.describe('EntryEditor — date header', () => {
     })
   })
 
+  test('pins mobile visual viewport vars when offsetTop scrolls and clears on zoom or reset', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await loadHarness(page)
+
+    await page.evaluate(() => {
+      const viewport = new EventTarget() as unknown as VisualViewport
+      Object.defineProperties(viewport, {
+        height: { configurable: true, writable: true, value: window.innerHeight },
+        offsetTop: { configurable: true, writable: true, value: 0 },
+        scale: { configurable: true, writable: true, value: 1 },
+      })
+      Object.defineProperty(window, 'visualViewport', {
+        configurable: true,
+        value: viewport,
+      })
+    })
+
+    await renderEditor(page, { date: '2026-12-31', initialContent: 'saved content', version: '1', autoSave: false })
+
+    // Simulate iOS PWA scrolling visualViewport upward while keyboard is open.
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport, 'height', { configurable: true, writable: true, value: 508 })
+      Object.defineProperty(window.visualViewport, 'offsetTop', { configurable: true, writable: true, value: 112 })
+      window.visualViewport?.dispatchEvent(new Event('scroll'))
+    })
+
+    await expect.poll(() =>
+      page.evaluate(() => {
+        const root = document.documentElement
+        const style = getComputedStyle(root)
+        return {
+          pinned: root.hasAttribute('data-vv-pinned'),
+          keyboardInset: style.getPropertyValue('--mobile-keyboard-inset-bottom').trim(),
+          vvHeight: style.getPropertyValue('--mobile-visual-viewport-height').trim(),
+          vvOffsetTop: style.getPropertyValue('--mobile-visual-viewport-offset-top').trim(),
+        }
+      })
+    ).toEqual({
+      pinned: true,
+      keyboardInset: '224px',
+      vvHeight: '508px',
+      vvOffsetTop: '112px',
+    })
+
+    // Pinch-zoom must not pin the app shell.
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport, 'scale', { configurable: true, writable: true, value: 1.5 })
+      window.visualViewport?.dispatchEvent(new Event('resize'))
+    })
+
+    await expect.poll(() =>
+      page.evaluate(() => ({
+        pinned: document.documentElement.hasAttribute('data-vv-pinned'),
+        vvHeight: getComputedStyle(document.documentElement).getPropertyValue('--mobile-visual-viewport-height').trim(),
+        vvOffsetTop: getComputedStyle(document.documentElement).getPropertyValue('--mobile-visual-viewport-offset-top').trim(),
+      }))
+    ).toEqual({
+      pinned: false,
+      vvHeight: '',
+      vvOffsetTop: '',
+    })
+
+    // Resetting offsetTop back to 0 at scale 1 keeps pinned state cleared.
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport, 'scale', { configurable: true, writable: true, value: 1 })
+      Object.defineProperty(window.visualViewport, 'height', { configurable: true, writable: true, value: window.innerHeight })
+      Object.defineProperty(window.visualViewport, 'offsetTop', { configurable: true, writable: true, value: 0 })
+      window.visualViewport?.dispatchEvent(new Event('resize'))
+    })
+
+    await expect.poll(() =>
+      page.evaluate(() => ({
+        pinned: document.documentElement.hasAttribute('data-vv-pinned'),
+        keyboardInset: getComputedStyle(document.documentElement).getPropertyValue('--mobile-keyboard-inset-bottom').trim(),
+      }))
+    ).toEqual({
+      pinned: false,
+      keyboardInset: '0px',
+    })
+  })
+
   test('keeps mobile editing scroll inside the textarea', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 520 })
     await loadHarness(page)
