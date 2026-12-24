@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import * as fc from 'fast-check'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   accountIdentity,
   authEventAccountToken,
@@ -92,6 +92,31 @@ describe('clientCrypto, handoffCrypto, passkeyVault, and accountSession property
       }),
       pbtParams(15),
     )
+  })
+
+  it('diaryCrypto caches derived HKDF keys per user and vault revision', async () => {
+    const userId = `cache-user-${crypto.randomUUID()}`
+    setActiveAccount(`sub:${userId}`, false)
+    await unlockVaultWithKey(userId, new Uint8Array(32).fill(7))
+    const deriveSpy = vi.spyOn(crypto.subtle, 'deriveKey')
+    const first = diaryCrypto()
+    const keyA = await first.entryKey('2026-07-01')
+    const sealed = await first.seal('ctx', { v: 1 })
+    const callsAfterFirst = deriveSpy.mock.calls.length
+    expect(callsAfterFirst).toBe(2)
+
+    const second = diaryCrypto()
+    expect(await second.entryKey('2026-07-02')).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(await second.open('ctx', sealed)).toEqual({ v: 1 })
+    expect(await second.seal('ctx', { v: 2 })).toMatch(/^v1\./)
+    expect(deriveSpy.mock.calls.length).toBe(callsAfterFirst)
+
+    // Re-unlocking bumps vault revision and forces fresh key derivation.
+    await unlockVaultWithKey(userId, new Uint8Array(32).fill(9))
+    const third = diaryCrypto()
+    expect(await third.entryKey('2026-07-01')).not.toBe(keyA)
+    expect(deriveSpy.mock.calls.length).toBeGreaterThan(callsAfterFirst)
+    deriveSpy.mockRestore()
   })
 
   it('localDataCrypto encryptLocalData/decryptLocalData round-trips and enforces identity AAD & lookup domain separation', async () => {

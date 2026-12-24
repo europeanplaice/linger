@@ -274,4 +274,27 @@ describe('SyncQueueManager', () => {
     const remaining = await queueManager.getPending();
     expect(remaining).toHaveLength(2);
   });
+
+  it('skips pre-read and repeated localStorage scans on fresh enqueues while preserving idempotency and conflicts', async () => {
+    const first = { id: 'fresh-1', type: 'S3_SAVE' as const, date: '2026-07-06', timestamp: 1 };
+    const second = { id: 'fresh-2', type: 'S3_SAVE' as const, date: '2026-07-07', timestamp: 2 };
+    await queueManager.enqueue(first);
+
+    const { getDiaryDatabase } = await import('../../src/lib/diaryCache');
+    const db = await getDiaryDatabase();
+    const txSpy = vi.spyOn(db, 'transaction');
+    const keySpy = vi.spyOn(Storage.prototype, 'key');
+
+    await queueManager.enqueue(second);
+    const recordReads = txSpy.mock.calls.filter(([stores, mode]) => stores === 'secureRecords' && mode === 'readonly');
+    expect(recordReads).toHaveLength(0);
+    expect(keySpy).not.toHaveBeenCalled();
+
+    // Same ID with identical payload stays idempotent; conflicting payload still throws.
+    await expect(queueManager.enqueue(second)).resolves.toBeUndefined();
+    await expect(queueManager.enqueue({ ...second, date: '2026-07-08' })).rejects.toThrow('already exists');
+    expect((await queueManager.getPending()).map(item => item.id)).toEqual(['fresh-1', 'fresh-2']);
+    txSpy.mockRestore();
+    keySpy.mockRestore();
+  });
 });

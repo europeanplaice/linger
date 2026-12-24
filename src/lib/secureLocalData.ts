@@ -1,6 +1,6 @@
 import {
   deleteEncryptedLocal, listEncryptedLocal, LocalWriteConflictError,
-  readEncryptedLocal, readEncryptedLocalMany, writeEncryptedLocal,
+  putEncryptedLocal, readEncryptedLocal, readEncryptedLocalMany, writeEncryptedLocal,
 } from './encryptedLocalStore'
 import { prepareLocalContext } from './secureLocalContext'
 
@@ -32,6 +32,29 @@ export class SecureLocalData<T> {
     const rows = await listEncryptedLocal<T>(state.userId, this.scopedKind(state.guard.ownerHash))
     state.assertCurrent()
     return rows.map(row => row.value)
+  }
+
+  /** Overwrite a record in one transaction under the session marker guard. */
+  async put(id: string, value: T): Promise<void> {
+    const state = await prepareLocalContext(this.owner)
+    await putEncryptedLocal(state.userId, this.scopedKind(state.guard.ownerHash), id, value, state.guard, state.assertCurrent)
+    state.assertCurrent()
+  }
+
+  /** Insert only when the record does not yet exist; returns false on collision without overwriting. */
+  async insertIfAbsent(id: string, value: T): Promise<boolean> {
+    const state = await prepareLocalContext(this.owner)
+    try {
+      await writeEncryptedLocal(state.userId, this.scopedKind(state.guard.ownerHash), id, value, null, state.guard, state.assertCurrent)
+      state.assertCurrent()
+      return true
+    } catch (error) {
+      if (error instanceof LocalWriteConflictError) {
+        state.assertCurrent()
+        return false
+      }
+      throw error
+    }
   }
 
   /** Save only if the record has not changed since it was read. */

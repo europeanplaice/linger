@@ -341,6 +341,49 @@ export async function writeEncryptedLocal<T>(userId: string, kind: string, id: s
   })
 }
 
+/** Overwrite an encrypted record in one transaction, checking only the draft-key marker guard. */
+export async function putEncryptedLocal<T>(userId: string, kind: string, id: string, value: T, guard?: DraftKeyGuard, assertContext?: () => void): Promise<string> {
+  const vaultRevision = getVaultRevision()
+  const [key, group] = await Promise.all([
+    localDataLookupKey(userId, kind, id),
+    localDataLookupKey(userId, 'group', kind),
+  ])
+  const envelope = await encryptLocalData(userId, kind, key, value)
+  const db = await openDatabase()
+  assertContext?.()
+  if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
+  const revision = crypto.randomUUID()
+  return new Promise<string>((resolve, reject) => {
+    const tx = db.transaction(guard ? [STORE, MARKERS] : [STORE], 'readwrite')
+    const store = tx.objectStore(STORE)
+    let conflict = false
+    let failure: unknown
+    const write = () => {
+      try { store.put({ key, group, ownerHash: guard?.ownerHash, revision, envelope } satisfies StoredRecord) }
+      catch (error) { failure = error; tx.abort() }
+    }
+    if (guard) {
+      const marker = tx.objectStore(MARKERS).get(guard.ownerHash)
+      marker.onsuccess = () => {
+        try { assertContext?.() } catch (error) { failure = error; tx.abort(); return }
+        if (!active(userId, vaultRevision) || marker.result?.revision !== guard.revision) {
+          conflict = true
+          tx.abort()
+          return
+        }
+        write()
+      }
+    } else {
+      try { assertContext?.() } catch (error) { failure = error; tx.abort(); return }
+      if (!active(userId, vaultRevision)) { conflict = true; tx.abort(); return }
+      write()
+    }
+    tx.oncomplete = () => resolve(revision)
+    tx.onabort = () => reject(conflict ? new LocalWriteConflictError() : failure ?? tx.error ?? new Error('Local data write aborted'))
+    tx.onerror = () => { /* onabort reports the transaction failure. */ }
+  })
+}
+
 export async function deleteEncryptedLocal(userId: string, kind: string, id: string, expectedRevision: string, guard?: DraftKeyGuard, assertContext?: () => void): Promise<boolean> {
   const vaultRevision = getVaultRevision()
   const key = await localDataLookupKey(userId, kind, id)
