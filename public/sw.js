@@ -2,7 +2,7 @@
 const CACHE_NAME = '__CACHE_VERSION__'
 const RELEASE_CACHE_RETAIN_PREVIOUS = 1
 const FONT_CACHE_NAME = 'linger-fonts-v1'
-const FONT_CACHE_RETAIN_LIMIT = 512
+const FONT_CACHE_RETAIN_LIMIT = 768
 const DEPLOY_VERSION = '__DEPLOY_VERSION__'
 const PRECACHE_ASSETS = [] // __PRECACHE_ASSETS__
 
@@ -98,7 +98,10 @@ const fontJobs = new Map()
 
 async function cacheJapaneseFonts(mode) {
   const cache = await caches.open(FONT_CACHE_NAME)
-  const queue = JAPANESE_FONTS.filter(path => path.endsWith('.css') || path.includes('/noto-' + mode + '-jp-'))
+  const queue = JAPANESE_FONTS.filter(path =>
+    path.endsWith('.css')
+    || path.includes('/noto-' + mode + '-jp-')
+    || (mode === 'sans' && path.includes('/line-seed-jp-')))
   async function download() {
     while (queue.length) {
       const url = scopedUrl(queue.shift())

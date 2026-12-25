@@ -1,6 +1,6 @@
 import type { FontMode } from '../hooks/useFont'
 import { getEntryFontRegion } from './entryFontRegions'
-import { ensureEntryFontStylesheet } from './entryFontStylesheets'
+import { ensureEntryFontStylesheet, isEntryFontStylesheetLoaded } from './entryFontStylesheets'
 
 // Upper bound on how long a loaded entry stays behind the skeleton while its
 // webfont subsets download. Cached subsets resolve almost immediately. Measured
@@ -48,7 +48,14 @@ export async function preloadEntryFonts(
   const region = getEntryFontRegion(writingLanguage)
 
   const loads = (async () => {
-    if (region) await ensureEntryFontStylesheet(region.stylesheet)
+    if (region) {
+      await ensureEntryFontStylesheet(region.stylesheet)
+      if (!isEntryFontStylesheetLoaded(region.stylesheet)) {
+        onRegionalReady?.(false)
+        await Promise.allSettled([document.fonts.load(`400 16px "${families[0]}"`, text)])
+        return
+      }
+    }
     const results = await Promise.allSettled(families.map(family => document.fonts.load(`400 16px "${family}"`, text)))
     if (region) onRegionalReady?.(results[1].status === 'fulfilled')
   })()
