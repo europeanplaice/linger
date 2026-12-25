@@ -1,4 +1,5 @@
 import { copyPrfOutput, createWrappedMasterKey, getVaultKey, parseWrappedMasterKey, serializeWrappedMasterKey, setVaultHeadersForKey, setVaultKeyHeader, unlockWrappedMasterKey, wrapExistingMasterKey } from '../lib/passkeyVault'
+import { openPasskeyName, sealPasskeyName } from '../lib/passkeyNameCrypto'
 import type { WrappedMasterKeyPayload } from '../lib/passkeyVault'
 import { AuthFlowError } from '../lib/authFeedback'
 import { hasRegisteredPasskey, rememberPasskeyRegistration } from '../lib/passkeyRegistrationHistory'
@@ -346,11 +347,23 @@ export async function addPasskey(userId: string, signal?: AbortSignal, email?: s
 }
 
 export async function listPasskeys(userId: string, signal?: AbortSignal): Promise<PasskeyCredentialList> {
-  return post<PasskeyCredentialList>('credentials/list', {}, userId, signal)
+  const response = await post<{
+    credentials: Array<PasskeyCredentialList['credentials'][number] & { nameEnvelope?: string }>
+    currentCredentialId: string | null
+  }>('credentials/list', {}, userId, signal)
+  const credentials = await Promise.all(response.credentials.map(async ({ nameEnvelope, ...credential }) => {
+    if (nameEnvelope) {
+      const name = await openPasskeyName(userId, credential.credentialId, nameEnvelope)
+      return name ? { ...credential, name } : credential
+    }
+    return credential
+  }))
+  return { credentials, currentCredentialId: response.currentCredentialId }
 }
 
 export async function renamePasskey(userId: string, credentialId: string, name: string, signal?: AbortSignal): Promise<void> {
-  await post('credentials/rename', { credentialId, name }, userId, signal)
+  const nameEnvelope = await sealPasskeyName(userId, credentialId, name)
+  await post('credentials/rename', { credentialId, nameEnvelope }, userId, signal)
 }
 
 export async function deletePasskey(userId: string, credentialId: string, signal?: AbortSignal): Promise<void> {

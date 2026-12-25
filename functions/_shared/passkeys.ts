@@ -608,18 +608,35 @@ export async function listCredentials(request: Request, env: Env): Promise<Respo
     .bind(session.userId).all<{ credential_id: string; created_at: number; name_envelope: string | null; last_used_at: number | null }>()
   const credentials = await Promise.all((result.results ?? []).map(async row => {
     let name: string | undefined
+    let nameEnvelope: string | undefined
     if (row.name_envelope) {
       try {
         const metadata = await openVaultValue<{ name: string }>(request.headers.get('X-Linger-Vault-Key')!, session.userId, `passkey-name:${row.credential_id}`, row.name_envelope)
         if (typeof metadata.name === 'string') name = metadata.name
-      } catch { /* A damaged label must not prevent credential management. */ }
+      } catch {
+        // Client-encrypted labels use a browser-only HKDF subkey the server
+        // does not possess; return the envelope for local decryption.
+        nameEnvelope = row.name_envelope
+      }
     }
-    return { credentialId: row.credential_id, createdAt: row.created_at, ...(name ? { name } : {}), ...(row.last_used_at ? { lastUsedAt: row.last_used_at } : {}) }
+    return {
+      credentialId: row.credential_id,
+      createdAt: row.created_at,
+      ...(name ? { name } : {}),
+      ...(nameEnvelope ? { nameEnvelope } : {}),
+      ...(row.last_used_at ? { lastUsedAt: row.last_used_at } : {}),
+    }
   }))
   return jsonResponse({
     credentials,
     currentCredentialId: session.credentialId,
   })
+}
+
+function isValidClientNameEnvelope(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.startsWith('v1.') || value.length < 40 || value.length > 4096) return false
+  const parts = value.split('.')
+  return parts.length === 3 && /^[A-Za-z0-9_-]+$/.test(parts[1]) && /^[A-Za-z0-9_-]+$/.test(parts[2])
 }
 
 export async function renameCredential(
@@ -634,11 +651,21 @@ export async function renameCredential(
   const session = sessionId ? await getPasskeySessionInfo(sessionId, env) : null
   if (!session || !await validateUnlockedProfile(request, env, session.userId)) return jsonResponse({ error: 'Vault unlock required' }, 401)
   const body = await readJson(request)
-  if (!body || typeof body.credentialId !== 'string' || !body.credentialId || body.credentialId.length > 1024 ||
-    typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 80 || hasControlCharacters(body.name)) {
+  if (!body || typeof body.credentialId !== 'string' || !body.credentialId || body.credentialId.length > 1024) {
     return jsonResponse({ error: 'Invalid passkey name' }, 400)
   }
-  const envelope = await sealVaultValue(request.headers.get('X-Linger-Vault-Key')!, session.userId, `passkey-name:${body.credentialId}`, { name: body.name.trim() })
+  let envelope: string
+  if (body.nameEnvelope !== undefined) {
+    if (body.name !== undefined || !isValidClientNameEnvelope(body.nameEnvelope)) {
+      return jsonResponse({ error: 'Invalid passkey name' }, 400)
+    }
+    envelope = body.nameEnvelope
+  } else {
+    if (typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 80 || hasControlCharacters(body.name)) {
+      return jsonResponse({ error: 'Invalid passkey name' }, 400)
+    }
+    envelope = await sealVaultValue(request.headers.get('X-Linger-Vault-Key')!, session.userId, `passkey-name:${body.credentialId}`, { name: body.name.trim() })
+  }
   // Rename changes display metadata only, and still requires a live unlocked
   // session at commit time. It cannot modify keys or authorize another account.
   const handle = await sessionStorageId(sessionId!)

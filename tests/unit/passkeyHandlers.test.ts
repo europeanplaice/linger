@@ -1022,4 +1022,31 @@ describe('passkey handlers', () => {
       db.close()
     }
   })
+
+  it('stores and returns client-encrypted v1 passkey labels without decrypting them', async () => {
+    const { env, db, headers, userId } = await createPasskeyTestEnv()
+    seedCredential(db, userId)
+    const clientEnvelope = 'v1.AQIDBAUGBwgJCgsM.AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRob'
+    try {
+      const bothRejected = await renameCredential(request('/auth/passkey/credentials/rename', { credentialId, name: 'Plain', nameEnvelope: clientEnvelope }, headers), env)
+      expect(bothRejected.status).toBe(400)
+
+      const invalidRejected = await renameCredential(request('/auth/passkey/credentials/rename', { credentialId, nameEnvelope: 'v1.bad' }, headers), env)
+      expect(invalidRejected.status).toBe(400)
+
+      const renamed = await renameCredential(request('/auth/passkey/credentials/rename', { credentialId, nameEnvelope: clientEnvelope }, headers), env)
+      expect(renamed.status).toBe(200)
+
+      const listed = await listCredentials(request('/auth/passkey/credentials/list', {}, headers), env)
+      expect(listed.status).toBe(200)
+      const listJson = await listed.json() as { credentials: Array<{ credentialId: string; name?: string; nameEnvelope?: string }> }
+      expect(listJson.credentials.find(c => c.credentialId === credentialId)).toMatchObject({
+        credentialId,
+        nameEnvelope: clientEnvelope,
+      })
+      expect(listJson.credentials.find(c => c.credentialId === credentialId)?.name).toBeUndefined()
+    } finally {
+      db.close()
+    }
+  })
 })
