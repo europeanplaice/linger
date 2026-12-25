@@ -194,7 +194,7 @@
 /* In Japanese sans mode, prioritize LINE Seed JP on date displays so digits
    and kanji/kana share one typeface and matching weights (LINE Seed JP only
    provides 400 and 700, whereas Inter provides intermediate weights like 500). */
-html[lang="ja"]:not([data-font="serif"]) :is(
+html[lang="ja"]:not([data-font="serif"]):not([data-font="system"]) :is(
   .editor-header h2,
   .mypicker-trigger,
   .cal-day,
@@ -257,7 +257,7 @@ html[lang="ja"]:not([data-font="serif"]) :is(
   --entry-native-serif: 'Songti TC', PMingLiU, serif;
 }
 
-.entry-typography:lang(zh-Hant-HK) {
+.entry-typography:is(:lang(zh-Hant-HK), :lang(zh-Hant-MO)) {
   --entry-region-sans: 'Noto Sans HK Variable';
   --entry-region-serif: 'Noto Serif HK Variable';
   --entry-native-sans: 'PingFang HK', 'Microsoft JhengHei', system-ui, sans-serif;

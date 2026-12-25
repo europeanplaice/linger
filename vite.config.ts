@@ -397,7 +397,7 @@ export default defineConfig({
           .sort()
           .map(path => './' + path)
         const japaneseFonts = Object.keys(bundle)
-          .filter(path => /^assets\/fonts\/(entry-fonts-ja-.*\.css|noto-(sans|serif)-jp-.*\.woff2)$/.test(path))
+          .filter(path => /^assets\/fonts\/(entry-fonts-ja-.*\.css|(?:noto-(?:sans|serif)-jp|line-seed-jp)-.*\.woff2)$/.test(path))
           .sort().map(path => './' + path)
         let content = readFileSync(swPath, 'utf-8')
           .replace('[] // __JAPANESE_FONTS__', JSON.stringify(japaneseFonts))

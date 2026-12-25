@@ -299,4 +299,25 @@ describe('preloadEntryFonts', () => {
     expect(ready).toHaveBeenCalledWith(false)
     expect(load).toHaveBeenCalledTimes(2)
   })
+
+  it('reports regional font unavailable immediately when the stylesheet fails to load', async () => {
+    let finishBase!: () => void
+    const load = vi.fn().mockReturnValue(new Promise<FontFace[]>(resolve => {
+      finishBase = () => resolve([])
+    }))
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { load } })
+
+    const ready = vi.fn()
+    const promise = preloadEntryFonts('漢字', 'ja', 0, ready)
+    entryFontLinks()[0].dispatchEvent(new Event('error'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(ready).toHaveBeenCalledWith(false)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledWith('400 16px "Inter Variable"', '漢字')
+
+    finishBase()
+    await expect(promise).resolves.toBeUndefined()
+    expect(ready).toHaveBeenCalledTimes(1)
+  })
 })
