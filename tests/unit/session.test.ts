@@ -186,4 +186,16 @@ describe('validateMutationOrigin', () => {
     })
     expect(validateMutationOrigin(req, prodEnv)?.status).toBe(403)
   })
+
+  it.each(['http://localhost.attacker.example', 'http://127.0.0.1.attacker.example'])(
+    'does not treat spoofed loopback prefix %s as a local dev origin',
+    domain => {
+      const spoofedEnv = { SESSION_DOMAIN: domain } as never
+      const req = new Request(`${domain}/auth/logout`, {
+        method: 'POST',
+        headers: { Origin: 'http://localhost:5173', 'Sec-Fetch-Site': 'same-site' },
+      })
+      expect(validateMutationOrigin(req, spoofedEnv)?.status).toBe(403)
+    },
+  )
 })

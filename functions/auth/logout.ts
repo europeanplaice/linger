@@ -15,7 +15,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     if (!userId) return jsonResponse({ ok: true })
     if (userId !== request.headers.get('X-Linger-Vault-User')) return jsonResponse({ error: 'Account changed' }, 401)
     const session = await getSession(sessionId, env, request.headers.get('X-Linger-Vault-Key') ?? undefined)
-    if (session?.google_sub && request.headers.has('X-Linger-Account')) {
+    if (session?.google_sub) {
       const accountError = validateRequestAccount(request, session)
       if (accountError) return accountError
     }

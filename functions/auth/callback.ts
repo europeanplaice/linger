@@ -96,7 +96,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   const cookieState = scoped ? state : undefined
 
   const stateRecordRaw = await consumeOAuthState(state, env)
-  if (!stateRecordRaw) return jsonResponse({ error: 'Invalid or expired state' }, 400)
+  if (!stateRecordRaw) return consumedStateError({ error: 'Invalid or expired state' }, 400, secure, cookieState)
 
   let stateRecord: { codeVerifier?: string; nonce: string; popup: boolean; setup?: boolean; retirePrevious?: boolean; channelId?: string; userId?: string; sessionHandle?: string }
   try {
@@ -202,7 +202,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   let pendingRefreshCookie: string | null = null
   if (rawRefreshToken && !stateRecord.retirePrevious) {
     try {
-      const sealed = await sealPendingRefreshToken(rawRefreshToken, claims.sub, env)
+      const sealed = await sealPendingRefreshToken(rawRefreshToken, claims.sub, env, stateRecord.userId)
       pendingRefreshCookie = makePendingRefreshCookie(sealed, secure)
     } catch {
       return consumedStateError({ error: 'Authentication failed. Please try again.' }, 500, secure, cookieState)

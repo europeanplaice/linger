@@ -70,4 +70,12 @@ describe('account binding before private handlers', () => {
     expect(await getPasskeySessionUserId('B', ctx.env)).toBeTruthy()
     expect(await getPasskeySessionUserId('B', ctx.env)).toBeTruthy()
   })
+
+  it('fails closed on logout when X-Linger-Account is omitted for a Google-linked session', async () => {
+    const ctx = await context('/auth/logout', 'POST')
+    const response = await logout(ctx as never)
+    expect(response.status).toBe(401)
+    expect(response.headers.get('Set-Cookie')).toBeNull()
+    expect(await getPasskeySessionUserId('B', ctx.env)).toBeTruthy()
+  })
 })

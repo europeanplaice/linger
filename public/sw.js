@@ -183,7 +183,10 @@ async function readShareForm(request) {
   const origin = request.headers.get('Origin')
   const site = request.headers.get('Sec-Fetch-Site')
   // A browser-created share can have an opaque or missing Origin.
-  if ((origin && origin !== 'null' && origin !== self.location.origin) || site === 'cross-site' || site === 'same-site') {
+  if ((origin && origin !== 'null' && origin !== self.location.origin)
+    || (origin === 'null' && !site)
+    || site === 'cross-site'
+    || site === 'same-site') {
     return shareError('This share request was blocked.', 403)
   }
   if (request.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/x-www-form-urlencoded' || !request.body) {
