@@ -243,28 +243,36 @@ async function derivePendingRefreshKey(secret: string): Promise<CryptoKey> {
   )
 }
 
-export async function sealPendingRefreshToken(refreshToken: string, googleSub: string, env: Env): Promise<string> {
+export async function sealPendingRefreshToken(refreshToken: string, googleSub: string, env: Env, userId?: string): Promise<string> {
   if (!refreshToken || !googleSub || !env.GOOGLE_CLIENT_SECRET) {
     throw new Error('Pending refresh token context required')
   }
   const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh', 1, googleSub]))
+  const version = userId ? 2 : 1
+  const aad = pendingRefreshEncoder.encode(JSON.stringify(
+    userId ? ['linger-pending-refresh', 2, googleSub, userId] : ['linger-pending-refresh', 1, googleSub],
+  ))
   const plaintext = pendingRefreshEncoder.encode(JSON.stringify({ token: refreshToken, exp: Date.now() + PENDING_REFRESH_TTL * 1000 }))
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plaintext))
-  return `v1.${encodeBase64UrlBytes(iv)}.${encodeBase64UrlBytes(ciphertext)}`
+  return `v${version}.${encodeBase64UrlBytes(iv)}.${encodeBase64UrlBytes(ciphertext)}`
 }
 
-export async function openPendingRefreshToken(value: string, expectedSub: string, env: Env): Promise<string | null> {
+export async function openPendingRefreshToken(value: string, expectedSub: string, env: Env, expectedUserId?: string): Promise<string | null> {
   if (!value || !expectedSub || !env.GOOGLE_CLIENT_SECRET || value.length > 8192) return null
   const parts = value.split('.')
-  if (parts.length !== 3 || parts[0] !== 'v1') return null
+  if (parts.length !== 3 || (parts[0] !== 'v1' && parts[0] !== 'v2')) return null
+  if (parts[0] === 'v2' && !expectedUserId) return null
   try {
     const iv = decodeBase64UrlBytes(parts[1])
     const ciphertext = decodeBase64UrlBytes(parts[2])
     if (iv.length !== 12 || ciphertext.length < 16) return null
     const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
-    const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh', 1, expectedSub]))
+    const aad = pendingRefreshEncoder.encode(JSON.stringify(
+      parts[0] === 'v2'
+        ? ['linger-pending-refresh', 2, expectedSub, expectedUserId]
+        : ['linger-pending-refresh', 1, expectedSub],
+    ))
     const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, ciphertext)
     const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plaintext)) as { token?: unknown; exp?: unknown }
     if (typeof parsed?.token !== 'string' || !parsed.token) return null
@@ -371,7 +379,13 @@ function originOf(value: string): string | null {
 }
 
 function isLocalDevOrigin(origin: string | null): boolean {
-  return Boolean(origin && (origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1')))
+  if (!origin) return false
+  try {
+    const parsed = new URL(origin)
+    return parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+  } catch {
+    return false
+  }
 }
 
 function allowedOrigins(env: Env): { origins: Set<string>; isLocalDev: boolean } {

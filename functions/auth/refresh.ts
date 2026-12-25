@@ -53,7 +53,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let pendingToken: string | null = null
   let shouldClearPendingCookie = false
   if (pendingCookie) {
-    pendingToken = await openPendingRefreshToken(pendingCookie, session.google_sub, env)
+    pendingToken = await openPendingRefreshToken(pendingCookie, session.google_sub, env, session.user_id)
     if (!pendingToken) {
       shouldClearPendingCookie = true
     }

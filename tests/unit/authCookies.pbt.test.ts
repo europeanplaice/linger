@@ -151,4 +151,13 @@ describe('authCookies and pending refresh token property tests', () => {
       pbtParams(40),
     )
   })
+
+  it('binds v2 pending refresh tokens to both googleSub and passkey userId', async () => {
+    const sealed = await sealPendingRefreshToken('refresh-123', 'sub-A', testEnv, 'user-1')
+    expect(sealed.startsWith('v2.')).toBe(true)
+    expect(await openPendingRefreshToken(sealed, 'sub-A', testEnv, 'user-1')).toBe('refresh-123')
+    expect(await openPendingRefreshToken(sealed, 'sub-A', testEnv, 'user-2')).toBeNull()
+    expect(await openPendingRefreshToken(sealed, 'sub-A', testEnv)).toBeNull()
+    expect(await openPendingRefreshToken(sealed, 'sub-B', testEnv, 'user-1')).toBeNull()
+  })
 })

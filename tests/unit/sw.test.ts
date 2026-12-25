@@ -514,6 +514,8 @@ describe('service worker (public/sw.js) fetch handling', () => {
     const spy = vi.fn();
     h.setFetch(spy);
     expect((await handle('third-party value', { 'Sec-Fetch-Site': 'cross-site' }))?.status).toBe(403);
+    expect((await handle('opaque origin without fetch site', { Origin: 'null' }))?.status).toBe(403);
+    expect((await handle('direct share sheet', { Origin: 'null', 'Sec-Fetch-Site': 'none' }))?.status).toBe(303);
     expect((await handle('x'.repeat(64 * 1024)))?.status).toBe(413);
     expect(spy).not.toHaveBeenCalled();
   });
