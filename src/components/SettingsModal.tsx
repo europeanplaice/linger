@@ -203,6 +203,15 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
   }
   const [appliedFlash, setAppliedFlash] = useState<string | null>(null)
   const appliedFlashTimer = useRef<number | undefined>(undefined)
+  const s3SaveTimer = useRef<number | undefined>(undefined)
+  const copiedFieldTimer = useRef<number | undefined>(undefined)
+  const shareMsgTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => {
+    if (appliedFlashTimer.current !== undefined) window.clearTimeout(appliedFlashTimer.current)
+    if (s3SaveTimer.current !== undefined) window.clearTimeout(s3SaveTimer.current)
+    if (copiedFieldTimer.current !== undefined) window.clearTimeout(copiedFieldTimer.current)
+    if (shareMsgTimer.current !== undefined) window.clearTimeout(shareMsgTimer.current)
+  }, [])
   const flashApplied = useCallback((key: string) => {
     setAppliedFlash(key)
     if (appliedFlashTimer.current !== undefined) window.clearTimeout(appliedFlashTimer.current)
@@ -368,7 +377,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
       // Refresh server-owned progress after every save, including target changes
       // while backup is already enabled. Unresolved errors remain visible.
       onS3StartBackfill()
-      setTimeout(() => setS3SaveState('idle'), 2000)
+      if (s3SaveTimer.current !== undefined) window.clearTimeout(s3SaveTimer.current)
+      s3SaveTimer.current = window.setTimeout(() => setS3SaveState('idle'), 2000)
     } catch (e) {
       setSyncActionError(s3Failure(e))
       setS3SaveState('error')
@@ -500,7 +510,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
     if (!value) return
     navigator.clipboard.writeText(value).then(() => {
       setCopiedField(field)
-      setTimeout(() => setCopiedField(null), 2000)
+      if (copiedFieldTimer.current !== undefined) window.clearTimeout(copiedFieldTimer.current)
+      copiedFieldTimer.current = window.setTimeout(() => setCopiedField(null), 2000)
     }).catch(() => {})
   }, [])
 
@@ -578,7 +589,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
       const result = await shareApp()
       if (result === 'copied') {
         setShareMsg(t.settings.urlCopied)
-        setTimeout(() => setShareMsg(null), 2000)
+        if (shareMsgTimer.current !== undefined) window.clearTimeout(shareMsgTimer.current)
+        shareMsgTimer.current = window.setTimeout(() => setShareMsg(null), 2000)
       }
     } catch (e) {
       if ((e as Error).name !== 'AbortError') logClientError('share_app', e)
@@ -1281,6 +1293,31 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
             </div>
           </div>
 
+          <div className="settings-s3-feedback" aria-live="polite">
+            {s3TestState === 'ok' && <p className="settings-item-success"><CheckIcon />{t.settings.s3TestOkMsg}</p>}
+            {s3TestState === 'ok' && s3TestCollisions && s3TestCollisions.length > 0 && (
+              <div className="settings-backfill-failed">
+                <p className="settings-item-error">{t.settings.s3OverwriteConfirmDesc(s3TestCollisions.length)}</p>
+                <ul className="export-format-tree s3-overwrite-confirm-list">
+                  {s3TestCollisions.slice(0, 20).map(key => <li key={key} className="export-format-file">{key}</li>)}
+                  {s3TestCollisions.length > 20 && (
+                    <li className="export-format-file">{t.settings.s3OverwriteConfirmMore(s3TestCollisions.length - 20)}</li>
+                  )}
+                </ul>
+              </div>
+            )}
+            {s3TestState === 'error' && (
+              <p className="settings-item-error"><ErrorIcon />{t.settings.s3TestFailed}{s3TestError ? `: ${isS3Failure(s3TestError) ? t.settings.s3Issues[s3TestError] : s3TestError}` : ''}</p>
+            )}
+            {s3TestState === 'invalid' && <p className="settings-item-error"><ErrorIcon />{s3TestError}</p>}
+            {s3SaveState === 'saved' && (
+              <p className="settings-item-success">
+                <CheckIcon />{s3InitiallyEnabled ? t.settings.s3SaveSuccess : t.settings.s3SaveDisabledSuccess}
+              </p>
+            )}
+            {s3SaveState === 'error' && <p className="settings-item-error"><ErrorIcon />{t.settings.s3SaveError}</p>}
+          </div>
+
           <div className="settings-s3-setup-box">
             <div className="settings-s3-group-title">
               <span className="settings-s3-group-title-label">{t.settings.s3GroupSetup}</span>
@@ -1296,6 +1333,8 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
             </div>
             <motion.div
               className="settings-s3-setup"
+              inert={!s3SetupOpen}
+              aria-hidden={!s3SetupOpen}
               initial={false}
               animate={{ opacity: s3SetupOpen ? 1 : 0, height: s3SetupOpen ? 'auto' : 0 }}
               transition={{ duration: 0.18 }}
@@ -1378,31 +1417,6 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                 </details>
               )}
             </motion.div>
-          </div>
-
-          <div className="settings-s3-feedback" aria-live="polite">
-            {s3TestState === 'ok' && <p className="settings-item-success"><CheckIcon />{t.settings.s3TestOkMsg}</p>}
-            {s3TestState === 'ok' && s3TestCollisions && s3TestCollisions.length > 0 && (
-              <div className="settings-backfill-failed">
-                <p className="settings-item-error">{t.settings.s3OverwriteConfirmDesc(s3TestCollisions.length)}</p>
-                <ul className="export-format-tree s3-overwrite-confirm-list">
-                  {s3TestCollisions.slice(0, 20).map(key => <li key={key} className="export-format-file">{key}</li>)}
-                  {s3TestCollisions.length > 20 && (
-                    <li className="export-format-file">{t.settings.s3OverwriteConfirmMore(s3TestCollisions.length - 20)}</li>
-                  )}
-                </ul>
-              </div>
-            )}
-            {s3TestState === 'error' && (
-              <p className="settings-item-error"><ErrorIcon />{t.settings.s3TestFailed}{s3TestError ? `: ${isS3Failure(s3TestError) ? t.settings.s3Issues[s3TestError] : s3TestError}` : ''}</p>
-            )}
-            {s3TestState === 'invalid' && <p className="settings-item-error"><ErrorIcon />{s3TestError}</p>}
-            {s3SaveState === 'saved' && (
-              <p className="settings-item-success">
-                <CheckIcon />{s3InitiallyEnabled ? t.settings.s3SaveSuccess : t.settings.s3SaveDisabledSuccess}
-              </p>
-            )}
-            {s3SaveState === 'error' && <p className="settings-item-error"><ErrorIcon />{t.settings.s3SaveError}</p>}
           </div>
 
           {s3Enabled && s3BackfillProgress && !s3BackfillProgress.finishedAt && (
