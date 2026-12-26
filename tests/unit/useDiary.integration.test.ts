@@ -736,6 +736,7 @@ describe('useDiary HTTP and storage integration', () => {
 
   it.each(['same', 'updated', 'removed'] as const)('reconciles %s cached content and reports evictions', async kind => {
     const { result, onEvicted } = await start([meta(), meta('2026-05-02')])
+    await waitFor(async () => expect((await getAllCached()).map(cached => cached.date).sort()).toEqual([date, '2026-05-02']))
     read.mockResolvedValueOnce(json(entry()))
     await act(async () => { await result.current.getContent(date) })
     changes = [{

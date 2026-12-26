@@ -174,4 +174,32 @@ describe('SettingsModal S3 backup busy-gating', () => {
       expect((screen.getByRole('button', { name: 'Test connection' }) as HTMLButtonElement).disabled).toBe(false)
     })
   }, 15000)
+
+  it('places S3 feedback before the setup guide and keeps the collapsed guide inert', async () => {
+    renderSettings()
+    await screen.findByDisplayValue('my-bucket')
+
+    const actions = document.querySelector('.settings-s3-actions-block')
+    const feedback = document.querySelector('.settings-s3-feedback')
+    const setupBox = document.querySelector('.settings-s3-setup-box')
+    const setupContent = document.querySelector('.settings-s3-setup') as HTMLElement | null
+    expect(actions).not.toBeNull()
+    expect(feedback).not.toBeNull()
+    expect(setupBox).not.toBeNull()
+    expect(setupContent).not.toBeNull()
+
+    expect(actions!.compareDocumentPosition(feedback!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(feedback!.compareDocumentPosition(setupBox!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(setupContent!.hasAttribute('inert')).toBe(true)
+    expect(setupContent!.getAttribute('aria-hidden')).toBe('true')
+
+    const toggle = screen.getByRole('button', { name: 'Show guide' })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+
+    expect(screen.getByRole('button', { name: 'Hide guide' }).getAttribute('aria-expanded')).toBe('true')
+    expect(setupContent!.hasAttribute('inert')).toBe(false)
+    expect(setupContent!.getAttribute('aria-hidden')).toBe('false')
+    expect(setupContent!.textContent).toContain('Paste the Role ARN into the field above')
+  })
 })

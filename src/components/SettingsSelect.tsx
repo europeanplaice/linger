@@ -68,9 +68,24 @@ export function SettingsSelect({ value, onChange, options, 'aria-label': ariaLab
   useEffect(() => {
     if (open && focusedIndex >= 0) {
       const items = listRef.current?.querySelectorAll<HTMLLIElement>('[role="option"]')
-      items?.[focusedIndex]?.focus()
+      const target = items?.[focusedIndex]
+      target?.focus()
+      target?.scrollIntoView?.({ block: 'nearest' })
     }
   }, [open, focusedIndex])
+
+  function findTypeAheadMatch(char: string, startIndex: number): number {
+    const n = options.length
+    if (n === 0) return -1
+    const needle = char.toLocaleLowerCase()
+    for (let offset = 1; offset <= n; offset += 1) {
+      const candidate = (startIndex + offset) % n
+      if (options[candidate].label.toLocaleLowerCase().startsWith(needle)) {
+        return candidate
+      }
+    }
+    return -1
+  }
 
   function handleTriggerKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
@@ -84,12 +99,19 @@ export function SettingsSelect({ value, onChange, options, 'aria-label': ariaLab
   }
 
   function handleOptionKeyDown(e: React.KeyboardEvent, index: number) {
+    if (options.length === 0) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       setFocusedIndex(Math.min(index + 1, options.length - 1))
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       setFocusedIndex(Math.max(index - 1, 0))
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      setFocusedIndex(0)
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      setFocusedIndex(options.length - 1)
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       onChange(options[index].value)
@@ -100,6 +122,12 @@ export function SettingsSelect({ value, onChange, options, 'aria-label': ariaLab
       close()
     } else if (e.key === 'Tab') {
       close()
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const next = findTypeAheadMatch(e.key, index)
+      if (next >= 0) {
+        e.preventDefault()
+        setFocusedIndex(next)
+      }
     }
   }
 
