@@ -15,8 +15,8 @@
   --deployment-success: #2e6b39;
   --sidebar-w: 276px;
   --mobile-save-action-space: 0px;
-  --font-body: 'Inter Variable', 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', Meiryo, 'Noto Sans CJK JP', system-ui, -apple-system, sans-serif;
-  --font-display: 'Source Serif 4 Variable', 'Hiragino Mincho ProN', 'BIZ UDPMincho', 'Yu Mincho', 'Noto Serif CJK JP', Georgia, serif;
+  --font-body: 'Inter Variable', system-ui, -apple-system, sans-serif;
+  --font-display: 'Source Serif 4 Variable', Georgia, serif;
   --font-size-diary-control: 0.9375rem;
   --font-size-ui-lg: 1rem;
   --font-size-ui: 0.9375rem;
@@ -185,6 +185,14 @@
   --selected-bg: #2d2523;
   --save-glow: rgba(216,154,146,0.5);
   --save-success-flash: #d89a92;
+}
+
+html[lang="ja"] {
+  --font-display: 'Source Serif 4 Variable', 'Hiragino Mincho ProN', 'BIZ UDPMincho', 'Yu Mincho', 'Noto Serif CJK JP', Georgia, serif;
+}
+
+html[lang="ja"]:not([data-font="serif"]) {
+  --font-body: 'Inter Variable', 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', Meiryo, 'Noto Sans CJK JP', system-ui, -apple-system, sans-serif;
 }
 
 [data-font="serif"] {
