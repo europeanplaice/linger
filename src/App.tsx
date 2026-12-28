@@ -25,7 +25,7 @@ import { AppIcon } from './components/AppIcon'
 import { StartupEntryPreview } from './components/StartupEntryPreview'
 import { DatabaseNotice } from './components/DatabaseNotice'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, initialDiaryDate, dateFromHash } from './utils/date'
-import { I18nProvider, useI18n, type Language } from './i18n'
+import { I18nProvider, readStoredLanguage, useI18n, type Language } from './i18n'
 import { clearSeen } from './utils/serendipitySeen'
 
 const LOCAL_SESSION_ACTIVE_KEY = 'linger_local_session_active'
