@@ -6965,7 +6965,7 @@ dialog.history-dialog::backdrop {
     margin: 0;
     position: fixed;
     right: calc(1rem + env(safe-area-inset-right));
-    z-index: 95;
+    z-index: 110;
   }
 
   .editor-textarea {

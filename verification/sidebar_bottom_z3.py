@@ -137,30 +137,31 @@ if __name__ == "__main__":
         lambda v: (v["lvh"] - v["toolbar_bottom"] - v["keyboard_h"] - max2(0, v["safe_bottom"]) - v["account_mb"]) > v["visible_bottom"],
     )
 
-    # Z-index partial order: old .editor-nav-banner (110) overlaps open .sidebar (100).
+    # Z-index partial order: .editor-nav-banner (unsaved-nav confirmation triggered from
+    # the open mobile drawer) must sit ABOVE .sidebar (100) while FABs stay BELOW overlay (99).
     z_fab, z_nav, z_overlay, z_sidebar, z_update, z_exit, z_db = (
         Int("z_fab"), Int("z_nav"), Int("z_overlay"), Int("z_sidebar"),
         Int("z_update"), Int("z_exit"), Int("z_db"),
     )
-    old_z = Solver()
-    old_z.add(z_nav == 110, z_sidebar == 100, z_nav > z_sidebar)
-    if old_z.check() != sat:
-        print("FAIL: old nav banner z-index counterexample", file=sys.stderr)
+    bad_z = Solver()
+    bad_z.add(z_nav == 95, z_sidebar == 100, z_nav < z_sidebar)
+    if bad_z.check() != sat:
+        print("FAIL: nav-banner-under-sidebar counterexample", file=sys.stderr)
         sys.exit(1)
-    print("PASS: old editor-nav-banner (110) occludes sidebar (100) (sat)")
+    print("PASS: editor-nav-banner (95) below sidebar (100) blocks drawer date confirmation (sat)")
 
     new_z = Solver()
     new_z.add(
-        z_fab == 89, z_nav == 95, z_overlay == 99, z_sidebar == 100,
+        z_fab == 89, z_overlay == 99, z_sidebar == 100, z_nav == 110,
         z_update == 200, z_exit == 210, z_db == 10000,
     )
     new_z.add(
         Not(
             And(
-                z_fab < z_nav,
-                z_nav < z_overlay,
+                z_fab < z_overlay,
                 z_overlay < z_sidebar,
-                z_sidebar < z_update,
+                z_sidebar < z_nav,
+                z_nav < z_update,
                 z_update < z_exit,
                 z_exit < z_db,
             )

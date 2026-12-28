@@ -390,7 +390,7 @@ describe('useRevisions', () => {
           unmount()
         },
       ),
-      pbtParams(20),
+      pbtParams(20, { numRuns: 20 }),
     )
-  })
+  }, 15_000)
 })

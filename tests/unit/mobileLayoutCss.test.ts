@@ -132,11 +132,12 @@ describe('mobile layout and viewport CSS invariants', () => {
     const exitBanner = parseZIndex(rules, '.exit-guard-banner')
     const dbNotice = parseZIndex(rules, '.database-notice')
 
-    expect(todayFab).toBeLessThan(navBanner)
-    expect(timestamp).toBeLessThan(navBanner)
-    expect(navBanner).toBeLessThan(overlay)
+    expect(todayFab).toBeLessThan(overlay)
+    expect(timestamp).toBeLessThan(overlay)
     expect(overlay).toBeLessThan(sidebar)
-    expect(sidebar).toBeLessThan(updateBanner)
+    // Unsaved-navigation confirmation is triggered by tapping another date inside the open drawer.
+    expect(sidebar).toBeLessThan(navBanner)
+    expect(navBanner).toBeLessThan(updateBanner)
     expect(updateBanner).toBeLessThan(exitBanner)
     expect(exitBanner).toBeLessThan(dbNotice)
   })
