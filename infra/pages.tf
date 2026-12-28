@@ -23,7 +23,7 @@ resource "cloudflare_pages_project" "linger" {
       }
       durable_object_namespaces = {}
       fail_open                 = false
-      kv_namespaces = {}
+      kv_namespaces             = {}
       services = {
         S3_WORKFLOW_SERVICE = {
           service = "${var.s3_workflows_worker_prefix}-preview"
@@ -40,7 +40,7 @@ resource "cloudflare_pages_project" "linger" {
       }
       durable_object_namespaces = {}
       fail_open                 = false
-      kv_namespaces = {}
+      kv_namespaces             = {}
       services = {
         S3_WORKFLOW_SERVICE = {
           service = var.s3_workflows_worker_prefix
@@ -85,7 +85,7 @@ resource "cloudflare_pages_project" "linger_staging" {
       }
       durable_object_namespaces = {}
       fail_open                 = false
-      kv_namespaces = {}
+      kv_namespaces             = {}
       services = {
         S3_WORKFLOW_SERVICE = {
           service = "${var.s3_workflows_worker_prefix}-staging"
@@ -102,7 +102,7 @@ resource "cloudflare_pages_project" "linger_staging" {
       }
       durable_object_namespaces = {}
       fail_open                 = false
-      kv_namespaces = {}
+      kv_namespaces             = {}
       services = {
         S3_WORKFLOW_SERVICE = {
           service = "${var.s3_workflows_worker_prefix}-staging"
