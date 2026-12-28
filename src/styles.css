@@ -187,16 +187,26 @@
   --save-success-flash: #d89a92;
 }
 
-html[lang="ja"] {
+html[lang="ja"]:not([data-font="system"]) {
   --font-display: 'Source Serif 4 Variable', 'Hiragino Mincho ProN', 'BIZ UDPMincho', 'Yu Mincho', 'Noto Serif CJK JP', Georgia, serif;
 }
 
-html[lang="ja"]:not([data-font="serif"]) {
+html[lang="ja"]:not([data-font="serif"]):not([data-font="system"]) {
   --font-body: 'Inter Variable', 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', Meiryo, 'Noto Sans CJK JP', system-ui, -apple-system, sans-serif;
 }
 
 [data-font="serif"] {
   --font-body: var(--font-display);
+}
+
+[data-font="system"] {
+  --font-body: system-ui, -apple-system, sans-serif;
+  --font-display: system-ui, -apple-system, sans-serif;
+}
+
+html[lang="ja"][data-font="system"] {
+  --font-body: 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', Meiryo, 'Noto Sans CJK JP', system-ui, -apple-system, sans-serif;
+  --font-display: 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', Meiryo, 'Noto Sans CJK JP', system-ui, -apple-system, sans-serif;
 }
 
 .entry-typography {
@@ -1589,6 +1599,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   line-height: 1.25;
 }
 .search-snippet { color: var(--text-muted); font-size: 0.78rem; }
+.search-snippet.entry-typography { line-height: 1.5; }
 .search-snippet mark {
   background: var(--selected-bg);
   color: var(--text);
@@ -7487,6 +7498,9 @@ dialog.recollection-dialog::backdrop {
   -webkit-box-orient: vertical;
   line-clamp: 3;
   overflow: clip;
+}
+.recollection-card-snippet.entry-typography {
+  line-height: 1.6;
 }
 .recollection-card-empty {
   opacity: 0.7;

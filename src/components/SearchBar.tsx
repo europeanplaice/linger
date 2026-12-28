@@ -45,7 +45,7 @@ export interface SearchBarHandle {
 }
 
 export const SearchBar = memo(forwardRef<SearchBarHandle, Props>(function SearchBar({ onSearch, onSelect, onQueryChange, entriesLoading }, ref) {
-  const { t, locale } = useI18n()
+  const { t, locale, writing } = useI18n()
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<Result[]>([])
   const [searched, setSearched] = useState(false)
@@ -190,7 +190,7 @@ export const SearchBar = memo(forwardRef<SearchBarHandle, Props>(function Search
                     onSelect(r.date)
                   }}>
                     <span className="search-date">{diaryDateLabel(r.date, true, 'long', locale)}</span>
-                    <span className="search-snippet">…{highlightSnippet(r.snippet, query)}…</span>
+                    <span className="search-snippet entry-typography" lang={writing.language} dir="auto">…{highlightSnippet(r.snippet, query)}…</span>
                   </button>
                 </li>
               ))}

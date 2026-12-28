@@ -40,7 +40,7 @@ const cardItemVariants = {
 }
 
 export function RecollectionJourney({ dates, getContent, serendipityPrefetch, onSelect, getSimilar }: RecollectionJourneyProps) {
-  const { t, locale } = useI18n()
+  const { t, locale, language, writing } = useI18n()
   const today = todayYmd()
 
   const { onThisDay, periodic: matches, randomCandidates } = useMemo(
@@ -140,7 +140,7 @@ export function RecollectionJourney({ dates, getContent, serendipityPrefetch, on
           {diaryDateLabel(date, true, 'long', locale)}
           {weekday && <span className="recollection-card-weekday">{weekday}</span>}
         </span>
-        <span className="recollection-card-snippet">
+        <span className="recollection-card-snippet entry-typography" lang={preview?.hasText ? writing.language : language} dir="auto">
           {preview === undefined ? (
             <span className="recollection-card-skeleton" />
           ) : preview.hasText ? (

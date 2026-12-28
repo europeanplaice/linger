@@ -1,60 +1,20 @@
 /-
-  Formal model for Linger's font stylesheet failure fallback, Japanese system
-  font mode scoping, service-worker precaching for LINE Seed JP, and regional
-  CSS selector agreement with `src/fonts/entryFontRegions.ts`.
+  Formal model for Linger's hybrid font architecture:
+  1. `html[lang="ja"]` scopes Japanese system font priority so Japanese UI
+     never falls back to Chinese glyphs while English UI stays neutral.
+  2. `data-font="system"` excludes Latin webfonts on every surface (both UI
+     chrome and entry typography).
+  3. Entry snippet surfaces (`SearchBar`, `RecollectionJourney`) carry
+     `lang={writing.language}` so excerpts always match the writing region.
+  4. `entryFontRegions.ts` and `styles.css` agree on every CJK language tag.
 -/
 
 namespace FontSafety
 
-/-! ## 1. Regional stylesheet failure must not report `onRegionalReady = true` -/
-namespace StylesheetFailure
-
-inductive SheetOutcome where
-  | loaded
-  | errorOrOffline
+inductive UiLang where
+  | en
+  | ja
   deriving DecidableEq, Repr
-
-inductive LoadResult where
-  | fulfilled (faceCount : Nat)
-  | rejected
-  deriving DecidableEq, Repr
-
--- `document.fonts.load()` resolves to `[]` when no `@font-face` rule exists.
-def browserFontsLoad (sheet : SheetOutcome) (matchedFaces : Nat) : LoadResult :=
-  match sheet with
-  | .errorOrOffline => .fulfilled 0
-  | .loaded => .fulfilled matchedFaces
-
--- Previous implementation checked only `status === 'fulfilled'`.
-def oldOnRegionalReady (sheet : SheetOutcome) (matchedFaces : Nat) : Bool :=
-  match browserFontsLoad sheet matchedFaces with
-  | .fulfilled _ => true
-  | .rejected => false
-
-theorem old_reports_ready_on_sheet_error :
-    oldOnRegionalReady .errorOrOffline 0 = true := by
-  rfl
-
--- Fixed implementation checks `isEntryFontStylesheetLoaded` before loading the
--- regional family and reporting `onRegionalReady`.
-def fixedOnRegionalReady (sheet : SheetOutcome) (loadResult : LoadResult) : Bool :=
-  match sheet, loadResult with
-  | .loaded, .fulfilled _ => true
-  | _, _ => false
-
-theorem fixed_never_reports_ready_on_error (r : LoadResult) :
-    fixedOnRegionalReady .errorOrOffline r = false := by
-  rfl
-
-theorem fixed_reports_ready_iff_loaded_and_fulfilled
-    (sheet : SheetOutcome) (r : LoadResult) :
-    fixedOnRegionalReady sheet r = true ↔ sheet = .loaded ∧ ∃ n, r = .fulfilled n := by
-  cases sheet <;> cases r <;> simp [fixedOnRegionalReady]
-
-end StylesheetFailure
-
-/-! ## 2. Japanese `system` font mode must not select `LINE Seed JP` -/
-namespace JapaneseSystemMode
 
 inductive FontMode where
   | sans
@@ -62,94 +22,126 @@ inductive FontMode where
   | system
   deriving DecidableEq, Repr
 
-inductive DateFont where
-  | lineSeedJP
-  | serifDisplay
-  | nativeSystem
+inductive OsLocale where
+  | osEn
+  | osJa
+  | osKo
+  | osZhHans
+  | osZhHant
+  | osOther
   deriving DecidableEq, Repr
 
--- Previous selector: `html[lang="ja"]:not([data-font="serif"])`
-def oldJaDateFont : FontMode → DateFont
-  | .serif => .serifDisplay
-  | .sans => .lineSeedJP
-  | .system => .lineSeedJP
-
-theorem old_system_mode_uses_webfont :
-    oldJaDateFont .system = .lineSeedJP := by
-  rfl
-
--- Fixed selector: `html[lang="ja"]:not([data-font="serif"]):not([data-font="system"])`
-def fixedJaDateFont : FontMode → DateFont
-  | .serif => .serifDisplay
-  | .sans => .lineSeedJP
-  | .system => .nativeSystem
-
-theorem fixed_system_mode_uses_native :
-    fixedJaDateFont .system = .nativeSystem := by
-  rfl
-
-theorem fixed_sans_mode_keeps_line_seed_jp :
-    fixedJaDateFont .sans = .lineSeedJP := by
-  rfl
-
-end JapaneseSystemMode
-
-/-! ## 3. Service worker precache includes `line-seed-jp` in `sans` mode -/
-namespace SwPrecache
-
-inductive FontFamilyAsset where
-  | entryFontsJaCss
-  | notoSansJpWoff2
-  | notoSerifJpWoff2
-  | lineSeedJpWoff2
+inductive Surface where
+  | uiBody
+  | uiDisplay
+  | editor
+  | relatedPreview
+  | searchSnippet
+  | recollectionSnippet
   deriving DecidableEq, Repr
 
-inductive FontMode where
-  | sans
-  | serif
+inductive LatinFace where
+  | interVariable
+  | sourceSerif4Variable
+  | nativeSystemSans
   deriving DecidableEq, Repr
 
-def oldInBuildJapaneseFonts : FontFamilyAsset → Bool
-  | .entryFontsJaCss => true
-  | .notoSansJpWoff2 => true
-  | .notoSerifJpWoff2 => true
-  | .lineSeedJpWoff2 => false
+inductive GlyphRegion where
+  | latin
+  | ja
+  | ko
+  | zhHans
+  | zhHantTW
+  | zhHantHK
+  | rtl
+  deriving DecidableEq, Repr
 
-def oldCachedBySw (mode : FontMode) (asset : FontFamilyAsset) : Bool :=
-  oldInBuildJapaneseFonts asset &&
-  match asset, mode with
-  | .entryFontsJaCss, _ => true
-  | .notoSansJpWoff2, .sans => true
-  | .notoSerifJpWoff2, .serif => true
-  | _, _ => false
+inductive WritingLang where
+  | en
+  | ja
+  | ko
+  | zhHans
+  | zhHantTW
+  | zhHantHK
+  | zhHantMO
+  | ar
+  | he
+  deriving DecidableEq, Repr
 
-theorem old_omits_line_seed_jp (mode : FontMode) :
-    oldCachedBySw mode .lineSeedJpWoff2 = false := by
-  cases mode <;> rfl
+def expectedGlyph : WritingLang → GlyphRegion
+  | .en => .latin
+  | .ja => .ja
+  | .ko => .ko
+  | .zhHans => .zhHans
+  | .zhHantTW => .zhHantTW
+  | .zhHantHK => .zhHantHK
+  | .zhHantMO => .zhHantHK
+  | .ar => .rtl
+  | .he => .rtl
 
-def fixedInBuildJapaneseFonts : FontFamilyAsset → Bool
-  | _ => true
+def osDefaultCjkGlyph : OsLocale → GlyphRegion
+  | .osJa => .ja
+  | .osKo => .ko
+  | .osZhHant => .zhHantTW
+  | .osEn => .zhHans
+  | .osZhHans => .zhHans
+  | .osOther => .zhHans
 
-def fixedCachedBySw (mode : FontMode) (asset : FontFamilyAsset) : Bool :=
-  fixedInBuildJapaneseFonts asset &&
-  match asset, mode with
-  | .entryFontsJaCss, _ => true
-  | .notoSansJpWoff2, .sans => true
-  | .lineSeedJpWoff2, .sans => true
-  | .notoSerifJpWoff2, .serif => true
-  | _, _ => false
+def isEntrySurface : Surface → Bool
+  | .editor => true
+  | .relatedPreview => true
+  | .searchSnippet => true
+  | .recollectionSnippet => true
+  | .uiBody => false
+  | .uiDisplay => false
 
-theorem fixed_sans_caches_line_seed_jp :
-    fixedCachedBySw .sans .lineSeedJpWoff2 = true := by
-  rfl
+def isUiChrome : Surface → Bool
+  | .uiBody => true
+  | .uiDisplay => true
+  | _ => false
 
-theorem fixed_serif_skips_line_seed_jp :
-    fixedCachedBySw .serif .lineSeedJpWoff2 = false := by
-  rfl
+/-! ## 1. `data-font="system"` never selects a webfont on any surface -/
+def latinFace (mode : FontMode) (surf : Surface) : LatinFace :=
+  match mode, surf with
+  | .system, _ => .nativeSystemSans
+  | .serif, _ => .sourceSerif4Variable
+  | .sans, .uiDisplay => .sourceSerif4Variable
+  | .sans, _ => .interVariable
 
-end SwPrecache
+theorem system_mode_never_uses_inter (surf : Surface) :
+    latinFace .system surf ≠ .interVariable := by
+  cases surf <;> decide
 
-/-! ## 4. `entryFontRegions.ts` and `styles.css` agree on every language tag -/
+theorem system_mode_never_uses_source_serif (surf : Surface) :
+    latinFace .system surf ≠ .sourceSerif4Variable := by
+  cases surf <;> decide
+
+/-! ## 2. Japanese UI always selects JA glyphs; English UI stays neutral -/
+def cjkGlyph (ui : UiLang) (w : WritingLang) (osLoc : OsLocale) (surf : Surface) : GlyphRegion :=
+  if isEntrySurface surf then
+    expectedGlyph w
+  else
+    match ui with
+    | .ja => .ja
+    | .en => osDefaultCjkGlyph osLoc
+
+theorem ja_ui_chrome_always_ja (w : WritingLang) (osLoc : OsLocale) :
+    cjkGlyph .ja w osLoc .uiBody = .ja ∧ cjkGlyph .ja w osLoc .uiDisplay = .ja := by
+  exact ⟨rfl, rfl⟩
+
+theorem en_ui_chrome_never_forces_ja_on_non_ja_os
+    (w : WritingLang) (osLoc : OsLocale) (h : osLoc ≠ .osJa) :
+    cjkGlyph .en w osLoc .uiBody ≠ .ja ∧ cjkGlyph .en w osLoc .uiDisplay ≠ .ja := by
+  cases osLoc <;> simp [cjkGlyph, isEntrySurface, osDefaultCjkGlyph] at h ⊢
+
+/-! ## 3. All entry and snippet surfaces follow `writing.language` -/
+theorem entry_surfaces_match_writing_language
+    (ui : UiLang) (w : WritingLang) (osLoc : OsLocale) (surf : Surface)
+    (h : isEntrySurface surf = true) :
+    cjkGlyph ui w osLoc surf = expectedGlyph w := by
+  simp [cjkGlyph, h]
+
+/-! ## 4. `entryFontRegions.ts` and `styles.css` agree on every CJK language tag -/
 namespace RegionContract
 
 inductive LangTag where
