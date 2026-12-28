@@ -6012,12 +6012,6 @@ dialog.session-expired-dialog::backdrop {
   display: none;
 }
 
-@property --entry-date-mask-strength {
-  syntax: "<number>";
-  inherits: false;
-  initial-value: 0;
-}
-
 .restoring-editor-body,
 .editor-scroll-wrap {
   --entry-content-padding-start: 0.8rem;
@@ -6035,87 +6029,67 @@ dialog.session-expired-dialog::backdrop {
 }
 
 .editor-mask-stage {
-  --entry-date-mask-strength: 0;
   position: absolute;
   inset: 0;
   overflow: hidden;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .editor-mask-stage.is-swiping,
-  .editor-mask-stage.date-transition-mask {
-    --entry-date-mask-size: calc(clamp(1.25rem, 5%, 2.5rem) * var(--entry-date-mask-strength));
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent 0,
-      black var(--entry-date-mask-size),
-      black calc(100% - var(--entry-date-mask-size)),
-      transparent 100%
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent 0,
-      black var(--entry-date-mask-size),
-      black calc(100% - var(--entry-date-mask-size)),
-      transparent 100%
-    );
+  /* Use compositor-only opacity overlays instead of animating mask-image
+     gradient stops, which repaints the full editor surface every frame. */
+  .editor-mask-stage::before,
+  .editor-mask-stage::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: clamp(1.25rem, 5%, 2.5rem);
+    pointer-events: none;
+    z-index: 2;
+    opacity: 0;
   }
 
-  .editor-mask-stage.is-swiping {
+  .editor-mask-stage::before {
+    left: 0;
+    background: linear-gradient(to right, var(--editor-scroll-fade), transparent);
+  }
+
+  .editor-mask-stage::after {
+    right: 0;
+    background: linear-gradient(to left, var(--editor-scroll-fade), transparent);
+  }
+
+  .editor-mask-stage.is-swiping::before,
+  .editor-mask-stage.is-swiping::after {
     animation: entry-date-mask-in 80ms ease-out both;
   }
 
-  .editor-mask-stage.date-transition-mask-a {
+  .editor-mask-stage.date-transition-mask-a::before,
+  .editor-mask-stage.date-transition-mask-a::after {
     animation: entry-date-mask-both-a 180ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
   }
 
-  .editor-mask-stage.date-transition-mask-b {
+  .editor-mask-stage.date-transition-mask-b::before,
+  .editor-mask-stage.date-transition-mask-b::after {
     animation: entry-date-mask-both-b 180ms cubic-bezier(0.22, 0.72, 0.28, 1) both;
-  }
-
-  @supports (not (mask-image: linear-gradient(to right, black, transparent))) and (not (-webkit-mask-image: linear-gradient(to right, black, transparent))) {
-    .editor-mask-stage.is-swiping::before,
-    .editor-mask-stage.is-swiping::after,
-    .editor-mask-stage.date-transition-mask::before,
-    .editor-mask-stage.date-transition-mask::after {
-      content: '';
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      width: clamp(1.25rem, 5%, 2.5rem);
-      pointer-events: none;
-      z-index: 2;
-    }
-
-    .editor-mask-stage.is-swiping::before,
-    .editor-mask-stage.date-transition-mask::before {
-      left: 0;
-      background: linear-gradient(to right, var(--bg), transparent);
-    }
-
-    .editor-mask-stage.is-swiping::after,
-    .editor-mask-stage.date-transition-mask::after {
-      right: 0;
-      background: linear-gradient(to left, var(--bg), transparent);
-    }
   }
 }
 
 @keyframes entry-date-mask-in {
-  0% { --entry-date-mask-strength: 0; }
-  100% { --entry-date-mask-strength: 1; }
+  0% { opacity: 0; }
+  100% { opacity: 1; }
 }
 
 @keyframes entry-date-mask-both-a {
-  0% { --entry-date-mask-strength: 1; }
-  35% { --entry-date-mask-strength: 1; }
-  100% { --entry-date-mask-strength: 0; }
+  0% { opacity: 1; }
+  35% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 @keyframes entry-date-mask-both-b {
-  0% { --entry-date-mask-strength: 1; }
-  35% { --entry-date-mask-strength: 1; }
-  100% { --entry-date-mask-strength: 0; }
+  0% { opacity: 1; }
+  35% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 .editor-swipe-track {
