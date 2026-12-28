@@ -215,7 +215,7 @@ html[lang="ja"][data-font="system"] {
   --entry-sans: 'Inter Variable', var(--entry-native-sans);
   --entry-serif: 'Source Serif 4 Variable', var(--entry-native-serif);
   font-family: var(--entry-sans);
-  font-weight: 430;
+  font-weight: 400;
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
   line-height: 1.7;
@@ -226,7 +226,7 @@ html[lang="ja"][data-font="system"] {
 }
 
 [data-theme="dark"] .entry-typography {
-  font-weight: 450;
+  font-weight: 400;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
