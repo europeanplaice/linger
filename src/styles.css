@@ -15,8 +15,8 @@
   --deployment-success: #2e6b39;
   --sidebar-w: 276px;
   --mobile-save-action-space: 0px;
-  --font-body: 'Inter Variable', 'LINE Seed JP', system-ui, sans-serif;
-  --font-display: 'Source Serif 4 Variable', 'Noto Serif JP Variable', Georgia, serif;
+  --font-body: system-ui, -apple-system, 'Hiragino Sans', 'Yu Gothic', Meiryo, sans-serif;
+  --font-display: Georgia, 'Hiragino Mincho ProN', 'Yu Mincho', serif;
   --font-size-diary-control: 0.9375rem;
   --font-size-ui-lg: 1rem;
   --font-size-ui: 0.9375rem;
@@ -191,29 +191,13 @@
   --font-body: var(--font-display);
 }
 
-/* In Japanese sans mode, prioritize LINE Seed JP on date displays so digits
-   and kanji/kana share one typeface and matching weights (LINE Seed JP only
-   provides 400 and 700, whereas Inter provides intermediate weights like 500). */
-html[lang="ja"]:not([data-font="serif"]):not([data-font="system"]) :is(
-  .editor-header h2,
-  .mypicker-trigger,
-  .cal-day,
-  .search-date,
-  .recollection-card-date,
-  .related-preview-date
-) {
-  font-family: 'LINE Seed JP', 'Inter Variable', system-ui, sans-serif;
-}
-
 .entry-typography {
-  --entry-region-sans: 'Noto Sans JP Variable';
-  --entry-region-serif: 'Noto Serif JP Variable';
   --entry-native-sans: system-ui, sans-serif;
   --entry-native-serif: Georgia, serif;
-  --entry-sans: 'Inter Variable', var(--entry-region-sans), var(--entry-native-sans);
-  --entry-serif: 'Source Serif 4 Variable', var(--entry-region-serif), var(--entry-native-serif);
+  --entry-sans: var(--entry-native-sans);
+  --entry-serif: var(--entry-native-serif);
   font-family: var(--entry-sans);
-  font-weight: 430;
+  font-weight: 400;
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
   line-height: 1.7;
@@ -224,7 +208,7 @@ html[lang="ja"]:not([data-font="serif"]):not([data-font="system"]) :is(
 }
 
 [data-theme="dark"] .entry-typography {
-  font-weight: 450;
+  font-weight: 400;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -236,30 +220,22 @@ html[lang="ja"]:not([data-font="serif"]):not([data-font="system"]) :is(
 }
 
 .entry-typography:lang(ko) {
-  --entry-region-sans: 'Noto Sans KR Variable';
-  --entry-region-serif: 'Noto Serif KR Variable';
   --entry-native-sans: 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
   --entry-native-serif: 'AppleMyungjo', Batang, serif;
   line-height: 1.9;
 }
 
 .entry-typography:lang(zh-Hans) {
-  --entry-region-sans: 'Noto Sans SC Variable';
-  --entry-region-serif: 'Noto Serif SC Variable';
   --entry-native-sans: 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
   --entry-native-serif: 'Songti SC', SimSun, serif;
 }
 
 .entry-typography:lang(zh-Hant) {
-  --entry-region-sans: 'Noto Sans TC Variable';
-  --entry-region-serif: 'Noto Serif TC Variable';
   --entry-native-sans: 'PingFang TC', 'Microsoft JhengHei', system-ui, sans-serif;
   --entry-native-serif: 'Songti TC', PMingLiU, serif;
 }
 
 .entry-typography:is(:lang(zh-Hant-HK), :lang(zh-Hant-MO)) {
-  --entry-region-sans: 'Noto Sans HK Variable';
-  --entry-region-serif: 'Noto Serif HK Variable';
   --entry-native-sans: 'PingFang HK', 'Microsoft JhengHei', system-ui, sans-serif;
   --entry-native-serif: 'Songti TC', PMingLiU, serif;
 }
@@ -280,12 +256,6 @@ html[lang="ja"]:not([data-font="serif"]):not([data-font="system"]) :is(
 [data-font="system"] .entry-typography:not([data-entry-font]),
 .entry-typography[data-entry-font="system"] {
   font-family: var(--entry-native-sans);
-}
-
-/* Keep the whole entry in one regional face while subsets are missing. */
-.entry-typography[data-native-font] {
-  --entry-region-sans: var(--entry-native-sans);
-  --entry-region-serif: var(--entry-native-serif);
 }
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }

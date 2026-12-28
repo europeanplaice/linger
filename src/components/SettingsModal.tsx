@@ -23,7 +23,6 @@ import type { AccentColor } from '../hooks/useAccentColor'
 import { FONT_SIZE_VALUES, type FontSize } from '../hooks/useFontSize'
 import type { FontMode } from '../hooks/useFont'
 import { getWritingSample, isWritingLanguagePreference, WRITING_LANGUAGES, type WritingLanguagePreference } from '../hooks/useWritingLanguage'
-import { prepareWritingFontStylesheets } from '../fonts/entryFontRegions'
 import type { ImportResult } from '../hooks/useDiary'
 import type { DiaryExportResult } from '../types'
 import type { HolidayCountry } from '../utils/holidays'
@@ -135,7 +134,6 @@ interface SettingsModalProps {
 export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, onLanguageChange, onWritingLanguageChange, themeMode, onThemeModeChange, accentColor, onAccentChange, fontMode, onFontChange, fontSize, onFontSizeChange, holidayCountry, onHolidayCountryChange, dates, exportScopeKey = '', onExport, onImport, onClose, onSignOut, passkeyControls, folderRecoveryDisabled = false, beforeDiaryFolderSelect, onDiaryFolderSelected, email, googleSub, googleClientId, milestones = [], onMilestoneAdd, onMilestoneUpdate, onMilestoneRemove, onMilestoneToggleBadge, s3BackfillProgress, s3LastSyncError, s3LastSyncErrorAt, s3BackfillActive, s3SettingsRevision = 0, onS3StartBackfill, beforeS3Restore, onEntryRestored, demoMode = false, onStartSignUp, localMode = false, localFolderName, onChangeLocalFolder, onForgetLocalFolder, initialCategory = 'writing', initialSubview = null, scrollToS3Integrity = false }: SettingsModalProps) {
   const { t, locale, language, setLanguage, writing } = useI18n()
   const writingLanguageId = useId()
-  const fontSwitchGenRef = useRef(0)
   const writingSample = getWritingSample(writing.language)
   const fontOptions = [
     { mode: 'sans', label: t.settings.fontSans },
@@ -831,18 +829,6 @@ export function SettingsModal({ autoSave, onAutoSaveToggle, preferencesFailed, o
                       className={`settings-font-option${fontMode === mode ? ' active' : ''}`}
                       onClick={() => {
                         if (fontMode === mode) return
-                        const gen = ++fontSwitchGenRef.current
-                        const pending = fontMode === 'system'
-                          ? prepareWritingFontStylesheets(writing.language, { ignoreSystemMode: true })
-                          : undefined
-                        if (pending) {
-                          void pending.then(() => {
-                            if (gen !== fontSwitchGenRef.current) return
-                            onFontChange(mode)
-                            flashApplied('font')
-                          })
-                          return
-                        }
                         onFontChange(mode)
                         flashApplied('font')
                       }}

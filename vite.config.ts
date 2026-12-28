@@ -140,33 +140,6 @@ const devHttps = process.env.LINGER_DEV_HTTPS === '1'
 
 export default defineConfig({
   base: '/',
-  css: {
-    postcss: {
-      plugins: [
-        {
-          postcssPlugin: 'font-display-block',
-          AtRule: {
-            'font-face'(atRule) {
-              // Keep unicode-range-split CJK entry fonts on `swap`: during IME
-              // composition, newly converted characters fetch uncached slices
-              // on demand, and `block` puts the active line (or textarea) into
-              // FOIT until the slice arrives.
-              let isCjkEntryFont = false
-              atRule.walkDecls('font-family', decl => {
-                if (/['"]?Noto (?:Sans|Serif) /.test(decl.value)) {
-                  isCjkEntryFont = true
-                }
-              })
-              if (isCjkEntryFont) return
-              atRule.walkDecls('font-display', decl => {
-                if (decl.value === 'swap') decl.value = 'block'
-              })
-            },
-          },
-        },
-      ],
-    },
-  },
   define: {
     __DEPLOY_VERSION__: JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'),
     __DEPLOY_BRANCH__: JSON.stringify(process.env.DEPLOY_BRANCH ?? 'local'),
