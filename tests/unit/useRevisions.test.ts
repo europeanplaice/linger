@@ -1,7 +1,9 @@
 import { renderHook, act, waitFor } from '@testing-library/react'
+import * as fc from 'fast-check'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { DiaryEntry, DriveRevisionMeta } from '../../src/types'
 import { TokenExpiredError } from '../../src/api/driveEntries'
+import { pbtParams } from './_helpers/pbt'
 
 const { mockListRevisions, mockGetRevisionContent } = vi.hoisted(() => ({
   mockListRevisions: vi.fn<(fileId: string) => Promise<DriveRevisionMeta[]>>(),
@@ -14,9 +16,9 @@ vi.mock('../../src/api/driveRevisions', () => ({
   TokenExpiredError,
 }))
 
-// Stub out the dynamic 'diff' import used in buildDiffHtml
+// Stub out the dynamic 'diff' import used in buildDiffSegments
 vi.mock('diff', () => ({
-  diffWords: () => [{ value: 'content', added: false, removed: false }],
+  diffWords: (_prev: string, current: string) => [{ value: current, added: false, removed: false }],
 }))
 
 import { useRevisions } from '../../src/hooks/useRevisions'
@@ -297,5 +299,98 @@ describe('useRevisions', () => {
     rerender({ showUnsavedInAutoSave: true })
     await waitFor(() => expect(result.current.selectedId).toBe('__unsaved__'))
     expect(result.current.showUnsavedEntry).toBe(true)
+  })
+
+  it('does not let a stale failed previous-revision load wipe the active diff', async () => {
+    mockListRevisions.mockResolvedValueOnce([
+      makeRevision('rev-3'),
+      makeRevision('rev-2'),
+      makeRevision('rev-1'),
+    ])
+    let rejectStalePrev!: (reason?: unknown) => void
+    const stalePrevPromise = new Promise<DiaryEntry>((_, reject) => {
+      rejectStalePrev = reject
+    })
+    let firstRev2HighCall = true
+    mockGetRevisionContent.mockImplementation((_, id, options) => {
+      if (options?.priority === 'low') return new Promise<DiaryEntry>(() => {})
+      if (id === 'rev-2' && firstRev2HighCall) {
+        firstRev2HighCall = false
+        return stalePrevPromise
+      }
+      return Promise.resolve(makeEntry(id))
+    })
+
+    const { result } = renderHook(() => useRevisions(BASE_PARAMS))
+    await waitFor(() => expect(result.current.selectedId).toBe('rev-3'))
+    await waitFor(() => expect(result.current.previewContent).toBe('content-rev-3'))
+
+    act(() => result.current.selectRevision('rev-2'))
+    await waitFor(() => expect(result.current.diffSegments).toEqual([{ value: 'content-rev-2', kind: 'plain' }]))
+
+    // Stale prevPromise for rev-3 fails after rev-2's diff is already rendered.
+    await act(async () => {
+      rejectStalePrev(new Error('late prev failure'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(result.current.selectedId).toBe('rev-2')
+    expect(result.current.previewContent).toBe('content-rev-2')
+    expect(result.current.diffSegments).toEqual([{ value: 'content-rev-2', kind: 'plain' }])
+  })
+
+  it('preserves active preview and diff across arbitrary out-of-order revision switches', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.constantFrom('rev-3', 'rev-2', 'rev-1'), { minLength: 2, maxLength: 6 }),
+        fc.array(fc.boolean(), { minLength: 1, maxLength: 6 }),
+        async (switches, prevShouldFail) => {
+          mockListRevisions.mockReset()
+          mockGetRevisionContent.mockReset()
+          mockListRevisions.mockResolvedValueOnce([
+            makeRevision('rev-3'),
+            makeRevision('rev-2'),
+            makeRevision('rev-1'),
+          ])
+
+          const pending: Array<() => void> = []
+          let callIdx = 0
+          mockGetRevisionContent.mockImplementation((_, id, options) => {
+            if (options?.priority === 'low') return new Promise<DiaryEntry>(() => {})
+            const shouldFail = prevShouldFail[callIdx++ % prevShouldFail.length] && id !== switches[switches.length - 1]
+            return new Promise<DiaryEntry>((resolve, reject) => {
+              pending.push(() => {
+                if (shouldFail) reject(new Error('transient'))
+                else resolve(makeEntry(id))
+              })
+            })
+          })
+
+          const { result, unmount } = renderHook(() => useRevisions(BASE_PARAMS))
+          await waitFor(() => expect(result.current.listLoading).toBe(false))
+
+          for (const target of switches) {
+            act(() => result.current.selectRevision(target))
+          }
+
+          const finalTarget = switches[switches.length - 1]
+          await act(async () => {
+            // Drain requests in reverse (worst-case out-of-order) order.
+            while (pending.length > 0) {
+              const settle = pending.pop()!
+              settle()
+              await Promise.resolve()
+            }
+          })
+
+          await waitFor(() => expect(result.current.previewLoading).toBe(false))
+          expect(result.current.selectedId).toBe(finalTarget)
+          expect(result.current.previewContent).toBe(`content-${finalTarget}`)
+          unmount()
+        },
+      ),
+      pbtParams(20),
+    )
   })
 })

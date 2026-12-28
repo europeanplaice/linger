@@ -13,7 +13,7 @@ Models src/styles.css:
   - .btn-account: min-height: 44px; margin-bottom: 8px (0.5rem);
 """
 import sys
-from z3 import And, If, Int, Solver, sat, unsat
+from z3 import And, If, Int, Not, Solver, sat, unsat
 
 
 def max2(a, b):
@@ -106,3 +106,68 @@ if __name__ == "__main__":
         lambda v: And(v["keyboard_h"] > 0, v["footer_h"] <= 140),
         lambda v: (v["vv_h"] - max2(0, v["safe_bottom"]) - v["account_mb"] - v["account_h"]) < 0,
     )
+
+    # Fullscreen dialogs pinned to visualViewport keep their bottom footer visible.
+    assert_result(
+        "unpinned fullscreen dialog hides bottom footer when visualViewport pans",
+        sat,
+        lambda v: And(v["keyboard_h"] == 260, v["toolbar_bottom"] == 56, v["safe_bottom"] == 0),
+        lambda v: v["dvh"] > v["visible_bottom"],
+    )
+    assert_result(
+        "vv-pinned fullscreen dialog keeps bottom footer within visible viewport",
+        unsat,
+        lambda v: v["keyboard_h"] > 0,
+        lambda v: (v["vv_h"] - max2(0, v["safe_bottom"])) > v["visible_bottom"],
+    )
+
+    # Document the useKeyboardInset.ts boundary: data-vv-pinned is only active when offsetTop > 0.
+    # Under resizes-content, dvh already excludes keyboard_h; under unpinned resizes-visual with
+    # offsetTop == 0, a 100dvh container would extend behind the keyboard.
+    assert_result(
+        "unpinned offsetTop==0 resizes-visual witness exposes keyboard overlap",
+        sat,
+        lambda v: And(v["keyboard_h"] == 280, v["toolbar_bottom"] == 56, v["safe_bottom"] == 0),
+        lambda v: v["dvh"] > (v["lvh"] - v["toolbar_bottom"] - v["keyboard_h"]),
+    )
+    assert_result(
+        "resizes-content keeps 100dvh bottom button within visible viewport when offsetTop==0",
+        unsat,
+        lambda v: v["keyboard_h"] >= 0,
+        lambda v: (v["lvh"] - v["toolbar_bottom"] - v["keyboard_h"] - max2(0, v["safe_bottom"]) - v["account_mb"]) > v["visible_bottom"],
+    )
+
+    # Z-index partial order: old .editor-nav-banner (110) overlaps open .sidebar (100).
+    z_fab, z_nav, z_overlay, z_sidebar, z_update, z_exit, z_db = (
+        Int("z_fab"), Int("z_nav"), Int("z_overlay"), Int("z_sidebar"),
+        Int("z_update"), Int("z_exit"), Int("z_db"),
+    )
+    old_z = Solver()
+    old_z.add(z_nav == 110, z_sidebar == 100, z_nav > z_sidebar)
+    if old_z.check() != sat:
+        print("FAIL: old nav banner z-index counterexample", file=sys.stderr)
+        sys.exit(1)
+    print("PASS: old editor-nav-banner (110) occludes sidebar (100) (sat)")
+
+    new_z = Solver()
+    new_z.add(
+        z_fab == 89, z_nav == 95, z_overlay == 99, z_sidebar == 100,
+        z_update == 200, z_exit == 210, z_db == 10000,
+    )
+    new_z.add(
+        Not(
+            And(
+                z_fab < z_nav,
+                z_nav < z_overlay,
+                z_overlay < z_sidebar,
+                z_sidebar < z_update,
+                z_update < z_exit,
+                z_exit < z_db,
+            )
+        )
+    )
+    if new_z.check() != unsat:
+        print("FAIL: hardened z-index partial order violated", file=sys.stderr)
+        sys.exit(1)
+    print("PASS: hardened z-index partial order (unsat)")
+
