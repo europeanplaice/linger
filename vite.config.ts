@@ -140,6 +140,22 @@ const devHttps = process.env.LINGER_DEV_HTTPS === '1'
 
 export default defineConfig({
   base: '/',
+  css: {
+    postcss: {
+      plugins: [
+        {
+          postcssPlugin: 'font-display-block',
+          AtRule: {
+            'font-face'(atRule) {
+              atRule.walkDecls('font-display', decl => {
+                if (decl.value === 'swap') decl.value = 'block'
+              })
+            },
+          },
+        },
+      ],
+    },
+  },
   define: {
     __DEPLOY_VERSION__: JSON.stringify(process.env.DEPLOY_VERSION ?? 'dev'),
     __DEPLOY_BRANCH__: JSON.stringify(process.env.DEPLOY_BRANCH ?? 'local'),

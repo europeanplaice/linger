@@ -73,12 +73,12 @@ describe('localized landing build', () => {
   })
 })
 
-describe('system fonts', () => {
-  test('does not emit custom font assets or entry font stylesheets', () => {
+describe('entry fonts policy', () => {
+  test('does not emit CJK entry font stylesheets or subset webfonts', () => {
     const fontsDir = resolve(ASSETS, 'fonts')
     if (!existsSync(fontsDir)) return
-    const fontAssets = readdirSync(fontsDir).filter((file) => /\.woff2?$|^entry-fonts-.+\.css$/.test(file))
-    expect(fontAssets).toEqual([])
+    const cjkFontAssets = readdirSync(fontsDir).filter((file) => /^entry-fonts-.+\.css$|^(?:noto-(?:sans|serif)|line-seed)-.+\.woff2?$/.test(file))
+    expect(cjkFontAssets).toEqual([])
   })
 })
 

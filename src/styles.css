@@ -15,8 +15,8 @@
   --deployment-success: #2e6b39;
   --sidebar-w: 276px;
   --mobile-save-action-space: 0px;
-  --font-body: system-ui, -apple-system, 'Hiragino Sans', 'Yu Gothic', Meiryo, sans-serif;
-  --font-display: Georgia, 'Hiragino Mincho ProN', 'Yu Mincho', serif;
+  --font-body: 'Inter Variable', system-ui, -apple-system, 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', Meiryo, sans-serif;
+  --font-display: 'Source Serif 4 Variable', 'Hiragino Mincho ProN', 'BIZ UDPMincho', 'Yu Mincho', Georgia, serif;
   --font-size-diary-control: 0.9375rem;
   --font-size-ui-lg: 1rem;
   --font-size-ui: 0.9375rem;
@@ -194,10 +194,10 @@
 .entry-typography {
   --entry-native-sans: system-ui, sans-serif;
   --entry-native-serif: Georgia, serif;
-  --entry-sans: var(--entry-native-sans);
-  --entry-serif: var(--entry-native-serif);
+  --entry-sans: 'Inter Variable', var(--entry-native-sans);
+  --entry-serif: 'Source Serif 4 Variable', var(--entry-native-serif);
   font-family: var(--entry-sans);
-  font-weight: 400;
+  font-weight: 430;
   -webkit-font-smoothing: auto;
   -moz-osx-font-smoothing: auto;
   line-height: 1.7;
@@ -208,14 +208,14 @@
 }
 
 [data-theme="dark"] .entry-typography {
-  font-weight: 400;
+  font-weight: 450;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
 .entry-typography:lang(ja) {
-  --entry-native-sans: 'Hiragino Sans', 'Yu Gothic', Meiryo, system-ui, sans-serif;
-  --entry-native-serif: 'Hiragino Mincho ProN', 'Yu Mincho', serif;
+  --entry-native-sans: 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', Meiryo, system-ui, sans-serif;
+  --entry-native-serif: 'Hiragino Mincho ProN', 'BIZ UDPMincho', 'Yu Mincho', Georgia, serif;
   line-height: 2;
 }
 
