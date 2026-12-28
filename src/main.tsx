@@ -6,28 +6,12 @@ import './styles.css'
 import App from './App.tsx'
 import { ErrorBoundary } from './components/ErrorBoundary.tsx'
 import { registerServiceWorker } from './registerServiceWorker.ts'
-import { preloadLanguage, readStoredLanguage } from './i18n.tsx'
+import { preloadLanguage } from './i18n.tsx'
 import { landingLanguageForPath } from './landingPaths'
-import { readStoredFont } from './hooks/useFont'
-import { resolveWritingLanguage } from './hooks/useWritingLanguage'
-import { getActiveEntryFontStylesheets } from './fonts/entryFontRegions'
-import { FONT_STYLESHEET_WAIT_MS, ensureEntryFontStylesheets } from './fonts/entryFontStylesheets'
 
 registerServiceWorker()
 
 const landingLanguage = landingLanguageForPath(window.location.pathname)
-
-function preloadInitialEntryFonts(): Promise<void> {
-  let hadSession = false
-  try { hadSession = localStorage.getItem('linger_had_session') === 'true' } catch { /* ignore */ }
-  const uiLanguage = hadSession ? readStoredLanguage() : landingLanguage
-  const stylesheets = getActiveEntryFontStylesheets(
-    uiLanguage,
-    resolveWritingLanguage(),
-    hadSession && readStoredFont() !== 'system',
-  )
-  return ensureEntryFontStylesheets(stylesheets, FONT_STYLESHEET_WAIT_MS)
-}
 
 function mountApp() {
   createRoot(document.getElementById('root')!).render(
@@ -39,4 +23,4 @@ function mountApp() {
   )
 }
 
-void Promise.allSettled([preloadLanguage(), preloadLanguage(landingLanguage), preloadInitialEntryFonts()]).then(mountApp)
+void Promise.allSettled([preloadLanguage(), preloadLanguage(landingLanguage)]).then(mountApp)

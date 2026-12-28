@@ -19,7 +19,6 @@ import { highlightText } from '../utils/highlight'
 import { HistoryModal, MilestoneFormModal, loadRecollectionJourney } from './lazy'
 import { StartupEntryPreview } from './StartupEntryPreview'
 import { shareEntry } from '../utils/share'
-import { preloadEntryFonts } from '../fonts/preloadEntryFonts'
 import { useI18n } from '../i18n'
 import { preserveConflict } from '../lib/conflictBackup'
 import { useConflictBackup } from '../hooks/useConflictBackup'
@@ -302,7 +301,6 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
   const [savedBaseContent, setSavedBaseContent] = useState<string | null>('')
   const savedText = savedBaseContent ?? ''
   const [baseVersion, setBaseVersion] = useState<string | null>(null)
-  const [useNativeFont, setUseNativeFont] = useState(false)
   const [loading, setLoading] = useState(true)
   const [syncedDate, setSyncedDate] = useState(date)
   const [skeletonDelayReady, setSkeletonDelayReady] = useState(true)
@@ -779,7 +777,6 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
     // effect on mount, so the second, real invocation saw it already "loaded" and
     // returned immediately, permanently stranding the editor on its skeleton.)
     let cancelled = false
-    setUseNativeFont(false)
     const fromStartupPreview = startupCachedContentRef.current !== undefined
     if (expiredEntryLoadRef.current?.date !== date) expiredEntryLoadRef.current = null
     const forceNetworkFromLock = forceNetworkOnReloadRef.current
@@ -809,7 +806,6 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
     if (resumeBgSave) {
       draftMayExistRef.current = true
       saveDraftOverwrittenRef.current = Boolean(pendingBgSave.draftOverwritten)
-      void preloadEntryFonts(pendingBgSave.latestText, writingLanguageRef.current)
       setText(pendingBgSave.latestText)
       setSavedTextValue(pendingBgSave.savedText)
       setBaseVersionValue(pendingBgSave.baseVersion)
@@ -966,18 +962,6 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
         setLoadFailed(true)
         setEntryTooLarge(loadError instanceof ResponseTooLargeError)
         setStatus(t.entry.failedToLoad)
-      }
-      if (fromStartupPreview) {
-        // The read-only startup preview is already showing this text, so the
-        // fonts are in flight; don't hold the preview (and startup) any longer.
-        void preloadEntryFonts(textRef.current, writingLanguageRef.current)
-      } else {
-        await preloadEntryFonts(textRef.current, writingLanguageRef.current, undefined,
-          localMode ? ready => {
-            if (!cancelled) setUseNativeFont(!ready)
-          } : undefined,
-        )
-        if (cancelled) return
       }
       finishLoading()
     })()
@@ -3971,7 +3955,6 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
                 key="textarea"
                 ref={textareaRef}
                 className="editor-textarea entry-typography"
-                data-native-font={useNativeFont || undefined}
                 aria-label={t.entry.editorLabel(date)}
                 lang={writing.language}
                 dir="auto"

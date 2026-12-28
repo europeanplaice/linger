@@ -136,12 +136,13 @@ test.describe('SettingsModal — section navigation and preview', () => {
     const preview = page.getByRole('figure', { name: 'Writing preview' }).locator('p')
     await expect(picker).toHaveValue('auto')
     await expect(preview).toHaveAttribute('lang', 'zh-Hant-HK')
-    await expect.poll(() => fontRequests.some(url => url.includes('noto-serif-hk'))).toBe(true)
+    await expect(preview).toHaveCSS('font-family', /Source Serif 4.*Songti TC/)
+    expect(fontRequests.filter(url => /noto-|line-seed-/.test(url))).toEqual([])
     expect(fontRequests.every(url => new URL(url).origin === new URL(baseUrl).origin)).toBe(true)
 
     await picker.selectOption('zh-Hant-TW')
-    await expect(preview).toHaveCSS('font-family', /Noto Serif TC/)
-    await expect.poll(() => fontRequests.some(url => url.includes('noto-serif-tc'))).toBe(true)
+    await expect(preview).toHaveCSS('font-family', /Source Serif 4.*Songti TC/)
+    expect(fontRequests.filter(url => /noto-|line-seed-/.test(url))).toEqual([])
 
     await picker.selectOption('ar')
     await expect(preview).toHaveCSS('direction', 'rtl')

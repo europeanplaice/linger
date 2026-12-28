@@ -26,10 +26,6 @@ import { StartupEntryPreview } from './components/StartupEntryPreview'
 import { DatabaseNotice } from './components/DatabaseNotice'
 import { todayYmd, weekdayLabel, diaryDateLabel, diaryDateParts, initialDiaryDate, dateFromHash } from './utils/date'
 import { I18nProvider, readStoredLanguage, useI18n, type Language } from './i18n'
-import { resolveWritingLanguage } from './hooks/useWritingLanguage'
-import { EntryFontStyles } from './fonts/EntryFontStyles'
-import { getActiveEntryFontStylesheets, prepareUiFontStylesheets, prepareWritingFontStylesheets } from './fonts/entryFontRegions'
-import { areEntryFontStylesheetsLoaded, ensureEntryFontStylesheets, FONT_STYLESHEET_WAIT_MS } from './fonts/entryFontStylesheets'
 import { clearSeen } from './utils/serendipitySeen'
 
 const LOCAL_SESSION_ACTIVE_KEY = 'linger_local_session_active'
@@ -184,7 +180,6 @@ interface AppContentProps {
   localFolderBusy: boolean
   localFolderError: LocalFolderErrorCode | null
   showLanding: boolean
-  waitingForAuthFonts: boolean
   passkeyInitialView: 'welcome' | 'setup'
   landingLanguage: Language
   onEnterDemo: () => void
@@ -212,7 +207,6 @@ function AppContent({
   localFolderBusy,
   localFolderError,
   showLanding,
-  waitingForAuthFonts,
   passkeyInitialView,
   landingLanguage,
   onEnterDemo,
@@ -312,7 +306,7 @@ function AppContent({
         rememberDevicePrompt={authResolved && rememberDeviceRetry && vaultStatus === 'unlocked' && <RememberDevicePrompt retryDays={rememberDeviceRetry} onClose={dismissRememberDevice} />}
         googleConnection={googleConnection}
         onRetryConnection={() => { void retryGoogleConnection() }}
-        signingIn={signingIn || waitingForAuthFonts}
+        signingIn={signingIn}
         email={email}
         passkeyGate={passkeyGate}
         onLockVault={vaultStatus === 'unlocked' ? lockVault : undefined}
@@ -345,7 +339,6 @@ function AppContent({
 
   return (
     <>
-      <EntryFontStyles localFont={activeLocalHandle ? font.mode : undefined} enabled={!showLanding && font.mode !== 'system'} />
       <DatabaseNotice />
       {content}
     </>
@@ -564,30 +557,10 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
   }, [])
 
   const authResolved = status === 'signedOut'
-  const rawShowLanding = !inDemo && !inLocalMode && ((status === 'initializing' && !hadSession) || (authResolved && !tokenExpired))
-  const [settledAuthFontKey, setSettledAuthFontKey] = useState('')
-  const authFontStylesheets = !rawShowLanding && (inDemo || inLocalMode || status !== 'initializing')
-    ? getActiveEntryFontStylesheets(inDemo ? landingLanguage : readStoredLanguage(), resolveWritingLanguage(), font.mode !== 'system')
-    : []
-  const authFontKey = authFontStylesheets.join('\n')
-  const waitingForAuthFonts = !inDemo && !inLocalMode && !hadSession && authFontKey !== '' && authFontKey !== settledAuthFontKey && !areEntryFontStylesheetsLoaded(authFontStylesheets)
-  const showLanding = !inDemo && !inLocalMode && (rawShowLanding || waitingForAuthFonts)
-
-  useEffect(() => {
-    if (!waitingForAuthFonts || !authFontKey) return
-    let cancelled = false
-    void ensureEntryFontStylesheets(authFontKey.split('\n'), FONT_STYLESHEET_WAIT_MS).then(() => {
-      if (!cancelled) setSettledAuthFontKey(authFontKey)
-    })
-    return () => { cancelled = true }
-  }, [waitingForAuthFonts, authFontKey])
+  const showLanding = !inDemo && !inLocalMode && ((status === 'initializing' && !hadSession) || (authResolved && !tokenExpired))
 
   return (
-    <I18nProvider
-      landingLanguage={showLanding ? landingLanguage : undefined}
-      prepareUiFonts={prepareUiFontStylesheets}
-      prepareWritingFonts={prepareWritingFontStylesheets}
-    >
+    <I18nProvider landingLanguage={showLanding ? landingLanguage : undefined}>
       <AppContent
         auth={auth}
         theme={theme}
@@ -604,7 +577,6 @@ export default function App({ landingLanguage }: { landingLanguage: Language }) 
         localFolderBusy={localFolderBusy}
         localFolderError={localFolderError}
         showLanding={showLanding}
-        waitingForAuthFonts={waitingForAuthFonts}
         passkeyInitialView={passkeyInitialView}
         landingLanguage={landingLanguage}
         onEnterDemo={enterDemo}
