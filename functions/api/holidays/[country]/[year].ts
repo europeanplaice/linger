@@ -4,8 +4,9 @@ import { isHolidayCountryCode } from '../../../../src/utils/holidays'
 
 // Proxy + cache for public holidays. The browser calls this authenticated
 // endpoint; the third-party API (Nager.Date) is only ever reached server-side.
-// Results are immutable per (country, year), so we cache them in KV for a long
-// time and serve cache hits without touching the upstream.
+// Results are immutable per (country, year), so we cache them in Cloudflare's
+// Cache API (caches.default) for a long time and serve cache hits without
+// touching the upstream or consuming KV quota.
 
 const MIN_YEAR = 1975
 const CACHE_TTL = 60 * 60 * 24 * 90 // 90 days
@@ -59,12 +60,17 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
     return jsonResponse({ error: 'Invalid year' }, 400)
   }
 
-  const cacheKey = `holiday:${country}:${year}`
-  try {
-    const cached = await context.env.SESSIONS.get(cacheKey)
-    if (cached) return jsonResponse({ holidays: JSON.parse(cached) as Record<string, HolidayInfo> })
-  } catch {
-    console.error('holidays.ts: KV read failed')
+  const cache = typeof caches !== 'undefined' && 'default' in caches
+    ? (caches as unknown as { default: Cache }).default
+    : null
+  const cacheKey = new Request(`https://holidays-cache.internal/${country}/${year}`, { method: 'GET' })
+  if (cache) {
+    try {
+      const cached = await cache.match(cacheKey)
+      if (cached) return jsonResponse({ holidays: await cached.json() as Record<string, HolidayInfo> })
+    } catch {
+      console.error('holidays.ts: cache read failed')
+    }
   }
 
   const holidays: Record<string, HolidayInfo> = {}
@@ -88,10 +94,17 @@ export const onRequestGet: PagesFunction<Env, string, Data> = async (context) =>
     return jsonResponse({ error: 'Upstream error' }, 500)
   }
 
-  try {
-    await context.env.SESSIONS.put(cacheKey, JSON.stringify(holidays), { expirationTtl: CACHE_TTL })
-  } catch {
-    console.error('holidays.ts: KV write failed')
+  if (cache) {
+    try {
+      await cache.put(cacheKey, new Response(JSON.stringify(holidays), {
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': `public, max-age=${CACHE_TTL}, immutable`,
+        },
+      }))
+    } catch {
+      console.error('holidays.ts: cache write failed')
+    }
   }
 
   return jsonResponse({ holidays })

@@ -35,7 +35,6 @@ describe('WebSocket ticket and upgrade endpoints', () => {
   it('rejects non-websocket or cross-origin requests on /ws/diary', async () => {
     const env = {
       SESSION_DOMAIN: 'https://linger.example.com',
-      SESSIONS: {} as KVNamespace,
       GOOGLE_CLIENT_ID: 'cid',
       GOOGLE_CLIENT_SECRET: 'csec',
     } as unknown as Env

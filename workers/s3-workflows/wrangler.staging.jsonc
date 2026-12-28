@@ -22,12 +22,6 @@
       "class_name": "S3MirrorWorkflow"
     }
   ],
-  "kv_namespaces": [
-    {
-      "binding": "SESSIONS",
-      "id": "9a4b27aaea734b8592480dc029ef86bd"
-    }
-  ],
   "durable_objects": {
     "bindings": [
       {
@@ -60,10 +54,6 @@
       "GOOGLE_CLIENT_SECRET",
       "SESSION_DOMAIN"
     ]
-  },
-  "vars": {
-    "AUTH_KV_FALLBACK_UNTIL": "2026-12-03T09:30:25Z",
-    "AUTH_KV_REVOCATION_CHECK_UNTIL": "2026-10-31T11:30:25Z"
   },
   "triggers": {
     "crons": [

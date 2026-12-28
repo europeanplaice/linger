@@ -357,10 +357,7 @@ export async function retirePreviousPasskeyAccounts(
 }
 
 export async function saveOAuthState(state: string, data: string, env: Env): Promise<void> {
-  if (!env.AUTH_DB) {
-    await env.SESSIONS.put(`oauth_state:${state}`, data, { expirationTtl: OAUTH_STATE_TTL })
-    return
-  }
+  if (!env.AUTH_DB) throw new SessionRevokedError('Passkey storage unavailable')
   await env.AUTH_DB.prepare('DELETE FROM auth_oauth_states WHERE id IN (SELECT id FROM auth_oauth_states WHERE expires_at <= ? LIMIT 100)')
     .bind(Date.now()).run()
   await env.AUTH_DB.prepare('INSERT INTO auth_oauth_states (id, data, expires_at) VALUES (?, ?, ?)')
@@ -451,19 +448,7 @@ export async function checkAuthRateLimit(
 }
 
 export async function consumeOAuthState(state: string, env: Env): Promise<string | null> {
-  if (!env.AUTH_DB) {
-    const raw = await env.SESSIONS.get(`oauth_state:${state}`)
-    if (raw) await env.SESSIONS.delete(`oauth_state:${state}`)
-    return raw
-  }
-  if (legacyAuthEnabled(env)) {
-    const exists = await env.AUTH_DB.prepare('SELECT id FROM auth_oauth_states WHERE id = ?').bind(state).first()
-    if (!exists) {
-      const raw = await env.SESSIONS.get(`oauth_state:${state}`)
-      if (raw) await env.AUTH_DB.prepare('INSERT INTO auth_oauth_states (id, data, expires_at) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING')
-        .bind(state, raw, Date.now() + OAUTH_STATE_TTL * 1000).run()
-    }
-  }
+  if (!env.AUTH_DB) return null
   // DELETE ... RETURNING is the atomic one-time claim and immediately removes
   // the verifier/nonce payload. The legacy KV import path is disabled after the
   // D1 cutover, so there is no need to retain a consumed marker.
@@ -484,34 +469,4 @@ export async function cleanupAuth(env: AuthEnv): Promise<void> {
     env.AUTH_DB.prepare('DELETE FROM risc_processed_events WHERE jti_hash IN (SELECT jti_hash FROM risc_processed_events WHERE expires_at <= ? LIMIT 500)').bind(now),
     env.AUTH_DB.prepare('DELETE FROM auth_rate_limits WHERE bucket_key IN (SELECT bucket_key FROM auth_rate_limits WHERE expires_at <= ? LIMIT 500)').bind(now),
   ])
-  await purgeLegacyCredentialSessions(env)
-  await purgeLegacyEmailIndexes(env)
-  await purgeLegacySubjectIndexes(env)
-  await purgeLegacyOAuthStates(env)
-}
-
-async function purgeLegacyEmailIndexes(env: Env): Promise<void> {
-  await purgeLegacyPrefix(env, 'esidx:', 'legacy_email_index_purge_cursor')
-}
-
-async function purgeLegacySubjectIndexes(env: Env): Promise<void> {
-  await purgeLegacyPrefix(env, 'ssidx:', 'legacy_subject_index_purge_cursor')
-}
-
-async function purgeLegacyOAuthStates(env: Env): Promise<void> {
-  await purgeLegacyPrefix(env, 'oauth_state:', 'legacy_oauth_state_purge_cursor')
-}
-
-async function purgeLegacyPrefix(env: Env, prefix: string, cursorKey: string): Promise<void> {
-  const cursor = await env.SESSIONS.get(cursorKey) ?? undefined
-  const listing = await env.SESSIONS.list({ prefix, limit: 500, cursor })
-  await Promise.all(listing.keys.map(key => env.SESSIONS.delete(key.name)))
-  if (listing.list_complete || !listing.cursor) await env.SESSIONS.delete(cursorKey)
-  else await env.SESSIONS.put(cursorKey, listing.cursor, { expirationTtl: SESSION_TTL })
-}
-
-export async function purgeLegacyCredentialSessions(env: Env): Promise<void> {
-  // KV session storage is retired. Delete every row without reading or parsing
-  // it; even older metadata-only payloads can contain plaintext Google IDs.
-  await purgeLegacyPrefix(env, 'session:', 'legacy_session_purge_cursor')
 }

@@ -58,7 +58,7 @@ export async function createPasskeyTestEnv(
   const key = encodeVaultBytes(crypto.getRandomValues(new Uint8Array(32)))
   const kv = createFakeKV()
   const env: Env = {
-    AUTH_DB: sqliteD1(db), SESSIONS: kv as never,
+    AUTH_DB: sqliteD1(db),
     GOOGLE_CLIENT_ID: options.clientId ?? 'client-id', GOOGLE_CLIENT_SECRET: 'test-client-secret',
     SESSION_DOMAIN: options.domain ?? 'https://example.com',
     ...(options.riscPepper ? { RISC_INDEX_PEPPER: options.riscPepper } : {}),
