@@ -254,12 +254,11 @@ describe('OAuth callback popup flow', () => {
   })
 
   it('rejects expired OAuth state and does not fall back to KV', async () => {
-    const { env, db, kv } = await makeEnv()
+    const { env, db } = await makeEnv()
     db.prepare('DELETE FROM auth_oauth_states WHERE id = ?').run('valid-state')
     const response = await onRequestGet({ request: callbackRequest({ code: 'abc', state: 'valid-state' }), env } as never)
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: 'Invalid or expired state' })
-    expect(kv.size()).toBe(0)
     db.close()
   })
 

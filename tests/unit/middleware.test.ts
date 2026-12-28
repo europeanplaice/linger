@@ -30,7 +30,6 @@ describe('API auth middleware', () => {
     const seeded = await createPasskeyTestEnv(session, { clientId: 'id' })
     const baseEnv = {
       ...seeded.env,
-      SESSIONS: { get: vi.fn().mockResolvedValue(JSON.stringify(session)), put: vi.fn(), delete: vi.fn() },
       GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret', SESSION_DOMAIN: 'https://example.com',
     }
     const { env: envOverride, ...rest } = overrides
@@ -60,7 +59,6 @@ describe('API auth middleware', () => {
     }) })
     expect((await onRequest(ctx as any)).status).toBe(403)
     expect(ctx.next).not.toHaveBeenCalled()
-    expect(ctx.env.SESSIONS.get).not.toHaveBeenCalled()
   })
 
   it('returns 401 when session metadata is absent', async () => {
@@ -109,7 +107,6 @@ describe('API auth middleware', () => {
       next: vi.fn().mockResolvedValue(new Response('ok')),
       env: {
         ...seeded.env,
-        SESSIONS: { get: vi.fn(), put: vi.fn(), delete: vi.fn() },
         GOOGLE_CLIENT_ID: 'id',
         GOOGLE_CLIENT_SECRET: 'secret',
         SESSION_DOMAIN: 'https://example.com',
@@ -137,19 +134,16 @@ describe('API auth middleware', () => {
 
   it('returns 503 when Google tokeninfo is temporarily unavailable without revoking the session', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('unavailable', { status: 503 })))
-    const del = vi.fn()
-    const ctx = await makeContext({ env: { SESSIONS: { get: vi.fn().mockResolvedValue(JSON.stringify(makeSession())), put: vi.fn(), delete: del } } })
+    const ctx = await makeContext()
     const response = await onRequest(ctx as any)
     expect(response.status).toBe(503)
     expect(response.headers.get('Retry-After')).toBe('1')
     expect(ctx.next).not.toHaveBeenCalled()
-    expect(del).not.toHaveBeenCalled()
   })
 
   it('passes the validated request token to the handler without persisting credentials', async () => {
-    const put = vi.fn()
     const session = makeSession({ renewed_at: Date.now() })
-    const ctx = await makeContext({ session, env: { SESSIONS: { get: vi.fn().mockResolvedValue(JSON.stringify(session)), put } } })
+    const ctx = await makeContext({ session })
     const response = await onRequest(ctx as any)
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe('no-store')
@@ -157,16 +151,13 @@ describe('API auth middleware', () => {
     expect(ctx.data.accessToken).toBe('at')
     expect(ctx.data.session).toMatchObject({ google_sub: 'account-a', access_token: 'at' })
     expect(ctx.next).toHaveBeenCalledOnce()
-    expect(put).not.toHaveBeenCalled()
     expect(response.headers.get('Set-Cookie')).toContain('Max-Age=2592000')
   })
 
   it('saves renewal metadata without request credentials when the sliding TTL renews', async () => {
-    const put = vi.fn()
     const session = makeSession({ renewed_at: Date.now() - 25 * 60 * 60 * 1000 })
-    const ctx = await makeContext({ session, env: { SESSIONS: { get: vi.fn().mockResolvedValue(JSON.stringify(session)), put } } })
+    const ctx = await makeContext({ session })
     await onRequest(ctx as any)
-    expect(put).not.toHaveBeenCalled()
     const saved = await getSession('sid123', ctx.env, ctx.request.headers.get('X-Linger-Vault-Key') ?? undefined)
     expect(saved).toMatchObject({ google_sub: 'account-a', folder_id: 'folder-a' })
     expect(saved).not.toHaveProperty('email')

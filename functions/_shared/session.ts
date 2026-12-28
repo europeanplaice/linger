@@ -1,6 +1,6 @@
 import type { S3BackupRequest, S3WorkflowService } from './s3Workflow'
 import type { PublicChange, WriteCommand, WriteReply } from '../../src/lib/diaryProtocol'
-import { createD1Session, isD1SessionRevoked, legacyAuthEnabled, readD1Session, readD1SessionByStorageId, revokeD1Session, saveD1Session } from './authStore'
+import { createD1Session, isD1SessionRevoked, readD1Session, readD1SessionByStorageId, revokeD1Session, saveD1Session } from './authStore'
 
 export const SESSION_TTL = 60 * 60 * 24 * 30 // 30 days
 
@@ -16,10 +16,7 @@ export const OAUTH_STATE_TTL = 300
 export const PENDING_REFRESH_TTL = 300
 
 export interface Env {
-  SESSIONS: KVNamespace
   AUTH_DB?: D1Database
-  AUTH_KV_FALLBACK_UNTIL?: string
-  AUTH_KV_REVOCATION_CHECK_UNTIL?: string
   GOOGLE_CLIENT_ID: string
   GOOGLE_CLIENT_SECRET: string
   SESSION_DOMAIN: string
@@ -130,8 +127,8 @@ export async function createSession(sessionId: string, session: SessionData, env
 }
 
 export async function isSessionRevoked(sessionId: string, env: Env): Promise<boolean> {
-  if (env.AUTH_DB) return isD1SessionRevoked(sessionId, { ...env, AUTH_DB: env.AUTH_DB })
-  return await env.SESSIONS.get(`revoked-session:${sessionId}`) === '1'
+  if (!env.AUTH_DB) return false
+  return isD1SessionRevoked(sessionId, { ...env, AUTH_DB: env.AUTH_DB })
 }
 
 export class RefreshTokenInvalidError extends Error {}
@@ -300,30 +297,10 @@ export function parsePendingRefreshCookie(request: Request, secure = true): stri
   return findCookieValue(header, [secure ? SECURE_PENDING_REFRESH_COOKIE_NAME : PENDING_REFRESH_COOKIE_NAME])
 }
 
-function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase()
-}
-
-// Legacy email indexes are only read or removed; new sessions never create them.
-function emailSessionIndexPrefix(email: string): string {
-  return `esidx:${normalizeEmail(email)}:`
-}
-
-function emailSessionIndexKey(email: string, sessionId: string): string {
-  return `${emailSessionIndexPrefix(email)}${sessionId}`
-}
-
-function subSessionIndexPrefix(sub: string): string {
-  return `ssidx:${sub}:`
-}
-
-function subSessionIndexKey(sub: string, sessionId: string): string {
-  return `${subSessionIndexPrefix(sub)}${sessionId}`
-}
-
 export async function removeEmailSessionIndex(email: string, sessionId: string, env: Env): Promise<void> {
-  if (env.AUTH_DB && !legacyAuthEnabled(env)) return
-  await env.SESSIONS.delete(emailSessionIndexKey(email, sessionId))
+  void email
+  void sessionId
+  void env
 }
 
 export async function addSubSessionIndex(sub: string, sessionId: string, env: Env): Promise<void> {
@@ -334,28 +311,14 @@ export async function addSubSessionIndex(sub: string, sessionId: string, env: En
 }
 
 export async function removeSubSessionIndex(sub: string, sessionId: string, env: Env): Promise<void> {
-  if (env.AUTH_DB && !legacyAuthEnabled(env)) return
-  await env.SESSIONS.delete(subSessionIndexKey(sub, sessionId))
+  void sub
+  void sessionId
+  void env
 }
 
-// Write revocation separately before deleting tokens or indexes. An in-flight
-// refresh/renewal must never restore authorization by recreating session:{id}.
-// IDs are never reused; the marker contains no credentials and has no TTL because
-// a late writer can extend the session record beyond its original expiration.
-// KV propagation is still eventually consistent, just as for session deletion.
-export async function invalidateSession(sessionId: string, email: string | undefined, env: Env, googleSub?: string): Promise<void> {
-  if (env.AUTH_DB) {
-    await revokeD1Session(sessionId, { ...env, AUTH_DB: env.AUTH_DB })
-    if (!legacyAuthEnabled(env)) return
-  }
-  await env.SESSIONS.put(`revoked-session:${sessionId}`, '1')
-  await env.SESSIONS.delete(`session:${sessionId}`)
-  if (email) {
-    await removeEmailSessionIndex(email, sessionId, env)
-  }
-  if (googleSub) {
-    await removeSubSessionIndex(googleSub, sessionId, env)
-  }
+export async function invalidateSession(sessionId: string, _email: string | undefined, env: Env, _googleSub?: string): Promise<void> {
+  if (!env.AUTH_DB) throw new SessionRevokedError('Passkey storage unavailable')
+  await revokeD1Session(sessionId, { ...env, AUTH_DB: env.AUTH_DB })
 }
 
 export function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {

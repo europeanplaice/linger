@@ -67,31 +67,29 @@ describe('encrypted passkey session storage', () => {
 })
 
 describe('request-scoped Google credentials', () => {
-  it('returns a still-valid access token supplied on this request without writing it to KV', async () => {
-    const put = vi.fn()
+  it('returns a still-valid access token supplied on this request without writing storage', async () => {
     const session = { access_token: 'request-access', expires_at: Date.now() + 120_000 }
-    expect(await getValidAccessToken('sid', session, { SESSIONS: { get: vi.fn(), put } } as never)).toBe('request-access')
-    expect(put).not.toHaveBeenCalled()
+    expect(await getValidAccessToken('sid', session, {} as never)).toBe('request-access')
   })
 
   it('rejects absent or expired access tokens instead of refreshing from stored credentials', async () => {
     const fetch = vi.fn()
     vi.stubGlobal('fetch', fetch)
-    const env = { SESSIONS: { get: vi.fn(), put: vi.fn() } }
+    const env = {}
     await expect(getValidAccessToken('sid', { access_token: 'expired', expires_at: Date.now() - 1 }, env as never)).rejects.toThrow(/request-scoped/)
     await expect(getValidAccessToken('sid', {}, env as never)).rejects.toThrow(/request-scoped/)
     expect(fetch).not.toHaveBeenCalled()
   })
 
   it('returns only a verified ID token present on this request', async () => {
-    const env = { SESSIONS: { get: vi.fn(), put: vi.fn() } }
+    const env = {}
     const valid = { access_token: 'at', expires_at: Date.now() + 120_000, id_token: 'id', id_token_verified: true }
     expect(await getValidIdToken('sid', valid, env as never)).toBe('id')
     expect(await getValidIdToken('sid', { ...valid, id_token_verified: false }, env as never)).toBeNull()
   })
 
   it('does not return an ID token when the request access token is expired', async () => {
-    const env = { SESSIONS: { get: vi.fn(), put: vi.fn() } }
+    const env = {}
     await expect(getValidIdToken('sid', { access_token: 'at', expires_at: Date.now() - 1, id_token: 'id', id_token_verified: true }, env as never)).rejects.toThrow(/request-scoped/)
   })
 })
@@ -119,19 +117,16 @@ describe('session cookies', () => {
 
 describe('session indexes and revocation', () => {
   it('does not create or remove Google identifier indexes', async () => {
-    const del = vi.fn()
-    const env = { SESSIONS: { delete: del }, AUTH_DB: {} }
-    await removeEmailSessionIndex('user@example.com', 'sid', env as never)
-    expect(del).not.toHaveBeenCalled()
+    const env = { AUTH_DB: {} }
+    await expect(removeEmailSessionIndex('user@example.com', 'sid', env as never)).resolves.toBeUndefined()
   })
 
   it('revokes by opaque session digest without touching KV identity indexes', async () => {
-    const { env, db, sessionId, userId, kv } = await createPasskeyTestEnv()
+    const { env, db, sessionId, userId } = await createPasskeyTestEnv()
     await invalidateSession(sessionId, undefined, env)
     expect(db.prepare('SELECT user_id, data, revoked FROM auth_sessions WHERE id = ?').get(await sessionStorageId(sessionId)))
       .toEqual({ user_id: null, data: null, revoked: 1 })
     expect(db.prepare('SELECT id FROM passkey_users WHERE id = ?').get(userId)).toEqual({ id: userId })
-    expect(kv.size()).toBe(0)
     db.close()
   })
 })

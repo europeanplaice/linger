@@ -225,7 +225,7 @@ jobs:
       # only way to give this deploy staging's own bindings is to overwrite
       # the default wrangler.toml in this job's own throwaway checkout —
       # otherwise it silently bakes in production's S3_WORKFLOW_SERVICE/
-      # SESSIONS bindings, regardless of --project-name/--branch.
+      # DIARY_WRITER/AUTH_DB bindings, regardless of --project-name/--branch.
       - run: cp wrangler.staging.toml wrangler.toml
 
       - name: Apply staging authentication database migrations

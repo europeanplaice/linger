@@ -1,6 +1,6 @@
 # Linger infrastructure
 
-Terraform manages the Pages projects, custom domains, DNS records, and the D1 and KV resources. Terraform seeds the Pages settings when creating a project. For existing projects, Wrangler manages compatibility settings and runtime bindings through `wrangler.toml` and `wrangler.staging.toml`. The Pages dashboard manages Web Analytics, and Pages secrets are set through the dashboard or `wrangler pages secret put`.
+Terraform manages the Pages projects, custom domains, DNS records, and the D1 resources. Terraform seeds the Pages settings when creating a project. For existing projects, Wrangler manages compatibility settings and runtime bindings through `wrangler.toml` and `wrangler.staging.toml`. The Pages dashboard manages Web Analytics, and Pages secrets are set through the dashboard or `wrangler pages secret put`.
 
 Review a plan before changing either Pages project. If a binding changes, update the matching Wrangler configuration and deploy it to the intended environment.
 

@@ -51,8 +51,7 @@ beforeEach(() => {
 
 describe('list entries handler', () => {
   it('returns 410 Gone for server-side entry listing without touching Drive or session storage', async () => {
-    const put = vi.fn()
-    const ctx = makeContext({ env: { SESSIONS: { get: vi.fn().mockResolvedValue(null), put } } })
+    const ctx = makeContext()
     const res = await onListEntries(ctx as any)
 
     expect(res.status).toBe(410)
@@ -439,10 +438,8 @@ describe('list revisions handler', () => {
 
 describe('changes handler', () => {
   it('returns 410 Gone for server-side changes sync without touching Drive or session storage', async () => {
-    const put = vi.fn()
     const ctx = makeContext({
       request: new Request('http://localhost/api/drive/changes?pageToken=tok-tab'),
-      env: { SESSIONS: { get: vi.fn().mockResolvedValue(null), put } },
     })
 
     const res = await onChanges(ctx as any)

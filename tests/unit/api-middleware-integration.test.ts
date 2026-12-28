@@ -5,7 +5,6 @@ import { onRequest as apiMiddleware } from '../../functions/api/_middleware'
 import { onRequestPost as onPostEntry } from '../../functions/api/drive/entry'
 import { onRequestPost as onPreferences } from '../../functions/api/drive/preferences'
 import { onRequestPost as onPostUpload } from '../../functions/api/drive/upload'
-import { createFakeKV, type FakeKV } from '../helpers/fakeKV'
 
 // Every other test in this suite calls one layer (middleware or a route handler)
 // in isolation, hand-building whatever `context.data`/`context.env` that layer
@@ -24,8 +23,8 @@ function makeSession(overrides?: Record<string, unknown>) {
   }
 }
 
-async function makeEnv(kv: FakeKV) {
-  const seeded = await createPasskeyTestEnv(JSON.parse(await kv.get('session:sid123') ?? '{"google_sub":"account-a"}'))
+async function makeEnv(session: Record<string, unknown> = { google_sub: 'account-a' }) {
+  const seeded = await createPasskeyTestEnv(session)
   const base = seeded.env
   const coordinate = vi.fn(async () => ({ status: 'ok' }))
   return { ...base, coordinate, DIARY_WRITER: { getByName: () => ({ coordinate }) }, testHeaders: seeded.headers, S3_WORKFLOW_SERVICE: {
@@ -69,7 +68,7 @@ afterEach(() => {
 
 describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring', () => {
   it('only forwards authenticated metadata for preference coordination', async () => {
-    const env = await makeEnv(createFakeKV({ 'session:sid123': JSON.stringify(makeSession()) }))
+    const env = await makeEnv(makeSession())
     const metadata = { action: 'acquire', operationId: crypto.randomUUID(), folderId: 'diary-folder' }
     const send = (body: object) => {
       const request = new Request('https://example.com/api/drive/preferences', {
@@ -88,8 +87,7 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
   })
 
   it('rejects old deletion notification through real middleware without touching Google tokeninfo', async () => {
-    const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession({ folder_id: 'diary-folder' })) })
-    const env = await makeEnv(kv)
+    const env = await makeEnv(makeSession({ folder_id: 'diary-folder' }))
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const request = new Request('https://example.com/api/drive/entry', {
@@ -109,8 +107,7 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
   })
 
   it('rejects legacy content saves with 410 through the real middleware chain without calling Drive or coordinator', async () => {
-    const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession({ folder_id: 'diary-folder' })) })
-    const env = await makeEnv(kv)
+    const env = await makeEnv(makeSession({ folder_id: 'diary-folder' }))
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const request = new Request('https://example.com/api/drive/entry', {
@@ -129,8 +126,7 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
   })
 
   it('coordinates writes without Google tokens or vault keys in the RPC', async () => {
-    const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession()) })
-    const env = await makeEnv(kv)
+    const env = await makeEnv(makeSession())
     const request = new Request('https://example.com/api/drive/upload', {
       method: 'POST',
       headers: { ...env.testHeaders, Cookie: 'linger_session=sid123', 'X-Linger-Account': 'sub:account-a', Origin: 'https://example.com', 'Content-Type': 'application/json' },
@@ -149,8 +145,7 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
   })
 
   it('blocks the handler entirely when there is no session cookie', async () => {
-    const kv = createFakeKV()
-    const env = await makeEnv(kv)
+    const env = await makeEnv()
     const request = new Request('https://example.com/api/drive/entry', {
       method: 'POST',
       headers: { Origin: 'https://example.com', 'Content-Type': 'application/json' },
@@ -166,8 +161,7 @@ describe('api/_middleware.ts + drive/entry.ts & drive/upload.ts — real wiring'
   })
 
   it('rejects legacy prepare requests and preserves the metadata session', async () => {
-    const kv = createFakeKV({ 'session:sid123': JSON.stringify(makeSession()) })
-    const env = await makeEnv(kv)
+    const env = await makeEnv(makeSession())
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
       aud: 'client-id', sub: 'account-a', expires_in: 0,
       scope: 'openid email https://www.googleapis.com/auth/drive.file',

@@ -90,9 +90,9 @@ describe('OAuth login popup redirect', () => {
   })
 
   it('does not scan or write session storage while starting OAuth', async () => {
-    const { env, db, sessionId, kv } = await fixture()
-    await onRequestGet({ env, request: loginRequest('/auth/login', sessionId) } as never)
-    expect(kv.size()).toBe(0)
+    const { env, db, sessionId } = await fixture()
+    const res = await onRequestGet({ env, request: loginRequest('/auth/login', sessionId) } as never)
+    expect(res.status).toBe(302)
     db.close()
   })
 

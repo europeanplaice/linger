@@ -98,7 +98,7 @@ it('does not show account A data to account B when an older read finishes after 
 })
 
 it('keeps a logged-out session deleted when an earlier API request finishes', async () => {
-  const { env, db, headers, sessionId, kv } = await createPasskeyTestEnv({ google_sub: 'account-a' }, { sessionId: 'a', clientId: 'c' })
+  const { env, db, headers, sessionId } = await createPasskeyTestEnv({ google_sub: 'account-a' }, { sessionId: 'a', clientId: 'c' })
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
     aud: 'c', sub: 'account-a', scope: 'https://www.googleapis.com/auth/drive.file', expires_in: '3600',
   }), { status: 200 })))
@@ -116,7 +116,6 @@ it('keeps a logged-out session deleted when an earlier API request finishes', as
     }), env,
   } as never)
   expect(response.status).toBe(200)
-  expect(kv.has('session:a')).toBe(false)
   downstream.resolve(new Response('{}'))
   const lateResponse = await apiPending
   expect(lateResponse.status).toBe(401)
