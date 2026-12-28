@@ -3,7 +3,6 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { createPasskeySession, saveD1Session } from '../../functions/_shared/authStore'
 import type { Env, SessionData } from '../../functions/_shared/session'
 import { encodeVaultBytes } from '../../functions/_shared/vaultCrypto'
-import { createFakeKV } from './fakeKV'
 
 // The unit-test adapter executes real SQL and the actual migration chain. Worker
 // runtime tests independently exercise Cloudflare's real D1 binding.
@@ -56,7 +55,6 @@ export async function createPasskeyTestEnv(
   const userId = options.userId ?? crypto.randomUUID()
   const sessionId = options.sessionId ?? 'sid123'
   const key = encodeVaultBytes(crypto.getRandomValues(new Uint8Array(32)))
-  const kv = createFakeKV()
   const env: Env = {
     AUTH_DB: sqliteD1(db),
     GOOGLE_CLIENT_ID: options.clientId ?? 'client-id', GOOGLE_CLIENT_SECRET: 'test-client-secret',
@@ -72,5 +70,5 @@ export async function createPasskeyTestEnv(
     'X-Linger-Vault-User': userId,
     ...(session.google_sub ? { 'X-Linger-Account': `sub:${session.google_sub}` } : {}),
   }
-  return { env, db, headers, key, userId, sessionId, kv }
+  return { env, db, headers, key, userId, sessionId }
 }

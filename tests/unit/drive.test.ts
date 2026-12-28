@@ -100,16 +100,14 @@ describe('findJsonFile', () => {
 describe('ensureFolder', () => {
   it('returns cached folder_id from session', async () => {
     const session = { refresh_token: 'rt', access_token: 'at', expires_at: 1000, folder_id: 'cached' }
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() } }
+    const env = {}
     const result = await ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true })
     expect(result).toBe('cached')
   })
 
   it('uses the account coordinator even when the session has a stale cached folder id', async () => {
     const service = { ensureDiaryFolder: vi.fn().mockResolvedValue('account-folder') }
-    const put = vi.fn()
     const env = {
-      SESSIONS: { get: vi.fn().mockResolvedValue(null), put },
       SESSION_DOMAIN: 'https://linger.europeanplaice.com',
       S3_WORKFLOW_SERVICE: service,
     }
@@ -133,14 +131,13 @@ describe('ensureFolder', () => {
       s3_settings_negative_cache_at: undefined,
       s3_status_negative_cache_at: undefined,
     })
-    expect(put).not.toHaveBeenCalled()
   })
 
   it('fails closed when the account coordinator is unavailable', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const session = { refresh_token: 'rt', access_token: 'at', expires_at: 1000, user_id: testUserId, vault_key: testVaultKey, google_sub: 'google-user' }
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() }, SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
+    const env = { SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
 
     await expect(ensureFolder('token', 'sid', session, env as any)).rejects.toMatchObject({ status: 503 })
     expect(fetchMock).not.toHaveBeenCalled()
@@ -165,7 +162,6 @@ describe('ensureFolder', () => {
       user_id: testUserId, vault_key: testVaultKey, google_sub: 'google-user', folder_id: 'stale-device-folder',
     }
     const env = {
-      SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() },
       DIARY_WRITER: { getByName },
     }
 
@@ -178,7 +174,7 @@ describe('ensureFolder', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
     const session = { refresh_token: 'rt', access_token: 'at', expires_at: 1000 }
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() }, SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
+    const env = { SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
 
     await expect(ensureFolder('token', 'sid', session, env as any)).rejects.toMatchObject({ status: 401 })
     expect(fetchMock).not.toHaveBeenCalled()
@@ -186,7 +182,7 @@ describe('ensureFolder', () => {
 
   it('rejects ambiguous existing diary folders instead of picking an arbitrary one', async () => {
     mockFetch(driveJsonResponse({ files: [{ id: 'folder-a' }, { id: 'folder-b' }] }))
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() }, SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
+    const env = { SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
     const session: any = { refresh_token: 'rt', access_token: 'at', expires_at: 1000 }
 
     await expect(ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true }))
@@ -195,7 +191,7 @@ describe('ensureFolder', () => {
 
   it('rejects a cached folder id that conflicts with the unique named folder during account discovery', async () => {
     mockFetch(driveJsonResponse({ files: [{ id: 'named-folder' }] }))
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() }, SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
+    const env = { SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
     const session: any = { refresh_token: 'rt', access_token: 'at', expires_at: 1000, folder_id: 'different-folder' }
 
     await expect(ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true, discoverByName: true }))
@@ -208,7 +204,7 @@ describe('ensureFolder', () => {
       .mockResolvedValueOnce(driveJsonResponse({ files: [{ id: 'only-folder' }], nextPageToken: 'last/page' }))
       .mockResolvedValueOnce(driveJsonResponse({ files: [] }))
     vi.stubGlobal('fetch', fetchMock)
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() } }
+    const env = {}
     const session = { refresh_token: 'rt', access_token: 'at', expires_at: 1000 }
 
     await expect(ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true }))
@@ -222,34 +218,29 @@ describe('ensureFolder', () => {
     vi.stubGlobal('fetch', vi.fn()
       .mockResolvedValueOnce(driveJsonResponse({ files: [{ id: 'folder-a' }], nextPageToken: 'next' }))
       .mockResolvedValueOnce(driveJsonResponse({ files: [{ id: 'folder-b' }] })))
-    const put = vi.fn()
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put } }
+    const env = {}
     const session = { refresh_token: 'rt', access_token: 'at', expires_at: 1000 }
 
     await expect(ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true }))
       .rejects.toMatchObject({ status: 409 })
-    expect(put).not.toHaveBeenCalled()
   })
 
   it('finds existing folder on Drive', async () => {
     mockFetch(driveJsonResponse({ files: [{ id: 'existing-folder' }] }))
-    const put = vi.fn()
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put }, SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
+    const env = { SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
     const session: any = { refresh_token: 'rt', access_token: 'at', expires_at: 1000 }
 
     const result = await ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true })
 
     expect(result).toBe('existing-folder')
     expect(session.folder_id).toBe('existing-folder')
-    expect(put).not.toHaveBeenCalled()
   })
 
   it('creates folder when none exists on Drive', async () => {
     vi.stubGlobal('fetch', vi.fn()
       .mockResolvedValueOnce(driveJsonResponse({ files: [] }))
       .mockResolvedValueOnce(driveJsonResponse({ id: 'new-folder' })))
-    const put = vi.fn()
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put }, SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
+    const env = { SESSION_DOMAIN: 'https://linger.europeanplaice.com' }
     const session: any = { refresh_token: 'rt', access_token: 'at', expires_at: 1000 }
 
     const result = await ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true })
@@ -261,7 +252,7 @@ describe('ensureFolder', () => {
       .mockResolvedValueOnce(driveJsonResponse({ files: [] }))
       .mockResolvedValueOnce(driveJsonResponse({ id: 'staging-folder' }))
     vi.stubGlobal('fetch', fetchMock)
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() }, SESSION_DOMAIN: 'https://staging.linger.europeanplaice.com' }
+    const env = { SESSION_DOMAIN: 'https://staging.linger.europeanplaice.com' }
     const session: any = { refresh_token: 'rt', access_token: 'at', expires_at: 1000 }
 
     const result = await ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true })
@@ -279,7 +270,7 @@ describe('ensureFolder', () => {
       .mockResolvedValueOnce(driveJsonResponse({ files: [] }))
       .mockResolvedValueOnce(driveJsonResponse({ id: 'dev-folder' }))
     vi.stubGlobal('fetch', fetchMock)
-    const env = { SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() }, SESSION_DOMAIN: 'http://localhost:8788' }
+    const env = { SESSION_DOMAIN: 'http://localhost:8788' }
     const session: any = { refresh_token: 'rt', access_token: 'at', expires_at: 1000 }
 
     const result = await ensureFolder('token', 'sid', session, env as any, { withinCoordinator: true })
@@ -631,7 +622,6 @@ describe('listRevisions', () => {
 
 const sessionWithFolder = () => ({ refresh_token: 'rt', access_token: 'at', expires_at: Date.now() + 3_600_000, user_id: testUserId, vault_key: testVaultKey, google_sub: 'test-user', folder_id: 'folder-1' })
 const envStub = {
-  SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() },
   S3_WORKFLOW_SERVICE: { ensureDiaryFolder: vi.fn().mockResolvedValue('folder-1') },
 } as any
 
@@ -653,7 +643,6 @@ describe('listEntries pagination', () => {
   it('reuses session.folder_id on reads without calling the coordinator unless Drive returns 404', async () => {
     const ensureDiaryFolder = vi.fn().mockResolvedValue('fresh-folder')
     const env = {
-      SESSIONS: { get: vi.fn().mockResolvedValue(null), put: vi.fn() },
       S3_WORKFLOW_SERVICE: { ensureDiaryFolder },
     } as any
     const session = sessionWithFolder()
