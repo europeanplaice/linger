@@ -2,8 +2,9 @@ import * as fc from 'fast-check'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 import { renderHook } from '@testing-library/react'
-import { useSwipeNav } from '../../src/hooks/useSwipeNav'
+import { rubberBandOffset, useSwipeNav } from '../../src/hooks/useSwipeNav'
 import type { SwipeDragEnd, SwipeDragState } from '../../src/hooks/useSwipeNav'
+import { pbtParams } from './_helpers/pbt'
 
 interface FakeTouchInit {
   type: string
@@ -566,5 +567,89 @@ describe('useSwipeNav', () => {
     unmount()
     swipe(el, 300, 200)
     expect(onSwipeLeft).not.toHaveBeenCalled()
+  })
+
+  it('rubberBandOffset is odd, monotone non-decreasing, zero at origin, and bounded', () => {
+    fc.assert(
+      fc.property(
+        fc.double({ min: -5000, max: 5000, noNaN: true, noDefaultInfinity: true }),
+        fc.double({ min: -5000, max: 5000, noNaN: true, noDefaultInfinity: true }),
+        fc.double({ min: 1, max: 200, noNaN: true, noDefaultInfinity: true }),
+        (a, b, maxOffset) => {
+          expect(rubberBandOffset(0, maxOffset)).toBe(0)
+          expect(rubberBandOffset(-a, maxOffset)).toBeCloseTo(-rubberBandOffset(a, maxOffset), 10)
+          expect(Math.abs(rubberBandOffset(a, maxOffset))).toBeLessThanOrEqual(maxOffset)
+          const [lo, hi] = a <= b ? [a, b] : [b, a]
+          expect(rubberBandOffset(lo, maxOffset)).toBeLessThanOrEqual(rubberBandOffset(hi, maxOffset))
+        },
+      ),
+      pbtParams(100),
+    )
+  })
+
+  it('pairs every started drag notification with exactly one onDragEnd across arbitrary touch sequences', () => {
+    type TouchStep = {
+      type: 'touchstart' | 'touchmove' | 'touchend' | 'touchcancel'
+      x: number
+      y: number
+      dt: number
+      touchCount: 1 | 2
+    }
+    const stepArb: fc.Arbitrary<TouchStep> = fc.record({
+      type: fc.constantFrom<'touchstart' | 'touchmove' | 'touchend' | 'touchcancel'>(
+        'touchstart', 'touchmove', 'touchend', 'touchcancel',
+      ),
+      x: fc.integer({ min: 30, max: 350 }),
+      y: fc.integer({ min: 50, max: 400 }),
+      dt: fc.integer({ min: 1, max: 180 }),
+      touchCount: fc.constantFrom<1 | 2>(1, 1, 1, 2),
+    })
+
+    fc.assert(
+      fc.property(
+        fc.array(stepArb, { minLength: 1, maxLength: 24 }),
+        (steps) => {
+          let openDrag = false
+          let unpairedEnds = 0
+          let dragMoveCalls = 0
+          let dragEndCalls = 0
+          const { unmount } = renderHook(() => {
+            useSwipeNav({ current: el }, {
+              onSwipeLeft,
+              onSwipeRight,
+              allowEdgeSwipe: true,
+              onDragMove: () => {
+                openDrag = true
+                dragMoveCalls += 1
+              },
+              onDragEnd: () => {
+                if (!openDrag) unpairedEnds += 1
+                openDrag = false
+                dragEndCalls += 1
+              },
+            })
+          })
+
+          let ts = 1000
+          for (const step of steps) {
+            ts += step.dt
+            dispatchTouch(el, {
+              type: step.type,
+              x: step.x,
+              y: step.y,
+              timeStamp: ts,
+              touchCount: step.touchCount,
+            })
+          }
+          unmount()
+
+          expect(unpairedEnds).toBe(0)
+          expect(openDrag).toBe(false)
+          if (dragMoveCalls === 0) expect(dragEndCalls).toBe(0)
+          else expect(dragEndCalls).toBeGreaterThanOrEqual(1)
+        },
+      ),
+      pbtParams(100),
+    )
   })
 })

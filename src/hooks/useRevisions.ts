@@ -188,17 +188,17 @@ export function useRevisions({ fileId, date, baseVersion, text, savedText, isDir
       if (prevPromise) {
         try {
           const prev = await prevPromise
+          if (controller.signal.aborted) return
           if (!prev) {
             setDiffSegments(null)
             return
           }
-          if (controller.signal.aborted) return
 
           const segments = await buildDiffSegments(prev.content, currentContent)
           if (controller.signal.aborted) return
           setDiffSegments(segments)
         } catch {
-          setDiffSegments(null)
+          if (!controller.signal.aborted) setDiffSegments(null)
         }
       }
     }).catch(e => {

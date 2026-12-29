@@ -1331,6 +1331,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
 @media (max-width: 640px) {
   .update-banner {
     width: min(90vw, 360px);
+    bottom: calc(1rem + max(env(safe-area-inset-bottom), var(--mobile-save-action-space)));
   }
   .exit-guard-banner {
     bottom: calc(1rem + max(env(safe-area-inset-bottom), var(--mobile-save-action-space)));
@@ -3834,6 +3835,12 @@ dialog.settings-dialog::backdrop {
     margin: 0;
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
+  }
+  html[data-vv-pinned] dialog.settings-dialog {
+    top: var(--mobile-visual-viewport-offset-top, 0px);
+    height: var(--mobile-visual-viewport-height, 100dvh);
+    max-height: var(--mobile-visual-viewport-height, 100dvh);
+    padding-top: max(0px, calc(env(safe-area-inset-top) - var(--mobile-visual-viewport-offset-top, 0px)));
   }
   .settings-modal-header {
     padding: 0.75rem 1rem;
@@ -6697,6 +6704,15 @@ dialog.history-dialog::backdrop {
     padding-top: max(0px, calc(env(safe-area-inset-top) - var(--mobile-visual-viewport-offset-top, 0px)));
   }
 
+  html[data-vv-pinned] dialog.history-dialog,
+  html[data-vv-pinned] dialog.recollection-dialog {
+    top: var(--mobile-visual-viewport-offset-top, 0px);
+    height: var(--mobile-visual-viewport-height, 100dvh);
+    max-height: var(--mobile-visual-viewport-height, 100dvh);
+    margin: 0;
+    padding-top: max(0px, calc(env(safe-area-inset-top) - var(--mobile-visual-viewport-offset-top, 0px)));
+  }
+
   html[data-vv-pinned] .editor {
     /* .app already ends at offsetTop + visualViewport.height, so avoid
        double-subtracting the keyboard inset from .editor while keeping
@@ -7264,7 +7280,10 @@ dialog.history-dialog::backdrop {
 
   dialog.history-dialog {
     width: 100vw;
+    max-width: 100vw;
     height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
     border-radius: 0;
     border: none;
     padding-top: env(safe-area-inset-top);

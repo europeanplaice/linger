@@ -56,6 +56,26 @@ test('mobile back closes sidebar instead of leaving the app', async ({ page }) =
   await expect(page.locator('.sidebar')).toHaveClass(/open/)
   await expect(page.locator('.calendar')).toBeVisible()
 
+  // Drawer bottom settings button must remain inside the visual viewport and unoccluded.
+  await expect.poll(async () => page.evaluate(() => {
+    const btn = document.querySelector('.sidebar-bottom .btn-account.btn-settings')
+    if (!(btn instanceof HTMLElement)) return 'missing'
+    const rect = btn.getBoundingClientRect()
+    const visibleTop = window.visualViewport?.offsetTop ?? 0
+    const visibleLeft = window.visualViewport?.offsetLeft ?? 0
+    const visibleHeight = window.visualViewport?.height ?? window.innerHeight
+    const visibleWidth = window.visualViewport?.width ?? window.innerWidth
+    if (rect.width <= 0 || rect.height <= 0) return 'zero-size'
+    if (rect.top < visibleTop - 1 || rect.left < visibleLeft - 1 || rect.right > visibleLeft + visibleWidth + 1 || rect.bottom > visibleTop + visibleHeight + 1) {
+      return `clipped:${Math.round(rect.top)},${Math.round(rect.bottom)}/${Math.round(visibleTop + visibleHeight)}`
+    }
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    const hit = document.elementFromPoint(cx, cy)
+    if (!hit || !btn.contains(hit)) return `occluded:${hit?.className ?? 'null'}`
+    return 'ok'
+  })).toBe('ok')
+
   // Press back button - should close sidebar (standard behavior)
   await page.goBack()
   await expect(page.locator('.sidebar')).not.toHaveClass(/open/)
