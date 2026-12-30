@@ -16,6 +16,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
   const fileIdRef = useRef<string | null>(null)
   const activeTargetRef = useRef<{ date: string; version: string } | null>(null)
   const [s3Issue, setS3Issue] = useState<S3Failure>()
+  const [s3StaleVersion, setS3StaleVersion] = useState(false)
   const [s3Status, setS3Status] = useState<Exclude<S3EntrySyncStatus, 'disabled'> | null>(null)
   const s3StatusRef = useLatestRef(s3Status)
   const [s3PollDirection, setS3PollDirection] = useState<'read' | 'write'>('read')
@@ -50,6 +51,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
   const resetBackup = useCallback(() => {
     invalidate()
     setS3Issue(undefined)
+    setS3StaleVersion(false)
     setS3Status(null)
     setS3Retrying(false)
     s3AutoRetryKeyRef.current = null
@@ -74,6 +76,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
         if (expiresAt > Date.now()) {
           invalidate()
           setS3Issue(undefined)
+          setS3StaleVersion(false)
           setS3Status('synced')
           return
         }
@@ -82,6 +85,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
       if (targetFileId !== undefined && hasSyncedS3EntryStatus(forDate, targetFileId, version)) {
         invalidate()
         setS3Issue(undefined)
+        setS3StaleVersion(false)
         setS3Status('synced')
         return
       }
@@ -96,6 +100,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     // availability is still unknown, wait for the first non-'disabled' response so
     // users without S3 configured never see a brief AWS icon flash.
     if (s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
+      setS3StaleVersion(false)
       setS3Status('pending')
     }
 
@@ -171,6 +176,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
       }
       if (effectiveStatus !== 'pending' || s3AvailabilityRef.current === 'enabled' || s3BackupEnabledRef.current === true) {
         setS3Issue(isS3Failure(result.error) ? result.error : undefined)
+        setS3StaleVersion(effectiveStatus === 'unverified' && result.staleVersion === true)
         setS3Status(effectiveStatus)
       }
       if (!retry) {
@@ -192,6 +198,7 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
 
   const resetS3ForVersion = useCallback((forDate: string, newVersion: string | null, since = '', newFileId?: string | null) => {
     clearSyncedForDate(forDate)
+    setS3StaleVersion(false)
     setS3Status(null)
     if (newFileId !== undefined) fileIdRef.current = newFileId
     if (newVersion) pollS3Status(forDate, newVersion, since, { ...(newFileId !== undefined ? { fileId: newFileId } : {}), bypassCache: true })
@@ -243,5 +250,5 @@ export function useEntryBackupStatus(date: string, version: string | null, s3Bac
     }
   }, [s3Status, s3Retrying, pollS3Status, baseVersionRef, currentDateRef, clearSyncedForDate])
 
-  return { s3Issue, s3Status, s3PollDirection, s3Retrying, resetBackup, pollS3Status, resetS3ForVersion, handleS3Retry }
+  return { s3Issue, s3StaleVersion, s3Status, s3PollDirection, s3Retrying, resetBackup, pollS3Status, resetS3ForVersion, handleS3Retry }
 }

@@ -72,6 +72,172 @@ it('reports a share only after the save that actually included it', async () => 
   await waitFor(() => expect(container.querySelector('.save-progress-bar')).toBeNull(), { timeout: 5_000 })
 })
 
+it('keeps an active save-scoped pending poll intact when a silent refreshSignal arrives', async () => {
+  vi.useRealTimers()
+  const modifiedTime = new Date().toISOString()
+  let latestEntry: LoadedDiaryEntry = {
+    entry: { date, content: 'brand new entry' },
+    meta: { id: 'file-created-1', name: `diary-${date}.txt`, version: '1', modifiedTime },
+  }
+  vi.mocked(hasSyncedS3EntryStatus).mockReturnValue(false)
+  vi.mocked(getS3EntryStatus).mockImplementation(async (_d, _v, since) => {
+    return since ? { status: 'pending' } : { status: 'unverified' }
+  })
+  const onSave = vi.fn().mockImplementation(async (_d: string, content: string) => {
+    latestEntry = {
+      entry: { date, content },
+      meta: { id: 'file-created-1', name: `diary-${date}.txt`, version: '1', modifiedTime },
+    }
+    return latestEntry
+  })
+  const makeEditor = (refreshSignal: number) => (
+    <I18nProvider initialLanguage="en">
+      <EntryEditor
+        date={date}
+        getContent={async () => latestEntry}
+        onSave={onSave} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+        autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+        pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+        reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+        onExpired={noop} s3BackupEnabled refreshSignal={refreshSignal}
+      />
+    </I18nProvider>
+  )
+
+  const { rerender } = render(makeEditor(0))
+  const textarea = await screen.findByRole('textbox')
+  fireEvent.change(textarea, { target: { value: 'brand new entry updated' } })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  })
+  const callsAfterSave = vi.mocked(getS3EntryStatus).mock.calls.length
+  expect(await screen.findByTitle('Syncing to AWS…')).toBeTruthy()
+
+  // Simulate S3_STATUS_UPDATED triggering refreshSignal while the save poll is pending.
+  await act(async () => { rerender(makeEditor(1)) })
+  expect(vi.mocked(getS3EntryStatus).mock.calls.length).toBe(callsAfterSave)
+  expect(screen.getByTitle('Syncing to AWS…')).toBeTruthy()
+  expect(screen.queryByTitle('Couldn’t check backup status — tap to check again')).toBeNull()
+})
+
+it('carries recent save since into silent refresh rechecks when s3Status is not pending', async () => {
+  vi.useRealTimers()
+  const modifiedTime = new Date().toISOString()
+  let latestEntry: LoadedDiaryEntry = {
+    entry: { date, content: 'brand new entry' },
+    meta: { id: 'file-created-2', name: `diary-${date}.txt`, version: '1', modifiedTime },
+  }
+  vi.mocked(hasSyncedS3EntryStatus).mockReturnValue(false)
+  vi.mocked(getS3EntryStatus)
+    .mockResolvedValueOnce({ status: 'synced' })
+    .mockResolvedValueOnce({ status: 'unverified' })
+    .mockResolvedValueOnce({ status: 'synced' })
+  const onSave = vi.fn().mockImplementation(async (_d: string, content: string) => {
+    latestEntry = {
+      entry: { date, content },
+      meta: { id: 'file-created-2', name: `diary-${date}.txt`, version: '1', modifiedTime },
+    }
+    return latestEntry
+  })
+  const makeEditor = (refreshSignal: number) => (
+    <I18nProvider initialLanguage="en">
+      <EntryEditor
+        date={date}
+        getContent={async () => latestEntry}
+        onSave={onSave} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+        autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+        pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+        reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+        onExpired={noop} s3BackupEnabled refreshSignal={refreshSignal}
+      />
+    </I18nProvider>
+  )
+
+  const { rerender } = render(makeEditor(0))
+  const textarea = await screen.findByRole('textbox')
+  fireEvent.change(textarea, { target: { value: 'brand new entry edited' } })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  })
+  expect(await screen.findByTitle('Couldn’t check backup status — tap to check again')).toBeTruthy()
+
+  await act(async () => { rerender(makeEditor(1)) })
+  await waitFor(() => expect(screen.getByTitle('Backed up to AWS')).toBeTruthy())
+  const lastCall = vi.mocked(getS3EntryStatus).mock.calls.at(-1)
+  expect(lastCall?.[2]).toBe(modifiedTime)
+})
+
+it('automatically reloads once to recover from a same-file Drive version drift (staleVersion)', async () => {
+  vi.useRealTimers()
+  let remoteVersion = '1'
+  vi.mocked(hasSyncedS3EntryStatus).mockReturnValue(false)
+  vi.mocked(getS3EntryStatus).mockImplementation(async (_d, version) => {
+    if (version === '1') return { status: 'unverified', staleVersion: true }
+    return { status: 'synced' }
+  })
+
+  render(
+    <I18nProvider initialLanguage="en">
+      <EntryEditor
+        date={date}
+        getContent={async () => {
+          const entry = {
+            entry: { date, content: 'created entry' },
+            meta: { id: 'file-drift-1', name: `diary-${date}.txt`, version: remoteVersion },
+          }
+          // After initial v1 load, Drive advances metadata version to v2.
+          remoteVersion = '2'
+          return entry
+        }}
+        onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+        autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+        pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+        reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+        onExpired={noop} s3BackupEnabled
+      />
+    </I18nProvider>,
+  )
+
+  await waitFor(() => expect(screen.getByTitle('Backed up to AWS')).toBeTruthy())
+  expect(vi.mocked(getS3EntryStatus).mock.calls.map(c => c[1])).toEqual(['1', '2'])
+})
+
+it('does not auto-reload staleVersion while the user has unsaved edits', async () => {
+  vi.useRealTimers()
+  let loads = 0
+  const pendingStatus = deferred<{ status: 'unverified'; staleVersion: true }>()
+  vi.mocked(hasSyncedS3EntryStatus).mockReturnValue(false)
+  vi.mocked(getS3EntryStatus).mockReturnValueOnce(pendingStatus.promise)
+
+  render(
+    <I18nProvider initialLanguage="en">
+      <EntryEditor
+        date={date}
+        getContent={async () => {
+          loads++
+          return {
+            entry: { date, content: 'initial text' },
+            meta: { id: 'file-drift-2', name: `diary-${date}.txt`, version: '1' },
+          }
+        }}
+        onSave={vi.fn()} onDelete={vi.fn()} onMenuClick={noop} onDirtyChange={noop}
+        autoSave={false} onPrevDay={noop} onNextDay={noop} onSelectDate={noop}
+        pendingNavDate={null} onPendingNavigate={noop} onCancelNavigation={noop}
+        reauthSaveResult={null} isSignedIn={false} draftOwner={null} isOnline
+        onExpired={noop} s3BackupEnabled
+      />
+    </I18nProvider>,
+  )
+
+  const textarea = await screen.findByRole('textbox')
+  fireEvent.change(textarea, { target: { value: 'unsaved local edit' } })
+  await act(async () => {
+    pendingStatus.resolve({ status: 'unverified', staleVersion: true })
+  })
+  expect(loads).toBe(1)
+  expect((textarea as HTMLTextAreaElement).value).toBe('unsaved local edit')
+})
+
 afterEach(() => {
   cleanup()
   vi.useRealTimers()

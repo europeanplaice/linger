@@ -176,7 +176,7 @@ export async function executeS3Backup(token: string, sessionId: string, session:
       const previousStatus = record.status
       await recordBrowserResult(token, record, date, operation.outcomes[0], operation.reasons?.[0])
       if (record.status !== previousStatus) await emitDiaryEvent(env, session, backfillProgressEvent(record))
-      await emitDiaryEvent(env, session, { type: 'S3_STATUS_UPDATED', date })
+      await emitDiaryEvent(env, session, { type: 'S3_STATUS_UPDATED', date }, sessionId)
     }
     await store.write(null)
     return jsonResponse({ ok: true })

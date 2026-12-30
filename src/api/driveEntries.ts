@@ -163,6 +163,8 @@ export async function getChanges(signal?: AbortSignal, pageToken?: string | null
 
 export type { DriveChange }
 
+const DRIVE_FILE_ID_RE = /^[a-zA-Z0-9_-]{10,200}$/
+
 async function resolveEntryMetaDirect(
   date: string,
   fileId?: string,
@@ -170,18 +172,25 @@ async function resolveEntryMetaDirect(
   signal?: AbortSignal,
   priority?: RequestPriority,
 ): Promise<DriveFileMeta | null> {
+  const trustedFileId = fileId && DRIVE_FILE_ID_RE.test(fileId) ? fileId : null
   if (current) {
     const hintId = await getEntryFileIdHint(date, signal)
-    if (hintId) {
+    const candidates = hintId && trustedFileId && hintId !== trustedFileId
+      ? [hintId, trustedFileId]
+      : hintId
+        ? [hintId]
+        : trustedFileId
+          ? [trustedFileId]
+          : []
+    for (const candidateId of candidates) {
       try {
-        return await getDiaryFileMetaDirect(hintId, date, signal, priority)
+        return await getDiaryFileMetaDirect(candidateId, date, signal, priority)
       } catch (e) {
         if (!(e instanceof DriveHttpError && e.status === 404)) throw e
       }
     }
     return findEntryMetaDirect(date, signal, priority)
   }
-  const trustedFileId = fileId && /^[a-zA-Z0-9_-]{10,200}$/.test(fileId) ? fileId : null
   if (trustedFileId) {
     try {
       return await getDiaryFileMetaDirect(trustedFileId, date, signal, priority)

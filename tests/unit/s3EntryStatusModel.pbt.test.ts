@@ -71,7 +71,7 @@ vi.mock('../../src/api/s3Client', () => ({
   putObjectIfNewer: vi.fn(),
 }))
 
-import { apiFetch, resolveCurrentFolderId, DriveHttpError } from '../../src/api/driveEntries'
+import { apiFetch, checkEntryMetadata, resolveCurrentFolderId, DriveHttpError } from '../../src/api/driveEntries'
 import { assumeRoleWithWebIdentity, deleteObject, headObject, putObject, putObjectIfNewer } from '../../src/api/s3Client'
 import { getS3EntryStatus, hasSyncedS3EntryStatus, prefetchS3EntryStatuses, retryS3EntrySync, saveS3Settings } from '../../src/api/s3Settings'
 
@@ -178,7 +178,7 @@ describe('S3 entry status lookup formal model invariants (Lean 4 + Z3)', () => {
     expect(await check()).toEqual({ status: 'backfilling' })
     mockState.headResult = { fileId: 'B', version: '2', etag: 'tag' }
     expect(await getS3EntryStatus(date, '2', '', 'A')).toEqual({ status: 'unverified' })
-    expect(await getS3EntryStatus(date, '1', '', 'B')).toEqual({ status: 'unverified' })
+    expect(await getS3EntryStatus(date, '1', '', 'B')).toEqual({ status: 'unverified', staleVersion: true })
     expect(await check()).toEqual({ status: 'synced' })
   })
 
@@ -461,5 +461,37 @@ describe('prefetchS3EntryStatuses invariants (Lean S3Prefetch / Z3 s3_prefetch_z
 
     await expect(getS3EntryStatus(date, '6', futureSince, fileId, { elapsedMs: 18_000 })).resolves.toEqual({ status: 'pending' })
     await expect(getS3EntryStatus(date, '6', futureSince, fileId, { elapsedMs: 27_000 })).resolves.toEqual({ status: 'unconfirmed' })
+  })
+
+  it('forwards caller fileId to checkEntryMetadata during current status lookup', async () => {
+    const date = '2026-05-01'
+    const fileId = 'created-file-123456'
+    mockState.settings = buildSettings(date, 'none')
+    mockState.driveMeta = { id: fileId, name: `diary-${date}.txt`, version: '1' }
+    mockState.headResult = { etag: '"e1"', version: '1', fileId }
+    vi.mocked(checkEntryMetadata).mockClear()
+
+    await expect(getS3EntryStatus(date, '1', '', fileId, { bypassCache: true })).resolves.toEqual({ status: 'synced' })
+    expect(checkEntryMetadata).toHaveBeenCalledWith(date, undefined, fileId, expect.any(AbortSignal), true)
+  })
+
+  it('marks same-file Drive version drift as staleVersion after the grace window', async () => {
+    const date = '2026-05-01'
+    const fileId = 'created-file-123456'
+    mockState.settings = buildSettings(date, 'none')
+    mockState.driveMeta = { id: fileId, name: `diary-${date}.txt`, version: '2' }
+    mockState.headResult = { etag: '"e2"', version: '2', fileId }
+
+    await expect(getS3EntryStatus(date, '1', new Date().toISOString(), fileId, { elapsedMs: 1_000, bypassCache: true }))
+      .resolves.toEqual({ status: 'pending' })
+    await expect(getS3EntryStatus(date, '1', new Date().toISOString(), fileId, { elapsedMs: 25_000, bypassCache: true }))
+      .resolves.toEqual({ status: 'unverified', staleVersion: true })
+    await expect(getS3EntryStatus(date, '1', '', fileId, { bypassCache: true }))
+      .resolves.toEqual({ status: 'unverified', staleVersion: true })
+
+    // A different fileId must not be flagged as staleVersion.
+    mockState.driveMeta = { id: 'other-file-123456', name: `diary-${date}.txt`, version: '2' }
+    await expect(getS3EntryStatus(date, '1', '', fileId, { bypassCache: true }))
+      .resolves.toEqual({ status: 'unverified' })
   })
 })

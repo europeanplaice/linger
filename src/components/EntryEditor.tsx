@@ -405,8 +405,10 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
   const [showMoreMenu, setShowMoreMenu] = useState(false)
   const [showMilestoneModal, setShowMilestoneModal] = useState(false)
   const [showHistoryModal, setShowHistoryModal] = useState(false)
-  const { s3Issue, s3Status, s3PollDirection, s3Retrying, resetBackup, pollS3Status, resetS3ForVersion, handleS3Retry } =
+  const { s3Issue, s3StaleVersion, s3Status, s3PollDirection, s3Retrying, resetBackup, pollS3Status, resetS3ForVersion, handleS3Retry } =
     useEntryBackupStatus(date, baseVersion, s3BackupEnabled)
+  const s3StatusRef = useLatestRef(s3Status)
+  const autoStaleReloadKeyRef = useRef<string | null>(null)
 
   const [relatedPreview, setRelatedPreview] = useState<RelatedPreview | null>(null)
   const activeRelatedPreview = relatedPreview?.date === date ? relatedPreview : null
@@ -461,6 +463,11 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
   // trigger like tab sync) can still pass `since` and get the server's pending
   // grace window, instead of an immediate false 'unconfirmed' verdict.
   const lastSaveAtRef = useRef<{ date: string; at: string } | null>(null)
+  const recentSaveSinceFor = useCallback((forDate: string) => {
+    const recentSave = lastSaveAtRef.current
+    return recentSave?.date === forDate && Date.now() - Date.parse(recentSave.at) < S3_RECENT_SAVE_CARRY_MS
+      ? recentSave.at : ''
+  }, [])
   const [hasConflict, setHasConflictState] = useState(false)
   const [conflictRemote, setConflictRemote] = useState<LoadedDiaryEntry | null>(null)
   const conflictRemoteRef = useLatestRef(conflictRemote)
@@ -944,9 +951,7 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
             // save's `since` into the open-poll so a still-in-flight mirror gets the
             // server's pending grace window instead of an immediate false
             // 'unconfirmed'.
-            const recentSave = lastSaveAtRef.current
-            const since = recentSave?.date === date && Date.now() - Date.parse(recentSave.at) < S3_RECENT_SAVE_CARRY_MS
-              ? recentSave.at : ''
+            const since = recentSaveSinceFor(date)
             pollS3Status(date, entry.meta.version, since, { fileId: entry.meta.id })
           }
         }
@@ -966,7 +971,7 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
       finishLoading()
     })()
     return () => { cancelled = true }
-  }, [date, loadAttempt, localMode, draftOwner, peekCachedEntry, applyLoadedEntry, applyDraft, pollS3Status, resetBackup, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setKeptLocalValue, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
+  }, [date, loadAttempt, localMode, draftOwner, peekCachedEntry, applyLoadedEntry, applyDraft, pollS3Status, recentSaveSinceFor, resetBackup, clearConflictUndo, setAutoSavePausedValue, setBaseVersionValue, setFileIdValue, setHasConflict, setKeptLocalValue, setLoadingValue, setSavedTextValue, setText, textRef, writingLanguageRef, isComposingRef, startupCachedContentRef, onStartupEntryLoadedRef])
 
   const addSharedText = () => {
     if (loading || loadFailed || editorLockUnavailable || !pendingSharedText) return
@@ -2188,7 +2193,17 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
         }
       }
       setRemoteUpdateAvailable(false)
-      resetS3ForVersion(capturedDate, entry?.meta.version ?? null, '', entry?.meta.id ?? null)
+      const nextVersion = entry?.meta.version ?? null
+      const nextFileId = entry?.meta.id ?? null
+      const silentSince = silent ? recentSaveSinceFor(capturedDate) : ''
+      const keepActiveSavePoll = silent
+        && silentSince !== ''
+        && s3StatusRef.current === 'pending'
+        && nextVersion === capturedVersion
+        && nextFileId === capturedFileId
+      if (!keepActiveSavePoll) {
+        resetS3ForVersion(capturedDate, nextVersion, silentSince, nextFileId)
+      }
       setEntryTooLarge(false)
       setLoadFailed(false)
       setDraftReadFailed(false)
@@ -2210,7 +2225,7 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
     } finally {
       if (dateGenerationRef.current === capturedGeneration && !silent) setRefreshing(false)
     }
-  }, [date, draftOwner, applyDraft, applyLoadedEntry, resetS3ForVersion, setHasConflict])
+  }, [date, draftOwner, applyDraft, applyLoadedEntry, resetS3ForVersion, recentSaveSinceFor, s3StatusRef, setHasConflict])
 
   const checkComparison = useEvent(async (network: boolean) => {
     const request = ++comparisonRequest.current
@@ -2240,6 +2255,27 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
     if (hasConflictRef.current) void checkComparison(false)
     else void loadFreshEntryRef.current('silent')
   }, [refreshSignal, loadFreshEntryRef, hasConflictRef, checkComparison])
+
+  useEffect(() => {
+    if (s3Status !== 'unverified' || !s3StaleVersion || !baseVersion || loading || saving || hasConflict || isComposing) return
+    if (textRef.current !== savedTextRef.current) return
+    const reloadKey = `${date}|${fileIdRef.current ?? ''}|${baseVersion}`
+    if (autoStaleReloadKeyRef.current === reloadKey) return
+    autoStaleReloadKeyRef.current = reloadKey
+    void loadFreshEntryRef.current('silent')
+  }, [date, baseVersion, s3Status, s3StaleVersion, loading, saving, hasConflict, isComposing, textRef, savedTextRef, fileIdRef, loadFreshEntryRef])
+
+  const handleS3BadgeAction = useCallback(() => {
+    if (s3Status === 'unverified' && s3Issue === 'conflict' && onOpenS3Integrity) {
+      onOpenS3Integrity()
+      return
+    }
+    if (s3Status === 'unverified' && s3StaleVersion && !savingRef.current && !hasConflictRef.current && textRef.current === savedTextRef.current) {
+      void loadFreshEntryRef.current('manual')
+      return
+    }
+    void handleS3Retry()
+  }, [s3Status, s3Issue, s3StaleVersion, onOpenS3Integrity, handleS3Retry, loadFreshEntryRef, savingRef, hasConflictRef, textRef, savedTextRef])
 
   // --- Sibling-tab edit lock (Web Locks) ---
   // One tab per (account, date) owns editing; other tabs open on the same
@@ -3640,7 +3676,7 @@ export function EntryEditor({ date, getContent, peekCachedEntry, cachedCharCount
                 s3Retryable={s3Retryable}
                 s3Retrying={s3Retrying}
                 s3PollDirection={s3PollDirection}
-                onS3Retry={s3Status === 'unverified' && s3Issue === 'conflict' && onOpenS3Integrity ? onOpenS3Integrity : handleS3Retry}
+                onS3Retry={handleS3BadgeAction}
                 reducedMotion={reducedMotion}
                 syncEnterDelay={syncEnterDelay}
               />
