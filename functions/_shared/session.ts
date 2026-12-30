@@ -31,7 +31,7 @@ export interface Env {
       pointers(): Promise<{ folder?: string; preferences?: string }>
       coordinate(command: WriteCommand, handle: string): Promise<WriteReply>
       fetch(request: Request): Promise<Response>
-      notifySyncEvent(event: PublicChange, sourceSessionId?: string): Promise<void>
+      notifySyncEvent(event: PublicChange, sourceHandle?: string): Promise<void>
       revokeSocketSession(sessionHandle: string): Promise<void>
       revokeSocketSessions(sessionHandles: string[]): Promise<void>
       revokeAllSockets(): Promise<void>

@@ -4,7 +4,7 @@ import {
   BULK_ID_RE, deletionReceipt, parseCommand, parseSocketClientMessage, parseSocketWriteRpc, SEALED, WRITE_LEASE_MS,
 } from '../../../src/lib/diaryProtocol'
 import { DIARY_WS_SESSION_HEADER, DIARY_WS_TICKET_HEADER, DIARY_WS_TICKET_TTL_SECONDS, DIARY_WS_URL } from '../../../functions/_shared/diaryWriter'
-import { activePasskeySessionHandles, durableSessionHandle } from '../../../functions/_shared/authStore'
+import { activePasskeySessionHandles } from '../../../functions/_shared/authStore'
 import type { BulkOperation, DiarySocketEvent } from '../../../src/types'
 import type { WorkflowEnv } from './types'
 const PREFERENCE_WRITE_KEY = 'preferences:writer'
@@ -118,7 +118,7 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
     return ticket
   }
 
-  async notifySyncEvent(event: PublicChange, sourceSessionId?: string): Promise<void> {
+  async notifySyncEvent(event: PublicChange, sourceHandle?: string): Promise<void> {
     await this.serializeSocketEvent(async () => {
       if ((event.type === 'BULK_OPERATION_STARTED' || event.type === 'BULK_OPERATION_FINISHED') && event.kind === 'migrate') {
         const key = MIGRATION_PREFIX + event.operationId
@@ -133,13 +133,12 @@ export class DiaryWriter extends DurableObject<WorkflowEnv> {
         }
       }
       const sockets = await this.authorizedSockets()
-      const sourceHandle = sourceSessionId ? await durableSessionHandle(sourceSessionId, this.env) : undefined
       this.sendTo(sockets.filter(({ handle }) => handle !== sourceHandle), serializePublicSyncEvent(event))
     })
   }
 
-  private queueSyncEvent(event: PublicChange, sourceSessionId?: string): void {
-    this.ctx.waitUntil(this.notifySyncEvent(event, sourceSessionId).catch(() => {
+  private queueSyncEvent(event: PublicChange, sourceHandle?: string): void {
+    this.ctx.waitUntil(this.notifySyncEvent(event, sourceHandle).catch(() => {
       console.warn('Diary socket notification failed')
     }))
   }

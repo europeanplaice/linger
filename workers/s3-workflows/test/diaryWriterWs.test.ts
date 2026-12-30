@@ -239,8 +239,13 @@ describe('DiaryWriter Hibernatable WebSockets', () => {
       expect(msg2.some(m => m.type === 'FOLDER_SHARING_UPDATED' && m.sharing === 'shared')).toBe(true)
     })
 
-    await stub.notifySyncEvent({ type: 'SEALED_BACKUP', payload: 'opaque' })
+    await stub.notifySyncEvent({ type: 'SEALED_BACKUP', payload: 'opaque' }, await sessionStorageId('session-p1'))
     await vi.waitFor(() => expect(msg2).toContainEqual({ type: 'SEALED_BACKUP', payload: 'opaque' }))
+    expect(msg1.some(m => m.type === 'SEALED_BACKUP' && m.payload === 'opaque')).toBe(false)
+
+    await stub.notifySyncEvent({ type: 'SEALED_BACKUP', payload: 'broadcast-all' })
+    await vi.waitFor(() => expect(msg1).toContainEqual({ type: 'SEALED_BACKUP', payload: 'broadcast-all' }))
+    await vi.waitFor(() => expect(msg2).toContainEqual({ type: 'SEALED_BACKUP', payload: 'broadcast-all' }))
 
     const migrationId = crypto.randomUUID()
     await stub.notifySyncEvent({ type: 'BULK_OPERATION_STARTED', operationId: migrationId, kind: 'migrate' })

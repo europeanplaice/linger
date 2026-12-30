@@ -110,6 +110,7 @@ export type S3EntrySyncStatus = 'disabled' | 'pending' | 'synced' | 'failed' | '
 export interface S3EntryStatusResult {
   status: S3EntrySyncStatus
   error?: string
+  staleVersion?: boolean
 }
 
 export interface DriveRevisionMeta {

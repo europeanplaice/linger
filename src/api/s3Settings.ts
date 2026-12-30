@@ -192,8 +192,8 @@ export async function resyncS3Backfill(): Promise<void> {
   invalidateSettingsCache(account)
 }
 
-async function currentEntry(date: string, allowHint = true, signal?: AbortSignal) {
-  const meta = await checkEntryMetadata(date, undefined, undefined, signal, allowHint)
+async function currentEntry(date: string, allowHint = true, signal?: AbortSignal, fileId?: string) {
+  const meta = await checkEntryMetadata(date, undefined, fileId, signal, allowHint)
   if (meta === 'not-modified') throw new Error('Missing Drive metadata')
   return meta
 }
@@ -657,7 +657,7 @@ async function checkEntryStatus(
     signal?.throwIfAborted()
     const [headResult, metaResult] = await Promise.allSettled([
       headObject(creds, settings.bucket, settings.region, key, signal),
-      currentEntry(date, true, signal),
+      currentEntry(date, true, signal, fileId),
     ])
     assertCurrent()
     signal?.throwIfAborted()
@@ -677,8 +677,11 @@ async function checkEntryStatus(
     const head = headResult.value
     if (metaResult.status === 'fulfilled') {
       const meta = metaResult.value
-      if (!meta || (fileId !== undefined && fileId !== meta.id) || version !== meta.version) {
+      if (!meta || (fileId !== undefined && fileId !== meta.id)) {
         return { status: graceActive ? 'pending' : 'unverified' }
+      }
+      if (version !== meta.version) {
+        return graceActive ? { status: 'pending' } : { status: 'unverified', staleVersion: true }
       }
       const state = classifyBackup(meta, head)
       if (state === 'conflict') return { status: 'unverified', error: 'conflict' }

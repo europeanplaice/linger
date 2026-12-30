@@ -20,6 +20,7 @@ import {
   saveEntry,
   deleteEntry,
   getChanges,
+  checkEntryMetadata,
   migrateExtensions,
   resolveCurrentFolderId,
 } from '../../src/api/driveEntries'
@@ -1032,5 +1033,60 @@ test.describe('retry behaviour', () => {
     expect(err).toBeInstanceOf(DriveHttpError)
     expect((err as DriveHttpError).status).toBe(500)
     expect(fetchMock.calls).toHaveLength(5)
+  })
+})
+
+test.describe('checkEntryMetadata current fileId fallback', () => {
+  test('falls back to caller fileId when DO hint is missing and skips files.list', async () => {
+    const meta = validMeta('created-file-12345', '2026-04-29', '1')
+    fetchMock.mock(
+      jsonResponse({ status: 'ok', hint: null }),
+      jsonResponse({ folderId: FOLDER_ID }),
+      jsonResponse(meta),
+    )
+
+    const result = await checkEntryMetadata('2026-04-29', undefined, meta.id, undefined, true)
+
+    expect(result).toEqual(meta)
+    expect(fetchMock.calls.some(call => call.url.includes('?q='))).toBe(false)
+    expect(fetchMock.calls.some(call => call.url.includes(`/files/${meta.id}?fields=`))).toBe(true)
+  })
+
+  test('falls back to caller fileId when DO hint returns 404', async () => {
+    const staleHintId = 'stale-hint-12345'
+    const liveMeta = validMeta('live-file-12345', '2026-04-29', '2')
+    const sealedHint = await diaryCrypto().seal('hint:' + await diaryCrypto().entryKey('2026-04-29'), staleHintId)
+    const fetch = vi.fn(async (url: string) => {
+      if (url === '/api/drive/upload') return jsonResponse({ status: 'ok', hint: sealedHint })
+      if (url === '/api/drive/folders?current=1') return jsonResponse({ folderId: FOLDER_ID })
+      if (url.includes(`/files/${staleHintId}?fields=`)) return jsonResponse({}, 404)
+      if (url.includes(`/files/${liveMeta.id}?fields=`)) return jsonResponse(liveMeta)
+      return jsonResponse({ files: [] })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const result = await checkEntryMetadata('2026-04-29', undefined, liveMeta.id, undefined, true)
+
+    expect(result).toEqual(liveMeta)
+    expect(fetch.mock.calls.some(([u]) => String(u).includes(`/files/${staleHintId}?fields=`))).toBe(true)
+    expect(fetch.mock.calls.some(([u]) => String(u).includes(`/files/${liveMeta.id}?fields=`))).toBe(true)
+  })
+
+  test('keeps live DO hint authoritative over a stale caller fileId', async () => {
+    const liveHintMeta = validMeta('hint-live-12345', '2026-04-29', '3')
+    const staleCallerId = 'stale-caller-12345'
+    const sealedHint = await diaryCrypto().seal('hint:' + await diaryCrypto().entryKey('2026-04-29'), liveHintMeta.id)
+    const fetch = vi.fn(async (url: string) => {
+      if (url === '/api/drive/upload') return jsonResponse({ status: 'ok', hint: sealedHint })
+      if (url === '/api/drive/folders?current=1') return jsonResponse({ folderId: FOLDER_ID })
+      if (url.includes(`/files/${liveHintMeta.id}?fields=`)) return jsonResponse(liveHintMeta)
+      return jsonResponse({}, 404)
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const result = await checkEntryMetadata('2026-04-29', undefined, staleCallerId, undefined, true)
+
+    expect(result).toEqual(liveHintMeta)
+    expect(fetch.mock.calls.some(([u]) => String(u).includes(`/files/${staleCallerId}?fields=`))).toBe(false)
   })
 })
