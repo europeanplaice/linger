@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clearVaultKey, unlockVaultWithKey } from '../../src/lib/passkeyVault'
-import { deleteEncryptedLocal, listEncryptedLocal, migrateEncryptedDraft, putEncryptedLocal, readEncryptedLocal, verifyDraftKey, writeEncryptedLocal } from '../../src/lib/encryptedLocalStore'
+import { deleteEncryptedLocal, DraftKeyMismatchError, draftOwnerHash, listEncryptedLocal, migrateEncryptedDraft, putEncryptedLocal, readEncryptedLocal, verifyDraftKey, writeEncryptedLocal } from '../../src/lib/encryptedLocalStore'
+import { encryptLocalData, localDataLookupKey } from '../../src/lib/localDataCrypto'
 import { getDraft, putDraft } from '../../src/lib/diaryCache'
 
 afterEach(() => { clearVaultKey(); vi.restoreAllMocks() })
@@ -188,5 +189,125 @@ describe('encrypted local store', () => {
     const changed = () => { throw new Error('account changed') }
     await expect(putEncryptedLocal(user, 'diary-cache', id, { v: 4 }, guard, changed)).rejects.toThrow('account changed')
     expect((await readEncryptedLocal<{ v: number }>(user, 'diary-cache', id))?.value).toEqual({ v: 2 })
+  })
+
+  it('converges when concurrent verifyDraftKey calls replace an empty account marker', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    unlockVaultWithKey('old-race', new Uint8Array(32).fill(1))
+    await verifyDraftKey(owner, 'old-race')
+    unlockVaultWithKey('new-race', new Uint8Array(32).fill(2))
+    const [first, second] = await Promise.all([
+      verifyDraftKey(owner, 'new-race'),
+      verifyDraftKey(owner, 'new-race'),
+    ])
+    expect(first).toEqual(second)
+  })
+
+  it('fails closed when a concurrent replacement writes an invalid same-user marker', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    const ownerHash = await draftOwnerHash(owner)
+    unlockVaultWithKey('old-invalid-race', new Uint8Array(32).fill(1))
+    await verifyDraftKey(owner, 'old-invalid-race')
+
+    unlockVaultWithKey('new-invalid-race', new Uint8Array(32).fill(2))
+    const group = await localDataLookupKey('new-invalid-race', 'group', 'draft')
+    const revision = crypto.randomUUID()
+    const envelope = await encryptLocalData('new-invalid-race', 'draft-key-marker', ownerHash, {
+      purpose: 'linger-draft-key-v1',
+      group,
+      revision,
+    })
+    const tampered = { ownerHash, userId: 'new-invalid-race', group: 'tampered', revision, envelope }
+
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('linger_diary_cache')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const origTransaction = IDBDatabase.prototype.transaction
+    let injected = false
+    vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (this: IDBDatabase, storeNames, mode, options) {
+      if (!injected && Array.isArray(storeNames) && storeNames.includes('draftKeyMarkers') && mode === 'readwrite') {
+        injected = true
+        const tx = origTransaction.call(this, 'draftKeyMarkers', 'readwrite')
+        tx.objectStore('draftKeyMarkers').put(tampered)
+      }
+      return origTransaction.call(this, storeNames, mode, options)
+    })
+
+    await expect(verifyDraftKey(owner, 'new-invalid-race')).rejects.toBeInstanceOf(DraftKeyMismatchError)
+    vi.restoreAllMocks()
+    const stored = await new Promise<unknown>((resolve, reject) => {
+      const request = db.transaction('draftKeyMarkers', 'readonly').objectStore('draftKeyMarkers').get(ownerHash)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    db.close()
+    expect(stored).toEqual(tampered)
+  })
+
+  it('re-claims cleanly when a stale empty marker is deleted before replacement', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    const ownerHash = await draftOwnerHash(owner)
+    unlockVaultWithKey('old-del-race', new Uint8Array(32).fill(1))
+    await verifyDraftKey(owner, 'old-del-race')
+    unlockVaultWithKey('new-del-race', new Uint8Array(32).fill(2))
+
+    const origTransaction = IDBDatabase.prototype.transaction
+    let deleted = false
+    vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (this: IDBDatabase, storeNames, mode, options) {
+      if (!deleted && Array.isArray(storeNames) && storeNames.includes('draftKeyMarkers') && mode === 'readwrite') {
+        deleted = true
+        const tx = origTransaction.call(this, 'draftKeyMarkers', 'readwrite')
+        tx.objectStore('draftKeyMarkers').delete(ownerHash)
+      }
+      return origTransaction.call(this, storeNames, mode, options)
+    })
+
+    const guard = await verifyDraftKey(owner, 'new-del-race')
+    expect(guard.ownerHash).toBe(ownerHash)
+    expect(deleted).toBe(true)
+  })
+
+  it('treats marker field equality independently of object key order', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    unlockVaultWithKey('old-order', new Uint8Array(32).fill(1))
+    const oldGuard = await verifyDraftKey(owner, 'old-order')
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('linger_diary_cache')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('draftKeyMarkers', 'readwrite')
+      const store = tx.objectStore('draftKeyMarkers')
+      const req = store.get(oldGuard.ownerHash)
+      req.onsuccess = () => {
+        const m = req.result
+        store.put({
+          envelope: { ciphertext: m.envelope.ciphertext, iv: m.envelope.iv, version: m.envelope.version },
+          revision: m.revision,
+          group: m.group,
+          userId: m.userId,
+          ownerHash: m.ownerHash,
+        })
+      }
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error)
+    })
+    db.close()
+
+    unlockVaultWithKey('new-order', new Uint8Array(32).fill(2))
+    const newGuard = await verifyDraftKey(owner, 'new-order')
+    expect(newGuard.revision).not.toBe(oldGuard.revision)
+  })
+
+  it('does not misclassify non-OperationError decrypt failures as DraftKeyMismatchError', async () => {
+    const owner = `${crypto.randomUUID()}@example.com`
+    unlockVaultWithKey('transient-err-user', new Uint8Array(32).fill(7))
+    await verifyDraftKey(owner, 'transient-err-user')
+    const transient = new Error('temporary crypto failure')
+    vi.spyOn(crypto.subtle, 'decrypt').mockRejectedValueOnce(transient)
+    await expect(verifyDraftKey(owner, 'transient-err-user')).rejects.toBe(transient)
   })
 })

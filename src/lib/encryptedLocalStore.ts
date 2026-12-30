@@ -38,6 +38,37 @@ export async function draftOwnerHash(owner: string): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+const MAX_DRAFT_KEY_ATTEMPTS = 4
+
+function isDecryptAuthError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'name' in error && (error as { name?: unknown }).name === 'OperationError'
+}
+
+function sameEnvelope(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) || Array.isArray(b)) return false
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  const leftKeys = Object.keys(left)
+  const rightKeys = Object.keys(right)
+  if (leftKeys.length !== rightKeys.length) return false
+  return leftKeys.every(key => Object.prototype.hasOwnProperty.call(right, key) && Object.is(left[key], right[key]))
+}
+
+function sameMarker(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) || Array.isArray(b)) return false
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  const leftKeys = Object.keys(left)
+  const rightKeys = Object.keys(right)
+  if (leftKeys.length !== rightKeys.length) return false
+  return leftKeys.every(key => {
+    if (!Object.prototype.hasOwnProperty.call(right, key)) return false
+    return key === 'envelope' ? sameEnvelope(left[key], right[key]) : Object.is(left[key], right[key])
+  })
+}
+
 /**
  * Claim or verify the key for an authenticated Google account. The owner hash is
  * deliberately independent of the vault key so a new vault cannot mistake old
@@ -51,50 +82,65 @@ export async function verifyDraftKey(owner: string, userId: string, assertContex
   const db = await openDatabase()
   if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
   let marker = await requestResult(db.transaction(MARKERS, 'readonly').objectStore(MARKERS).get(ownerHash)) as DraftKeyMarker | undefined
-  if (!marker) {
-    const revision = crypto.randomUUID()
-    const envelope = await encryptLocalData(userId, 'draft-key-marker', ownerHash, { purpose: 'linger-draft-key-v1', group, revision })
+  for (let attempt = 0; attempt < MAX_DRAFT_KEY_ATTEMPTS; attempt++) {
     if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
-    const candidate: DraftKeyMarker = { ownerHash, userId, group, revision, envelope }
-    marker = await new Promise<DraftKeyMarker>((resolve, reject) => {
-      const tx = db.transaction(MARKERS, 'readwrite')
-      const store = tx.objectStore(MARKERS)
-      let selected: DraftKeyMarker | undefined
-      let failure: unknown
-      const read = store.get(ownerHash)
-      read.onsuccess = () => {
-        if (!active(userId, vaultRevision)) { tx.abort(); return }
-        try { assertContext?.() } catch (error) { failure = error; tx.abort(); return }
-        selected = read.result as DraftKeyMarker | undefined
-        if (!selected) {
-          try { store.add(candidate); selected = candidate } catch (error) { failure = error; tx.abort() }
+    assertContext?.()
+    if (!marker) {
+      const revision = crypto.randomUUID()
+      const envelope = await encryptLocalData(userId, 'draft-key-marker', ownerHash, { purpose: 'linger-draft-key-v1', group, revision })
+      if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
+      const candidate: DraftKeyMarker = { ownerHash, userId, group, revision, envelope }
+      const claimed = await new Promise<{ marker: DraftKeyMarker; created: boolean }>((resolve, reject) => {
+        const tx = db.transaction(MARKERS, 'readwrite')
+        const store = tx.objectStore(MARKERS)
+        let selected: DraftKeyMarker | undefined
+        let created = false
+        let failure: unknown
+        const read = store.get(ownerHash)
+        read.onsuccess = () => {
+          if (!active(userId, vaultRevision)) { tx.abort(); return }
+          try { assertContext?.() } catch (error) { failure = error; tx.abort(); return }
+          selected = read.result as DraftKeyMarker | undefined
+          if (!selected) {
+            try { store.add(candidate); selected = candidate; created = true } catch (error) { failure = error; tx.abort() }
+          }
         }
-      }
-      tx.oncomplete = () => selected ? resolve(selected) : reject(new Error('Draft key marker missing'))
-      tx.onabort = () => reject(failure ?? tx.error ?? new Error('Draft key marker transaction aborted'))
-      tx.onerror = () => { /* Report the transaction failure on abort. */ }
-    })
-  }
-  if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
-  let matches = marker.userId === userId
-  try {
-    if (matches) {
-      const value = await decryptLocalData<{ purpose: string; group: string; revision: string }>(userId, 'draft-key-marker', ownerHash, marker.envelope)
-      matches = value.purpose === 'linger-draft-key-v1' && value.group === marker.group && value.revision === marker.revision && group === marker.group
+        tx.oncomplete = () => selected ? resolve({ marker: selected, created }) : reject(new Error('Draft key marker missing'))
+        tx.onabort = () => reject(failure ?? tx.error ?? new Error('Draft key marker transaction aborted'))
+        tx.onerror = () => { /* Report the transaction failure on abort. */ }
+      })
+      if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
+      assertContext?.()
+      if (claimed.created) return { ownerHash, revision: claimed.marker.revision }
+      marker = claimed.marker
     }
-  } catch (error) {
-    if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation', { cause: error })
-    matches = false
-  }
-  if (!matches) {
-    if (marker.userId === userId) throw new DraftKeyMismatchError()
+    if (marker.userId === userId) {
+      let matches = false
+      try {
+        const value = await decryptLocalData<{ purpose: string; group: string; revision: string }>(userId, 'draft-key-marker', ownerHash, marker.envelope)
+        matches = value.purpose === 'linger-draft-key-v1' && value.group === marker.group && value.revision === marker.revision && group === marker.group
+      } catch (error) {
+        if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation', { cause: error })
+        if (!isDecryptAuthError(error)) throw error
+      }
+      if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
+      assertContext?.()
+      if (!matches) throw new DraftKeyMismatchError()
+      return { ownerHash, revision: marker.revision }
+    }
     // A lost passkey must not permanently block an account that has no saved
     // drafts. Never replace a marker while its old encrypted group has records.
     if (typeof marker.group !== 'string') throw new DraftKeyMismatchError()
     const revision = crypto.randomUUID()
     const envelope = await encryptLocalData(userId, 'draft-key-marker', ownerHash, { purpose: 'linger-draft-key-v1', group, revision })
+    if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
     const previous = marker
-    const replaced = await new Promise<boolean>((resolve, reject) => {
+    const replacement: DraftKeyMarker = { ownerHash, userId, group, revision, envelope }
+    type ReplaceOutcome =
+      | { status: 'replaced'; marker: DraftKeyMarker }
+      | { status: 'has_records' }
+      | { status: 'changed'; marker: DraftKeyMarker | undefined }
+    const outcome = await new Promise<ReplaceOutcome>((resolve, reject) => {
       const tx = db.transaction([MARKERS, STORE], 'readwrite')
       const markers = tx.objectStore(MARKERS)
       const read = markers.get(ownerHash)
@@ -102,29 +148,38 @@ export async function verifyDraftKey(owner: string, userId: string, assertContex
       const count = records.index('group').count(previous.group)
       const ownerCount = records.index('owner').count(ownerHash)
       let ready = 0
-      let success = false
+      let result: ReplaceOutcome | undefined
       let failure: unknown
       const check = () => {
         if (++ready !== 3) return
         if (!active(userId, vaultRevision)) { tx.abort(); return }
         try { assertContext?.() } catch (error) { failure = error; tx.abort(); return }
-        if (JSON.stringify(read.result) !== JSON.stringify(previous) || count.result !== 0 || ownerCount.result !== 0) return
-        const replacement: DraftKeyMarker = { ownerHash, userId, group, revision, envelope }
-        try { markers.put(replacement); marker = replacement; success = true }
+        const current = read.result as DraftKeyMarker | undefined
+        if (!sameMarker(current, previous)) {
+          result = { status: 'changed', marker: current }
+          return
+        }
+        if (count.result !== 0 || ownerCount.result !== 0) {
+          result = { status: 'has_records' }
+          return
+        }
+        try { markers.put(replacement); result = { status: 'replaced', marker: replacement } }
         catch (error) { failure = error; tx.abort() }
       }
       read.onsuccess = check
       count.onsuccess = check
       ownerCount.onsuccess = check
-      tx.oncomplete = () => resolve(success)
+      tx.oncomplete = () => result ? resolve(result) : reject(new Error('Draft key marker transaction incomplete'))
       tx.onabort = () => reject(failure ?? tx.error ?? new Error('Draft key marker transaction aborted'))
       tx.onerror = () => { /* Report the transaction failure on abort. */ }
     })
-    if (!replaced) throw new DraftKeyMismatchError()
+    if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
+    assertContext?.()
+    if (outcome.status === 'replaced') return { ownerHash, revision: outcome.marker.revision }
+    if (outcome.status === 'has_records') throw new DraftKeyMismatchError()
+    marker = outcome.marker
   }
-  if (!active(userId, vaultRevision)) throw new Error('Passkey vault changed during local data operation')
-  assertContext?.()
-  return { ownerHash, revision: marker.revision }
+  throw new Error('Draft key marker changed repeatedly; retry')
 }
 
 /** Atomically replace an unchanged legacy draft with its encrypted copy. */
