@@ -235,6 +235,7 @@ it('stops the queue pass on an expired-token S3 mirror deletion and reports expi
 
 it('wakes the retry poll when an S3 mirror deletion is queued and backs off on failure', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
+  const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout')
   try {
     await diary()
     vi.mocked(s3Settings.retryS3EntrySync).mockRejectedValue(new Error('s3 unavailable'))
@@ -245,25 +246,29 @@ it('wakes the retry poll when an S3 mirror deletion is queued and backs off on f
     // Let the in-flight poll finish its (empty) queue checks and exit.
     await new Promise(resolve => setTimeout(resolve, 300))
     expect(s3Settings.retryS3EntrySync).not.toHaveBeenCalled()
+
+    const beforeEnqueue = setTimeoutSpy.mock.calls.length
     await new SyncQueueManager(owner).enqueue({ id: 's3-remove-wake', type: 'S3_REMOVE', date, fileId: meta.id, timestamp: 1 })
 
-    // First poll attempt after the base delay.
-    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    // S3_REMOVE wakes the retry poll immediately via wake(0). Wait for both the
+    // first attempt and its doubled backoff timer (10_000ms) before advancing
+    // the clock, so the assertion does not depend on async completion timing
+    // relative to a 5_000ms jump.
     await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(1))
+    await waitFor(() => {
+      expect(setTimeoutSpy.mock.calls.slice(beforeEnqueue).some(([, delay]) => delay === 10_000)).toBe(true)
+    })
 
-    // Backoff: no retry at the next base tick, then a retry once the doubled
-    // delay elapses. Step the fake clock in base increments (letting each
-    // async poll settle) so the assertions do not depend on exactly when
-    // the first poll's asynchronous completion scheduled its timer.
+    // Backoff: still no second retry after one base interval (5_000ms), then
+    // the second retry fires once the doubled delay (10_000ms) elapses.
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
     await new Promise(resolve => setTimeout(resolve, 200))
     expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(1)
-    for (let i = 0; i < 6 && vi.mocked(s3Settings.retryS3EntrySync).mock.calls.length < 2; i++) {
-      await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
-      await new Promise(resolve => setTimeout(resolve, 200))
-    }
-    expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(2)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+    await waitFor(() => expect(s3Settings.retryS3EntrySync).toHaveBeenCalledTimes(2))
   } finally {
+    setTimeoutSpy.mockRestore()
     vi.useRealTimers()
   }
 })
