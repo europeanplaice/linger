@@ -191,12 +191,8 @@ html[lang="ja"]:not([data-font="system"]) {
   --font-display: 'Source Serif 4 Variable', 'Hiragino Mincho ProN', 'BIZ UDPMincho', 'Yu Mincho', 'Noto Serif CJK JP', Georgia, serif;
 }
 
-html[lang="ja"]:not([data-font="serif"]):not([data-font="system"]) {
+html[lang="ja"]:not([data-font="system"]) {
   --font-body: 'Inter Variable', 'Hiragino Sans', 'BIZ UDPGothic', 'Yu Gothic UI', Meiryo, 'Noto Sans CJK JP', system-ui, -apple-system, sans-serif;
-}
-
-[data-font="serif"] {
-  --font-body: var(--font-display);
 }
 
 [data-font="system"] {
@@ -369,6 +365,10 @@ body {
   line-height: 1.15;
   margin-bottom: 0.65rem;
   letter-spacing: -0.025em;
+}
+html[lang="ja"] .login-card h1 {
+  letter-spacing: 0;
+  font-feature-settings: "palt" 1;
 }
 .login-card > p:not(.notice) {
   color: var(--text-muted);
@@ -642,7 +642,7 @@ html.session-restoring .landing {
   border-color: var(--accent);
   box-shadow: none;
 }
-.passkey-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; white-space: normal; transition: background 0.15s, border-color 0.15s; }
+.passkey-secondary { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: 6px; background: transparent; color: var(--text); font-family: inherit; font-size: var(--font-size-ui-sm); font-weight: 500; cursor: pointer; white-space: normal; transition: background 0.15s, border-color 0.15s; }
 .passkey-secondary:hover:not(:disabled) { background: var(--sidebar-bg); border-color: var(--text-muted); }
 .passkey-secondary:disabled { opacity: 0.65; cursor: default; }
 .passkey-gate-card.storage-choice {
@@ -930,6 +930,10 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   padding-bottom: 0;
   border-bottom: none;
   color: var(--text);
+}
+html[lang="ja"] .landing-content h2 {
+  letter-spacing: 0;
+  font-feature-settings: "palt" 1;
 }
 .landing-content p,
 .landing-content li {
@@ -1597,6 +1601,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   color: var(--accent);
   display: block;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   line-height: 1.25;
 }
 .search-snippet { color: var(--text-muted); font-size: 0.78rem; }
@@ -1753,6 +1758,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   font: inherit;
   font-size: 0.85rem;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   color: var(--text);
   letter-spacing: 0.02em;
   background: none;
@@ -1792,6 +1798,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   cursor: pointer;
   font: inherit;
   font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
   padding: 0.4rem 0.2rem;
   text-align: center;
   display: flex;
@@ -1824,6 +1831,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   cursor: pointer;
   font: inherit;
   font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
   padding: 0.4rem 0.2rem;
   text-align: center;
   display: flex;
@@ -1899,6 +1907,7 @@ dialog.passkey-delete-dialog::backdrop { background: var(--overlay-heavy); }
   border: none;
   background: transparent;
   font: inherit;
+  font-variant-numeric: tabular-nums;
   color: inherit;
   transition: background-color 120ms ease-out, box-shadow 120ms ease-out;
 }
@@ -4677,6 +4686,9 @@ dialog.milestone-form-dialog::backdrop {
   letter-spacing: -0.015em;
   white-space: nowrap;
 }
+html[lang="ja"] .editor-header h2 {
+  letter-spacing: 0;
+}
 /* The real date and an invisible stack of the widest possible labels share one
    grid cell, so the heading width never changes between days and the ‹ ›
    buttons stay in place for rapid tapping. */
@@ -4862,7 +4874,7 @@ button.editor-save-status-inner {
 }
 .editor-drive-status {
   font-size: 0.8125rem;
-  font-weight: 550;
+  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -5939,6 +5951,7 @@ dialog.session-expired-dialog::backdrop {
   white-space: nowrap;
   text-align: right;
   font-size: var(--font-size-ui-sm);
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   user-select: none;
   pointer-events: none;
@@ -6419,6 +6432,7 @@ dialog.history-dialog::backdrop {
 .history-revision-time {
   font-size: 0.85rem;
   color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 .history-revision-badge {
   font-size: 0.8125rem;
@@ -6969,7 +6983,7 @@ dialog.history-dialog::backdrop {
   }
 
   .editor-textarea {
-    font-size: var(--editor-font-size, 1rem);
+    font-size: var(--editor-font-size, 1.1rem);
     padding-bottom: 16px;
     scroll-padding-bottom: 16px;
   }
@@ -7508,6 +7522,7 @@ dialog.recollection-dialog::backdrop {
   gap: 0.5rem;
   font-size: 0.95rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .recollection-card-weekday {
   font-size: 0.78rem;

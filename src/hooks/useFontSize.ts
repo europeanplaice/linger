@@ -12,8 +12,10 @@ export const FONT_SIZE_VALUES: Record<FontSize, string> = {
 }
 
 function readStoredFontSize(): FontSize {
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (stored === 'sm' || stored === 'md' || stored === 'lg' || stored === 'xl') return stored
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY)
+    if (stored === 'sm' || stored === 'md' || stored === 'lg' || stored === 'xl') return stored
+  } catch { /* Local storage can be unavailable. */ }
   return 'md'
 }
 
@@ -29,7 +31,7 @@ export function useFontSize() {
   }, [fontSize])
 
   const setFontSize = useCallback((next: FontSize) => {
-    localStorage.setItem(STORAGE_KEY, next)
+    try { localStorage.setItem(STORAGE_KEY, next) } catch { /* Apply for this session. */ }
     setFontSizeState(next)
   }, [])
 
