@@ -100,10 +100,11 @@ def isUiChrome : Surface → Bool
   | .uiDisplay => true
   | _ => false
 
-/-! ## 1. `data-font="system"` never selects a webfont on any surface -/
+/-! ## 1. `data-font="system"` never selects a webfont; `serif` scopes to entry surfaces -/
 def latinFace (mode : FontMode) (surf : Surface) : LatinFace :=
   match mode, surf with
   | .system, _ => .nativeSystemSans
+  | .serif, .uiBody => .interVariable
   | .serif, _ => .sourceSerif4Variable
   | .sans, .uiDisplay => .sourceSerif4Variable
   | .sans, _ => .interVariable
@@ -115,6 +116,15 @@ theorem system_mode_never_uses_inter (surf : Surface) :
 theorem system_mode_never_uses_source_serif (surf : Surface) :
     latinFace .system surf ≠ .sourceSerif4Variable := by
   cases surf <;> decide
+
+theorem serif_mode_keeps_ui_body_sans :
+    latinFace .serif .uiBody = .interVariable := by
+  decide
+
+theorem serif_mode_uses_source_serif_on_entries (surf : Surface)
+    (h : isEntrySurface surf = true) :
+    latinFace .serif surf = .sourceSerif4Variable := by
+  cases surf <;> simp [isEntrySurface, latinFace] at h ⊢
 
 /-! ## 2. Japanese UI always selects JA glyphs; English UI stays neutral -/
 def cjkGlyph (ui : UiLang) (w : WritingLang) (osLoc : OsLocale) (surf : Surface) : GlyphRegion :=

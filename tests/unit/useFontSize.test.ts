@@ -47,3 +47,24 @@ test('all four sizes apply correct CSS values', () => {
     expect(document.documentElement.style.getPropertyValue('--editor-font-size')).toBe(value)
   }
 })
+
+test('falls back to md and does not throw when localStorage is unavailable', () => {
+  const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    throw new Error('storage blocked')
+  })
+  const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('storage blocked')
+  })
+  try {
+    const { result } = renderHook(() => useFontSize())
+    expect(result.current.fontSize).toBe('md')
+    expect(document.documentElement.style.getPropertyValue('--editor-font-size')).toBe('1.1rem')
+    act(() => result.current.setFontSize('lg'))
+    expect(result.current.fontSize).toBe('lg')
+    expect(document.documentElement.style.getPropertyValue('--editor-font-size')).toBe('1.25rem')
+  } finally {
+    getItem.mockRestore()
+    setItem.mockRestore()
+  }
+})
+
