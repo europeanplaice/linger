@@ -404,7 +404,7 @@ test.describe('EntryEditor — date header', () => {
   test('inserts local time on mobile and keeps typing in the same entry', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 700 })
     await loadHarness(page)
-    await renderEditor(page, { date: '2026-12-31', initialContent: '' })
+    await renderEditor(page, { date: '2025-12-31', initialContent: '' })
     const field = page.locator('textarea.editor-textarea')
     const today = page.locator('.btn-today-fab')
     const clock = page.locator('.btn-timestamp')
@@ -702,7 +702,7 @@ test.describe('EntryEditor — date header', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loadHarness(page)
     await renderEditor(page, {
-      date: '2026-12-31',
+      date: '2025-12-31',
       initialContent: 'saved content',
       version: '1',
       autoSave: true,
