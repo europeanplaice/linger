@@ -54,7 +54,7 @@ test('syncs color-scheme and theme-color meta tags with mode', () => {
   document.head.innerHTML = `
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f8f6f1" media="(prefers-color-scheme: light)" data-theme-color="light" />
-    <meta name="theme-color" content="#191816" media="(prefers-color-scheme: dark)" data-theme-color="dark" />
+    <meta name="theme-color" content="#282c34" media="(prefers-color-scheme: dark)" data-theme-color="dark" />
   `
   const { result } = renderHook(() => useTheme())
 
