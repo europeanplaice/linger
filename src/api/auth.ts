@@ -35,8 +35,8 @@ function getPendingGoogleCredential() {
   return pending
 }
 
-function updatePasskeyAccountName(userId: string | null, email: string | null): void {
-  if (!userId || !email || typeof PublicKeyCredential === 'undefined') return
+function updatePasskeyAccountName(userId: string | null, email: string | null, rpId: string | null): void {
+  if (!userId || !email || !rpId || typeof PublicKeyCredential === 'undefined') return
   const api = PublicKeyCredential as typeof PublicKeyCredential & {
     signalCurrentUserDetails?: (options: { rpId: string; userId: string; name: string; displayName: string }) => Promise<void>
   }
@@ -45,7 +45,7 @@ function updatePasskeyAccountName(userId: string | null, email: string | null): 
   const encoded = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
   // This is a best-effort hint to the credential provider, never an auth step.
   try {
-    void api.signalCurrentUserDetails({ rpId: location.hostname, userId: encoded, name: email, displayName: email }).catch(() => {})
+    void api.signalCurrentUserDetails({ rpId, userId: encoded, name: email, displayName: email }).catch(() => {})
   } catch { /* A provider may reject the optional update synchronously. */ }
 }
 
@@ -268,10 +268,10 @@ export async function checkSession({ failOnUnavailable = false, credential }: { 
     setVaultKeyHeader(headers)
     const idToken = credential?.idToken ?? getIdToken()
     if (idToken) headers.set('X-Linger-Google-ID-Token', idToken)
-    const resp = await fetch('/auth/session', { credentials: 'include', headers, cache: 'no-store', redirect: 'error' })
+    const resp = await fetch('/auth/session', { method: 'POST', credentials: 'include', headers, cache: 'no-store', redirect: 'error' })
     if (resp.status === 401) return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
     if (!resp.ok) throw new AuthFlowError('network', 'Session check temporarily unavailable')
-    const data = await resp.json() as { signedIn: boolean; email?: string | null; googleSub?: string | null; googleClientId?: string | null; userId?: string | null }
+    const data = await resp.json() as { signedIn: boolean; email?: string | null; googleSub?: string | null; googleClientId?: string | null; userId?: string | null; rpId?: string | null }
     const unlockedUserId = getVaultUserId()
     if (requestVaultUserId && unlockedUserId !== requestVaultUserId) {
       return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
@@ -287,7 +287,7 @@ export async function checkSession({ failOnUnavailable = false, credential }: { 
       return { signedIn: false, email: null, googleSub: null, googleClientId: null, userId: null }
     }
     if (data.signedIn && unlockedUserId && data.userId === unlockedUserId) {
-      updatePasskeyAccountName(data.userId, data.email ?? null)
+      updatePasskeyAccountName(data.userId, data.email ?? null, typeof data.rpId === 'string' && data.rpId ? data.rpId : null)
       if (data.email) await rememberPasskeyRegistration(data.email)
       // The vault may have changed while the registration lookup awaited;
       // do not report this verification as belonging to the new account.
@@ -317,6 +317,9 @@ export async function revokeSession(): Promise<void> {
   const { init } = accountRequest({ method: 'POST' })
   const headers = new Headers(init.headers)
   setVaultKeyHeader(headers)
+  if (!headers.has('X-Linger-Vault-Key')) {
+    headers.set('X-Linger-Force-Lock', '1')
+  }
   clearVaultKey()
   const response = await fetch('/auth/logout', { ...init, headers, credentials: 'include', redirect: 'error' })
   if (!response.ok) throw new Error('Logout failed')

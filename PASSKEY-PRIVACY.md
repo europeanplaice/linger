@@ -56,12 +56,13 @@ key against the active session before unlocking and cannot relay it to other
 tabs. Older clients cannot participate in this exchange. Reload older tabs
 to retire the previous protocol.
 
-Tab sharing defaults to on. Turn it off in passkey settings for this browser
-to prevent new exchanges. This leaves existing tabs open and does not affect
-lock notifications or the separate device unlock setting. Same-origin listeners
-on the channel can see public keys, request IDs, the internal user ID and
-ciphertext. Encryption protects against passive listeners. Active code on
-the origin can initiate its own exchange while sharing is enabled.
+Tab sharing defaults to off (opt-in). Turn it on in passkey settings for this
+browser to allow new same-origin tabs to reuse an unlocked tab's key. Turning
+it back off leaves existing tabs open and does not affect lock notifications or
+the separate device unlock setting. Same-origin listeners on the channel can
+see public keys, request IDs, the internal user ID and ciphertext. Encryption
+protects against passive listeners. Active code on the origin can initiate its
+own exchange while sharing is enabled.
 
 The optional "Open my diary automatically next time on this browser" setting
 encrypts the vault key with AES-256-GCM in a dedicated IndexedDB database for

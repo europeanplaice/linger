@@ -17,7 +17,7 @@ function randomVerifier(): string {
 
 export const onRequestGet: PagesFunction<Env> = async ({ env, request }) => {
   const fetchSite = request.headers.get('Sec-Fetch-Site')
-  if (fetchSite && !['same-origin', 'same-site', 'none'].includes(fetchSite)) {
+  if (fetchSite && !['same-origin', 'none'].includes(fetchSite)) {
     return jsonResponse({ error: 'Forbidden' }, 403)
   }
   const fetchDest = request.headers.get('Sec-Fetch-Dest')

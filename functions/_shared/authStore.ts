@@ -1,5 +1,5 @@
 import type { Env, SessionData } from './session'
-import { OAUTH_STATE_TTL, SESSION_TTL, SessionRevokedError } from './session'
+import { isLocalDevOrigin, OAUTH_STATE_TTL, SESSION_TTL, SessionRevokedError } from './session'
 import { openVaultValue, sealVaultValue, validVaultKey } from './vaultCrypto'
 
 type AuthEnv = Env & { AUTH_DB: D1Database }
@@ -433,7 +433,10 @@ export async function checkAuthRateLimit(
   const now = Date.now()
   const windowStart = Math.floor(now / windowMs) * windowMs
   const expiresAt = windowStart + windowMs
-  const secret = env.RISC_INDEX_PEPPER || env.GOOGLE_CLIENT_SECRET || 'local-dev'
+  const secret = env.RISC_INDEX_PEPPER || env.GOOGLE_CLIENT_SECRET || (
+    isLocalDevOrigin(env.SESSION_DOMAIN) ? 'local-dev' : null
+  )
+  if (!secret) throw new Error('Rate limit secret unavailable')
   const bucketKey = `hmac-sha256:${await hmacSha256Hex(secret, `rl:v1:${action}:${windowStart}:${ip}`)}`
   await env.AUTH_DB.prepare('DELETE FROM auth_rate_limits WHERE bucket_key IN (SELECT bucket_key FROM auth_rate_limits WHERE expires_at <= ? LIMIT 100)')
     .bind(now).run()

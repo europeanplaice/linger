@@ -17,5 +17,5 @@
   X-Content-Type-Options: nosniff
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
   Referrer-Policy: no-referrer
-  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), browsing-topics=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' __INLINE_SCRIPT_HASHES__; style-src 'self' __INLINE_STYLE_HASHES__; font-src 'self' data:; img-src 'self' data: blob:; worker-src 'self'; object-src 'none'; base-uri 'self'; connect-src 'self' https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ https://www.googleapis.com/resumable/upload/drive/v3/ https://api.github.com; frame-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), browsing-topics=(), accelerometer=(), gyroscope=(), magnetometer=(), midi=(), serial=(), hid=(), idle-detection=(), display-capture=(), clipboard-read=()
+  Content-Security-Policy: default-src 'self'; script-src 'self' __INLINE_SCRIPT_HASHES__ 'report-sample'; style-src 'self' __INLINE_STYLE_HASHES__; font-src 'self' data:; img-src 'self' data: blob:; worker-src 'self'; object-src 'none'; base-uri 'none'; connect-src 'self' https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ https://www.googleapis.com/resumable/upload/drive/v3/ https://api.github.com; frame-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'

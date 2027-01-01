@@ -182,8 +182,9 @@ function shareError(message, status) {
 async function readShareForm(request) {
   const origin = request.headers.get('Origin')
   const site = request.headers.get('Sec-Fetch-Site')
-  // A browser-created share can have an opaque or missing Origin.
-  if ((origin && origin !== 'null' && origin !== self.location.origin)
+  // A browser-created share can have an opaque or missing Origin paired with Sec-Fetch-Site: none.
+  if ((!origin && !site)
+    || (origin && origin !== 'null' && origin !== self.location.origin)
     || (origin === 'null' && !site)
     || site === 'cross-site'
     || site === 'same-site') {

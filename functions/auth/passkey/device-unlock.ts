@@ -10,6 +10,7 @@ import {
 import {
   type Env,
   getSession,
+  isLocalDevOrigin,
   jsonResponse,
   parseSessionId,
   validateMutationOrigin,
@@ -34,11 +35,10 @@ function isSecureCookie(env: Env): boolean {
 
 function isAllowedFetchSite(request: Request, env: Env): boolean {
   const fetchSite = request.headers.get('Sec-Fetch-Site')
-  if (!fetchSite) return true
+  if (!fetchSite) return false
   let isLocalDev = false
   try {
-    const origin = new URL(env.SESSION_DOMAIN).origin
-    isLocalDev = origin.startsWith('http://localhost') || origin.startsWith('http://127.0.0.1')
+    isLocalDev = isLocalDevOrigin(new URL(env.SESSION_DOMAIN).origin)
   } catch { /* Treat unparseable domain as non-local. */ }
   const allowed = isLocalDev ? ['same-origin', 'same-site'] : ['same-origin']
   return allowed.includes(fetchSite)

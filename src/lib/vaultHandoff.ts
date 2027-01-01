@@ -7,7 +7,7 @@ const HANDOFF_SETTING = 'linger_tab_handoff'
 const CHECK_TIMEOUT = 5_000
 
 export function handoffEnabled(): boolean {
-  try { return localStorage.getItem(HANDOFF_SETTING) !== 'off' } catch { return false }
+  try { return localStorage.getItem(HANDOFF_SETTING) === 'on' } catch { return false }
 }
 
 export function setHandoffEnabled(enabled: boolean): void {

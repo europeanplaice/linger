@@ -1,8 +1,8 @@
 import type { Env } from '../_shared/session'
-import { parseSessionId, getSession, saveSession, makeSessionCookie, SESSION_TTL } from '../_shared/session'
+import { parseSessionId, getSession, saveSession, makeSessionCookie, SESSION_TTL, validateMutationOrigin } from '../_shared/session'
 import { GoogleAccessTokenValidationError, GoogleIdTokenValidationError, verifyGoogleAccessToken, verifyGoogleIdToken } from '../_shared/google'
 
-export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
+async function handleSession(request: Request, env: Env): Promise<Response> {
   const sessionId = parseSessionId(request)
   const authorization = request.headers.get('Authorization') ?? ''
   const token = /^Bearer\s+([^\s]+)$/i.exec(authorization)?.[1]
@@ -43,6 +43,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const secure = !env.SESSION_DOMAIN.startsWith('http://')
+  const rpId = new URL(env.SESSION_DOMAIN).hostname
   const headers = new Headers({
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store',
@@ -55,7 +56,16 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     email,
     googleSub: session.google_sub ?? null,
     googleClientId: session.client_id ?? env.GOOGLE_CLIENT_ID,
+    rpId,
   }), { status: 200, headers })
+}
+
+export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => handleSession(request, env)
+
+export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+  const originError = validateMutationOrigin(request, env)
+  if (originError) return originError
+  return handleSession(request, env)
 }
 
 function signedOutResponse(): Response {

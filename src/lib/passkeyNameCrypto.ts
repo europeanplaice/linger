@@ -52,6 +52,8 @@ export function isClientPasskeyNameEnvelope(value: unknown): value is string {
   return parts.length === 3 && /^[A-Za-z0-9_-]+$/.test(parts[1]) && /^[A-Za-z0-9_-]+$/.test(parts[2])
 }
 
+const PASSKEY_NAME_PAD_BLOCK = 256
+
 /**
  * Encrypts a passkey display label with a browser-only HKDF subkey derived from
  * the unlocked master key so the server never sees or can decrypt the label.
@@ -63,7 +65,11 @@ export async function sealPasskeyName(userId: string, credentialId: string, name
   }
   const key = await derivePasskeyNameKey(userId)
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const plaintext = encoder.encode(JSON.stringify({ name: trimmed }))
+  const raw = encoder.encode(JSON.stringify({ name: trimmed }))
+  const target = Math.ceil(raw.length / PASSKEY_NAME_PAD_BLOCK) * PASSKEY_NAME_PAD_BLOCK
+  const plaintext = new Uint8Array(target)
+  plaintext.set(raw)
+  plaintext.fill(0x20, raw.length)
   const ciphertext = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv, additionalData: additionalData(userId, credentialId) },
     key,

@@ -9,7 +9,7 @@ import type { RememberDays } from '../lib/tabSession'
 import type { ExpiredDeviceUnlock, SavedSessionConnection } from '../hooks/useAuth'
 import { Turnstile } from './Turnstile'
 import { RememberDeviceChoice } from './RememberDeviceChoice'
-import { hasAnyRegisteredPasskey, PASSKEY_REGISTRATION_HISTORY_PREFIX } from '../lib/passkeyRegistrationHistory'
+import { hasAnyRegisteredPasskey, isPasskeyRegistrationHistoryKey } from '../lib/passkeyRegistrationHistory'
 
 interface Props {
   busy: boolean
@@ -53,7 +53,7 @@ export function PasskeyGate({ busy, error, onSetup, setupEmail, onBeginSetup, on
   useEffect(() => {
     if (staticPreview || typeof window === 'undefined') return
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key.startsWith(PASSKEY_REGISTRATION_HISTORY_PREFIX)) {
+      if (isPasskeyRegistrationHistoryKey(event.key)) {
         setHasPasskeyHistory(hasAnyRegisteredPasskey())
       }
     }

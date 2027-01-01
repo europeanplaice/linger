@@ -92,7 +92,7 @@ describe('encrypted Google refresh credential', () => {
     mocks.id.mockResolvedValue({ sub: 'google-user' })
     mocks.access.mockResolvedValue(3600)
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({ access_token: 'access', id_token: 'id', expires_in: 3600 }))))
-    const sealed = await sealPendingRefreshToken('secret-refresh', 'google-user', env)
+    const sealed = await sealPendingRefreshToken('secret-refresh', 'google-user', env, userId)
     const cookieHeader = `${headers.Cookie}; ${makePendingRefreshCookie(sealed).split(';')[0]}`
     const first = await onRequestPost({ env, request: new Request('https://example.com/auth/refresh', {
       method: 'POST', headers: { ...headers, Cookie: cookieHeader, Origin: 'https://example.com', 'Content-Type': 'application/json' }, body: '{}',
@@ -110,14 +110,24 @@ describe('encrypted Google refresh credential', () => {
     db.close()
   })
 
-  it('rejects raw refreshToken in JSON body and ignores mismatched or expired pending cookies when vault is empty', async () => {
-    const { env, db, headers } = await createPasskeyTestEnv({ google_sub: 'google-user' })
+  it('rejects raw refreshToken in JSON body, v1 user-unbound cookies, and mismatched or expired pending cookies when vault is empty', async () => {
+    const { env, db, headers, userId } = await createPasskeyTestEnv({ google_sub: 'google-user' })
     const rawBodyReq = new Request('https://example.com/auth/refresh', {
       method: 'POST', headers: { ...headers, Origin: 'https://example.com' }, body: JSON.stringify({ refreshToken: 'secret' }),
     })
     expect((await onRequestPost({ env, request: rawBodyReq } as never)).status).toBe(400)
 
-    const sealedForOther = await sealPendingRefreshToken('secret', 'other-user', env)
+    const legacyV1 = await sealPendingRefreshToken('secret', 'google-user', env)
+    const legacyV1Req = new Request('https://example.com/auth/refresh', {
+      method: 'POST',
+      headers: { ...headers, Cookie: `${headers.Cookie}; ${makePendingRefreshCookie(legacyV1).split(';')[0]}`, Origin: 'https://example.com' },
+      body: '{}',
+    })
+    const legacyV1Res = await onRequestPost({ env, request: legacyV1Req } as never)
+    expect(legacyV1Res.status).toBe(401)
+    expect(legacyV1Res.headers.get('Set-Cookie')).toContain('__Secure-linger_oauth_refresh=;')
+
+    const sealedForOther = await sealPendingRefreshToken('secret', 'other-user', env, userId)
     const mismatchReq = new Request('https://example.com/auth/refresh', {
       method: 'POST',
       headers: { ...headers, Cookie: `${headers.Cookie}; ${makePendingRefreshCookie(sealedForOther).split(';')[0]}`, Origin: 'https://example.com' },
@@ -131,7 +141,7 @@ describe('encrypted Google refresh credential', () => {
     vi.useFakeTimers()
     try {
       vi.setSystemTime(Date.now())
-      const sealedExpiring = await sealPendingRefreshToken('secret', 'google-user', env)
+      const sealedExpiring = await sealPendingRefreshToken('secret', 'google-user', env, userId)
       vi.setSystemTime(Date.now() + 301_000)
       const expiredReq = new Request('https://example.com/auth/refresh', {
         method: 'POST',
@@ -159,7 +169,7 @@ describe('encrypted Google refresh credential', () => {
         .mockResolvedValueOnce(Response.json({ access_token: 'access', id_token: 'id', expires_in: 3600 }))
       vi.stubGlobal('fetch', fetchMock)
 
-      const sealedForSelf = await sealPendingRefreshToken('tossed-refresh', 'google-user', env)
+      const sealedForSelf = await sealPendingRefreshToken('tossed-refresh', 'google-user', env, userId)
       const nonSecureRes = await onRequestPost({
         env,
         request: new Request('https://example.com/auth/refresh', {
@@ -171,7 +181,7 @@ describe('encrypted Google refresh credential', () => {
       expect(nonSecureRes.status).toBe(200)
       expect(new URLSearchParams(fetchMock.mock.calls[0][1].body).get('refresh_token')).toBe('vault-refresh')
 
-      const sealedForOther = await sealPendingRefreshToken('other-refresh', 'other-user', env)
+      const sealedForOther = await sealPendingRefreshToken('other-refresh', 'other-user', env, userId)
       const mismatchWithVaultRes = await onRequestPost({
         env,
         request: new Request('https://example.com/auth/refresh', {
