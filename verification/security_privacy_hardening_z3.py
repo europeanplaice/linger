@@ -66,13 +66,18 @@ def main() -> None:
         ),
     )
     is_local = And(scheme == StringVal("http"), Or(hostname == StringVal("localhost"), hostname == StringVal("127.0.0.1")))
-    fixed_fetch_site = Or(fetch_site == StringVal("same-origin"), And(is_local, fetch_site == StringVal("same-site")))
+    has_matching_header = Bool("has_matching_header")
+    fixed_fetch_site = Or(
+        fetch_site == StringVal("same-origin"),
+        And(fetch_site == StringVal(""), has_matching_header),
+        And(is_local, fetch_site == StringVal("same-site")),
+    )
     s = Solver()
     s.add(wf, fixed_fetch_site, fetch_site == StringVal("same-site"), Not(is_local))
     assert_unsat("device_unlock.no_same_site_spoof", s)
     s = Solver()
-    s.add(wf, fixed_fetch_site, fetch_site == StringVal(""))
-    assert_unsat("device_unlock.no_missing_fetch_site", s)
+    s.add(wf, fixed_fetch_site, fetch_site == StringVal(""), Not(has_matching_header))
+    assert_unsat("device_unlock.missing_fetch_site_requires_header", s)
 
     # 2. pendingRefreshToken v2-only at /auth/refresh
     User, (u1, u2) = EnumSort("User", ["user1", "user2"])

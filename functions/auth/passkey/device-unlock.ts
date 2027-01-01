@@ -35,7 +35,9 @@ function isSecureCookie(env: Env): boolean {
 
 function isAllowedFetchSite(request: Request, env: Env): boolean {
   const fetchSite = request.headers.get('Sec-Fetch-Site')
-  if (!fetchSite) return false
+  // Match session.ts validateSameOrigin: allow absent Sec-Fetch-Site for legacy
+  // clients while still requiring X-Linger-Device-Unlock === cookie.id.
+  if (!fetchSite) return true
   let isLocalDev = false
   try {
     isLocalDev = isLocalDevOrigin(new URL(env.SESSION_DOMAIN).origin)
