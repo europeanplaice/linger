@@ -193,4 +193,27 @@ describe('device unlock handler', () => {
       }
     } finally { db.close() }
   })
+
+  it('rejects spoofed localhost prefixes on same-site and requires X-Linger-Device-Unlock when Sec-Fetch-Site is absent', async () => {
+    const spoofed = await fixture('http://127.0.0.1.attacker.example')
+    try {
+      spoofed.confirm(1)
+      const issued = await spoofed.issue(1)
+      const grant = await issued.json() as Grant
+      const cookie = grantCookie(issued)
+      expect((await spoofed.restore(grant.id, cookie, undefined, 'same-site')).status).toBe(403)
+      expect((await onRequestGet({
+        env: spoofed.env,
+        request: new Request('http://127.0.0.1.attacker.example' + DEVICE_UNLOCK_PATH, {
+          headers: { Cookie: `${spoofed.headers.Cookie}; ${cookie}` },
+        }),
+      } as never)).status).toBe(401)
+      expect((await onRequestGet({
+        env: spoofed.env,
+        request: new Request('http://127.0.0.1.attacker.example' + DEVICE_UNLOCK_PATH, {
+          headers: { Cookie: `${spoofed.headers.Cookie}; ${cookie}`, [HEADER]: grant.id },
+        }),
+      } as never)).status).toBe(200)
+    } finally { spoofed.db.close() }
+  })
 })

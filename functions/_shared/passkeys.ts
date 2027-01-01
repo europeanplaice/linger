@@ -9,9 +9,9 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server'
 import type { Env } from './session'
-import { makeSessionCookie, parseSessionId, SESSION_TTL, jsonResponse } from './session'
+import { clearSetupPendingRefreshCookie, makePendingRefreshCookie, makeSessionCookie, openSetupPendingRefreshToken, parseSessionId, parseSetupPendingRefreshCookie, sealPendingRefreshToken, SESSION_TTL, jsonResponse } from './session'
 import { ACTIVE_SESSION, checkAuthRateLimit, createPasskeySession, DEVICE_UNLOCK_CONFIRMATION_MS, getPasskeySessionInfo, getPasskeySessionUserId, sessionStorageId } from './authStore'
-import { openVaultValue, sealVaultValue, validVaultKey } from './vaultCrypto'
+import { constantTimeEqual, deriveServerVaultKey, openVaultValue, sealVaultValue, validVaultKey } from './vaultCrypto'
 import { isDeviceUnlockDuration } from './deviceUnlock'
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
@@ -149,10 +149,13 @@ function withChallengeCookie(response: Response, value: string, env: Env): Respo
   return new Response(response.body, { status: response.status, headers })
 }
 
-function withClearedChallengeCookie(response: Response, env: Env, sessionCookie?: string): Response {
+function withClearedChallengeCookie(response: Response, env: Env, sessionCookie?: string, extraCookies?: string[]): Response {
   const headers = new Headers(response.headers)
   headers.append('Set-Cookie', clearChallengeCookie(env))
   if (sessionCookie) headers.append('Set-Cookie', sessionCookie)
+  if (extraCookies) {
+    for (const cookie of extraCookies) headers.append('Set-Cookie', cookie)
+  }
   return new Response(response.body, { status: response.status, headers })
 }
 
@@ -368,8 +371,19 @@ export async function registrationVerify(request: Request, env: Env): Promise<Re
     const sessionId = randomToken(32)
     await createPasskeySession(sessionId, challenge.user_id, env, credentialIdValue,
       isDeviceUnlockDuration(body.rememberDays) ? body.rememberDays : undefined)
+    const secure = secureCookie(env)
+    const extraCookies: string[] = []
+    const setupPending = parseSetupPendingRefreshCookie(request, secure)
+    if (setupPending) {
+      extraCookies.push(clearSetupPendingRefreshCookie(secure))
+      const opened = await openSetupPendingRefreshToken(setupPending, env)
+      if (opened) {
+        const rebound = await sealPendingRefreshToken(opened.token, opened.sub, env, challenge.user_id)
+        extraCookies.push(makePendingRefreshCookie(rebound, secure))
+      }
+    }
     return withClearedChallengeCookie(jsonResponse({ userId: challenge.user_id, wrappedMasterKey: body.wrappedMasterKey, prfSalt: challenge.prf_salt }), env,
-      makeSessionCookie(sessionId, SESSION_TTL, secureCookie(env)))
+      makeSessionCookie(sessionId, SESSION_TTL, secure), extraCookies)
   } catch {
     return withClearedChallengeCookie(jsonResponse({ error: 'Passkey setup failed' }, 400), env)
   }
@@ -851,6 +865,14 @@ export async function migrateVaultKeyDomain(request: Request, env: Env): Promise
     } catch {
       return jsonResponse({ error: 'Unauthorized' }, 401)
     }
+  }
+
+  // Verify the submitted domain-separated server subkey actually derives from
+  // the supplied legacy master key so a client mismatch cannot re-seal data
+  // under an unrecoverable key.
+  const expectedServerKey = await deriveServerVaultKey(legacyVaultKey)
+  if (!constantTimeEqual(expectedServerKey, serverKey)) {
+    return jsonResponse({ error: 'Invalid migration request' }, 400)
   }
 
   if (!profileSealedWithLegacy && userRow.key_domain_version >= 2) {

@@ -60,4 +60,13 @@ describe('passkeyNameCrypto (client-side E2EE passkey labels)', () => {
     const listed = await listPasskeys('user-1')
     expect(listed.credentials).toEqual([{ credentialId: 'cred-1', createdAt: 1, name: 'Work Laptop' }])
   })
+
+  it('pads labels to the same 256-byte bucket to hide exact label length', async () => {
+    await unlockVaultWithKey('user-1', crypto.getRandomValues(new Uint8Array(32)))
+    const shortEnv = await sealPasskeyName('user-1', 'cred-1', 'A')
+    const longerEnv = await sealPasskeyName('user-1', 'cred-1', 'My Primary Work MacBook Pro')
+    expect(shortEnv.length).toBe(longerEnv.length)
+    expect(await openPasskeyName('user-1', 'cred-1', shortEnv)).toBe('A')
+    expect(await openPasskeyName('user-1', 'cred-1', longerEnv)).toBe('My Primary Work MacBook Pro')
+  })
 })

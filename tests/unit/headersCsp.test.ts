@@ -21,7 +21,9 @@ describe('public/_headers CSP', () => {
     const headersText = readFileSync('public/_headers', 'utf8')
     const directives = parseCspDirectives(headersText)
 
-    expect(directives.get('script-src')).toEqual(["'self'", '__INLINE_SCRIPT_HASHES__'])
+    expect(directives.get('script-src')).toEqual(["'self'", '__INLINE_SCRIPT_HASHES__', "'report-sample'"])
+    expect(directives.get('base-uri')).toEqual(["'none'"])
+    expect(directives.get('require-trusted-types-for')).toEqual(["'script'"])
     expect(directives.get('frame-src')).toEqual(["'self'"])
     expect(headersText).not.toMatch(/cloudflareinsights|challenges\.cloudflare\.com/)
   })
@@ -58,7 +60,12 @@ describe('public/_headers CSP', () => {
     const headersText = readFileSync('public/_headers', 'utf8')
     const match = headersText.match(/^\s*Permissions-Policy:\s*(.+)$/m)
     expect(match).toBeTruthy()
-    for (const feature of ['camera=()', 'microphone=()', 'geolocation=()', 'payment=()', 'usb=()', 'bluetooth=()', 'browsing-topics=()']) {
+    for (const feature of [
+      'camera=()', 'microphone=()', 'geolocation=()', 'payment=()', 'usb=()',
+      'bluetooth=()', 'browsing-topics=()', 'accelerometer=()', 'gyroscope=()',
+      'magnetometer=()', 'midi=()', 'serial=()', 'hid=()', 'idle-detection=()',
+      'display-capture=()', 'clipboard-read=()',
+    ]) {
       expect(match![1]).toContain(feature)
     }
   })

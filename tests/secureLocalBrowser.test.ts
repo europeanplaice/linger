@@ -111,6 +111,7 @@ test('shares a vault once between tabs and honors the browser setting without di
     const vault = await import(/* @vite-ignore */ vaultPath)
     await vault.unlockVaultWithKey('test-user', new Uint8Array(32).fill(7))
     const channel = await import(/* @vite-ignore */ channelPath)
+    channel.setHandoffEnabled(true)
     channel.subscribeVaultHandoff({ respondToRequests: true, onLocked: () => { document.title = 'Locked' } })
   })
   const second = await context.newPage()

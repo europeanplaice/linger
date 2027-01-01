@@ -13,7 +13,7 @@ vi.mock('@simplewebauthn/server', () => webauthn)
 
 import { addOptions, addVerify, deleteCredential, listCredentials, loginOptions, loginVerify, migrateVaultKeyDomain, registrationOptions, registrationVerify, renameCredential, revokeOtherSessions } from '../../functions/_shared/passkeys'
 import { createPasskeySession, sessionStorageId } from '../../functions/_shared/authStore'
-import { openVaultValue, sealVaultValue } from '../../functions/_shared/vaultCrypto'
+import { deriveServerVaultKey, openVaultValue, sealVaultValue } from '../../functions/_shared/vaultCrypto'
 import { onRequestPost as enableDeviceUnlock } from '../../functions/auth/passkey/device-unlock'
 import { onRequestGet as passkeySessionGet } from '../../functions/auth/passkey/session'
 
@@ -780,8 +780,8 @@ describe('passkey handlers', () => {
 
   it('migrates legacy key_domain_version=1 accounts to domain-separated server keys', async () => {
     const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
-    const serverKeyBytes = crypto.getRandomValues(new Uint8Array(32))
-    const serverKey = btoa(String.fromCharCode(...serverKeyBytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const serverKey = await deriveServerVaultKey(legacyKey)
+    const mismatchedServerKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
     const resetVaultMetadata = vi.fn().mockResolvedValue(undefined)
     env.DIARY_WRITER = { getByName: () => ({ resetVaultMetadata }) } as unknown as typeof env.DIARY_WRITER
 
@@ -802,6 +802,9 @@ describe('passkey handlers', () => {
       const wrongLegacyKey = btoa(String.fromCharCode(...wrongLegacyBytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
       const wrongLegacy = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: wrongLegacyKey }, serverHeaders), env)
       expect(wrongLegacy.status).toBe(401)
+
+      const mismatched = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, { ...headers, 'X-Linger-Vault-Key': mismatchedServerKey }), env)
+      expect(mismatched.status).toBe(400)
 
       const migrated = await migrateVaultKeyDomain(request('/auth/passkey/migrate-vault-key', { legacyVaultKey: legacyKey }, serverHeaders), env)
       expect(migrated.status).toBe(200)
@@ -832,7 +835,7 @@ describe('passkey handlers', () => {
   it('does not let damaged refresh or name envelopes block vault migration', async () => {
     const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
     const randomKey = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-    const serverKey = randomKey()
+    const serverKey = await deriveServerVaultKey(legacyKey)
     const otherKey = randomKey()
 
     try {
@@ -862,7 +865,7 @@ describe('passkey handlers', () => {
 
   it('does not overwrite a refresh token rotated while migration is in flight', async () => {
     const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
-    const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const serverKey = await deriveServerVaultKey(legacyKey)
 
     try {
       db.prepare('UPDATE passkey_users SET key_domain_version = 1 WHERE id = ?').run(userId)
@@ -909,7 +912,7 @@ describe('passkey handlers', () => {
 
   it('does not partially update google_refresh_vault when passkey_users revision changes before batch commit', async () => {
     const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
-    const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const serverKey = await deriveServerVaultKey(legacyKey)
 
     try {
       db.prepare('UPDATE passkey_users SET key_domain_version = 1 WHERE id = ?').run(userId)
@@ -952,7 +955,7 @@ describe('passkey handlers', () => {
 
   it('does not commit vault key migration if the session is revoked before batch commit', async () => {
     const { env, db, headers, userId, sessionId, key: legacyKey } = await createPasskeyTestEnv()
-    const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const serverKey = await deriveServerVaultKey(legacyKey)
 
     try {
       db.prepare('UPDATE passkey_users SET key_domain_version = 1 WHERE id = ?').run(userId)
@@ -996,7 +999,7 @@ describe('passkey handlers', () => {
 
   it('repairs a v2 row still sealed with the legacy key via migration', async () => {
     const { env, db, headers, userId, key: legacyKey } = await createPasskeyTestEnv()
-    const serverKey = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const serverKey = await deriveServerVaultKey(legacyKey)
 
     try {
       // Simulate a pre-upgrade client whose registration was recorded as

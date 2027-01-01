@@ -318,6 +318,7 @@ describe('split-key device unlock and cross-tab handoff', () => {
     vi.resetModules()
     const sender = await import('../../src/lib/passkeyVault')
     const handoff = await import('../../src/lib/vaultHandoff')
+    handoff.setHandoffEnabled(true)
     await sender.unlockVaultWithKey(userId, rawKey)
     const stop = handoff.subscribeVaultHandoff({ respondToRequests: true })
     const sibling = new MockBroadcastChannel('linger_vault_handoff')
@@ -433,6 +434,7 @@ describe('split-key device unlock and cross-tab handoff', () => {
 
   it.each(['invalid', 'locked', 'disabled', 'switched'])('withholds the encrypted response if the sender is %s', async condition => {
     vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    setHandoffEnabled(true)
     await unlockVaultWithKey('sender', new Uint8Array(32).fill(9))
     const stop = subscribeVaultHandoff({ respondToRequests: true })
     const { handoffKeys } = await import('../../src/lib/handoffCrypto')
@@ -456,6 +458,7 @@ describe('split-key device unlock and cross-tab handoff', () => {
 
   it('skips HANDOFF_CHECKING when offline and resolves promptly if sharing is disabled mid-decrypt', async () => {
     vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+    setHandoffEnabled(true)
     await unlockVaultWithKey('sender', new Uint8Array(32).fill(9))
     const stop = subscribeVaultHandoff({ respondToRequests: true })
     const observer = new MockBroadcastChannel('linger_vault_handoff')

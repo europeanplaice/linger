@@ -10,12 +10,16 @@ import {
 import {
   makeOAuthPkceCookie,
   makeOAuthStateCookie,
+  makeSetupPendingRefreshCookie,
   openPendingRefreshToken,
+  openSetupPendingRefreshToken,
   parseOAuthPkceCookie,
   parseOAuthStateCookie,
   parsePendingRefreshCookie,
+  parseSetupPendingRefreshCookie,
   makePendingRefreshCookie,
   sealPendingRefreshToken,
+  sealSetupPendingRefreshToken,
   type Env,
 } from '../../functions/_shared/session'
 import { encodeVaultBytes } from '../../functions/_shared/vaultCrypto'
@@ -118,19 +122,29 @@ describe('authCookies and pending refresh token property tests', () => {
     )
   })
 
-  it('sealPendingRefreshToken / openPendingRefreshToken round-trips, binds to googleSub, and rejects tampering', async () => {
+  it('sealPendingRefreshToken / openPendingRefreshToken requires v2 userId binding and rejects v1 and tampering', async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.string({ minLength: 1, maxLength: 120 }),
         fc.string({ minLength: 1, maxLength: 60 }),
         fc.string({ minLength: 1, maxLength: 60 }),
+        fc.string({ minLength: 1, maxLength: 60 }),
+        fc.string({ minLength: 1, maxLength: 60 }),
         fc.boolean(),
-        async (refreshToken, subA, subB, secure) => {
-          const sealed = await sealPendingRefreshToken(refreshToken, subA, testEnv)
-          expect(await openPendingRefreshToken(sealed, subA, testEnv)).toBe(refreshToken)
+        async (refreshToken, subA, subB, userA, userB, secure) => {
+          const legacyV1 = await sealPendingRefreshToken(refreshToken, subA, testEnv)
+          expect(await openPendingRefreshToken(legacyV1, subA, testEnv)).toBeNull()
+          expect(await openPendingRefreshToken(legacyV1, subA, testEnv, userA)).toBeNull()
+
+          const sealed = await sealPendingRefreshToken(refreshToken, subA, testEnv, userA)
+          expect(sealed.startsWith('v2.')).toBe(true)
+          expect(await openPendingRefreshToken(sealed, subA, testEnv, userA)).toBe(refreshToken)
 
           if (subA !== subB) {
-            expect(await openPendingRefreshToken(sealed, subB, testEnv)).toBeNull()
+            expect(await openPendingRefreshToken(sealed, subB, testEnv, userA)).toBeNull()
+          }
+          if (userA !== userB) {
+            expect(await openPendingRefreshToken(sealed, subA, testEnv, userB)).toBeNull()
           }
 
           // Cookie serialization round-trip
@@ -138,26 +152,29 @@ describe('authCookies and pending refresh token property tests', () => {
           const req = new Request('https://example.com/auth/refresh', { headers: { Cookie: pair } })
           const extracted = parsePendingRefreshCookie(req, secure)
           expect(extracted).toBe(sealed)
-          expect(await openPendingRefreshToken(extracted!, subA, testEnv)).toBe(refreshToken)
+          expect(await openPendingRefreshToken(extracted!, subA, testEnv, userA)).toBe(refreshToken)
 
           // Flip a character inside the sealed ciphertext segment
           const parts = sealed.split('.')
           const body = parts[2]
           const flipped = (body[0] === 'A' ? 'B' : 'A') + body.slice(1)
           const tampered = `${parts[0]}.${parts[1]}.${flipped}`
-          expect(await openPendingRefreshToken(tampered, subA, testEnv)).toBeNull()
+          expect(await openPendingRefreshToken(tampered, subA, testEnv, userA)).toBeNull()
         },
       ),
       pbtParams(40),
     )
   })
 
-  it('binds v2 pending refresh tokens to both googleSub and passkey userId', async () => {
-    const sealed = await sealPendingRefreshToken('refresh-123', 'sub-A', testEnv, 'user-1')
-    expect(sealed.startsWith('v2.')).toBe(true)
-    expect(await openPendingRefreshToken(sealed, 'sub-A', testEnv, 'user-1')).toBe('refresh-123')
-    expect(await openPendingRefreshToken(sealed, 'sub-A', testEnv, 'user-2')).toBeNull()
-    expect(await openPendingRefreshToken(sealed, 'sub-A', testEnv)).toBeNull()
-    expect(await openPendingRefreshToken(sealed, 'sub-B', testEnv, 'user-1')).toBeNull()
+  it('keeps setup pending refresh cookies (s1) isolated from /auth/refresh v2 verification', async () => {
+    const setupSealed = await sealSetupPendingRefreshToken('refresh-setup', 'sub-A', testEnv)
+    expect(setupSealed.startsWith('s1.')).toBe(true)
+    expect(await openPendingRefreshToken(setupSealed, 'sub-A', testEnv, 'user-1')).toBeNull()
+    expect(await openSetupPendingRefreshToken(setupSealed, testEnv)).toEqual({ token: 'refresh-setup', sub: 'sub-A' })
+
+    const cookie = makeSetupPendingRefreshCookie(setupSealed, true)
+    expect(cookie).toContain('Path=/auth/passkey/register/verify')
+    const req = new Request('https://example.com/auth/passkey/register/verify', { headers: { Cookie: cookie.split(';', 1)[0] } })
+    expect(parseSetupPendingRefreshCookie(req, true)).toBe(setupSealed)
   })
 })

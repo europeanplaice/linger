@@ -12,6 +12,8 @@ const OAUTH_PKCE_COOKIE_NAME = 'linger_oauth_pkce'
 const SECURE_OAUTH_PKCE_COOKIE_NAME = '__Secure-linger_oauth_pkce'
 const PENDING_REFRESH_COOKIE_NAME = 'linger_oauth_refresh'
 const SECURE_PENDING_REFRESH_COOKIE_NAME = '__Secure-linger_oauth_refresh'
+const SETUP_PENDING_REFRESH_COOKIE_NAME = 'linger_oauth_setup_refresh'
+const SECURE_SETUP_PENDING_REFRESH_COOKIE_NAME = '__Secure-linger_oauth_setup_refresh'
 export const OAUTH_STATE_TTL = 300
 export const PENDING_REFRESH_TTL = 300
 
@@ -256,25 +258,52 @@ export async function sealPendingRefreshToken(refreshToken: string, googleSub: s
 }
 
 export async function openPendingRefreshToken(value: string, expectedSub: string, env: Env, expectedUserId?: string): Promise<string | null> {
-  if (!value || !expectedSub || !env.GOOGLE_CLIENT_SECRET || value.length > 8192) return null
+  if (!value || !expectedSub || !expectedUserId || !env.GOOGLE_CLIENT_SECRET || value.length > 8192) return null
   const parts = value.split('.')
-  if (parts.length !== 3 || (parts[0] !== 'v1' && parts[0] !== 'v2')) return null
-  if (parts[0] === 'v2' && !expectedUserId) return null
+  if (parts.length !== 3 || parts[0] !== 'v2') return null
   try {
     const iv = decodeBase64UrlBytes(parts[1])
     const ciphertext = decodeBase64UrlBytes(parts[2])
     if (iv.length !== 12 || ciphertext.length < 16) return null
     const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
-    const aad = pendingRefreshEncoder.encode(JSON.stringify(
-      parts[0] === 'v2'
-        ? ['linger-pending-refresh', 2, expectedSub, expectedUserId]
-        : ['linger-pending-refresh', 1, expectedSub],
-    ))
+    const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh', 2, expectedSub, expectedUserId]))
     const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, ciphertext)
     const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plaintext)) as { token?: unknown; exp?: unknown }
     if (typeof parsed?.token !== 'string' || !parsed.token) return null
     if (typeof parsed?.exp !== 'number' || !Number.isFinite(parsed.exp) || Date.now() >= parsed.exp) return null
     return parsed.token
+  } catch {
+    return null
+  }
+}
+
+export async function sealSetupPendingRefreshToken(refreshToken: string, googleSub: string, env: Env): Promise<string> {
+  if (!refreshToken || !googleSub || !env.GOOGLE_CLIENT_SECRET) {
+    throw new Error('Pending refresh token context required')
+  }
+  const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh-setup', 1]))
+  const plaintext = pendingRefreshEncoder.encode(JSON.stringify({ token: refreshToken, sub: googleSub, exp: Date.now() + PENDING_REFRESH_TTL * 1000 }))
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, plaintext))
+  return `s1.${encodeBase64UrlBytes(iv)}.${encodeBase64UrlBytes(ciphertext)}`
+}
+
+export async function openSetupPendingRefreshToken(value: string, env: Env): Promise<{ token: string; sub: string } | null> {
+  if (!value || !env.GOOGLE_CLIENT_SECRET || value.length > 8192) return null
+  const parts = value.split('.')
+  if (parts.length !== 3 || parts[0] !== 's1') return null
+  try {
+    const iv = decodeBase64UrlBytes(parts[1])
+    const ciphertext = decodeBase64UrlBytes(parts[2])
+    if (iv.length !== 12 || ciphertext.length < 16) return null
+    const key = await derivePendingRefreshKey(env.GOOGLE_CLIENT_SECRET)
+    const aad = pendingRefreshEncoder.encode(JSON.stringify(['linger-pending-refresh-setup', 1]))
+    const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad }, key, ciphertext)
+    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plaintext)) as { token?: unknown; sub?: unknown; exp?: unknown }
+    if (typeof parsed?.token !== 'string' || !parsed.token || typeof parsed?.sub !== 'string' || !parsed.sub) return null
+    if (typeof parsed?.exp !== 'number' || !Number.isFinite(parsed.exp) || Date.now() >= parsed.exp) return null
+    return { token: parsed.token, sub: parsed.sub }
   } catch {
     return null
   }
@@ -295,6 +324,23 @@ export function clearPendingRefreshCookie(secure = true): string {
 export function parsePendingRefreshCookie(request: Request, secure = true): string | null {
   const header = request.headers.get('Cookie') ?? ''
   return findCookieValue(header, [secure ? SECURE_PENDING_REFRESH_COOKIE_NAME : PENDING_REFRESH_COOKIE_NAME])
+}
+
+export function makeSetupPendingRefreshCookie(sealed: string, secure = true): string {
+  const secureFlag = secure ? '; Secure' : ''
+  const name = secure ? SECURE_SETUP_PENDING_REFRESH_COOKIE_NAME : SETUP_PENDING_REFRESH_COOKIE_NAME
+  return `${name}=${encodeURIComponent(sealed)}; HttpOnly${secureFlag}; SameSite=Strict; Path=/auth/passkey/register/verify; Max-Age=${PENDING_REFRESH_TTL}`
+}
+
+export function clearSetupPendingRefreshCookie(secure = true): string {
+  const secureFlag = secure ? '; Secure' : ''
+  const name = secure ? SECURE_SETUP_PENDING_REFRESH_COOKIE_NAME : SETUP_PENDING_REFRESH_COOKIE_NAME
+  return `${name}=; HttpOnly${secureFlag}; SameSite=Strict; Path=/auth/passkey/register/verify; Max-Age=0`
+}
+
+export function parseSetupPendingRefreshCookie(request: Request, secure = true): string | null {
+  const header = request.headers.get('Cookie') ?? ''
+  return findCookieValue(header, [secure ? SECURE_SETUP_PENDING_REFRESH_COOKIE_NAME : SETUP_PENDING_REFRESH_COOKIE_NAME])
 }
 
 export async function removeEmailSessionIndex(email: string, sessionId: string, env: Env): Promise<void> {
@@ -341,7 +387,7 @@ function originOf(value: string): string | null {
   }
 }
 
-function isLocalDevOrigin(origin: string | null): boolean {
+export function isLocalDevOrigin(origin: string | null | undefined): boolean {
   if (!origin) return false
   try {
     const parsed = new URL(origin)

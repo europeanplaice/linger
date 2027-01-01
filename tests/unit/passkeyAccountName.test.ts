@@ -15,7 +15,21 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('crypto', webcrypto) })
 afterEach(() => { localStorage.clear(); vi.unstubAllGlobals() })
 
 describe('passkey account name', () => {
-  it('signals the verified email for the unlocked passkey account', async () => {
+  it('signals the verified email for the unlocked passkey account using server rpId', async () => {
+    const signalCurrentUserDetails = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('PublicKeyCredential', { signalCurrentUserDetails })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      signedIn: true, userId: 'user-123', email: 'person@example.com', googleSub: 'sub', rpId: 'linger.example.com',
+    }))))
+
+    expect((await checkSession()).signedIn).toBe(true)
+    expect(await hasRegisteredPasskey('person@example.com')).toBe(true)
+    expect(signalCurrentUserDetails).toHaveBeenCalledWith({
+      rpId: 'linger.example.com', userId: 'dXNlci0xMjM', name: 'person@example.com', displayName: 'person@example.com',
+    })
+  })
+
+  it('skips signalCurrentUserDetails when the server does not return rpId', async () => {
     const signalCurrentUserDetails = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('PublicKeyCredential', { signalCurrentUserDetails })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
@@ -23,10 +37,7 @@ describe('passkey account name', () => {
     }))))
 
     expect((await checkSession()).signedIn).toBe(true)
-    expect(await hasRegisteredPasskey('person@example.com')).toBe(true)
-    expect(signalCurrentUserDetails).toHaveBeenCalledWith({
-      rpId: location.hostname, userId: 'dXNlci0xMjM', name: 'person@example.com', displayName: 'person@example.com',
-    })
+    expect(signalCurrentUserDetails).not.toHaveBeenCalled()
   })
 
   it('does not remember an email from a signed-out session', async () => {
@@ -38,7 +49,7 @@ describe('passkey account name', () => {
   it('keeps login working when the provider rejects the optional update', async () => {
     vi.stubGlobal('PublicKeyCredential', { signalCurrentUserDetails: () => { throw new Error('unsupported') } })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      signedIn: true, userId: 'user-123', email: 'person@example.com',
+      signedIn: true, userId: 'user-123', email: 'person@example.com', rpId: 'linger.example.com',
     }))))
     expect((await checkSession()).signedIn).toBe(true)
   })

@@ -1,5 +1,5 @@
 import type { Env } from '../_shared/session'
-import { clearOAuthStateCookie, clearOAuthPkceCookie, clearPendingRefreshCookie, makePendingRefreshCookie, parseOAuthStateCookie, parseOAuthPkceCookie, sealPendingRefreshToken, jsonResponse } from '../_shared/session'
+import { clearOAuthStateCookie, clearOAuthPkceCookie, clearPendingRefreshCookie, clearSetupPendingRefreshCookie, makePendingRefreshCookie, makeSetupPendingRefreshCookie, parseOAuthStateCookie, parseOAuthPkceCookie, sealPendingRefreshToken, sealSetupPendingRefreshToken, jsonResponse } from '../_shared/session'
 import { ACTIVE_SESSION, authorizePasskeyRecovery, consumeOAuthState } from '../_shared/authStore'
 import { verifyGoogleIdToken } from '../_shared/google'
 
@@ -64,6 +64,7 @@ function popupResponse(payload: PopupPayload, origin: string, channelId: string 
       'Pragma': 'no-cache',
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
+      'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
       'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; base-uri 'none'; frame-ancestors 'none'`,
       'Set-Cookie': clearOAuthStateCookie(secure, cookieState),
     },
@@ -200,10 +201,16 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     ? responseFields.refresh_token
     : null
   let pendingRefreshCookie: string | null = null
+  let setupPendingRefreshCookie: string | null = null
   if (rawRefreshToken && !stateRecord.retirePrevious) {
     try {
-      const sealed = await sealPendingRefreshToken(rawRefreshToken, claims.sub, env, stateRecord.userId)
-      pendingRefreshCookie = makePendingRefreshCookie(sealed, secure)
+      if (stateRecord.setup) {
+        const sealedSetup = await sealSetupPendingRefreshToken(rawRefreshToken, claims.sub, env)
+        setupPendingRefreshCookie = makeSetupPendingRefreshCookie(sealedSetup, secure)
+      } else {
+        const sealed = await sealPendingRefreshToken(rawRefreshToken, claims.sub, env, stateRecord.userId)
+        pendingRefreshCookie = makePendingRefreshCookie(sealed, secure)
+      }
     } catch {
       return consumedStateError({ error: 'Authentication failed. Please try again.' }, 500, secure, cookieState)
     }
@@ -213,7 +220,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     accessToken: tokens.access_token,
     expiresAt: Date.now() + tokens.expires_in * 1000,
     idToken: tokens.id_token,
-    ...(pendingRefreshCookie ? { hasRefreshToken: true } : {}),
+    ...((pendingRefreshCookie || setupPendingRefreshCookie) ? { hasRefreshToken: true } : {}),
     ...(claims.email ? { email: claims.email } : {}),
   }
   if (stateRecord.retirePrevious) {
@@ -231,8 +238,16 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     const response = popupResponse(payload, new URL(env.SESSION_DOMAIN).origin, stateRecord.channelId, secure, cookieState)
     const headers = new Headers(response.headers)
     headers.append('Set-Cookie', clearOAuthPkceCookie(secure, cookieState))
-    if (pendingRefreshCookie) headers.append('Set-Cookie', pendingRefreshCookie)
-    else if (!stateRecord.retirePrevious) headers.append('Set-Cookie', clearPendingRefreshCookie(secure))
+    if (pendingRefreshCookie) {
+      headers.append('Set-Cookie', pendingRefreshCookie)
+      headers.append('Set-Cookie', clearSetupPendingRefreshCookie(secure))
+    } else if (setupPendingRefreshCookie) {
+      headers.append('Set-Cookie', setupPendingRefreshCookie)
+      headers.append('Set-Cookie', clearPendingRefreshCookie(secure))
+    } else if (!stateRecord.retirePrevious) {
+      headers.append('Set-Cookie', clearPendingRefreshCookie(secure))
+      headers.append('Set-Cookie', clearSetupPendingRefreshCookie(secure))
+    }
     return new Response(response.body, { status: response.status, headers })
   }
   return consumedStateError({ error: 'Popup sign-in required' }, 400, secure, cookieState)

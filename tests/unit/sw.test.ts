@@ -464,7 +464,9 @@ describe('service worker (public/sw.js) fetch handling', () => {
     h.setFetch(fetchSpy);
     const url = APP_URL + 'share-target';
     const share = new Request(url, {
-      method: 'POST', body: new URLSearchParams({ title: 'Private title', text: '秘密 & <text>', url: 'https://example.org/secret' }),
+      method: 'POST',
+      headers: { 'Sec-Fetch-Site': 'none' },
+      body: new URLSearchParams({ title: 'Private title', text: '秘密 & <text>', url: 'https://example.org/secret' }),
     });
     const response = await h.dispatchFetch({ url, method: 'POST', mode: 'navigate', headers: share.headers, body: share.body });
     expect(response?.status).toBe(303);
@@ -513,10 +515,11 @@ describe('service worker (public/sw.js) fetch handling', () => {
     };
     const spy = vi.fn();
     h.setFetch(spy);
+    expect((await handle('missing both headers'))?.status).toBe(403);
     expect((await handle('third-party value', { 'Sec-Fetch-Site': 'cross-site' }))?.status).toBe(403);
     expect((await handle('opaque origin without fetch site', { Origin: 'null' }))?.status).toBe(403);
     expect((await handle('direct share sheet', { Origin: 'null', 'Sec-Fetch-Site': 'none' }))?.status).toBe(303);
-    expect((await handle('x'.repeat(64 * 1024)))?.status).toBe(413);
+    expect((await handle('x'.repeat(64 * 1024), { 'Sec-Fetch-Site': 'same-origin' }))?.status).toBe(413);
     expect(spy).not.toHaveBeenCalled();
   });
 
